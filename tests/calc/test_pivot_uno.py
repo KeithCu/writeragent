@@ -546,7 +546,33 @@ def test_pivot_block_refuses_structure_and_names_sort_and_write_uno(ctx, doc):
         "has_header": True,
     })
     assert sort_res.get("status") == "ok", sort_res
-    assert "WA_PivotArea" in _tool_text(sort_res), sort_res
+    assert any(w.get("code") == "PIVOT_TABLE_SORTED" for w in (sort_res.get("warnings") or [])), sort_res
+
+    sort_again = _execute_calc_tool(doc, ctx, "sort_range", {
+        "range": [sort_range],
+        "sort_column": 1,
+        "ascending": True,
+        "has_header": True,
+    })
+    assert sort_again.get("status") == "ok", sort_again
+    assert "no rows moved" in sort_again.get("message", ""), sort_again
+    assert "WA_PivotArea" in sort_again.get("message", ""), sort_again
+
+    merge_row = int(ora_moved.StartRow) + 3
+    merge_range = f"A{merge_row}:B{merge_row}"
+    merged = _execute_calc_tool(doc, ctx, "merge_cells", {"range": [merge_range]})
+    assert merged.get("status") == "ok", merged
+    sort_merged = _execute_calc_tool(doc, ctx, "sort_range", {
+        "range": [sort_range],
+        "sort_column": 1,
+        "ascending": False,
+        "has_header": True,
+    })
+    assert sort_merged.get("status") == "ok", sort_merged
+    assert "no rows moved" in sort_merged.get("message", ""), sort_merged
+    assert "unmerge" in sort_merged.get("message", ""), sort_merged
+    unmerged = _execute_calc_tool(doc, ctx, "merge_cells", {"range": [merge_range], "unmerge": True})
+    assert unmerged.get("status") == "ok", unmerged
 
     write_into = _execute_calc_tool(doc, ctx, "write_range", {
         "range": [f"A{int(ora_moved.StartRow) + 2}"],
@@ -563,3 +589,17 @@ def test_pivot_block_refuses_structure_and_names_sort_and_write_uno(ctx, doc):
     assert not any(
         w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in (write_beside.get("warnings") or [])
     ), write_beside
+
+    src = _execute_calc_tool(doc, ctx, "write_range", {
+        "range": ["M1:N1"],
+        "values": [["x", "y"]],
+    })
+    assert src.get("status") == "ok", src
+    copy_into = _execute_calc_tool(doc, ctx, "write_range", {
+        "range": [f"A{int(ora_moved.StartRow) + 3}"],
+        "source": "M1:N1",
+    })
+    assert copy_into.get("status") == "ok", copy_into
+    assert any(
+        w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in (copy_into.get("warnings") or [])
+    ), copy_into

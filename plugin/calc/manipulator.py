@@ -63,7 +63,6 @@ from plugin.calc.calc_utils import (
     PreserveCalcView,
     elapsed_format_key,
     merged_areas,
-    query_interface,
     resolve_document_locale,
     source_ref_sheet,
 )
@@ -834,23 +833,14 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
     )
 
 
-def sort_pivot_message(range_str: str, pivot_name: str, pivot_range: str) -> str:
-    """Return the no-op sort message when the range overlaps a pivot table."""
-    return (
-        f"Range {range_str}: no rows moved. The range overlaps pivot table '{pivot_name}' "
-        f"({pivot_range}). LibreOffice does not keep a sort of a pivot table's output; "
-        "pivot_table_refresh restores that block."
-    )
-
-
 def _rects_overlap(
     a_sc: int, a_sr: int, a_ec: int, a_er: int, b_sc: int, b_sr: int, b_ec: int, b_er: int
 ) -> bool:
     return not (a_ec < b_sc or b_ec < a_sc or a_er < b_sr or b_er < a_sr)
 
 
-def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, int, int, int, int]]:
-    """Return ``(name, start_col, start_row, end_col, end_row)`` for each pivot on *sheet*.
+def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, CellRect]]:
+    """Return ``(name, output rectangle)`` for each pivot on *sheet*.
 
     An empty name list skips ``getByName`` so a write or sort on a sheet with no
     pivot table does no further DataPilot work.
@@ -859,13 +849,14 @@ def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, int, int, int, int]]:
     names = tables.getElementNames()
     if not names:
         return []
-    out: list[tuple[str, int, int, int, int]] = []
+    out: list[tuple[str, CellRect]] = []
     for name in names:
-        table = tables.getByName(name)
-        dpt = query_interface(table, "com.sun.star.sheet.XDataPilotTable")
-        ora = (dpt if dpt is not None else table).getOutputRange()
+        ora = tables.getByName(name).getOutputRange()
         out.append(
-            (str(name), int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow))
+            (
+                str(name),
+                CellRect(int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow)),
+            )
         )
     return out
 
@@ -874,15 +865,15 @@ def _pivot_overlapping_range(
     sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int
 ) -> tuple[str, str] | None:
     """Return ``(name, A1 block)`` of the first pivot whose output overlaps the rectangle."""
-    for name, sc, sr, ec, er in _sheet_pivot_outputs(sheet):
-        if _rects_overlap(start_col, start_row, end_col, end_row, sc, sr, ec, er):
-            return name, format_range(sc, sr, ec, er)
+    for name, rect in _sheet_pivot_outputs(sheet):
+        if _rects_overlap(start_col, start_row, end_col, end_row, rect.left, rect.top, rect.right, rect.bottom):
+            return name, format_range(rect.left, rect.top, rect.right, rect.bottom)
     return None
 
 
 def _pivot_blocking_structure(
     sheet: Any, structure_type: str, index: int, count: int, *, insert: bool
-) -> tuple[str, str, int, int] | None:
+) -> tuple[str, CellRect] | None:
     """Return the pivot a row/column insert or delete would cut, matching LibreOffice.
 
     ``canInsertCellsByPivot`` / ``canDeleteCellsByPivot``
@@ -892,15 +883,21 @@ def _pivot_blocking_structure(
     a delete of any row or column that overlaps the output.
     """
     last = index + count - 1
-    for name, sc, sr, ec, er in _sheet_pivot_outputs(sheet):
+    for name, rect in _sheet_pivot_outputs(sheet):
         if structure_type == "rows":
-            blocked = (index > 0 and sr <= index - 1 <= er) if insert else not (last < sr or index > er)
-            first, end = sr, er
+            blocked = (
+                (index > 0 and rect.top <= index - 1 <= rect.bottom)
+                if insert
+                else not (last < rect.top or index > rect.bottom)
+            )
         else:
-            blocked = (index > 0 and sc <= index - 1 <= ec) if insert else not (last < sc or index > ec)
-            first, end = sc, ec
+            blocked = (
+                (index > 0 and rect.left <= index - 1 <= rect.right)
+                if insert
+                else not (last < rect.left or index > rect.right)
+            )
         if blocked:
-            return name, format_range(sc, sr, ec, er), first, end
+            return name, rect
     return None
 
 
@@ -912,12 +909,14 @@ def _pivot_structure_message(
     where: Any,
     sheet_name: str,
     pivot_name: str,
-    pivot_range: str,
+    pivot_rect: CellRect,
     structure_type: str,
-    first: int,
-    end: int,
 ) -> str:
     action = "insert" if insert else "delete"
+    first, end = (
+        (pivot_rect.top, pivot_rect.bottom) if structure_type == "rows" else (pivot_rect.left, pivot_rect.right)
+    )
+    pivot_range = format_range(pivot_rect.left, pivot_rect.top, pivot_rect.right, pivot_rect.bottom)
     if insert:
         if structure_type == "rows":
             place = (
@@ -930,8 +929,21 @@ def _pivot_structure_message(
                 f"column {index_to_column(end + 2)}, or delete the pivot table first with pivot_table_delete."
             )
     elif structure_type == "rows":
+        # A pivot that starts on row 1 has no row above it to delete.
+        if first == 0:
+            place = (
+                f"Delete rows below row {end + 1}, "
+                "or delete the pivot table first with pivot_table_delete."
+            )
+        else:
+            place = (
+                f"Delete rows above row {first + 1} or below row {end + 1}, "
+                "or delete the pivot table first with pivot_table_delete."
+            )
+    elif first == 0:
+        # A pivot that starts in column A has no column to its left to delete.
         place = (
-            f"Delete rows above row {first + 1} or below row {end + 1}, "
+            f"Delete columns right of column {index_to_column(end)}, "
             "or delete the pivot table first with pivot_table_delete."
         )
     else:
@@ -954,7 +966,7 @@ def _pivot_write_warning(sheet: Any, start_col: int, start_row: int, end_col: in
     return {
         "code": "PIVOT_TABLE_OVERWRITE",
         "message": (
-            f"Wrote into pivot table '{name}' ({block}). "
+            f"Changed cells in pivot table '{name}' ({block}). "
             "pivot_table_refresh will overwrite those cells."
         ),
     }
@@ -2269,11 +2281,14 @@ class CellManipulator:
 
     # ── Range operations ───────────────────────────────────────────────
 
-    def clear_range(self, range_str: str) -> None:
+    def clear_range(self, range_str: str) -> tuple[Any, Any]:
         """Clear all content in a cell range.
 
         Args:
             range_str: Cell range (e.g. "A1:D10").
+
+        Returns:
+            The sheet and range address of the cleared cells.
         """
         cell_range, addr, sheet = self._resolve_range_sheet(range_str)
         # clearContents on part of an array formula silently does nothing, so
@@ -2281,6 +2296,7 @@ class CellManipulator:
         self.raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
         cell_range.clearContents(CELL_CONTENT_FLAGS)
         log.info("Range %s cleared.", range_str.upper())
+        return sheet, addr
 
     def merge_cells(self, range_str: str, center: bool = True, *, unmerge: bool = False) -> MergeOutcome:
         """Merge or unmerge a cell range.
@@ -2412,17 +2428,7 @@ class CellManipulator:
         # sc/source/core/data/sortparam.cxx). ScCellRangeObj::sort
         # (sc/source/ui/unoobj/cellsuno.cxx) passes bApi=true, so UNO sees no error.
         cell_range.sort(tuple(sort_desc))
-        pivot_hit = _pivot_overlapping_range(sheet, sc, sr, ec, er)
         if key_columns() == before:
-            if pivot_hit is not None:
-                pivot_name, pivot_range = pivot_hit
-                log.info(
-                    "Range %s: no rows moved; range overlaps pivot table %s (%s).",
-                    range_str.upper(),
-                    pivot_name,
-                    pivot_range,
-                )
-                return SortOutcome(sort_pivot_message(range_str, pivot_name, pivot_range), [])
             # ScDBDocFunc::Sort (dbdocfun.cxx) starts the merged-cell check at
             # nStartRow, which skips the header row when bHasHeader is set.
             merge_top = data_top if data_rows >= 1 else sr
@@ -2435,10 +2441,23 @@ class CellManipulator:
                     [],
                 )
             log.info("Range %s: key columns unchanged by the sort (keys=%s); no rows moved.", range_str.upper(), keys)
-            return SortOutcome(sort_unchanged_message(range_str, keys), [])
+            message = sort_unchanged_message(range_str, keys)
+            # LibreOffice sorts pivot output like ordinary cells
+            # (ScDBDocFunc::Sort, sc/source/ui/docshell/dbdocfun.cxx has no pivot check).
+            # The header row is not moved, so the overlap uses the same top as the merge check.
+            pivot_hit = _pivot_overlapping_range(sheet, sc, merge_top, ec, er)
+            if pivot_hit is not None:
+                pivot_name, pivot_range = pivot_hit
+                message += (
+                    f" The range overlaps pivot table '{pivot_name}' ({pivot_range}); "
+                    "pivot_table_refresh overwrites any reordering of it."
+                )
+            return SortOutcome(message, [])
         log.info("Range %s sorted with keys=%s.", range_str.upper(), keys)
         message = sort_done_message(range_str, keys)
         pivot_warnings: list[Diagnostic] = []
+        # The header row stays put, so a pivot that only touches that row was not rearranged.
+        pivot_hit = _pivot_overlapping_range(sheet, sc, data_top, ec, er)
         if pivot_hit is not None:
             pivot_name, pivot_range = pivot_hit
             pivot_warnings.append(
@@ -3265,8 +3284,7 @@ class CellManipulator:
         """Execute a ``WritePlan`` produced by ``plan_write``."""
         with self._write_errors(plan.range_str):
             if plan.kind == "clear":
-                _cell_range, addr, sheet = self._resolve_range_sheet(plan.range_str)
-                self.clear_range(plan.range_str)
+                sheet, addr = self.clear_range(plan.range_str)
                 return _attach_pivot_write_warning(
                     {"message": f"Range {plan.range_str} cleared."},
                     sheet,
@@ -3283,12 +3301,7 @@ class CellManipulator:
                     plan.end,
                     premeasured_array_size=plan.array_size,
                 )
-                array_range = result.get("array_range")
-                if isinstance(array_range, str):
-                    (sc, sr), (ec, er) = parse_range_string(array_range)
-                else:
-                    sc, sr = plan.start
-                    ec, er = plan.end
+                (sc, sr), (ec, er) = parse_range_string(result["array_range"])
                 return _attach_pivot_write_warning(result, plan.sheet, sc, sr, ec, er)
 
             range_str = plan.range_str
@@ -3677,10 +3690,10 @@ class CellManipulator:
                 # (sc/source/core/data/document10.cxx) before skipping filtered rows,
                 # so a filtered one-row source copies unless the clip doc has extra
                 # tables or the source is merged. Calc blanks the row before pasting.
-                dest_row = dest_sheet.getCellRangeByPosition(
+                pasted_row = dest_sheet.getCellRangeByPosition(
                     dest_ra.StartColumn, dest_ra.StartRow, dest_ra.StartColumn + cols - 1, dest_ra.StartRow
                 )
-                if any(dest_row.getFormulaArray()[0]):
+                if any(pasted_row.getFormulaArray()[0]):
                     filtered = 0
 
             copied_rows = rows - filtered
@@ -3690,10 +3703,15 @@ class CellManipulator:
                 result["message"] = msg + filtered_copy_note(filtered, cleared_first_row=copied_rows == 0)
                 result["rows_filtered_out"] = filtered
             log.info("%s", result["message"])
-            if copied_rows == 0:
-                return result
+            # A fully hidden source still blanks the first destination row
+            # (ScDocument::GetClipArea, sc/source/core/data/document.cxx).
             return _attach_pivot_write_warning(
-                result, dest_sheet, dest_col, dest_row, dest_col + cols - 1, dest_row + copied_rows - 1
+                result,
+                dest_sheet,
+                dest_col,
+                dest_row,
+                dest_col + cols - 1,
+                dest_row + max(1, copied_rows) - 1,
             )
         except Exception as e:
             if is_disposal(e) or isinstance(e, WriterAgentException):
@@ -3768,7 +3786,7 @@ class CellManipulator:
                 target, structure_type, resolved_index, count, insert=insert
             )
             if pivot_hit is not None:
-                pivot_name, pivot_range, first, end = pivot_hit
+                pivot_name, pivot_rect = pivot_hit
                 raise CalcError(
                     _pivot_structure_message(
                         insert=insert,
@@ -3777,10 +3795,8 @@ class CellManipulator:
                         where=where,
                         sheet_name=name,
                         pivot_name=pivot_name,
-                        pivot_range=pivot_range,
+                        pivot_rect=pivot_rect,
                         structure_type=structure_type,
-                        first=first,
-                        end=end,
                     ),
                     code="PIVOT_TABLE",
                 ) from exc

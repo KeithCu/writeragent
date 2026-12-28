@@ -29,7 +29,6 @@ from plugin.calc.manipulator import (
     refs_to_sheet,
     sort_cross_row_formula_cells,
     sort_merged_message,
-    sort_pivot_message,
     _pivot_blocking_structure,
     _pivot_overlapping_range,
 )
@@ -1016,6 +1015,7 @@ def test_commit_write_always_returns_a_message_record():
     bridge.doc.getSheets.return_value.getByIndex.return_value = clear_sheet
 
     with patch.object(manipulator, "clear_range") as mock_clear:
+        mock_clear.return_value = (clear_sheet, clear_range.getRangeAddress.return_value)
         clear_res = manipulator.commit_write(WritePlan("clear", "A1:B2"))
     mock_clear.assert_called_once_with("A1:B2")
     assert clear_res == {"message": "Range A1:B2 cleared."}
@@ -2961,7 +2961,7 @@ def test_pivot_blocking_structure_matches_insert_and_delete_cuts():
     sheet = _pivot_sheet("SalesPivot", (0, 2, 1, 10))
     assert _pivot_blocking_structure(sheet, "rows", 2, 1, insert=True) is None
     hit = _pivot_blocking_structure(sheet, "rows", 3, 1, insert=True)
-    assert hit is not None and hit[0] == "SalesPivot" and hit[1] == "A3:B11"
+    assert hit is not None and hit[0] == "SalesPivot" and hit[1] == CellRect(0, 2, 1, 10)
     assert _pivot_blocking_structure(sheet, "rows", 11, 1, insert=True) is not None
     assert _pivot_blocking_structure(sheet, "rows", 12, 1, insert=True) is None
     assert _pivot_blocking_structure(sheet, "rows", 2, 1, insert=False) is not None
@@ -2996,6 +2996,24 @@ def test_structure_mutate_refuses_cut_through_pivot_table() -> None:
     assert del_exc.value.code == "PIVOT_TABLE"
     assert "SalesPivot" in str(del_exc.value)
 
+    top_sheet = _pivot_sheet("SalesPivot", (0, 0, 1, 8))
+    top_sheet.isProtected.return_value = False
+    top_sheet.getRows.return_value.getCount.return_value = 1048576
+    top_sheet.getRows.return_value.removeByIndex.side_effect = RuntimeException()
+    top_sheet.getColumns.return_value.getCount.return_value = 16384
+    top_sheet.getColumns.return_value.removeByIndex.side_effect = RuntimeException()
+    top_sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(EndColumn=1, EndRow=8)
+    top_rng = top_sheet.getCellRangeByPosition.return_value
+    top_rng.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    with pytest.raises(CalcError) as top_row:
+        manipulator.delete_structure("rows", 2, count=1, sheet=top_sheet)
+    assert "above row 1" not in str(top_row.value)
+    assert "below row 9" in str(top_row.value)
+    with pytest.raises(CalcError) as top_col:
+        manipulator.delete_structure("columns", "B", count=1, sheet=top_sheet)
+    assert "left of column A" not in str(top_col.value)
+    assert "right of column B" in str(top_col.value)
+
 
 def test_sort_range_names_overlapping_pivot_when_no_rows_moved():
     manipulator, mock_range = _sort_plan_mocks(
@@ -3012,8 +3030,27 @@ def test_sort_range_names_overlapping_pivot_when_no_rows_moved():
         patch("uno.Any"),
     ):
         res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
-    assert res.message == sort_pivot_message("A1:B4", "SalesPivot", "A1:B4")
+    assert "no rows moved" in res.message
     assert "SalesPivot" in res.message
+
+
+def test_sort_range_skips_pivot_warning_when_only_header_overlaps():
+    manipulator, mock_range = _sort_plan_mocks(
+        end_row=3,
+        formulas=(("North", "1"), ("South", "2"), ("East", "3")),
+        key_before=(("South",), ("North",), ("East",)),
+        key_after=(("East",), ("North",), ("South",)),
+    )
+    sheet = mock_range.getSpreadsheet.return_value
+    pivot = _pivot_sheet("SalesPivot", (0, 0, 1, 0))
+    sheet.getDataPilotTables.return_value = pivot.getDataPilotTables.return_value
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert "sorted ascending by column 0" in res.message
+    assert not any(w.get("code") == "PIVOT_TABLE_SORTED" for w in res.warnings)
 
 
 def test_write_range_warns_when_writing_into_pivot_block():
@@ -3037,10 +3074,10 @@ def test_write_range_warns_when_writing_into_pivot_block():
     warnings = res.get("warnings", [])
     assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in warnings)
 
-    beside_sheet = MagicMock()
-    _no_pivot_tables(beside_sheet)
-    mock_range.getSpreadsheet.return_value = beside_sheet
-    beside_sheet.getCellRangeByPosition.return_value = mock_range
+    beside_addr = SimpleNamespace(StartColumn=3, EndColumn=3, StartRow=3, EndRow=3, Sheet=0)
+    mock_range.getRangeAddress.return_value = beside_addr
+    mock_range.getSpreadsheet.return_value = mock_sheet
+    mock_sheet.getCellRangeByPosition.return_value = mock_range
     with patch("plugin.calc.manipulator.resolve_document_locale", return_value=MagicMock()):
-        beside = CellManipulator(bridge).write_formula_range("A4", "beside")
+        beside = CellManipulator(bridge).write_formula_range("D4", "beside")
     assert not any(w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in beside.get("warnings", []))
