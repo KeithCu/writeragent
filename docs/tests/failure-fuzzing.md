@@ -28,7 +28,7 @@ What several MCP agents and a typing user do to each other needs real documents.
 
 ## How it works
 
-**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat part runs on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
+**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat and ACP parts run on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
 
 **Limits are made short.** A wait of 30 seconds becomes 1 or 2, so an order takes seconds.
 
