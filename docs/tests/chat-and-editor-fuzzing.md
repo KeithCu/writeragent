@@ -119,8 +119,6 @@ In the chat:
 - With two documents, a reply that is read aloud in one is heard by the open microphone of the other.
 - Stop while a refused recording is being transcribed drops the words.
 - A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless compaction is off or the size of the window is unknown; then the error stays until Clear.
-- When a recording fails to start in the same moment as Stop Rec, the sidebar can stay busy.
-- A mouse-up on the Record button while it is grey is lost, and the next key press on the button does nothing.
 
 ## Ideas for later
 
