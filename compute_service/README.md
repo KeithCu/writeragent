@@ -452,7 +452,7 @@ Example JSON: [`python-compute.example.json`](python-compute.example.json). The 
 | `PYTHON_COMPUTE_DEFAULT_TIMEOUT_SEC` | Default execution timeout in seconds | `30` |
 | `PYTHON_COMPUTE_MAX_TIMEOUT_SEC` | Upper bound clamp for `timeout_ms` | `600` |
 | `PYTHON_COMPUTE_WORKERS` | Number of formula worker subprocesses. | `2` |
-| `PYTHON_COMPUTE_WORKER_MAX_TASKS` | Tasks before recycling formula worker | `500` |
+| `PYTHON_COMPUTE_WORKER_MAX_TASKS` | Tasks before recycling formula worker | `10000` |
 | `PYTHON_COMPUTE_IDLE_WORKER_TTL_SEC` | Worker process idle timeout in seconds before termination. Finite and >= 0; Infinity, NaN, and `1e9999` are rejected. `0` disables eviction (the reaper does not start). | `3600` (1 hour) |
 | `PYTHON_COMPUTE_OCR_WORKERS` | Dedicated OCR/Vision worker subprocesses | `0` (disabled by default) |
 | `PYTHON_COMPUTE_OCR_TIMEOUT_SEC` | OCR/Vision execution timeout in seconds | `60` |
@@ -629,7 +629,7 @@ Kit-side dumb JSON contract: [`docs/scripting/numpy-jailsafe.md`](../docs/script
 - **Sticky Session Affinity**: For stateful calculations (calls with a `session_id`), requests with the same `session_id` are routed to the process that owns that workbook. The supervisor maps are a cache of that pid: when the process exits, every session on it is dropped, and a respawn is not the same workbook. Clean workers without shared sessions are preferred for isolated work (calls without a `session_id`); however, when all idle workers hold shared sessions, isolated work falls back to the worker with the fewest sessions to avoid starving isolated calculations while waiting for shared session TTL. Shared sessions on one process still occupy it exclusively (one cell at a time). There are no explicit per-host caps on the number of active shared sessions: only coolwsd calls this service, and container OOM kills everything if memory limits are exceeded.
 - **Stderr log**: Each worker's stderr is a file, read when a spawn fails or a request fails and kills the child, and removed when the child is reaped. The host keeps the last 64 KiB after each request, on each idle-reaper scan, and when a reap leaves the child alive, so one chatty child cannot grow the file between requests. A pipe would need a drain thread so a noisy child cannot fill the kernel buffer and deadlock the handshake. After `wait` reaps the child, the parent closes its stdin and stdout copies instead of leaving them until the `Popen` object is collected.
 - **Timeouts**: The accept timestamp, the worker lease, and the child share one deadline. Reaping the previous child is inside that deadline; if the reap leaves under one second on a longer request, the slot does not start a new process. A one-second budget stays usable with a short remainder so the pool can lift it to one second. A dead slot does not `Popen` once less than 0.25s is left on that clock. The child is given the time still left and returns an error frame when its alarm fires, so a normal timeout leaves the process up. `SIGKILL` is only when that frame never arrives. The exit callback runs only after `wait` reaps the pid, and that kill drops every shared session on it. A child still alive after the reap wait keeps the slot and its sessions.
-- **Task Recycling**: After `worker_max_tasks` (default: 500) the slot is killed and left dead; the next lease respawns it. Workers holding active stateful sessions (calls with a `session_id`) skip that kill so the workbook stays up. Every consumed response counts toward `worker_max_tasks`, including a cell that raised; a response sent after an abandoned timeout retires the worker on release.
+- **Task Recycling**: After `worker_max_tasks` (default: 10000) the slot is killed and left dead; the next lease respawns it. Workers holding active stateful sessions (calls with a `session_id`) skip that kill so the workbook stays up. Every consumed response counts toward `worker_max_tasks`, including a cell that raised; a response sent after an abandoned timeout retires the worker on release.
 - **Idle Worker Reaper**: All worker pools terminate worker subprocesses that remain idle for > `idle_worker_ttl_sec` (default: 1 hour) to free system RAM. A dead pid is not idle. The next lease claims that slot and the following request respawns it after a ready handshake. A worker idle past `idle_worker_ttl_sec` is killed and every shared session on it is lost; the next sticky call that observes that loss reports `session_reset` once.
 
 ### 3. Tier 2: Isolated Vision & OCR Pool (`VisionProcessPool`)
@@ -670,7 +670,7 @@ Execution Architecture Benchmark: In-Process vs Subprocess Pickle IPC
 4. **Complete GIL Bypass**:
    - Each worker runs in its own OS process with a dedicated Python interpreter, providing true linear multi-core scaling across all CPU cores for pure-Python loops.
 5. **Periodic Memory Recycling**:
-   - After `worker_max_tasks` (default: 500) the slot is killed and the next lease respawns it, so a long-running process does not keep a fragmented heap. Active stateful sessions defer that kill until session reset.
+   - After `worker_max_tasks` (default: 10000) the slot is killed and the next lease respawns it, so a long-running process does not keep a fragmented heap. Active stateful sessions defer that kill until session reset.
 
 ---
 
