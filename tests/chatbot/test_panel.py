@@ -1365,6 +1365,33 @@ class TestTtsStopInteraction:
             assert listener.sidebar_state.send.is_recording is False
             listener.audio_recorder.cleanup.assert_called_once()
 
+    @pytest.mark.parametrize("via", ["mouse", "action"])
+    def test_stop_while_busy_and_speaking_cancels_send(self, via: str) -> None:
+        listener = _make_send_listener()
+        posted: list[Any] = []
+        listener.queue_executor.post = lambda fn, *a, **k: posted.append(fn)
+        listener._do_send = MagicMock()
+        listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+        listener.dispatch(SendEvent(SendEventKind.SEND_CLICKED))
+        assert listener.sidebar_state.send.is_busy
+        assert listener._send_cancellation is not None
+        speaking = [True]
+
+        def _stop_speech() -> None:
+            speaking[0] = False
+
+        with (
+            patch("plugin.audio.tts_service.is_speaking", side_effect=lambda: speaking[0]),
+            patch("plugin.audio.tts_service.stop_speech", side_effect=_stop_speech),
+        ):
+            if via == "mouse":
+                notify_stop_mouse_pressed(listener)
+            else:
+                StopButtonListener(listener).on_action_performed(MagicMock())
+        assert speaking[0] is False
+        assert listener._send_cancellation.is_cancelled()
+        assert listener.stop_requested
+
 
 def _hands_free_listener() -> tuple[SendButtonListener, Any]:
     listener = _make_send_listener()

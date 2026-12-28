@@ -51,7 +51,12 @@ def stop_tts() -> None:
 
 
 def stop_playback_if_speaking(host: Any) -> bool:
-    """If speech is active, stop playback. During a take, leave hands-free and Stop as they are."""
+    """Stop speech if it is playing. True means this click is used up.
+
+    During a take, leave hands-free and Stop as they are. For a busy send
+    this returns False after stopping speech, so the caller also cancels
+    the send.
+    """
     # Lazy: heavy/optional TTS backend.
     from plugin.audio.tts_service import is_speaking
 
@@ -67,7 +72,7 @@ def stop_playback_if_speaking(host: Any) -> bool:
             # hands-free, or the TTS poll would arm the mic again.
             host._voice.exit_hands_free_record()
             set_model_enabled(host.stop_control, False, "disable stop on speech stopped")
-        return True
+            return True
     return False
 
 

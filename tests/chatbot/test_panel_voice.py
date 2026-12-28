@@ -18,6 +18,7 @@ from plugin.framework.async_stream import DrainOutcome, defer_until_drain_done
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.stream_batch import StreamQueueKind
+from plugin.framework.text_tokens import utf16_units
 from tests.chatbot.test_audio_recorder import _settle
 from tests.chatbot.test_panel import _AskBox, _make_send_listener
 from tests.framework.stream_test_helpers import _RecordingRearm, _clear_event_drain, _start_event_drain
@@ -911,7 +912,7 @@ def test_nothing_to_restore_leaves_typed_draft_untouched() -> None:
 def test_restore_merge_puts_caret_at_end() -> None:
     from types import SimpleNamespace
 
-    listener, box = _listener_with_ask("after")
+    listener, box = _listener_with_ask("next 😀😀 ok")
 
     def _selection(_name: str, *args: Any, **kwargs: Any) -> Any:
         if args:
@@ -920,9 +921,12 @@ def test_restore_merge_puts_caret_at_end() -> None:
 
     with patch("plugin.chatbot.panel.uno.createUnoStruct", side_effect=_selection):
         listener._restore_query_text("before")
-    assert box.getText() == "before\nafter"
-    assert box.selection.Min == len("before\nafter")
-    assert box.selection.Max == len("before\nafter")
+    merged = "before\nnext 😀😀 ok"
+    utf16_len = utf16_units(merged)
+    assert box.getText() == merged
+    assert utf16_len > len(merged)
+    assert box.selection.Min == utf16_len
+    assert box.selection.Max == utf16_len
 
 
 def test_async_stt_send_raise_restores_before_transcript_and_after(tmp_path: Any) -> None:

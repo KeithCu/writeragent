@@ -47,6 +47,7 @@ from plugin.chatbot.tool_loop_actions import (
 from plugin.framework.errors import suppress_disposed, DocumentDisposedError
 from plugin.framework.logging import update_activity_state, note_activity
 from plugin.framework.queue_executor import MainThread, main
+from plugin.framework.text_tokens import utf16_units
 from plugin.framework.send_cancellation import (
     SendCancellation,
     agent_session,
@@ -137,6 +138,24 @@ from plugin.chatbot.send_state import (
 from plugin.chatbot.sidebar_state import SidebarCompositeState
 
 log = logging.getLogger(__name__)
+
+
+def _place_control_caret_at_end(control: Any) -> None:
+    """Place the caret at the end of *control*'s text.
+
+    LibreOffice Selection counts UTF-16 units (UnoEditControl::setSelection
+    passes the offsets through, toolkit/source/controls/unocontrols.cxx:386;
+    ImpVclMEdit::SetSelection walks the UTF-16 string,
+    vcl/source/edit/vclmedit.cxx:496-532).
+    """
+    if not control:
+        return
+    model = control.getModel()
+    if model and hasattr(control, "setSelection"):
+        text = model.Text or ""
+        length = utf16_units(text)
+        control.setSelection(uno.createUnoStruct("com.sun.star.awt.Selection", length, length))
+
 
 _LABEL_ACTION_MAP = {
     "Send": ButtonAction.SEND,
@@ -697,12 +716,7 @@ class SendButtonListener(BaseActionListener):
         """Scroll the response area to show the bottom (newest content).
         Uses XTextComponent.setSelection to place caret at end, which scrolls the view."""
         with suppress_disposed("_scroll_response_to_bottom", logger=log):
-            if self.response_control:
-                model = self.response_control.getModel()
-                if model and hasattr(self.response_control, "setSelection"):
-                    text = model.Text or ""
-                    length = len(text)
-                    self.response_control.setSelection(uno.createUnoStruct("com.sun.star.awt.Selection", length, length))
+            _place_control_caret_at_end(self.response_control)
 
     def _run_rich_ui(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Run rich-control UI work inline on the main thread; post from workers."""
@@ -1277,14 +1291,7 @@ class SendButtonListener(BaseActionListener):
         so the next keys would land in front of the restored draft.
         """
         with suppress_disposed("_place_query_caret_at_end", logger=log):
-            if self.query_control:
-                model = self.query_control.getModel()
-                if model and hasattr(self.query_control, "setSelection"):
-                    text = model.Text or ""
-                    length = len(text)
-                    self.query_control.setSelection(
-                        uno.createUnoStruct("com.sun.star.awt.Selection", length, length)
-                    )
+            _place_control_caret_at_end(self.query_control)
 
     def _restore_query_text(self, text: str) -> None:
         """Put text back in the Ask box after a send returns early (Stop, STT error).
@@ -1759,7 +1766,7 @@ def attach_record_mouse_listener(send_control: Any, send_listener: Any) -> None:
 
 
 class StopButtonListener(BaseActionListener):
-    """Stop button: Change during web-search approval, step down during a take, stop TTS, else dispatch STOP_CLICKED."""
+    """Stop button: Change during web-search approval, stop TTS, step down during a take, else dispatch STOP_CLICKED."""
 
     send_listener: Any
 
