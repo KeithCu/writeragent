@@ -36,7 +36,6 @@ def _init_repo(root: Path) -> None:
     ("changed_path", "expected_reason"),
     [
         ("pyproject.toml", "config"),
-        ("Makefile", "config"),
     ],
 )
 def test_find_full_fallback_trigger_matches_config(
@@ -59,6 +58,7 @@ def test_find_full_fallback_trigger_ignores_normal_tests_helpers_uno_and_semgrep
                 "tests/framework/stream_test_helpers.py",
                 "tests/edit_checks/writer_actions.py",
                 "README.md",
+                "Makefile",
             ]
         )
         is None

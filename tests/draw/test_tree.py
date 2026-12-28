@@ -823,7 +823,6 @@ def _patch_writer_uno(monkeypatch):
     from plugin.draw import tree as tree_mod
 
     monkeypatch.setattr(text_helpers, "uno_same", lambda a, b: a is b)
-    monkeypatch.setattr(tree_mod, "uno_same", lambda a, b: a is b)
     return tree_mod
 
 

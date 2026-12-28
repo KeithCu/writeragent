@@ -231,6 +231,16 @@ def test_selected_graphic_object_rejects_multi_selection():
     assert visual_helpers.selected_graphic_object(model) is None
 
 
+def test_selected_graphic_object_maps_layout_copy_to_master():
+    copy = FakeGraphicShape("HeaderPic")
+    master = FakeGraphicShape("HeaderPic")
+    controller = FakeController(selection=FakeSelection([copy]))
+    model = SimpleNamespace(getCurrentController=lambda: controller)
+
+    with patch("plugin.doc.visual_helpers.writer_layout_master", return_value=master):
+        assert visual_helpers.selected_graphic_object(model) is master
+
+
 class FakeTextRange:
     """Minimal XTextRange stand-in with compareRegionStarts-based containment."""
 
@@ -305,6 +315,18 @@ def test_graphic_objects_in_selection_single_graphic():
 
     pairs = visual_helpers.graphic_objects_in_selection(doc)
     assert pairs == [("Only", graphic)]
+
+
+def test_graphic_objects_in_selection_maps_layout_copy_to_master():
+    copy = FakeGraphicShape("HeaderPic")
+    master = FakeGraphicShape("HeaderPic")
+    controller = FakeController(selection=FakeSelection([copy]))
+    doc = FakeWriterDoc({"HeaderPic": master})
+    doc.controller = controller
+
+    with patch("plugin.doc.visual_helpers.writer_layout_master", return_value=master):
+        pairs = visual_helpers.graphic_objects_in_selection(doc)
+    assert pairs == [("HeaderPic", master)]
 
 
 def test_graphic_objects_in_selection_empty():
