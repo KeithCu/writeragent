@@ -110,6 +110,10 @@ class Deadline:
     def run_for(self) -> float:
         return max(self.left(), MIN_REQUEST_SEC)
 
+    def queue_wait_left(self) -> float:
+        """Seconds this request may still wait and still start with half the budget left."""
+        return self.left() - self.budget_sec / 2.0
+
 
 def ready_payload() -> dict[str, int | str]:
     return {"status": "ready", "pid": os.getpid()}

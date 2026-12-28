@@ -115,23 +115,23 @@ def test_storm_answers_every_cell_and_health_stays_up(base_url: str) -> None:
 @pytest.mark.slow
 @pytest.mark.integration
 def test_overloaded_cells_fail_for_now_only_and_the_service_recovers(base_url: str) -> None:
-    """Cells that can't finish in time because of the queue never get an answer Collabora would keep."""
+    """Cells that can't start in time because of the queue never get an answer Collabora would keep."""
     seen: Counter[int] = Counter()
     wrong: list[object] = []
     lock = threading.Lock()
 
     def _one(i: int) -> None:
-        # The second round starts 3.2 s in: 2.8 s are left, rounded up to a 3 s limit. Enough to start this cell, too little to finish it.
+        # The second round starts 3.2 s in, past half of the 6 s budget, so those cells never run.
         resp = _send(base_url, _ISOLATED.format(sec=3.2, i=i), [[i]], timeout_ms=6000)
         with lock:
             seen[resp.status_code] += 1
-            if not resp.success and resp.status_code not in (503, 504):
+            if not resp.success and resp.status_code != 503:
                 wrong.append(resp.data or resp.error)
 
     _run_all([threading.Thread(target=_one, args=(i,), daemon=True) for i in range(12)])
     assert sum(seen.values()) == 12
     assert not wrong
-    assert seen[200] and seen[504], seen
+    assert seen[200] and seen[503], seen
 
     after = _send(base_url, _ISOLATED.format(sec=0, i=1), [[1]])
     assert after.success and after.data and after.data["result"] == 2

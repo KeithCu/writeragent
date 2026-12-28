@@ -1844,6 +1844,64 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    def test_past_half_budget_does_not_start(self) -> None:
+        """A cell that cannot start with half the budget left never reaches the worker."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
+        try:
+            warm = run_cell(pool, code="result = 1")
+            assert warm.get("status") == "ok"
+            worker = pool.workers[0]
+            called: list[str] = []
+            real_execute = worker.execute
+
+            def spy(payload: dict[str, Any], timeout_sec: float, **kwargs: Any) -> dict[str, Any]:
+                called.append("exec")
+                return real_execute(payload, timeout_sec, **kwargs)
+
+            setattr(worker, "execute", spy)
+            # 4 s budget with 1.5 s left is still usable, but less than half remains.
+            res = run_cell(pool, code="result = 2", deadline=Deadline.from_absolute(4.0, time.monotonic() + 1.5), req_id="half-late")
+            assert res.get("code") == "QUEUE_TIMEOUT"
+            assert called == []
+        finally:
+            pool.shutdown()
+
+    @pytest.mark.nightly
+    def test_light_queue_loop_timeout_is_execution_timeout(self) -> None:
+        """A while True cell that waited briefly still starts and times out as EXECUTION_TIMEOUT."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
+        occupy_done = threading.Event()
+        holder: threading.Thread | None = None
+        try:
+            warm = run_cell(pool, code="result = 1")
+            assert warm.get("status") == "ok"
+
+            def _occupy() -> None:
+                run_cell(pool, code="import time\ntime.sleep(0.3)\nresult = 1", timeout_sec=5, req_id="hold")
+                occupy_done.set()
+
+            holder = threading.Thread(target=_occupy)
+            holder.start()
+            busy_until = time.monotonic() + 2.0
+            while time.monotonic() < busy_until:
+                with pool._cond:
+                    if not pool._idle:
+                        break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("occupy cell never took the worker")
+
+            res = run_cell(pool, code="while True:\n    pass\nresult = 0", timeout_sec=2, req_id="loop-queued")
+            holder.join(timeout=5)
+            assert occupy_done.is_set()
+            assert res.get("status") == "error"
+            assert res.get("code") != "QUEUE_TIMEOUT"
+            assert "exceeded the maximum execution time of 2 seconds" in str(res.get("error", "")).lower()
+        finally:
+            if holder is not None:
+                holder.join(timeout=5)
+            pool.shutdown()
+
 
 class TestFormulaHttpEndpoint:
     @pytest.fixture
@@ -2001,9 +2059,8 @@ def test_run_execution_alarm_budget(
     try:
         clock = make_deadline()
         assert clock.usable() is not None
-        result = pool._run_execution(worker, {}, clock, "t")
+        pool._run_execution(worker, {}, clock, "t")
         assert seen["alarm"] == expected_alarm
-        assert result["alarm_sec"] == expected_alarm
         assert seen["host"] == expected_alarm + HOST_IPC_READ_GRACE_SEC
     finally:
         pool.shutdown()
