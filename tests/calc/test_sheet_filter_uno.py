@@ -8,9 +8,14 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from pathlib import Path
+import tempfile
+
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.sheet import FilterOperator2
+from openpyxl import Workbook
 
 
 @native_test
@@ -268,3 +273,60 @@ def test_sheet_filter_refused_on_protected_sheet_uno(ctx, doc):
         assert all(sheet.getRows().getByIndex(i).IsVisible for i in range(4))
     finally:
         sheet.unprotect("")
+
+
+def _write_autofilter_allowed_xlsx(path: Path, *, sha512: bool) -> None:
+    """Write a protected sheet whose AutoFilter option is on (``autoFilter="0"``)."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws.append(["n", "k"])
+    for i in range(4):
+        ws.append([i, "a" if i % 2 else "b"])
+    ws.protection.sheet = True
+    ws.protection.autoFilter = False
+    if sha512:
+        # Excel 2013+ sheet passwords use SHA-512; saving as ODS then asks to re-type them.
+        ws.protection.algorithmName = "SHA-512"
+        ws.protection.saltValue = "r7CqXvRUbn4GSoSfr0bkRw=="
+        ws.protection.spinCount = 100000
+        ws.protection.hashValue = "U3VwZXJTZWNyZXRIYXNoVmFsdWVGb3JUZXN0aW5nT25seTEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MA=="
+    wb.save(path)
+
+
+def _assert_xlsx_autofilter_allowed(ctx, *, sha512: bool) -> None:
+    # Hidden documents have no view, so the ODS password re-type check is skipped.
+    desktop = get_desktop(ctx)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = Path(tmp_dir) / ("sha512.xlsx" if sha512 else "nopw.xlsx")
+        _write_autofilter_allowed_xlsx(path, sha512=sha512)
+        doc = desktop.loadComponentFromURL(
+            path.resolve().as_uri(),
+            "_blank",
+            0,
+            (create_property_value("Hidden", False),),
+        )
+        try:
+            sheet = doc.getSheets().getByName("Data")
+            assert sheet.isProtected() is True
+            res = _execute_calc_tool(
+                doc,
+                ctx,
+                "sheet_apply_filter",
+                {"range": ["A1:B5"], "criteria": [{"field": 1, "operator": "EQUAL", "value": "a"}]},
+            )
+            assert res.get("status") == "ok", res
+            visible = [sheet.getRows().getByIndex(i).IsVisible for i in range(5)]
+            assert visible == [True, False, True, False, True], visible
+        finally:
+            TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno(ctx):
+    _assert_xlsx_autofilter_allowed(ctx, sha512=False)
+
+
+@native_test
+def test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno(ctx):
+    _assert_xlsx_autofilter_allowed(ctx, sha512=True)

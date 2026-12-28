@@ -366,6 +366,7 @@ def test_inline_style_reuse_reapplies_properties():
     existing_style = MagicMock()
     existing_style.setPropertyValue.side_effect = style_props.__setitem__
     existing_style.getPropertyValue.side_effect = style_props.__getitem__
+    existing_style.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
 
     style_name = _inline_style_name(0xFF0000, 0xFFFFFF, True)
     cell_styles = MagicMock()
@@ -494,6 +495,7 @@ def test_conditional_formatting_inline_reuses_matching_style_when_another_sheet_
     style_name = _inline_style_name(0x112233, None, None)
     existing = MagicMock()
     existing.getPropertyValue.side_effect = lambda name: {"CellBackColor": 0x112233}[name]
+    existing.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
     cell_styles = MagicMock()
     cell_styles.hasByName.side_effect = lambda name: name == style_name
     cell_styles.getByName.return_value = existing

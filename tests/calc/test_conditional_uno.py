@@ -278,6 +278,27 @@ def test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_
 
 
 @native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_inline_rewrites_empty_not_bold_style_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("A1:A3").CharWeight = FontWeight.BOLD
+    cell_styles = doc.getStyleFamilies().getByName("CellStyles")
+    empty = doc.createInstance("com.sun.star.style.CellStyle")
+    cell_styles.insertByName("WA CF not bold", empty)
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "GREATER", "formula1": "0", "bold": False},
+    )
+    assert res.get("status") == "ok", res
+    st = cell_styles.getByName("WA CF not bold")
+    assert st.getPropertyState("CharWeight").value == "DIRECT_VALUE"
+
+
+@native_test
 def test_conditional_formatting_inline_clears_theme_colors_xlsx_uno(ctx):
     """Inline conditional formatting clears inherited Default theme colours so saved <dxfs> keeps RGB."""
     with tempfile.TemporaryDirectory() as tmp_dir:
