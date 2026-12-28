@@ -14,6 +14,7 @@ from plugin.writer.page import REGION_PROPS
 from tests.writer import test_word_files_uno as word_files
 from tests.writer.test_word_files_uno import (
     _at_most,
+    _batch_wrote,
     _batches,
     _blank_region_holds_only_objects,
     _check_cells,
@@ -159,7 +160,7 @@ def test_missing_chart_subtitle_matches_an_empty_one() -> None:
     assert kept["embedded"][0][5]["titles"]["sub"] == "Notes"
 
 
-def test_batch_change_is_kept_when_each_cell_alone_is_same(monkeypatch: Any) -> None:
+def test_batch_result_is_kept_when_no_cell_alone_shows_it(monkeypatch: Any) -> None:
     @contextmanager
     def opened(*_args: Any, **_kwargs: Any) -> Any:
         yield object(), "", {}
@@ -171,8 +172,8 @@ def test_batch_change_is_kept_when_each_cell_alone_is_same(monkeypatch: Any) -> 
     monkeypatch.setattr(word_files, "_restored", lambda *_a, **_k: (True, ""))
     monkeypatch.setattr(word_files, "_tool", lambda *_a, **_k: {"status": "ok"})
 
-    def lines_for(batch: tuple[str, str]) -> list[tuple[str, str, str]]:
-        outcomes = iter([batch, ("same", ""), ("same", "")])
+    def lines_for(batch: tuple[str, str], first_cell: tuple[str, str] = ("same", "")) -> list[tuple[str, str, str]]:
+        outcomes = iter([batch, first_cell, ("same", "")])
         monkeypatch.setattr(word_files, "_outcome", lambda *_a, **_k: next(outcomes))
         return list(_check_cells(None, None, [("T1", "A1", "x"), ("T1", "B1", "y")]))
 
@@ -185,6 +186,22 @@ def test_batch_change_is_kept_when_each_cell_alone_is_same(monkeypatch: Any) -> 
     assert ("T1 A1", "same", "") in failed
     assert ("T1 B1", "same", "") in failed
     assert ("T1 A1 to T1 B1", "FAILED", "tool error") in failed
+
+    # A cell that is only hidden or refused alone does not account for the batch's result.
+    for batch in (("VISIBLE", "batch moved"), ("FAILED", "tool error")):
+        for first_cell in (("hidden", ""), ("refused", "CELL_PROTECTED")):
+            assert ("T1 A1 to T1 B1", *batch) in lines_for(batch, first_cell)
+    # A cell that shows the same result alone names it, so the batch line is left out.
+    assert len(lines_for(("VISIBLE", "batch moved"), ("VISIBLE", "cell moved"))) == 2
+
+
+def test_batch_reports_an_unplanned_error_before_a_refusal() -> None:
+    ok = {"status": "ok"}
+    refusal = {"status": "error", "code": "CELL_PROTECTED"}
+    error = {"status": "error", "code": "TOOL_EXECUTION_ERROR", "message": "boom"}
+    assert _batch_wrote([ok, refusal, error]) is error
+    assert _batch_wrote([ok, refusal]) is refusal
+    assert _batch_wrote([ok, ok]) == ok
 
 
 def _style(*, in_use: bool, header: bool, footer: bool, first_shared: bool, header_shared: bool, footer_shared: bool) -> MagicMock:

@@ -529,10 +529,10 @@ def _write_cell_batch(ctx: Any, doc: Any, batch: list[tuple[str, str, str]]) -> 
 
 
 def _batch_wrote(written: list[dict[str, Any]]) -> dict[str, Any]:
-    for wrote in written:
-        if wrote.get("status") != "ok":
-            return wrote
-    return {"status": "ok"}
+    """The one result that stands for the batch: an unplanned error first, then a refusal."""
+    bad = [wrote for wrote in written if wrote.get("status") != "ok"]
+    unplanned = [wrote for wrote in bad if wrote.get("code") == "TOOL_EXECUTION_ERROR"]
+    return next(iter(unplanned or bad), {"status": "ok"})
 
 
 def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Iterator[tuple[str, str, str]]:
@@ -556,7 +556,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
             if not restored:
                 stack.pop_all().close()
                 doc, _html, before = stack.enter_context(_opened_and_read(ctx, path))
-            single_changed = False
+            alone: set[str] = set()
             for name, cell, text in batch:
                 if doc is None:
                     doc, _html, before = stack.enter_context(_opened_and_read(ctx, path))
@@ -569,12 +569,11 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                     ),
                 )
                 yield f"{name} {cell}", one, one_detail
-                if one != "same":
-                    single_changed = True
+                alone.add(one)
                 if _fresh_after(one):
                     stack.pop_all().close()
                     doc = None
-            if outcome != "same" and not single_changed:
+            if outcome not in alone:
                 first, last = batch[0], batch[-1]
                 yield f"{first[0]} {first[1]} to {last[0]} {last[1]}", outcome, detail
             if doc is not None and _fresh_after(outcome):

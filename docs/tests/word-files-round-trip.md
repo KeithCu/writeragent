@@ -1,6 +1,6 @@
 # Word files: read-then-write round trips
 
-An assistant that reads a Word file and sends the same words back should leave the file looking the same. These tests do exactly that with Writer's two main tools and compare the document before and after. They test WriterAgent's own reading and writing; LibreOffice is taken to be right, so whatever it changes when it opens a `.docx` doesn't count.
+An assistant that reads a Word file and sends the same words back should leave the file looking the same. These tests do exactly that with Writer's two main tools and compare the document before and after. `test_word_files_uno.py` also writes back each header and footer that is on, and up to 60 table cells with text, each with its own tools. Cells are written 15 at a time, and one by one when a batch is not `same`. `table_set_cell` leaves a cell alone when it already holds the text, so the cell lines check the read and that early return. They test WriterAgent's own reading and writing; LibreOffice is taken to be right, so whatever it changes when it opens a `.docx` doesn't count.
 
 | Suite | Documents | When |
 |---|---|---|
@@ -14,7 +14,7 @@ An assistant that reads a Word file and sends the same words back should leave t
 
 1. LibreOffice opens a copy of the file, and `get_content` reads the document as HTML. `test_word_files_uno.py` first turns Track Changes off and brings fields and layout up to date, so cross-references and page numbers match before the read and after each write.
 2. [`roundtrip.snapshot`](../../tests/writer/roundtrip.py) records the whole document: every paragraph with its style, list label, spacing and runs of formatted text, tables with their cells and borders, pictures, shapes, frames, charts, headers, footers, notes, comments, fields, bookmarks, sections and page styles. Because `test_word_files_uno.py` takes its snapshot after `get_content`, it does not check changes made by the read itself (such as a chart changing size slightly).
-3. `apply_content` writes that same HTML back: the whole document first, then up to eight paragraphs one at a time. They are the first of each kind, by place (body or table cell), style, list, alignment, mix of formatting, and tabs.
+3. `apply_content` writes that same HTML back: the whole document first, then up to eight paragraphs one at a time. They are the first of each kind, by place (body or table cell), style, list, alignment, mix of formatting, and tabs. `test_word_files_uno.py` also writes back each header and footer that is on, and up to 60 table cells with text, each with its own tools. Cells are written 15 at a time, and one by one when a batch is not `same`. `table_set_cell` leaves a cell alone when it already holds the text, so the cell lines check the read and that early return.
 4. A second snapshot is compared with the first. `visible` keeps only what a reader can see, so a changed style name or a font for a script the text doesn't use is reported apart from a lost bold. `test_word_files_uno.py` leaves out links from colors to the document's theme.
 
 ### The APIs it exercises
@@ -24,6 +24,10 @@ An assistant that reads a Word file and sends the same words back should leave t
 | Read | `get_content` | LibreOffice's XHTML export, then WriterAgent's own pass that puts back what the export leaves out: styles, list numbers, tabs, ruby, bookmarks, and formulas as TeX ([`html_export.py`](../../plugin/writer/html_export.py), [`xhtml_style_postprocess.py`](../../plugin/writer/xhtml_style_postprocess.py), [`math_mml_export.py`](../../plugin/writer/math/math_mml_export.py)) |
 | Write | `apply_content` with `target="full_document"` | HTML import into the document, with styles, fields, bookmarks and formulas restored afterwards ([`html_import.py`](../../plugin/writer/html_import.py), [`html_import_styles.py`](../../plugin/writer/html_import_styles.py), [`math_mml_convert.py`](../../plugin/writer/math/math_mml_convert.py)) |
 | Write | `apply_content` with `target="search"` | finding the old HTML in the document, then replacing that block and keeping its look ([`html_block_replace.py`](../../plugin/writer/html_block_replace.py), [`format_preserving_replace.py`](../../plugin/writer/format_preserving_replace.py)) |
+| Read | `page_get_header_footer_text` | reading a header or footer as HTML ([`page.py`](../../plugin/writer/page.py)) |
+| Write | `page_set_header_footer_text` | writing that HTML back into the header or footer ([`page.py`](../../plugin/writer/page.py)) |
+| Read | `table_get_cells` | reading each cell's text ([`tables.py`](../../plugin/writer/specialized/tables.py)) |
+| Write | `table_set_cell` | writing a cell's own text back; a cell that already holds the text is left alone ([`tables.py`](../../plugin/writer/specialized/tables.py)) |
 
 The suite of small documents also covers the other ways in and out: reading a range or the selection, replacing between two anchors, plain-text replace, and headers and footers (`page_get_header_footer_text` and `page_set_header_footer_text`). It can run each with Track Changes on, and then compares after Accept All and Reject All too. Its documents include formulas, ruby, right-to-left and Chinese text, content controls, nested tables, numbered headings and a contents list. Gaps that are known and not fixed stand in its `XFAILS` table with a reason, and a gap that closes fails the test until its row is removed.
 
@@ -65,7 +69,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 |---|---|
 | `same` | Nothing changed. |
 | `hidden` | Something changed, but nothing a reader can see. |
-| `refused` | The tool turned the write down with a planned code, and nothing changed. |
+| `refused` | The tool turned the write down with a planned code, and nothing changed. A header or footer which reads as empty but holds a field, watermark, frame or shape is also counted here, and is not written, because writing the empty read back would remove those objects. |
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 
@@ -80,8 +84,6 @@ Other pairs of tools that read something and write it back. None is as complex a
 | Pair | Worth a round trip? |
 |---|---|
 | Formulas alone: TeX in, Writer formula, TeX out | **Yes.** Both directions are WriterAgent's own conversion, only 3 of the real files have formulas, and thousands of public TeX formulas could run without a document around them. |
-| Headers and footers on the real files (`page_get_header_footer_text`, `page_set_header_footer_text`) | **Yes, cheap.** 107 files have a header, often with a logo and page numbers; today only made-up ones run. |
-| Table cells on the real files (`table_get_cells`, `table_set_cell`) | **Yes, cheap.** Writing a cell's own text should change nothing; 134 files have tables. |
 | Slide text and speaker notes (`placeholder_get_text` / `placeholder_set_text`, `slide_get_notes` / `slide_set_notes`) on real PowerPoint files | **Yes.** They pass plain text, so formatting inside the text is what could get lost. |
 | Settings: page style, paragraph style, notes, picture, frame, section, slide transition and slide footer, each with a tool that reads and one that sets | **Maybe, as one small test** that sends back every value the reader gives. The risk is rounding and units. |
 | Comments, footnotes, bookmarks and document properties | **Hardly.** Short plain text with little to lose, and the fuzzer already edits them. |
@@ -92,7 +94,6 @@ Other pairs of tools that read something and write it back. None is as complex a
 - `[fidelity S many]` A single blank changes size on a Word file round trip.
 - `[eng S few]` `get_content` changes the size of a chart a little; find out where, and check reads on the real files.
 - `[eng M many]` Round trips for formulas alone (TeX to a Writer formula and back) over a public set of TeX formulas.
-- `[eng S many]` In the Word files test, also write back each header, footer and table cell with their own tools.
 - `[eng M many]` The same test for slide text and speaker notes over a folder of real PowerPoint files.
 - `[eng S few]` One test that sends every value a settings reader returns (page style, paragraph style, notes, picture, frame, slide) to its setter and expects no change.
 - `[eng S few]` More built documents: first-page and left headers, landscape sections and text boxes.
