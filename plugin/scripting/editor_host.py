@@ -815,14 +815,15 @@ class PersistentEditor:
 
     def _on_picker(self, msg: dict[str, Any]) -> None:
         kind = message_type(msg)
+        # Capture before resolve_incoming: a load for another document ends the old session
+        # before it changes these, so a session still found here owns this document.
+        session_doc, session_doc_url = self.run_script_doc, self.run_script_doc_url
         target_session = self.resolve_incoming(msg)
         if session_id_of(msg) and target_session is None:
             return
         requested = kind == "save_script" and msg.get("requested") is True and target_session is not None
         request_id = msg.get("request") if kind in ("save_script", "delete_script") else None
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]] | None = None
-        # Capture on arrival so a queued save or delete targets the document it came from.
-        session_doc, session_doc_url = self.run_script_doc, self.run_script_doc_url
 
         def _picker_send(reply: dict[str, Any]) -> None:
             nonlocal queued
@@ -876,7 +877,7 @@ class PersistentEditor:
             state.dirty = bool(msg.get("dirty"))
 
     def _save_superseded(self, token_key: tuple[str, str], token: object) -> bool:
-        """True when a newer save of *token_key* replaced *token* or its handler timed out. Call with _save_lock held."""
+        """True when a newer save of *token_key* replaced *token*, or its session ended. Call with _save_lock held."""
         return self._save_tokens.get(token_key) is not token
 
     def _on_save(self, msg: dict[str, Any]) -> None:
@@ -932,7 +933,7 @@ class PersistentEditor:
                     # end_session removes its session's save tokens, so a save still
                     # queued when its session ends is skipped here. A timed-out call
                     # never gets this far: MainThread.call cancels it.
-                    log.warning("Editor save skipped: timed out or superseded")
+                    log.warning("Editor save skipped: session ended or superseded")
                     return
             try:
                 on_save = captured.on_save
