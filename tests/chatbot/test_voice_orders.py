@@ -89,6 +89,7 @@ def test_planted_auto_stop_does_not_dispatch() -> None:
     )
 
 
+@pytest.mark.nightly
 def test_planted_stt_drops_pre_record_text() -> None:
     _plant_is_caught(
         PanelVoiceController,

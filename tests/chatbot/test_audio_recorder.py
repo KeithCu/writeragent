@@ -1369,8 +1369,11 @@ def test_wait_ready_failure_then_stop_rec_delivers_none():
         fail_started.set()
         raise RuntimeError("child ended prematurely")
 
+    def on_error(_msg: str) -> None:
+        notify_waiting.set()
+        notify_gate.wait(timeout=5.0)
+
     on_capture_stopped = MagicMock()
-    on_error = MagicMock()
     with (
         patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
         patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
@@ -1379,26 +1382,162 @@ def test_wait_ready_failure_then_stop_rec_delivers_none():
     ):
         recorder = AudioRecorder()
         recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped, on_error=on_error)
-        orig_notify = recorder._notify_recording_error
+        try:
+            recorder.start_recording()
+            assert fail_started.wait(timeout=5.0)
+            assert notify_waiting.wait(timeout=5.0)
 
-        def gated_notify(msg: str) -> None:
-            notify_waiting.set()
-            notify_gate.wait(timeout=5.0)
-            orig_notify(msg)
+            returned = recorder.stop_recording()
+            assert returned is None
+            assert recorder.stop_deferred is True
 
-        recorder._notify_recording_error = gated_notify  # type: ignore[method-assign]
-        recorder.start_recording()
-        assert fail_started.wait(timeout=5.0)
-        assert notify_waiting.wait(timeout=5.0)
+            notify_gate.set()
+            _settle(recorder)
+            on_capture_stopped.assert_called_once_with(None)
+            term_proc.assert_called()
+        finally:
+            notify_gate.set()
+            _settle(recorder)
 
-        returned = recorder.stop_recording()
-        assert returned is None
-        assert recorder.stop_deferred is True
 
-        notify_gate.set()
-        _settle(recorder)
-        on_capture_stopped.assert_called_once_with(None)
-        term_proc.assert_called()
+def test_stop_rec_then_late_start_error_delivers_none():
+    """Stop Rec, then a late start error: the waiting Stop Rec still gets on_capture_stopped(None)."""
+    fail_started = threading.Event()
+    error_gate = threading.Event()
+    error_waiting = threading.Event()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    child = _recording_child(proc)
+
+    def failing_ready(*args, **kwargs):
+        fail_started.set()
+        raise RuntimeError("child ended prematurely")
+
+    def on_error(_msg: str) -> None:
+        error_waiting.set()
+        error_gate.wait(timeout=5.0)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready", side_effect=failing_ready),
+        patch.object(child, "terminate"),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped, on_error=on_error)
+        try:
+            recorder.start_recording()
+            assert fail_started.wait(timeout=5.0)
+            assert error_waiting.wait(timeout=5.0)
+
+            returned = recorder.stop_recording()
+            assert returned is None
+            assert recorder.stop_deferred is True
+            recorder.apply_recording_error("child ended prematurely")
+
+            error_gate.set()
+            _settle(recorder)
+            on_capture_stopped.assert_called_once_with(None)
+        finally:
+            error_gate.set()
+            _settle(recorder)
+
+
+def test_start_error_alone_does_not_deliver_capture_stopped():
+    """A failed start with no Stop Rec must not call on_capture_stopped."""
+    fail_started = threading.Event()
+    error_gate = threading.Event()
+    error_waiting = threading.Event()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    child = _recording_child(proc)
+
+    def failing_ready(*args, **kwargs):
+        fail_started.set()
+        raise RuntimeError("child ended prematurely")
+
+    def on_error(_msg: str) -> None:
+        error_waiting.set()
+        error_gate.wait(timeout=5.0)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready", side_effect=failing_ready),
+        patch.object(child, "terminate"),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped, on_error=on_error)
+        try:
+            recorder.start_recording()
+            assert fail_started.wait(timeout=5.0)
+            assert error_waiting.wait(timeout=5.0)
+
+            recorder.apply_recording_error("child ended prematurely")
+
+            error_gate.set()
+            _settle(recorder)
+            on_capture_stopped.assert_not_called()
+        finally:
+            error_gate.set()
+            _settle(recorder)
+
+
+def test_stop_rec_path_then_late_error_does_not_deliver_none(tmp_path):
+    """Stop Rec delivers the WAV path; a late child error must not also deliver None."""
+    wav_path = tmp_path / "take.wav"
+    wav_path.write_bytes(_WAV_WITH_AUDIO)
+    ready_posted = threading.Event()
+    ready_gate = threading.Event()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdout = io.StringIO("")
+    child = _recording_child(proc)
+
+    def mark_monitor_started(**_kwargs: Any) -> None:
+        child.monitor = MagicMock()
+        child.monitor.is_current_thread.return_value = False
+
+    def on_device_ready() -> None:
+        ready_posted.set()
+        ready_gate.wait(timeout=5.0)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", return_value=str(wav_path)),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready"),
+        patch.object(child, "start_monitor", side_effect=mark_monitor_started),
+        patch.object(child, "finish", return_value=str(wav_path)),
+        patch.object(child, "signal_stop"),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(
+            on_capture_stopped=on_capture_stopped,
+            on_error=lambda _msg: None,
+            on_device_ready=on_device_ready,
+        )
+        try:
+            recorder.start_recording()
+            assert ready_posted.wait(timeout=5.0)
+
+            assert recorder.stop_recording() is None
+            stop_job = recorder._stop_job
+            assert stop_job is not None
+            stop_job.join(timeout=5.0)
+            on_capture_stopped.assert_called_once_with(str(wav_path))
+
+            recorder.apply_recording_error("Recording subprocess error")
+            ready_gate.set()
+            _settle(recorder)
+            on_capture_stopped.assert_called_once_with(str(wav_path))
+        finally:
+            ready_gate.set()
+            _settle(recorder)
 
 
 def test_stale_start_exit_in_venv_exception_delivers_none_and_skips_error():

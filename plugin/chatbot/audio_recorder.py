@@ -355,21 +355,16 @@ class AudioRecorder:
 
     def _handle_stale_start_exit(
         self,
-        epoch: int,
         temp_path: str | None = None,
         recording: Recording | None = None,
         wav: Any = None,
     ) -> None:
         """Clean up resources when start_capture exits early due to cancellation, stop, or error.
 
-        Under the lifecycle lock, delivers stop completion only when this start job's epoch matches
-        the stop commit token. Terminates only the passed recording, deletes only the passed temp WAV,
+        Terminates only the passed recording, deletes only the passed temp WAV,
         and closes only the passed host WAV.
         """
         with self._lifecycle_lock:
-            deliver = self._commit_epoch == epoch
-            if deliver:
-                self._commit_epoch = None
             if recording is not None and self._recording is recording:
                 self._recording = None
             if wav is not None and self.wav_file is wav:
@@ -385,11 +380,6 @@ class AudioRecorder:
             with self._wav_lock:
                 best_effort(wav.close, "close stale host wav")
 
-        if deliver:
-            callback = self._on_capture_stopped
-            if callback is not None:
-                best_effort(lambda: callback(None), "on_capture_stopped")
-
     def _run_start_job(self, epoch: int) -> None:
         try:
             self._start_capture(epoch)
@@ -397,7 +387,7 @@ class AudioRecorder:
             self._finish_start_job(epoch)
 
     def _finish_start_job(self, epoch: int) -> None:
-        """Clear the start-pending mark and deliver a Stop Rec that arrived after cleanup.
+        """Clear the start-pending mark and deliver every Stop Rec that lands while the start job is still open.
 
         wait_ready can fail and clean up before Stop Rec sets _commit_epoch. The
         start thread is still running then, so Stop Rec waits for
@@ -427,11 +417,11 @@ class AudioRecorder:
             try:
                 temp_path = self._take_new_temp_wav(epoch)
                 if temp_path is None:
-                    self._handle_stale_start_exit(epoch, None, None)
+                    self._handle_stale_start_exit(None, None)
                     return
                 recording = spawn_recording_process(exe, temp_path, silence_config=silence_config)
                 if not self._if_start_epoch_current(epoch, lambda: setattr(self, "_recording", recording)):
-                    self._handle_stale_start_exit(epoch, temp_path, recording)
+                    self._handle_stale_start_exit(temp_path, recording)
                     return
 
                 log.info(
@@ -440,14 +430,14 @@ class AudioRecorder:
                 )
                 recording.wait_ready()
                 if not self._if_start_epoch_current(epoch, self._start_stdout_monitor):
-                    self._handle_stale_start_exit(epoch, temp_path, recording)
+                    self._handle_stale_start_exit(temp_path, recording)
                     return
 
                 self._notify_device_ready()
             except Exception as exc:
                 with self._lifecycle_lock:
                     stale = (self._epoch != epoch)
-                self._handle_stale_start_exit(epoch, temp_path, recording)
+                self._handle_stale_start_exit(temp_path, recording)
                 if not stale:
                     msg = str(exc) if isinstance(exc, RuntimeError) else f"Venv audio recording failed to start: {exc}"
                     self._notify_recording_error(msg)
@@ -463,7 +453,7 @@ class AudioRecorder:
 
                 temp_path = self._take_new_temp_wav(epoch)
                 if temp_path is None:
-                    self._handle_stale_start_exit(epoch, None, None)
+                    self._handle_stale_start_exit(None, None)
                     return
                 wav = wave.open(temp_path, "wb")
                 wav.setnchannels(CHANNELS)
@@ -545,7 +535,7 @@ class AudioRecorder:
 
                 if not self._if_start_epoch_current(epoch, publish_host_state):
                     best_effort(stream.close, "close stream")
-                    self._handle_stale_start_exit(epoch, temp_path, None, wav=wav)
+                    self._handle_stale_start_exit(temp_path, None, wav=wav)
                     return
 
                 self._notify_device_ready()
@@ -554,7 +544,7 @@ class AudioRecorder:
                     best_effort(stream.close, "close stream")
                 with self._lifecycle_lock:
                     stale = (self._epoch != epoch)
-                self._handle_stale_start_exit(epoch, temp_path, None, wav=wav)
+                self._handle_stale_start_exit(temp_path, None, wav=wav)
                 if not stale:
                     self._notify_recording_error(
                         f"Audio recording failed to start. "
@@ -629,11 +619,13 @@ class AudioRecorder:
                     self._epoch += 1
                     if recording is not None:
                         self._background_rec_stop(recording.kill_tree)
-                    if not self._take_discard.is_set():
-                        self._commit_epoch = invalidated
-                        self.stop_deferred = True
-                    else:
-                        self._commit_epoch = None
+                    # An error is not a user commit, and it must not replace or drop a Stop Rec that is already waiting.
+                    if self.state.status != AudioStatus.ERROR:
+                        if not self._take_discard.is_set():
+                            self._commit_epoch = invalidated
+                            self.stop_deferred = True
+                        else:
+                            self._commit_epoch = None
                     self.temp_filename = None
                     return
 

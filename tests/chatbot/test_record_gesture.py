@@ -148,6 +148,13 @@ def test_lost_release_lets_the_next_action_through() -> None:
     assert idle.gesture == RecordGesture()
     assert idle.cancel_timer is False
     assert records == 1
+    # Held Record, start fails: exit_sticky leaves SUPPRESS_ACTION. A grey
+    # button must clear that phase so the next keyboard action still runs.
+    suppressed = exit_sticky(RecordGesture(phase=RecordPhase.FIRED, sticky=True))
+    assert suppressed.phase == RecordPhase.SUPPRESS_ACTION
+    lost = gesture_lost_release(suppressed)
+    assert lost.gesture.phase == RecordPhase.IDLE
+    assert gesture_action(lost.gesture).swallowed_action is False
 
 
 def test_press_while_holding_when_not_record_is_noop() -> None:
