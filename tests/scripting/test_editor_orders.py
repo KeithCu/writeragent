@@ -18,8 +18,8 @@ import shutil
 import pytest
 
 from plugin.scripting import editor_host
-from plugin.scripting.editor_host import PersistentEditor
-from tests.harness.editor_sim import EDITOR_ORDERS_ENV, EDITOR_SEED_ENV, run_editor_order
+from plugin.scripting.editor_host import EditorSessionState, PersistentEditor
+from tests.harness.editor_sim import EDITOR_ORDERS_ENV, EDITOR_SEED_ENV, run_editor_order, world_cm
 from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
 
 _DEFAULT_ORDERS = 60
@@ -63,7 +63,7 @@ def _default_seeds(scenario: str) -> list[int]:
     return [seed for seed in range(200) if seed not in skipped][:_DEFAULT_ORDERS]
 
 
-def _run_scenario(scenario: str, orders: int | tuple[int, ...] | list[int], *, respect_env: bool = False) -> None:
+def _run_scenario(scenario: str, orders: list[int], *, respect_env: bool = False) -> None:
     run_orders(
         lambda run: _run_one(run, scenario),
         orders,
@@ -116,7 +116,7 @@ def test_planted_save_reply_still_dirty_always_false() -> None:
     with pytest.raises(OrderFailure, match="clean window text does not match"):
         run_orders(
             lambda run: _run_one(run, "busy", replacements=replacements),
-            40,
+            _default_seeds("busy"),
             respect_env=False,
             seed_env=EDITOR_SEED_ENV,
             orders_env=EDITOR_ORDERS_ENV,
@@ -135,7 +135,7 @@ def test_planted_apply_scripts_list_marks_clean_without_compare() -> None:
     with pytest.raises(OrderFailure, match="clean window text does not match"):
         run_orders(
             lambda run: _run_one(run, "busy", replacements=replacements),
-            60,
+            _default_seeds("busy"),
             respect_env=False,
             seed_env=EDITOR_SEED_ENV,
             orders_env=EDITOR_ORDERS_ENV,
@@ -151,7 +151,7 @@ def test_planted_prepare_replace_skips_waiting_messages() -> None:
         "",
     ):
         with pytest.raises(OrderFailure, match="window text replaced while unsaved"):
-            _run_scenario("busy", 70)
+            _run_scenario("busy", _default_seeds("busy"))
 
 
 @_SKIP_NODE
@@ -163,4 +163,45 @@ def test_planted_select_script_skips_session_name() -> None:
         "            pass",
     ):
         with pytest.raises(OrderFailure, match="unsaved question named"):
-            _run_scenario("busy", 70)
+            _run_scenario("busy", _default_seeds("busy"))
+
+
+@_SKIP_NODE
+def test_planted_finished_run_keeps_stop() -> None:
+    with planted(
+        PersistentEditor,
+        "_on_save",
+        "payload: dict[str, Any]) -> None:\n                    captured.stop_run = None\n",
+        "payload: dict[str, Any]) -> None:\n",
+    ):
+        with pytest.raises(OrderFailure, match="editor did not settle"):
+            _run_scenario("busy", _default_seeds("busy"))
+
+
+@_SKIP_NODE
+def test_planted_doc_script_loads_as_empty() -> None:
+    replacements = {
+        "shell": [['var code = msg.code || "";', 'var code = (msg.script_name || "").indexOf("[Doc] ") === 0 ? "" : (msg.code || "");']],
+        "manager": [],
+    }
+    with pytest.raises(OrderFailure, match="clean window text does not match stored script"):
+        run_orders(
+            lambda run: _run_one(run, "busy", replacements=replacements),
+            _default_seeds("busy"),
+            respect_env=False,
+            seed_env=EDITOR_SEED_ENV,
+            orders_env=EDITOR_ORDERS_ENV,
+        )
+
+
+@_SKIP_NODE
+def test_shown_text_is_not_recorded_under_the_next_document() -> None:
+    with world_cm(0, OrderRun(seed=0), scenario="idle") as world:
+        editor_host._PERSISTENT_EDITOR.register_session(
+            EditorSessionState(session_id="b", mode="run_script", target={"doc_uid": "uid-b"}, on_save=None, on_closed=lambda: None)
+        )
+        world.shown_pairs.clear()
+        world._absorb_page({"session": "a", "script": "[Doc] one", "text": "doc a one\n"})
+        assert not world.shown_pairs
+        world._absorb_page({"session": "b", "script": "[Doc] one", "text": "doc b one\n"})
+        assert world.shown_pairs == {("uid-b", "[Doc] one", "doc b one\n")}

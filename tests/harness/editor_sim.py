@@ -101,7 +101,6 @@ class MessagePipe:
 
     def __init__(self, world: EditorWorld) -> None:
         self.world = world
-        self.messages: list[dict[str, Any]] = []
         self._chunks: deque[bytes] = deque()
         self._eof = False
         tf = world.sched.threading_facade(passthrough=True)
@@ -109,7 +108,6 @@ class MessagePipe:
 
     def send_obj(self, message: dict[str, Any]) -> None:
         copied = pickle.loads(pickle.dumps(message, protocol=5))
-        self.messages.append(copied)
         frame = pack_message(copied)
         with self._cv:
             if self._eof:
@@ -403,7 +401,6 @@ class EditorWorld:
             "scripting.python_editor": "codemirror",
         }
         self.current_doc = self.docs[0]
-        self.child_mod: Any = None
         self.api: Any = None
         self.proc: FakeProc | None = None
         self.window: FakeWindow | None = None
@@ -431,9 +428,6 @@ class EditorWorld:
         self.logged_errors: list[str] = []
         self.child_modules: list[str] = []
         self.alive = True
-        self.step = 0
-        self.host_to_child: MessagePipe | None = None
-        self.child_to_host: MessagePipe | None = None
 
     def record(self, entry: str) -> None:
         self.run.record(f"t={self.sched.now:.3f} {entry}")
@@ -489,12 +483,11 @@ class EditorWorld:
                 host_name = str(focused.target.get("script_name") or "")
             if host_name == script:
                 self.save_as_from = ""
-        doc_uid = ""
         focused = editor_host._PERSISTENT_EDITOR.focused()
-        if focused is not None:
-            doc_uid = focused.target.get("doc_uid", "")
-        if script:
-            self.shown_pairs.add((doc_uid, script, text))
+        # The host focuses the next document before the page applies its load. Until then the
+        # page still shows the ended session's text, which does not belong to the focused document.
+        if script and focused is not None and focused.session_id == session:
+            self.shown_pairs.add((focused.target["doc_uid"], script, text))
 
     def _drain_page_calls(self, reply: dict[str, Any]) -> None:
         calls = list(reply.get("calls") or [])
@@ -604,7 +597,7 @@ class EditorWorld:
         for (doc_uid, name), code in stored.items():
             if code == _NEW_TEMPLATE or initial.get((doc_uid, name)) == code:
                 continue
-            shown = any(pair[1] == name and pair[2] == code for pair in self.shown_pairs if (not doc_uid or pair[0] in ("", doc_uid)))
+            shown = any(pair[1] == name and pair[2] == code for pair in self.shown_pairs if (not doc_uid or pair[0] == doc_uid))
             if not shown:
                 self.fail(f"stored {name!r} with text the window never showed")
         if self.checking_ask and self.ask_names and not self.pending_new_or_delete:
@@ -651,7 +644,7 @@ class EditorWorld:
             stored = self.stored_map()
             doc_uid = focused.target.get("doc_uid", "")
             key = (doc_uid, name) if name.startswith("[Doc] ") else ("", name)
-            if name and key in stored and stored[key].rstrip() != text.rstrip() and stored.get(("", name), "").rstrip() != text.rstrip():
+            if name and key in stored and stored[key].rstrip() != text.rstrip():
                 self.fail(f"clean window text does not match stored script {name!r}")
         elif focused.mode == "calc_cell":
             doc_uid = focused.target.get("doc_uid", "")
@@ -718,7 +711,6 @@ def _person(world: EditorWorld) -> None:
         if not world.alive:
             return
         time.sleep(world.rng.choice(_PAUSE_SEC))
-        world.step += 1
         # One kill in 15 steps: 1 in 100 almost never kills inside 12 actions,
         # so the default orders would barely exercise a killed window.
         if world.kill_windows and world.rng.randrange(15) == 0:
@@ -748,21 +740,24 @@ def _burst_pause(world: EditorWorld) -> None:
     time.sleep(world.rng.choice(_BURST_PAUSE_SEC))
 
 
-def _burst_type(world: EditorWorld) -> None:
-    if not world.page_visible or world.proc is None or world.proc.poll() is not None:
-        return
-    state = world.snapshot_page()
-    if state.get("readOnly"):
-        return
-    if world.sched.now - world.last_open_at < _NO_TYPE_SEC:
-        return
+def _type_key(world: EditorWorld, state: dict[str, Any], label: str) -> bool:
+    """Add one character to the page text; False when the page is locked or a load is too recent."""
+    if state.get("readOnly") or world.sched.now - world.last_open_at < _NO_TYPE_SEC:
+        return False
     text = str(state.get("text") or "") + world.rng.choice(("x", "y", "z", "\n"))
     world.deleted = False
     world.discarded = False
     world.closed_window = False
     world.typed_since_load = True
     world.page_cmd({"cmd": "type", "text": text})
-    world.record(f"burst type {text!r}")
+    world.record(f"{label} {text!r}")
+    return True
+
+
+def _burst_type(world: EditorWorld) -> None:
+    if not world.page_visible or world.proc is None or world.proc.poll() is not None:
+        return
+    _type_key(world, world.snapshot_page(), "burst type")
 
 
 def _burst_open(world: EditorWorld) -> None:
@@ -808,18 +803,7 @@ def _do_action(world: EditorWorld, action: int) -> str | None:
         visible = state.get("visible") or {}
         manager = bool(visible.get("manager"))
         if action == 0:
-            if world.sched.now - world.last_open_at < _NO_TYPE_SEC:
-                return None
-            if state.get("readOnly"):
-                return None
-            text = str(state.get("text") or "") + world.rng.choice(("x", "y", "z", "\n"))
-            world.deleted = False
-            world.discarded = False
-            world.closed_window = False
-            world.typed_since_load = True
-            world.page_cmd({"cmd": "type", "text": text})
-            world.record(f"type {text!r}")
-            return "type"
+            return "type" if _type_key(world, state, "type") else None
         if action == 1:
             world.page_cmd({"cmd": "click", "id": "btn-save"})
             world.record("save")
@@ -988,7 +972,7 @@ def _settle(world: EditorWorld) -> None:
             state = world.snapshot_page()
             status = str(state.get("status") or "")
             run_label = str(state.get("runLabel") or "")
-            if "Saving" in status or run_label == "Stop":
+            if world.page_visible and ("Saving" in status or run_label == "Stop"):
                 busy = True
             if not world.page_visible and editor_host._PERSISTENT_EDITOR.sessions:
                 busy = True
@@ -1011,6 +995,7 @@ def _settle(world: EditorWorld) -> None:
         elif world.sched.now - quiet_since >= _QUIET_SEC:
             return
         time.sleep(0.05)
+    world.fail("editor did not settle")
 
 
 def _kill_window(world: EditorWorld) -> None:
@@ -1134,10 +1119,7 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
                 # Publish only after the new child is wired. Loading the child can
                 # yield, and a page poll that sees a live proc would otherwise call
                 # the killed child's api on a closed pipe.
-                world.host_to_child = host_to_child
-                world.child_to_host = child_to_host
                 world.proc = proc
-                world.child_mod = child
                 world.api = api
                 world.window = window
 
