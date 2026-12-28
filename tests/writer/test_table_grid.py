@@ -14,6 +14,7 @@ from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
     CellValueBackup,
     TableFormulaRefresh,
+    WordTotalsZeroGuard,
     _column_band_cells,
     _range_excludes_inserted_band,
     band_cell_names,
@@ -633,13 +634,81 @@ def test_refused_band_delete_warns_only_when_native_setformula_ran() -> None:
     # Deleting row 0 does not touch B2:B3, so no setFormula runs and a refusal does not refresh.
     no_rewrite = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A1", "B1"])
     assert no_rewrite is not None and no_rewrite.native_rewrote is False
-    assert warnings_after_refused_band_delete(doc, no_rewrite) == []
+    assert warnings_after_refused_band_delete(no_rewrite) == []
     fields.refresh.assert_not_called()
 
     # Deleting row 2 shrinks B2:B3 -> B2:B2 via setFormula, so a refusal warns after refresh.
     rewrote = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A3", "B3"])
     assert rewrote is not None and rewrote.native_rewrote is True
-    warnings = warnings_after_refused_band_delete(doc, rewrote)
+    warnings = warnings_after_refused_band_delete(rewrote)
     fields.refresh.assert_called_once_with()
     assert len(warnings) == 1
     assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0]
+
+
+def test_prepare_formulas_rewrites_cross_table_native_formula_without_doc_refresh() -> None:
+    """Deleting a middle row rewrites an unchanged cross-table native formula via setFormula, never doc refresh."""
+    src = FakeTable(5, 2, name="Src")
+    src_set_calls: list[str] = []
+    src_formula = SimpleNamespace(
+        CellName="B5",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <B2:B4>",
+        setFormula=src_set_calls.append,
+    )
+    orig_src_cell = src.getCellByName
+    src.getCellByName = lambda name: src_formula if name == "B5" else orig_src_cell(name)
+
+    other = FakeTable(1, 1, name="Other")
+    other_set_calls: list[str] = []
+    other_formula = SimpleNamespace(
+        CellName="A1",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <Src.B2:B4>",
+        setFormula=other_set_calls.append,
+    )
+    other.getCellByName = lambda _name: other_formula
+
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, _undo_actions = _make_band_delete_doc(
+        {"Src": src, "Other": other},
+        [currency],
+        field_auto_update=False,
+    )
+
+    state = prepare_formulas_for_band_delete(doc, src, "Src", "row", ["A3", "B3"])
+    assert state is not None
+    assert state.native_rewrote is True
+    assert other_set_calls == ["sum <Src.B2:B4>"]
+    assert src_set_calls == []
+    fields.refresh.assert_not_called()
+    assert currency.getPresentation(False) == "$1,500.50"
+
+
+def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> None:
+    """WordTotalsZeroGuard skips excluded tables/cells and only refreshes when FieldAutoUpdate is on."""
+    doomed = _FakeWordFormulaField("Doomed", "B4", "sum (<B2:B3>)", "$900.00", zero_on_refresh=True)
+    in_band = _FakeWordFormulaField("Edited", "B2", "sum (<B1:B1>)", "$100.00", zero_on_refresh=True)
+    survivor = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    already_zero = _FakeWordFormulaField("Empty", "B4", "sum (<B2:B3>)", "0", zero_on_refresh=True)
+    doc_on, fields_on, _u1 = _make_band_delete_doc(
+        {}, [doomed, in_band, survivor, already_zero], field_auto_update=True
+    )
+
+    # Whole-table exclusion skips Doomed.
+    guard_table = WordTotalsZeroGuard.capture(doc_on, exclude_table="Doomed")
+    assert guard_table.warnings(refresh=False) == []
+    fields_on.refresh.assert_not_called()
+    warns = guard_table.warnings()
+    fields_on.refresh.assert_called_once_with()
+    assert len(warns) == 2
+    assert all("Doomed" not in w and "Empty" not in w for w in warns)
+
+    # Band-cell exclusion skips Edited.B2.
+    survivor2 = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    in_band2 = _FakeWordFormulaField("Edited", "B2", "sum (<B1:B1>)", "$100.00", zero_on_refresh=True)
+    doc_off, fields_off, _u2 = _make_band_delete_doc({}, [in_band2, survivor2], field_auto_update=False)
+    guard_off = WordTotalsZeroGuard.capture(doc_off, exclude_table="Edited", exclude_cells={"B2"})
+    assert guard_off.warnings() == []
+    fields_off.refresh.assert_not_called()
+    assert survivor2.getPresentation(False) == "$1,500.50"

@@ -6,7 +6,13 @@
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from plugin.writer.specialized.tables import ManageTableStructure, TableInsert, TableMergeCells
+from plugin.writer.specialized.tables import (
+    ManageTableStructure,
+    TableDelete,
+    TableInsert,
+    TableMergeCells,
+    TableSplitCell,
+)
 from plugin.writer.table_grid import _column_band_cells, _table_parent, nesting_for, not_nested
 from tests.harness.vcl_main import run_on_vcl_main
 from tests.writer.doc_builders import insert_named_table, load_word_docx, word_field, word_run
@@ -352,9 +358,6 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
     cols.getCellByName("E2").setFormula("sum <B2:D2>")
     other_cols = insert_named_table(doc, "OtherCols", 1, 1)
     other_cols.getCellByName("A1").setFormula("sum <SrcCols.B2:D2>")
-    # Naming a newly inserted table leaves other tables' formulas out of date until fields
-    # are recalculated; a row delete would then not shrink them.
-    doc.getTextFields().refresh()
 
     um = doc.getUndoManager()
     for axis, name, src_tbl, src_before, src_after, other_tbl in (
@@ -382,6 +385,55 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
         assert after_undo == ("60", "60"), (axis, after_undo)
         after_redo = run_on_vcl_main(ctx, _redo)
         assert after_redo == ("40", "40"), (axis, after_redo)
+
+    # Renaming an unrelated table via setName (as restore_table_names does after apply_content)
+    # must not leave Other's sum stale when deleting middle row 2 (where Other's formula text is
+    # unchanged before the delete), nor refresh unrelated Word currency totals when FieldAutoUpdate is off.
+    doc.getText().setString("Lead\n")
+    src_ren = insert_named_table(
+        doc,
+        "SrcRen",
+        5,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30", "A5": "Total"},
+    )
+    src_ren.getCellByName("B5").setFormula("sum <B2:B4>")
+    other_ren = insert_named_table(doc, "OtherRen", 1, 1)
+    other_ren.getCellByName("A1").setFormula("sum <SrcRen.B2:B4>")
+    unrel = insert_named_table(doc, "Unrelated", 2, 2, {"A1": "x"})
+    doc.getTextFields().refresh()
+    unrel.setName("UnrelatedTmp")
+    unrel.setName("Unrelated")
+    um.clear()
+
+    def _del_after_rename() -> tuple[dict, str, str]:
+        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="SrcRen", index=2)
+        return out, other_ren.getCellByName("A1").getFormula(), other_ren.getCellByName("A1").getString()
+
+    res_ren, formula_ren, val_ren = run_on_vcl_main(ctx, _del_after_rename)
+    assert res_ren["status"] == "ok", res_ren
+    assert (formula_ren, val_ren) == ("sum <SrcRen.B2:B3>", "40"), (formula_ren, val_ren)
+    run_on_vcl_main(ctx, lambda: um.undo())
+
+    # With FieldAutoUpdate off, rewriting Other's formula before middle-row delete keeps unrelated Word totals intact.
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+    currency = insert_named_table(
+        doc,
+        "CurrencyTotals",
+        4,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "USD 1,200.00", "A3": "b", "B3": "USD 300.50", "A4": "Total"},
+    )
+    _insert_table_formula_field(doc, currency, "B4", "sum (<B2:B3>)", "$1,500.50")
+
+    def _del_no_auto_update() -> tuple[dict, str, str]:
+        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="SrcRen", index=2)
+        return out, other_ren.getCellByName("A1").getFormula(), currency.getCellByName("B4").getString()
+
+    res_off, formula_off, cur_off = run_on_vcl_main(ctx, _del_no_auto_update)
+    assert res_off["status"] == "ok", res_off
+    assert formula_off == "sum <SrcRen.B2:B3>", formula_off
+    assert cur_off == "$1,500.50", cur_off
 
 
 def _insert_table_formula_field(doc, table, cell_name: str, formula: str, presentation: str):
@@ -498,3 +550,90 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     assert res_off["status"] == "ok", res_off
     assert cur_off == "$1,500.50", cur_off
     assert "warnings" not in res_off, res_off
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_structure_tools_warn_when_unrelated_currency_total_becomes_zero_uno(ctx, doc):
+    """On an ODT document with FieldAutoUpdate on, every table-structure tool warns when unrelated Word totals become 0."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    def _setup_tables():
+        doc.RecordChanges = False
+        doc.getText().setString("Lead\n")
+        insert_named_table(
+            doc,
+            "Plain",
+            3,
+            3,
+            {"A1": "a", "B1": "b", "C1": "c", "A2": "1", "B2": "2", "C2": "3", "A3": "4", "B3": "5", "C3": "6"},
+        )
+        currency = insert_named_table(
+            doc,
+            "Totals",
+            4,
+            2,
+            {
+                "A1": "Item", "B1": "Cost",
+                "A2": "a", "B2": "USD 1,200.00",
+                "A3": "b", "B3": "USD 300.50",
+                "A4": "Total",
+            },
+        )
+        _insert_table_formula_field(doc, currency, "B4", "sum (<B2:B3>)", "$1,500.50")
+        body = doc.getText()
+        body.insertString(body.getEnd(), "\nTail", False)
+        doc.getCurrentController().getViewCursor().gotoRange(body.getEnd(), False)
+        return currency
+
+    ops = (
+        ("insert_row", lambda: ManageTableStructure().execute(tool_ctx, action="insert", axis="row", name="Plain", index=1)),
+        ("insert_col", lambda: ManageTableStructure().execute(tool_ctx, action="insert", axis="column", name="Plain", index=1)),
+        ("merge", lambda: TableMergeCells().execute(tool_ctx, name="Plain", cell_range="A1:B1")),
+        ("split_rows", lambda: TableSplitCell().execute(tool_ctx, name="Plain", cell="A1", direction="rows", parts=2)),
+        ("split_cols", lambda: TableSplitCell().execute(tool_ctx, name="Plain", cell="A1", direction="columns", parts=2)),
+        ("table_insert", lambda: TableInsert().execute(tool_ctx, rows=2, columns=2)),
+        ("table_delete", lambda: TableDelete().execute(tool_ctx, name="Plain")),
+    )
+
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
+    for label, run_op in ops:
+        def _exec_on(fn=run_op):
+            cur = _setup_tables()
+            assert cur.getCellByName("B4").getString() == "$1,500.50"
+            out = fn()
+            return out, cur.getCellByName("B4").getString()
+
+        res, cur_after = run_on_vcl_main(ctx, _exec_on)
+        assert res["status"] == "ok", (label, res)
+        assert cur_after == "0", (label, cur_after)
+        warns = res.get("warnings") or []
+        assert any("B4" in w and "Totals" in w and "$1,500.50" in w and "now 0" in w for w in warns), (label, res)
+
+    # Tracked table_delete strikes cells in place without dirtying fields, so Totals stays intact with no warning.
+    def _exec_tracked_delete():
+        cur = _setup_tables()
+        doc.RecordChanges = True
+        try:
+            out = TableDelete().execute(tool_ctx, name="Plain")
+        finally:
+            doc.RecordChanges = False
+        return out, cur.getCellByName("B4").getString()
+
+    res_tr, cur_tr = run_on_vcl_main(ctx, _exec_tracked_delete)
+    assert res_tr["status"] == "ok" and res_tr.get("tracked") is True, res_tr
+    assert cur_tr == "$1,500.50", cur_tr
+    assert not any("now 0" in w for w in (res_tr.get("warnings") or [])), res_tr
+
+    # With FieldAutoUpdate off, structure edits leave Totals intact with no warning.
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+    for label, run_op in ops:
+        def _exec_off(fn=run_op):
+            cur = _setup_tables()
+            out = fn()
+            return out, cur.getCellByName("B4").getString()
+
+        res_off, cur_off = run_on_vcl_main(ctx, _exec_off)
+        assert res_off["status"] == "ok", (label, res_off)
+        assert cur_off == "$1,500.50", (label, cur_off)
+        assert not any("now 0" in w for w in (res_off.get("warnings") or [])), (label, res_off)
