@@ -13,7 +13,12 @@ from plugin.calc.base import ToolCalcSearchBase
 from plugin.calc.manipulator import check_editable
 from plugin.calc.spreadsheet_search import (
     configure_search_descriptor,
+    formula_error_snapshot,
     iter_target_sheets,
+    matching_formula_addresses,
+    newly_errored_formula_cells,
+    preview_addresses,
+    replace_value_cells,
     search_spreadsheet_cells,
 )
 from plugin.doc.compound_undo import UndoStepOrRollback
@@ -41,7 +46,7 @@ class SearchInSpreadsheet(ToolCalcSearchBase):
     """Search for text in the spreadsheet."""
 
     name: str | None = "search_cells"
-    description: str = "Search for text or values in a Calc spreadsheet. Returns matching cells with their addresses and values."
+    description: str = "Search for text or values in a Calc spreadsheet. Returns matching cells with their addresses and values. A hit inside a formula also includes the formula text."
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
@@ -89,7 +94,10 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
     """Find and replace in the spreadsheet."""
 
     name: str | None = "replace_cells"
-    description: str = "Find and replace text or values in a Calc spreadsheet. Returns count of replacements made."
+    description: str = (
+        "Find and replace text or values in a Calc spreadsheet. Formulas are left unchanged unless include_formulas is true. "
+        "Returns the replacement count, and names formula cells that still hold the search text or that show a new error."
+    )
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
@@ -99,6 +107,11 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             "case_sensitive": case_sensitive_param(),
             "sheet": {"type": "string", "description": "Sheet to operate on (active sheet if omitted)."},
             "all_sheets": {"type": "boolean", "default": False, "description": "Replace across all sheets."},
+            "include_formulas": {
+                "type": "boolean",
+                "default": False,
+                "description": "Also replace inside formula text. Leave false unless the formulas themselves should change.",
+            },
         },
         "required": ["search", "replace"],
     }
@@ -116,6 +129,7 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             _validate_regex(ctx, search)
 
         case_sensitive = resolve_case_sensitive(kwargs.get("case_sensitive"))
+        include_formulas = bool(kwargs.get("include_formulas", False))
         check_editable(ctx.doc)
         targets = list(iter_target_sheets(ctx.doc, all_sheets=kwargs["all_sheets"], sheet_name=kwargs.get("sheet")))
         # ScCellRangesBase::replaceAll (sc/source/ui/unoobj/cellsuno.cxx) does nothing on a
@@ -142,13 +156,27 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
                 code="CELLS_PROTECTED",
             )
 
+        all_sheets = bool(kwargs["all_sheets"])
         total = 0
+        unchanged_formulas: list[str] = []
+        new_error_cells: list[str] = []
         with UndoStepOrRollback(ctx.doc, _("WriterAgent: Replace cells")):
-            for sheet, _name in editable:
+            for sheet, name in editable:
                 rd = sheet.createReplaceDescriptor()
                 configure_search_descriptor(rd, search, regex=use_regex, case_sensitive=case_sensitive)
                 rd.ReplaceString = replace
-                total += sheet.replaceAll(rd)
+                qualify = name if all_sheets else None
+                if include_formulas:
+                    before_errors = formula_error_snapshot(sheet)
+                    total += sheet.replaceAll(rd)
+                    new_error_cells.extend(newly_errored_formula_cells(sheet, before_errors, qualify_sheet=qualify))
+                else:
+                    unchanged_formulas.extend(
+                        matching_formula_addresses(
+                            sheet, search, regex=use_regex, case_sensitive=case_sensitive, qualify_sheet=qualify
+                        )
+                    )
+                    total += replace_value_cells(sheet, rd)
 
         warnings: list[Diagnostic] = []
         if skipped:
@@ -162,11 +190,24 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
                     ),
                 )
             )
+        if new_error_cells:
+            preview = preview_addresses(new_error_cells)
+            named = ", ".join(preview)
+            extra = "" if len(new_error_cells) <= len(preview) else f" and {len(new_error_cells) - len(preview)} more"
+            warnings.append(
+                Diagnostic(
+                    code="FORMULAS_NOW_IN_ERROR",
+                    message=f"Replace changed formulas that now show an error: {named}{extra}.",
+                )
+            )
 
-        return make_tool_ok(
-            replacements=total,
-            search=search,
-            replace=replace,
-            matched_case_sensitive=case_sensitive,
-            warnings=warnings,
-        )
+        ok_fields: dict[str, Any] = {
+            "replacements": total,
+            "search": search,
+            "replace": replace,
+            "matched_case_sensitive": case_sensitive,
+        }
+        if unchanged_formulas:
+            ok_fields["unchanged_formulas"] = len(unchanged_formulas)
+            ok_fields["unchanged_formula_cells"] = preview_addresses(unchanged_formulas)
+        return make_tool_ok(**ok_fields, warnings=warnings)

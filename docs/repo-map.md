@@ -88,6 +88,7 @@ Start here by task.
 | Calc `=PROMPT()` | [calc/prompt-function.md](calc/prompt-function.md) |
 | Calc specialized | [calc/specialized-toolsets.md](calc/specialized-toolsets.md) |
 | Calc filters / formatting | [calc/conditional-formatting.md](calc/conditional-formatting.md), [calc/sheet-filter.md](calc/sheet-filter.md) |
+| Calc search / replace | [calc/search-replace.md](calc/search-replace.md) |
 | Calc date / time lifecycle | [calc/date-time-handling.md](calc/date-time-handling.md) |
 | Embeddings / folder FTS | [embeddings.md](embeddings.md) |
 | LibrePy / WriterAgent packaging split | [scripting/librepy-split.md](scripting/librepy-split.md) |
