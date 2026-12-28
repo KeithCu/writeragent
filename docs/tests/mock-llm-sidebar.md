@@ -4,6 +4,8 @@ This document is the comprehensive reference for **automated** Rich Text Control
 
 Random clicks on the real sidebar, and broken model streams, are in [model stream and sidebar fuzzing](stream-and-sidebar-fuzzing.md).
 
+Random orders of failures (killed processes, dropped connections, broken speech engines) are in [failure-fuzzing.md](failure-fuzzing.md).
+
 Visual rendering, scroll pin, theme, resize, and “watch the sidebar” cases are **not** part of this harness. Use the product with `make mock-llm` if you care about those.
 
 ---
