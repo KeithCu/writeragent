@@ -334,7 +334,7 @@ def insert_image_into_header_footer(
     *,
     width_mm: int | float = 80,
     height_mm: int | float = 80,
-    style_name: str = "Standard",
+    style_name: str | None = None,
     auto_height: bool = True,
     title: str = "",
     description: str = "",
@@ -361,6 +361,7 @@ def insert_image_into_header_footer(
         REGION_PROPS,
         header_footer_layout,
         mirrored_region_message,
+        page_style_name_for_tool,
         resolve_page_style,
         set_header_footer_auto_height,
         write_lands_in_shared,
@@ -368,6 +369,11 @@ def insert_image_into_header_footer(
 
     if region not in REGION_PROPS:
         raise ValueError("region must be one of: %s" % ", ".join(REGION_PROPS))
+
+    # Omitted style follows pages in use, same as the page tools: Standard when
+    # a page uses it, otherwise the first page's style. Word imports often leave
+    # Standard unused, so a logo written there would sit in a header nobody sees.
+    style_name = page_style_name_for_tool(model, style_name)
 
     # Check before WriterCompoundUndo and before any page-style write: every
     # page-style write empties the undo stack, and raising avoids counting a

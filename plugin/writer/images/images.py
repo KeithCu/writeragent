@@ -67,7 +67,12 @@ from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
-from plugin.writer.page import flag_page_style_undo_cleared, page_style_error
+from plugin.writer.page import (
+    OMITTED_PAGE_STYLE_DESCRIPTION,
+    attach_unused_page_style_note,
+    flag_page_style_undo_cleared,
+    page_style_error,
+)
 from plugin.writer.specialized.textframes import align_paragraph, inline_alignment, text_content_anchor
 from plugin.writer.target_resolver import request_selection_range
 from .image_tools import (
@@ -1353,8 +1358,10 @@ class ImageInsert(ToolWriterImageBase):
             ),
             "style": {
                 "type": "string",
-                "default": "Standard",
-                "description": "Page style for header/footer target.",
+                "description": (
+                    "Page style for header/footer target. "
+                    + OMITTED_PAGE_STYLE_DESCRIPTION
+                ),
             },
             "auto_height": {
                 "type": "boolean",
@@ -1387,7 +1394,7 @@ class ImageInsert(ToolWriterImageBase):
         locator = kwargs.get("locator")
         paragraph_index = kwargs.get("paragraph")
         target = kwargs["target"]
-        style_name = kwargs["style"]
+        style_name = kwargs.get("style")
 
         # Capture before a slow URL download so a mid-download caret move does not move the insert.
         pinned_cursor = None
@@ -1472,6 +1479,7 @@ class ImageInsert(ToolWriterImageBase):
                 flag_page_style_undo_cleared(result, doc, undo_before, cleared=placed["undo_cleared"])
                 if recorded:
                     flag_tracked(result)
+                attach_unused_page_style_note(doc, placed["style_name"], result)
                 return result
 
             if (locator is not None or paragraph_index is not None) and not visual_helpers.is_writer_like(doc_type):
