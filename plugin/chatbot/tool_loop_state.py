@@ -303,7 +303,26 @@ _TRUNCATION_BANNERS: dict[str, str] = {
     "length": "[Response truncated -- the model ran out of tokens...]",
     "content_filter": "[Content filter: response was truncated.]",
 }
+TOOL_CALL_CUT_OFF_CODE = "TOOL_CALL_CUT_OFF"
+TOOL_CALL_CUT_OFF_MESSAGE = (
+    "The reply was cut off inside this call (by the token limit or a content filter), "
+    "so its arguments are incomplete and it was not run. This call changed nothing. "
+    "Send the content again in several smaller calls."
+)
 NO_TEXT_FROM_MODEL_BANNER = "[No text from model; any tool changes were still applied.]"
+
+
+def is_cut_off_tool_args(finish_reason: object, raw_args: object) -> bool:
+    """Return True when a truncated reply ended with incomplete tool-call arguments.
+
+    The check is strict because the lenient parser repairs truncated JSON and cannot
+    tell a cut call from a complete one; a complete call in non-standard JSON that
+    ends exactly at the cut-off is refused on purpose.
+    """
+    # crosshair: off
+    if finish_reason not in _TRUNCATION_BANNERS:
+        return False
+    return type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict
 
 _T = TypeVar("_T")
 
@@ -448,23 +467,18 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # pending list are built from them.
                 tool_calls = with_tool_call_ids(tool_calls, state.round_num)
                 last_cut_off = False
-                if finish_reason in _TRUNCATION_BANNERS:
+                last_tc = object_dict_or_empty(tool_calls[-1])
+                last_func = object_dict_or_empty(last_tc.get("function"))
+                if is_cut_off_tool_args(finish_reason, last_func.get("arguments")):
                     # Only the last call can be cut mid-arguments when the reply is cut off
-                    # by the token limit or a content filter. The check is strict because the
-                    # lenient parser repairs truncated JSON and cannot tell a cut call from a
-                    # complete one; a complete call in non-standard JSON that ends exactly at
-                    # the cut-off is refused on purpose.
-                    last_tc = object_dict_or_empty(tool_calls[-1])
-                    last_func = object_dict_or_empty(last_tc.get("function"))
-                    raw_args = last_func.get("arguments")
-                    if type(raw_args) is not dict and type(safe_json_loads(raw_args, strict=True)) is not dict:
-                        last_cut_off = True
-                        # Store "{}" so providers keep this call and its TOOL_CALL_CUT_OFF
-                        # error on the next round instead of dropping the pair on invalid JSON
-                        # (anthropic_shim.py omits non-JSON tool_use blocks). "{}" is paired
-                        # with an explicit error result, so the shim's rule against
-                        # substituting "{}" for bad JSON stays unchanged.
-                        tool_calls[-1] = {**last_tc, "function": {**last_func, "arguments": "{}"}}
+                    # by the token limit or a content filter.
+                    last_cut_off = True
+                    # Store "{}" so providers keep this call and its TOOL_CALL_CUT_OFF
+                    # error on the next round instead of dropping the pair on invalid JSON
+                    # (anthropic_shim.py omits non-JSON tool_use blocks). "{}" is paired
+                    # with an explicit error result, so the shim's rule against
+                    # substituting "{}" for bad JSON stays unchanged.
+                    tool_calls[-1] = {**last_tc, "function": {**last_func, "arguments": "{}"}}
                 effects.append(
                     AddMessageEffect(
                         role=MessageRole.ASSISTANT,

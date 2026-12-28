@@ -35,6 +35,8 @@ from plugin.chatbot.tool_loop_state import (
     SpawnLLMWorkerEffect,
     SpawnToolWorkerEffect,
     SendOutcome,
+    TOOL_CALL_CUT_OFF_CODE,
+    TOOL_CALL_CUT_OFF_MESSAGE,
     ToolLoopUIEffect,
     TriggerNextToolEffect,
     UIEffectKind,
@@ -1220,8 +1222,8 @@ class ToolLoopEffectInterpreter:
                 effect.func_name,
                 effect.func_args_str,
                 ToolExecutionError(
-                    "The reply was cut off inside this call (by the token limit or a content filter), so its arguments are incomplete and it was not run. This call changed nothing. Send the content again in several smaller calls.",
-                    code="TOOL_CALL_CUT_OFF",
+                    TOOL_CALL_CUT_OFF_MESSAGE,
+                    code=TOOL_CALL_CUT_OFF_CODE,
                 ),
                 turn,
             )

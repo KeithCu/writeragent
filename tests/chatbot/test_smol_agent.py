@@ -1963,3 +1963,248 @@ def test_smol_tool_adapter_forward_preserves_ctx_timeout_and_bound_scope(is_asyn
         "status": "ok",
         "args": {"ctx": "user-ctx", "timeout": 42, "bound_scope": "user-scope"},
     }
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "raw_args"),
+    [
+        ("length", '{"target": "full_document", "content": "Clause 1'),
+        ("length", ""),
+        ("content_filter", '{"target": "full_document", "content": "Clause 1'),
+    ],
+)
+def test_subagent_refuses_cut_off_tool_call(finish_reason: str, raw_args: str) -> None:
+    from plugin.chatbot.smol_agent import InnerCallRecorder, WriterAgentToolCallingAgent
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_CODE, TOOL_CALL_CUT_OFF_MESSAGE
+    from plugin.doc.specialized_catalog import InnerToolCall
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    ran = False
+
+    class _EditTool(ToolBase):
+        name = "edit_doc"
+        description = "Mutates document."
+        parameters = {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "content": {"type": "string"},
+            },
+        }
+
+        def detects_mutation(self) -> bool:
+            return True
+
+        def execute(self, ctx: ToolContext, **kwargs):
+            nonlocal ran
+            del ctx, kwargs
+            ran = True
+            return {"status": "ok"}
+
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    client.request_with_tools.return_value = {
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_cut",
+                "type": "function",
+                "function": {"name": "edit_doc", "arguments": raw_args},
+            }
+        ],
+        "finish_reason": finish_reason,
+        "usage": {},
+    }
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = False
+    calls: list[InnerToolCall] = []
+    model = WriterAgentSmolModel(client, max_tokens=256)
+    agent = WriterAgentToolCallingAgent(
+        tools=[InnerCallRecorder(_EditTool(), ctx, calls)],
+        model=model,
+    )
+
+    step = ActionStep(step_number=1, timing=Timing(start_time=time.time()))
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == TOOL_CALL_CUT_OFF_MESSAGE
+    assert ran is False
+    assert len(calls) == 1
+    assert calls[0].name == "edit_doc"
+    assert calls[0].mutating is False
+    assert calls[0].result["status"] == "error"
+    assert calls[0].result["code"] == TOOL_CALL_CUT_OFF_CODE
+
+
+def test_subagent_runs_complete_call_before_cut_off_last_call() -> None:
+    from plugin.chatbot.smol_agent import InnerCallRecorder, WriterAgentToolCallingAgent
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_CODE, TOOL_CALL_CUT_OFF_MESSAGE
+    from plugin.doc.specialized_catalog import InnerToolCall
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    seen: list[str] = []
+
+    class _EditTool(ToolBase):
+        name = "edit_doc"
+        description = "Mutates document."
+        parameters = {
+            "type": "object",
+            "properties": {"content": {"type": "string"}},
+        }
+
+        def detects_mutation(self) -> bool:
+            return True
+
+        def execute(self, ctx: ToolContext, **kwargs):
+            del ctx
+            seen.append(str(kwargs.get("content")))
+            return {"status": "ok", "content": kwargs.get("content")}
+
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    client.request_with_tools.return_value = {
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_ok",
+                "type": "function",
+                "function": {"name": "edit_doc", "arguments": '{"content": "first"}'},
+            },
+            {
+                "id": "call_cut",
+                "type": "function",
+                "function": {"name": "edit_doc", "arguments": '{"content": "second'},
+            },
+        ],
+        "finish_reason": "length",
+        "usage": {},
+    }
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = False
+    calls: list[InnerToolCall] = []
+    model = WriterAgentSmolModel(client, max_tokens=256)
+    agent = WriterAgentToolCallingAgent(
+        tools=[InnerCallRecorder(_EditTool(), ctx, calls)],
+        model=model,
+    )
+
+    step = ActionStep(step_number=1, timing=Timing(start_time=time.time()))
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        pytest.raises(AgentToolExecutionError) as exc_info,
+    ):
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == TOOL_CALL_CUT_OFF_MESSAGE
+    assert seen == ["first"]
+    assert len(calls) == 2
+    assert calls[0].result == {"status": "ok", "content": "first"}
+    assert calls[0].mutating is True
+    assert calls[1].result["code"] == TOOL_CALL_CUT_OFF_CODE
+    assert calls[1].mutating is False
+    assert step.observations is not None
+    assert "Call 1 (edit_doc) ran:" in step.observations
+    assert "Call 2 (edit_doc) failed;" in step.observations
+
+
+def test_subagent_refuses_cut_off_finish_tool_without_finishing() -> None:
+    from plugin.chatbot.smol_agent import InnerCallRecorder, WriterAgentToolCallingAgent
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_MESSAGE
+    from plugin.doc.specialized_catalog import InnerToolCall
+    from plugin.framework.tool import ToolContext
+    from plugin.writer.specialized_base import SpecializedWorkflowFinished
+
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    client.request_with_tools.return_value = {
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_cut_finish",
+                "type": "function",
+                "function": {"name": "workflow_finished", "arguments": '{"answer": "half'},
+            }
+        ],
+        "finish_reason": "length",
+        "usage": {},
+    }
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = False
+    calls: list[InnerToolCall] = []
+    model = WriterAgentSmolModel(client, max_tokens=256)
+    agent = WriterAgentToolCallingAgent(
+        tools=[InnerCallRecorder(SpecializedWorkflowFinished(), ctx, calls)],
+        model=model,
+        final_answer_tool_name="workflow_finished",
+    )
+
+    step = ActionStep(step_number=1, timing=Timing(start_time=time.time()))
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == TOOL_CALL_CUT_OFF_MESSAGE
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "raw_args"),
+    [
+        ("length", '{"content": "done"}'),
+        ("tool_calls", '{"content": "ok",}'),
+    ],
+)
+def test_subagent_still_runs_complete_or_non_truncated_calls(finish_reason: str, raw_args: str) -> None:
+    from plugin.chatbot.smol_agent import SmolToolAdapter, WriterAgentToolCallingAgent
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    seen: list[str] = []
+
+    class _EchoTool(ToolBase):
+        name = "echo_tool"
+        description = "Echoes content."
+        parameters = {
+            "type": "object",
+            "properties": {"content": {"type": "string"}},
+        }
+
+        def execute(self, ctx: ToolContext, **kwargs):
+            del ctx
+            seen.append(str(kwargs.get("content")))
+            return {"status": "ok"}
+
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    client.request_with_tools.return_value = {
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "echo_tool", "arguments": raw_args},
+            }
+        ],
+        "finish_reason": finish_reason,
+        "usage": {},
+    }
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = False
+    model = WriterAgentSmolModel(client, max_tokens=256)
+    agent = WriterAgentToolCallingAgent(
+        tools=[SmolToolAdapter(_EchoTool(), ctx, safe=True)],
+        model=model,
+    )
+
+    step = ActionStep(step_number=1, timing=Timing(start_time=time.time()))
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        list(agent._step_stream(step))
+
+    assert len(seen) == 1

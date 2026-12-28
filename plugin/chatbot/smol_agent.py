@@ -219,9 +219,9 @@ class InnerCallRecorder(SmolToolAdapter):
         super().__init__(tool, tctx, safe=True, inputs_style="specialized")
         self._calls = calls
 
-    def record_not_run(self, reason: str) -> None:
+    def record_not_run(self, reason: str, *, code: str = "TOOL_EXECUTION_ERROR") -> None:
         """Record that this tool did not run so outcome grading counts it as a failed call."""
-        error = make_tool_error(f"Tool '{self.name}' did not run: {reason}")
+        error = make_tool_error(f"Tool '{self.name}' did not run: {reason}", code=code)
         # mutating=False: no editing tool ran, so record_edits keeps NO_EDIT_TOOL_NOTE.
         self._calls.append(InnerToolCall(self.name, error, mutating=False))
 
@@ -480,11 +480,17 @@ class WriterAgentToolCallingAgent(ToolCallingAgent):
     keys before WriterAgent's ``prepare_tool_call`` can coerce or drop them.
     """
 
-    def on_call_not_run(self, call: ToolCall) -> None:
+    def on_call_not_run(
+        self,
+        call: ToolCall,
+        reason: str = "the turn had already failed",
+        *,
+        code: str = "TOOL_EXECUTION_ERROR",
+    ) -> None:
         tool = self.tools.get(call.name)
         # A skipped finish call is already graded as an unfinished run.
         if isinstance(tool, InnerCallRecorder) and not tool.is_final_answer_tool:
-            tool.record_not_run("the turn had already failed")
+            tool.record_not_run(reason, code=code)
 
     def execute_tool_call(self, tool_name: str, arguments: dict[str, str] | str) -> Any:
         tool = self.tools.get(tool_name)
