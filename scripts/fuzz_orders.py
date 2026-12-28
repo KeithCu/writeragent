@@ -15,8 +15,9 @@ across ``spawn`` worker processes:
    runs) until the time budget expires or Ctrl+C arrives.
 
 ``python scripts/fuzz_orders.py chat`` takes turns between every ``test_*_orders``
-scenario in the main-thread, chat, and chat-mode test files, with new seeds. One
-order in four runs with line switching; one in ten also uses ``early_jump=0.03``.
+scenario in the main-thread, chat, chat-mode, and compaction test files, with new
+seeds. One order in four runs with line switching; one in ten also uses
+``early_jump=0.03``.
 
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
 and normalized message) are saved once under the suite folder. Compute failures are
@@ -382,7 +383,7 @@ def order_scenarios_from_module(module: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _import_chat_order_modules() -> tuple[Any, Any, Any, Any]:
+def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any]:
     """Write the plugin manifest and load the chat-order test modules.
 
     Chat simulation imports the sidebar, which imports ``com.sun.star``. The
@@ -392,18 +393,18 @@ def _import_chat_order_modules() -> tuple[Any, Any, Any, Any]:
     """
     _ensure_plugin_manifest()
     importlib.import_module("tests.conftest")
-    from tests.chatbot import test_chat_mode_orders, test_chat_orders
+    from tests.chatbot import test_chat_mode_orders, test_chat_orders, test_compaction_orders
     from tests.framework import test_main_thread_orders
     from tests.harness.chat_sim import run_chat_order
 
-    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, run_chat_order
+    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, run_chat_order
 
 
 def chat_order_scenarios() -> tuple[str, ...]:
-    """Collect chat-order scenarios from the three test files so a new one is included."""
-    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, _run_chat_order = _import_chat_order_modules()
+    """Collect chat-order scenarios from the four test files so a new one is included."""
+    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, _run_chat_order = _import_chat_order_modules()
     names: list[str] = []
-    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders):
+    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders):
         names.extend(order_scenarios_from_module(module))
     return tuple(names)
 
@@ -714,7 +715,7 @@ class ChatSuite:
         ovr = overrides or {}
         early_jump = float(mode_config.get("early_jump", 0.0) or 0.0)
         captured: list[OrderRun] = []
-        test_main_thread_orders, _chat_orders, _chat_mode_orders, run_chat_order = _import_chat_order_modules()
+        test_main_thread_orders, _chat_orders, _chat_mode_orders, _compaction_orders, run_chat_order = _import_chat_order_modules()
 
         def _run_scenario(run: OrderRun) -> None:
             captured.append(run)
