@@ -471,6 +471,23 @@ assert res.get("result") == 70, res
     assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
 
 
+def test_librepy_staged_universal_sample(tmp_path: Path):
+    """Staged LibrePy bundle resolves its own Universal Sample and runs it in the sandbox."""
+    staged = _stage_librepy_bundle(tmp_path)
+    body = """
+from plugin.framework.config_schema import resolve_default
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+code = resolve_default("saved_python_scripts")["Universal Sample"]
+res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=10))
+assert res.get("status") == "ok", res
+assert res["result"][0] == ["n", "square"], res
+"""
+    proc = _run_in_staged_librepy_venv(staged, body)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+
+
 def test_librepy_staged_vba_alias_and_converter(tmp_path: Path):
     """Staged LibrePy bundle translates VBA and runs code importing writeragent.scripting.vba."""
     staged = _stage_librepy_bundle(tmp_path)

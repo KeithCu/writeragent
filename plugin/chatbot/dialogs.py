@@ -186,6 +186,25 @@ def show_approval_dialog(ctx: Any, description: str, tool_name: str = "", parent
         return False
 
 
+def ask_yes_no(ctx: Any, title: str, message: str) -> bool:
+    """Show a Yes/No query box. Returns True only when the user chooses Yes.
+
+    With no current frame window, or when the box fails, the answer is False
+    so the caller leaves the current state as it is.
+    """
+    if not ctx:
+        return False
+    try:
+        _frame, window = _frame_container(ctx)
+        if window is None:
+            return False
+        result = _execute_message_box(ctx, window, _BOX_QUERYBOX, _BOX_BUTTONS_YES_NO, title, message)
+        return result == _BOX_RESULT_YES
+    except Exception:
+        log.exception("Yes/No dialog failed")
+        return False
+
+
 def ask_save_discard_cancel(ctx: Any, *, title: str, message: str, log_label: str) -> str:
     """Ask Save / Don't save / Cancel. Returns ``save``, ``discard``, or ``cancel``.
 

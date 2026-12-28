@@ -19,7 +19,7 @@
   <dlg:combobox dlg:id="ScriptSelect" dlg:left="208" dlg:top="8" dlg:width="86" dlg:height="14" dlg:tabstop="true" dlg:spin="true" dlg:dropdown="true" dlg:value="" dlg:border="1"/>
   <dlg:button dlg:id="BtnSaveAs" dlg:left="298" dlg:top="8" dlg:width="54" dlg:height="14" dlg:value="Save As..." dlg:tabstop="true"/>
   <dlg:button dlg:id="BtnDelete" dlg:left="356" dlg:top="8" dlg:width="38" dlg:height="14" dlg:value="Delete" dlg:tabstop="true"/>
-  <dlg:textfield dlg:id="InstructionLbl" dlg:left="8" dlg:top="26" dlg:width="386" dlg:height="20" dlg:value="Enter Python code to execute in the user virtual environment.\nAssign the result to the 'result' variable." dlg:tabstop="true" dlg:readonly="true" dlg:multiline="true" dlg:vscroll="true"/>
+  <dlg:textfield dlg:id="InstructionLbl" dlg:left="8" dlg:top="26" dlg:width="386" dlg:height="20" dlg:value="Enter Python code to execute in the user virtual environment. Assign the result to the 'result' variable." dlg:tabstop="true" dlg:readonly="true" dlg:multiline="true" dlg:vscroll="true"/>
   <dlg:textfield dlg:id="CodeEdit" dlg:left="8" dlg:top="48" dlg:width="386" dlg:height="164" dlg:tabstop="true" dlg:multiline="true" dlg:vscroll="true"/>
  </dlg:bulletinboard>
 </dlg:window>

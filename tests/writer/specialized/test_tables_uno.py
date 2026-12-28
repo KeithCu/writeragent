@@ -17,7 +17,7 @@ from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework import config
-from plugin.framework.uno_context import create_property_value, enum_has_more
+from plugin.framework.uno_context import create_property_value, enum_has_more, uno_any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer import review_authors, write_report
@@ -6011,3 +6011,343 @@ def test_table_delete_merged_range_edges_uno(ctx, doc):
     assert leftover.getFormula() == "sum <B2:?>", leftover.getFormula()
     warnings = " ".join(res.get("warnings") or [])
     assert "D2" in warnings and "error" in warnings, res
+
+
+def _visible_cell_runs(cell):
+    """Return ``(text, CharWeight)`` for each non-empty text portion in *cell*."""
+    runs = []
+    paras = cell.createEnumeration()
+    while enum_has_more(paras):
+        portions = paras.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+    return runs
+
+
+def _cell_paragraph_texts(cell):
+    return [normalize_linebreaks(p.getString()) for p in iter_elements(cell.createEnumeration())]
+
+
+def _fill_cell_shape(cell, shape):
+    """Write *shape* into *cell*: ``|`` separates paragraphs and ``/`` is a line break."""
+    cur = cell.createTextCursor()
+    first_para = True
+    for para in shape.split(" | "):
+        if not first_para:
+            cur.gotoEnd(False)
+            cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        first_para = False
+        first_line = True
+        for line in para.split("/"):
+            if not first_line:
+                cur.gotoEnd(False)
+                cell.insertControlCharacter(cur, LINE_BREAK, False)
+            first_line = False
+            if line:
+                cur.gotoEnd(False)
+                cell.insertString(cur, line, False)
+
+
+@native_test
+def test_table_set_cell_append_keeps_word_paragraph_mark_look_uno(ctx):
+    """Appending in a Word cell does not take the paragraph mark's bold, and a lone last run stays unbold."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            mark + word_run("Plain words"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        name = tbl.getName()
+        um = wdoc.getUndoManager()
+        plain = tbl.getCellByName("A1")
+        filled = tbl.getCellByName("B1")
+        assert plain.getString() == "Plain words"
+        assert filled.getString() == "Filled4"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(plain)), _visible_cell_runs(plain)
+        assert _visible_cell_runs(filled) == [("Filled", 150.0), ("4", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Plain words added")
+        assert res["status"] == "ok", res
+        assert plain.getString() == "Plain words added"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(plain)), _visible_cell_runs(plain)
+        um.undo()
+        assert plain.getString() == "Plain words"
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="B1", text="Filled4 added")
+        assert res["status"] == "ok", res
+        assert filled.getString() == "Filled4 added"
+        bold = [text for text, weight in _visible_cell_runs(filled) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled)
+        um.undo()
+        assert filled.getString() == "Filled4"
+        assert _visible_cell_runs(filled) == [("Filled", 150.0), ("4", 100.0)]
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_keeps_paragraph_line_breaks_uno(ctx, doc):
+    """table_set_cell keeps a paragraph's line breaks and one Undo restores the cell."""
+    doc.getText().setString("")
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    table = insert_named_table(doc, "LineBreaks", 1, 6)
+    cases = (
+        ("A1", "Cover Page/for the NDA", "Cover Page\nfor the NDA v2", ["Cover Page\nfor the NDA v2"]),
+        (
+            "B1",
+            "Name://Title:/x | Date:",
+            "Name: Ann\n\nTitle:\nx\nDate: May 1",
+            ["Name: Ann\n\nTitle:\nx", "Date: May 1"],
+        ),
+        ("C1", "One/two", "One\ntwo\nthree", ["One\ntwo", "three"]),
+        ("D1", "One/two | three", "One", ["One"]),
+        ("E1", "One | two", "One\ntwo B", ["One", "two B"]),
+        (
+            "F1",
+            "Cover Page/for the NDA | ",
+            "Cover Page\nfor the NDA v2",
+            ["Cover Page\nfor the NDA v2"],
+        ),
+    )
+    um = doc.getUndoManager()
+    for cell_name, before, new_text, after in cases:
+        cell = table.getCellByName(cell_name)
+        _fill_cell_shape(cell, before)
+        original = _cell_paragraph_texts(cell)
+        res = TableSetCell().execute(tool_ctx, name="LineBreaks", cell=cell_name, text=new_text)
+        assert res["status"] == "ok", res
+        assert _cell_paragraph_texts(cell) == after, (cell_name, _cell_paragraph_texts(cell))
+        um.undo()
+        assert _cell_paragraph_texts(cell) == original, (cell_name, _cell_paragraph_texts(cell))
+
+
+def _cell_text_portions(cell):
+    """Yield non-empty text portions in *cell*."""
+    paras = cell.createEnumeration()
+    while enum_has_more(paras):
+        portions = paras.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                yield portion
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_append_keeps_whole_cell_bold_uno(ctx, doc):
+    """Appending to a cell whose whole text is bold keeps that look, and one Undo restores it."""
+    table = insert_named_table(doc, "BoldCell", 1, 1)
+    cell = table.getCellByName("A1")
+    cell.setString("Total")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharWeight", 150.0)
+    cur.setPropertyValue("CharHeight", 18.0)
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+    res = TableSetCell().execute(tool_ctx, name="BoldCell", cell="A1", text="Total due")
+    assert res["status"] == "ok", res
+    assert cell.getString() == "Total due"
+    looks = [
+        (p.getString(), float(p.getPropertyValue("CharWeight")), float(p.getPropertyValue("CharHeight")))
+        for p in _cell_text_portions(cell)
+    ]
+    assert looks and all(weight == 150.0 and height == 18.0 for _text, weight, height in looks), looks
+    um.undo()
+    assert cell.getString() == "Total"
+    restored = [
+        (p.getString(), float(p.getPropertyValue("CharWeight")), float(p.getPropertyValue("CharHeight")))
+        for p in _cell_text_portions(cell)
+    ]
+    assert restored and all(weight == 150.0 and height == 18.0 for _text, weight, height in restored), restored
+
+
+@native_test
+def test_table_set_cell_append_keeps_red_underline_uno(ctx):
+    """Appending after a red underline keeps the underline colour on the new text."""
+    underline = '<w:u w:val="single" w:color="FF0000"/>'
+    wdoc = load_word_docx(
+        ctx,
+        [["<w:pPr><w:rPr>%s</w:rPr></w:pPr>" % underline + word_run("Plain words", underline)]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        cell = wdoc.getTextTables().getByIndex(0).getCellByName("A1")
+        res = TableSetCell().execute(
+            tool_ctx, name=wdoc.getTextTables().getByIndex(0).getName(), cell="A1", text="Plain words added"
+        )
+        assert res["status"] == "ok", res
+        added = [p for p in _cell_text_portions(cell) if "added" in p.getString()]
+        assert added, list(p.getString() for p in _cell_text_portions(cell))
+        for portion in added:
+            assert int(portion.getPropertyValue("CharUnderline")) == 1, portion.getString()
+            assert int(portion.getPropertyValue("CharUnderlineColor")) == 0xFF0000, (
+                portion.getString(),
+                portion.getPropertyValue("CharUnderlineColor"),
+            )
+            assert portion.getPropertyValue("CharUnderlineHasColor") is True
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_set_cell_append_keeps_theme_tint_uno(ctx):
+    """Appending after tinted theme-coloured text keeps that tint on the new text."""
+    mark = '<w:color w:val="4472C4" w:themeColor="accent1"/>'
+    tinted = '<w:color w:val="8EAADB" w:themeColor="accent1" w:themeTint="99"/>'
+    wdoc = load_word_docx(
+        ctx,
+        [["<w:pPr><w:rPr>%s</w:rPr></w:pPr>" % mark + word_run("Plain words", tinted)]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        cell = wdoc.getTextTables().getByIndex(0).getCellByName("A1")
+        plain = [p for p in _cell_text_portions(cell) if p.getString() == "Plain words"]
+        assert plain, list(p.getString() for p in _cell_text_portions(cell))
+        wanted = int(plain[0].getPropertyValue("CharColorTintOrShade"))
+        assert wanted == 4000, wanted
+        res = TableSetCell().execute(
+            tool_ctx, name=wdoc.getTextTables().getByIndex(0).getName(), cell="A1", text="Plain words added"
+        )
+        assert res["status"] == "ok", res
+        added = [p for p in _cell_text_portions(cell) if "added" in p.getString()]
+        assert added, list(p.getString() for p in _cell_text_portions(cell))
+        for portion in added:
+            assert int(portion.getPropertyValue("CharColorTintOrShade")) == wanted, (
+                portion.getString(),
+                portion.getPropertyValue("CharColorTintOrShade"),
+            )
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_append_keeps_two_character_styles_uno(ctx, doc):
+    """Appending after a run with two character styles keeps both styles on the new text."""
+    table = insert_named_table(doc, "TwoStyles", 1, 1)
+    cell = table.getCellByName("A1")
+    cell.setString("aa bb")
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(3, False)
+    cur.goRight(2, True)
+    uno.invoke(
+        cur,
+        "setPropertyValue",
+        ("CharStyleNames", uno_any("[]string", ("Strong Emphasis", "Emphasis"))),
+    )
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = TableSetCell().execute(tool_ctx, name="TwoStyles", cell="A1", text="aa bb added")
+    assert res["status"] == "ok", res
+    styled = [
+        p
+        for p in _cell_text_portions(cell)
+        if "bb" in p.getString() or "added" in p.getString()
+    ]
+    assert styled, list(p.getString() for p in _cell_text_portions(cell))
+    for portion in styled:
+        names = tuple(portion.getPropertyValue("CharStyleNames") or ())
+        assert names == ("Strong Emphasis", "Emphasis"), (portion.getString(), names)
+        assert float(portion.getPropertyValue("CharWeight")) == 150.0, portion.getString()
+
+
+@native_test
+def test_table_set_cell_append_keeps_cjk_paragraph_mark_look_uno(ctx):
+    """Appending CJK text in a Word cell does not take the paragraph mark's bold."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(ctx, [[mark + word_run("甲方 公司")]])
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        table = wdoc.getTextTables().getByIndex(0)
+        cell = table.getCellByName("A1")
+        res = TableSetCell().execute(
+            tool_ctx, name=table.getName(), cell="A1", text="甲方 公司 追加"
+        )
+        assert res["status"] == "ok", res
+        added = [p for p in _cell_text_portions(cell) if "追加" in p.getString()]
+        assert added, list(p.getString() for p in _cell_text_portions(cell))
+        for portion in added:
+            assert float(portion.getPropertyValue("CharWeightAsian")) != 150.0, (
+                portion.getString(),
+                portion.getPropertyValue("CharWeightAsian"),
+            )
+            assert float(portion.getPropertyValue("CharWeight")) != 150.0, portion.getString()
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_struck_line_break_edits_second_paragraph_uno(ctx, doc):
+    """A struck line break does not count as a line, so the second paragraph can still be edited."""
+    table = insert_named_table(doc, "StruckBreak", 1, 2)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    for cell_name, recording in (("A1", False), ("B1", True)):
+        cell = table.getCellByName(cell_name)
+        _fill_cell_shape(cell, "One/two | three")
+        strike_substring(doc, cell, "\ntwo", ctx=ctx, author="Alice")
+        before = list_redlines(doc)
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = TableSetCell().execute(
+                tool_ctx, name="StruckBreak", cell=cell_name, text="One\nthree B"
+            )
+            assert res["status"] == "ok", (cell_name, recording, res)
+            visible = TableGetCells().execute(tool_ctx, name="StruckBreak")["cells"][cell_name]
+            assert visible == "One\nthree B", (cell_name, recording, visible)
+            paras = _cell_paragraph_texts(cell)
+            assert paras == ["One\ntwo", "three B"], (cell_name, recording, paras)
+            after = list_redlines(doc)
+            if recording:
+                assert ("Delete", "Alice") in [
+                    (r["type"], r["RedlineAuthor"]) for r in after
+                ], after
+                new_deletes = [
+                    r for r in after if r not in before and r["type"] == "Delete"
+                ]
+                assert not new_deletes, (before, after)
+            else:
+                assert after == before, (before, after)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_keeps_later_paragraph_when_dropping_a_line_uno(ctx, doc):
+    """Dropping a line in the first paragraph leaves the later bold paragraph in place."""
+    table = insert_named_table(doc, "DropLine", 1, 1)
+    cell = table.getCellByName("A1")
+    _fill_cell_shape(cell, "One/two | three")
+    paras = list(iter_elements(cell.createEnumeration()))
+    bold = cell.createTextCursorByRange(paras[1].getStart())
+    bold.gotoRange(paras[1].getEnd(), True)
+    bold.setPropertyValue("CharWeight", 150.0)
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = TableSetCell().execute(tool_ctx, name="DropLine", cell="A1", text="One\nthree")
+    assert res["status"] == "ok", res
+    assert _cell_paragraph_texts(cell) == ["One", "three"], _cell_paragraph_texts(cell)
+    weights = [
+        (p.getString(), float(p.getPropertyValue("CharWeight")))
+        for p in _cell_text_portions(cell)
+    ]
+    assert ("three", 150.0) in weights, weights
+    assert all(weight != 150.0 for text, weight in weights if text != "three"), weights
