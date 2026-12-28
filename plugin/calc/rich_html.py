@@ -74,6 +74,9 @@ _RTF_MIME_TYPES = ("text/rtf", "text/richtext")
 _RTF_FALT_RE = re.compile(rb"\{\\\*\\falt [^{}]*\}")
 # com.sun.star.style.ParagraphAdjust: 1=RIGHT, 2=BLOCK, 3=CENTER (the property is a short).
 _PARA_ADJUST_TO_HORI_JUSTIFY = {1: RIGHT, 2: BLOCK, 3: CENTER}
+# Subscript and superscript. Kept off _LOOK_PROPS so a cell-look restore does not
+# flatten them; setPropertyValues wants the names in ascending order.
+_ESC = ("CharEscapement", "CharEscapementHeight")
 _idle_writers: list[Any] = []
 
 # The character properties that make up a cell's look. Writer and Calc keep separate
@@ -354,12 +357,41 @@ def _is_covered_merge_cell(sheet: Any, col: int, row: int) -> bool:
     return (int(addr.StartColumn), int(addr.StartRow)) != (col, row)
 
 
-def _apply_temporal_format(doc: Any, uno_ctx: Any, cell: Any, text: str) -> None:
-    """Give a date or time written with FormulaLocal the format the paste would set.
+def _direct_write_allowed(
+    sheet: Any, addr: Any, direct_elements: list[Any], is_protected: bool
+) -> bool:
+    """True when paragraph HTML can be written without the paste.
+
+    On a protected sheet every target cell must be unlocked; ``=`` text stays
+    on the direct path and is stored as text. On an unprotected sheet a covered
+    merge cell or a paragraph that starts with ``=`` uses the paste, which
+    unmerges first and keeps the paste's formula and link-formula check. A
+    formula sent through the paste still loses the dropdown, comment and
+    conditional format.
+    """
+    if is_protected:
+        return not range_has_locked_cell(
+            sheet.getCellRangeByPosition(
+                addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1
+            )
+        )
+    if any(el.getString().startswith("=") for el in direct_elements):
+        return False
+    # A covered merge cell would hide a direct write; paste unmerges first.
+    return not any(
+        _is_covered_merge_cell(sheet, int(addr.Column), int(addr.Row) + offset)
+        for offset in range(len(direct_elements))
+    )
+
+
+def _apply_detected_format(doc: Any, uno_ctx: Any, cell: Any, text: str) -> None:
+    """Give a FormulaLocal write the format NumberFormatter detects, except a plain number.
 
     ``ScColumn::SetString`` (``sc/source/core/data/column3.cxx``) keeps a number
-    format such as ``#,##0.00``, so ``2024-03-04`` would otherwise show as the
-    serial. A plain number still keeps the cell's format.
+    format such as ``#,##0.00``, so ``2024-03-04``, ``50%``, ``$5.00`` and
+    ``1e5`` would otherwise keep that format. A date cell keeps its own date
+    format (``DD.MM.YYYY`` stays ``DD.MM.YYYY``). A plain number still keeps
+    the cell's format.
     """
     if cell.getType() != VALUE:
         return
@@ -370,8 +402,9 @@ def _apply_temporal_format(doc: Any, uno_ctx: Any, cell: Any, text: str) -> None
         key = int(formatter.detectNumberFormat(int(cell.getPropertyValue("NumberFormat")), text))
     except NotNumericException:
         return
-    # DATE=2, TIME=4, DATETIME=6 (offapi/com/sun/star/util/NumberFormat.idl).
-    if int(doc.getNumberFormats().getByKey(key).Type) & 6:
+    # NUMBER=16 (offapi/com/sun/star/util/NumberFormat.idl). Percent, currency,
+    # scientific, date and time are other types and take the detected key.
+    if int(doc.getNumberFormats().getByKey(key).Type) != 16:
         cell.setPropertyValue("NumberFormat", key)
 
 
@@ -412,8 +445,9 @@ def _write_paragraph_into_cell(
     unlocked with a temporary cell style while any sheet is protected.
     """
     # Do not clear the cell first: a blanking setString plus a later write makes
-    # Undo drop the comment. FormulaLocal replaces the content; the XText path
-    # appends and then deletes the held old selection.
+    # Undo drop the comment. FormulaLocal replaces the content. The XText path
+    # selects the old text and replaces it on the first write; later writes land
+    # on a collapsed cursor, so replace is the same as insert.
     adjust = para.getPropertyValue("ParaAdjust")
     if adjust in _PARA_ADJUST_TO_HORI_JUSTIFY:
         cell.setPropertyValue("HoriJustify", _PARA_ADJUST_TO_HORI_JUSTIFY[adjust])
@@ -422,6 +456,7 @@ def _write_paragraph_into_cell(
         len(portions) == 1
         and portions[0].getPropertyValue("TextPortionType") == "Text"
         and not portions[0].getPropertyValue("HyperLinkURL")
+        and portions[0].getPropertyValue("CharEscapement") == 0
     ):
         raw_text = portions[0].getString()
         # Keep "=" and "'" on the XText branch: FormulaLocal has no link-formula check
@@ -429,44 +464,49 @@ def _write_paragraph_into_cell(
         # leading apostrophe (eeimpars.cxx:340 sets mbHandleApostrophe = false).
         if "\n" not in raw_text and not raw_text.startswith(("=", "'")):
             values = portions[0].getPropertyValues(_LOOK_PROPS)
-            if dict(zip(_LOOK_PROPS, values)) != wanted:
+            # Compare with the target cell now: a later paragraph's wanted look is
+            # Default, while the cell may still hold its old look.
+            if dict(zip(_LOOK_PROPS, values)) != _look_of(cell):
                 cell.setPropertyValues(_LOOK_PROPS, values)
             cell.setPropertyValue("FormulaLocal", raw_text)
-            _apply_temporal_format(doc, uno_ctx, cell, raw_text)
+            _apply_detected_format(doc, uno_ctx, cell, raw_text)
             return
     cell_text = cell.getText()
-    old = cell_text.createTextCursor()
-    old.gotoStart(False)
-    old.gotoEnd(True)
     cursor = cell_text.createTextCursor()
-    cursor.gotoEnd(False)
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
     for portion in portions:
         url = portion.getPropertyValue("HyperLinkURL")
         if url:
             field = doc.createInstance("com.sun.star.text.textfield.URL")
             field.setPropertyValue("URL", url)
             field.setPropertyValue("Representation", portion.getString())
-            cell_text.insertTextContent(cursor, field, False)
+            cell_text.insertTextContent(cursor, field, True)
             cursor.gotoEnd(False)
             continue
         values = portion.getPropertyValues(_LOOK_PROPS)
         segments = portion.getString().split("\n")
         for seg_idx, seg in enumerate(segments):
             if seg_idx > 0:
-                cell_text.insertControlCharacter(cursor, _LINE_BREAK, False)
+                cell_text.insertControlCharacter(cursor, _LINE_BREAK, True)
                 cursor.gotoEnd(False)
             if not seg:
                 continue
-            cell_text.insertString(cursor, seg, False)
+            cell_text.insertString(cursor, seg, True)
+            cursor.gotoEnd(False)
             # XTextCursor counts UTF-16 code units, not Python code points.
             cursor.goLeft(len(seg.encode("utf-16-le")) // 2, True)
             cursor.setPropertyValues(_LOOK_PROPS, values)
+            cursor.setPropertyValues(_ESC, portion.getPropertyValues(_ESC))
             cursor.gotoEnd(False)
-    if old.getString():
-        old.setString("")
+    # An empty paragraph writes nothing, so the selected old text is still there.
+    if cursor.getString():
+        cursor.setString("")
     _apply_link_look(cell, portions)
-    # Run attributes written onto the cell would otherwise become the cell's look.
-    cell.setPropertyValues(_LOOK_PROPS, tuple(wanted[name] for name in _LOOK_PROPS))
+    # After the link look: a cell holding only a link would otherwise take the
+    # link's color and underline as its own. This also puts whole-text bold,
+    # color or size back when Calc stored that styling on the cell.
+    _restore_cell_look(cell, wanted, {})
 
 
 def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
@@ -546,22 +586,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         if (
             direct_elements
             and all(not is_text_table(el) for el in direct_elements)
-            and not (
-                is_protected
-                and range_has_locked_cell(
-                    sheet.getCellRangeByPosition(
-                        addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1
-                    )
-                )
-            )
-            # A covered merge cell would hide a direct write; paste unmerges first.
-            and (
-                is_protected
-                or not any(
-                    _is_covered_merge_cell(sheet, int(addr.Column), int(addr.Row) + offset)
-                    for offset in range(len(direct_elements))
-                )
-            )
+            and _direct_write_allowed(sheet, addr, direct_elements, is_protected)
         ):
             # A one-cell write replaces that cell, including a one-cell array.
             # A taller paste still refuses an array that sits entirely inside the
