@@ -10,6 +10,7 @@ from com.sun.star.beans import PropertyValue
 
 from plugin.testing_runner import native_test
 from scripts.mcp_live_fuzz_uno import Helper
+from tests.testing_utils import TestingFactory
 
 
 def _dispatch(ctx, doc, command: str) -> None:
@@ -74,8 +75,5 @@ def test_snapshot_leaves_out_a_hidden_document(ctx):
             assert word not in (entry.get("text") or ""), entry
     finally:
         if hidden is not None:
-            try:
-                hidden.close(True)
-            except Exception:
-                hidden.dispose()
+            TestingFactory.close_doc(hidden)
         helper.close_all()
