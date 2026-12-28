@@ -901,3 +901,63 @@ def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
         del_cursor.setString.assert_called_once_with("")
     else:
         del_cursor.setString.assert_not_called()
+
+
+def test_replace_single_range_guards_whole_text_and_clears_keeping_para_objects():
+    """Untracked replace_single_range_with_content guards whole text (including multi-para) and drops the guard."""
+    from plugin.writer import html_import
+
+    model = MagicMock()
+    ctx = MagicMock()
+    text_obj = MagicMock()
+    text_obj.getString.return_value = ""
+    text_range = MagicMock()
+    text_range.getText.return_value = text_obj
+    guarded_range = MagicMock()
+    guarded_range.getText.return_value = text_obj
+    guard_cursor = MagicMock()
+    cursor = MagicMock()
+    text_obj.createTextCursorByRange.return_value = cursor
+    events: list[str] = []
+
+    with (
+        patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.record_changes.is_recording_changes", return_value=False),
+        patch(
+            "plugin.writer.html_replace.guard_whole_text",
+            side_effect=lambda _t, _r: (events.append("guard") or guarded_range, guard_cursor),
+        ) as mock_guard,
+        patch(
+            "plugin.writer.html_replace.clear_range_keeping_para_objects",
+            side_effect=lambda _t, _c: events.append("clear"),
+        ) as mock_clear,
+        patch(
+            "plugin.writer.html_replace._drop_guard_paragraph",
+            side_effect=lambda _m, _t, _g: events.append("drop"),
+        ) as mock_drop,
+        patch.object(html_import, "paragraph_format", return_value={"ParaStyleName": "Header"}),
+        patch.object(html_import, "restore_paragraph_format"),
+        patch.object(html_import, "insert_html_fragment_at_cursor"),
+    ):
+        html_replace.replace_single_range_with_content(model, text_range, "<b>New</b>", ctx)
+
+    mock_guard.assert_called_once_with(text_obj, text_range)
+    mock_clear.assert_called_once_with(text_obj, cursor)
+    mock_drop.assert_called_once_with(model, text_obj, guard_cursor)
+    assert events == ["guard", "clear", "drop"]
+
+    # Recording skips the untracked guard and clear helpers.
+    with (
+        patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.record_changes.is_recording_changes", return_value=True),
+        patch("plugin.writer.html_replace.guard_whole_text") as rec_guard,
+        patch("plugin.writer.html_replace.clear_range_keeping_para_objects") as rec_clear,
+        patch("plugin.writer.html_replace.strike_keeping_comments") as rec_strike,
+        patch.object(html_import, "paragraph_format", return_value={"ParaStyleName": "Header"}),
+        patch.object(html_import, "insert_html_fragment_at_cursor"),
+    ):
+        html_replace.replace_single_range_with_content(model, text_range, "<b>New</b>", ctx)
+
+    rec_guard.assert_not_called()
+    rec_clear.assert_not_called()
+    rec_strike.assert_called_once_with(model, cursor)

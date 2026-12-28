@@ -33,9 +33,12 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import (
+    clear_range_keeping_para_objects,
     direct_para_values,
+    drop_guard_paragraph,
     enumerable_range,
     go_right,
+    guard_whole_text,
     iter_elements,
     normalize_linebreaks as _normalize,
 )
@@ -1199,7 +1202,10 @@ def _replace_untracked_multi_para(
             before_write()
         if deleted_notes is not None:
             deleted_notes.extend(_note_labels(_note_portions(parsed_paras)))
-        text.createTextCursorByRange(target_range).setString("")
+        guarded, guard = guard_whole_text(text, target_range)
+        clear_range_keeping_para_objects(text, text.createTextCursorByRange(guarded))
+        if guard is not None:
+            drop_guard_paragraph(text, guard)
         return []
 
     pairing = _pair_paragraphs([p.text for p in parsed_paras], new_text)
@@ -1244,7 +1250,7 @@ def _replace_untracked_multi_para(
 
     # 3. Delete removed paragraphs in contiguous runs (reverse order).
     for span in _removed_paragraph_spans(text, clipped, pairing.deletes):
-        span.setString("")
+        clear_range_keeping_para_objects(text, span)
     return []
 
 
@@ -1844,7 +1850,12 @@ def _replace_untracked(
         if not doomed:
             if before_write is not None:
                 before_write()
+            guard = None
+            if not new_text:
+                _guarded, guard = guard_whole_text(text, target_range)
             _apply_para_plan(text, plan)
+            if guard is not None:
+                drop_guard_paragraph(text, guard)
             return
     else:
         doomed = _replace_untracked_multi_para(
@@ -1871,10 +1882,15 @@ def _replace_untracked(
     if before_write is not None:
         before_write()
     deleted_notes.extend(_note_labels(doomed))
+    guard = None
+    if not new_text:
+        target_range, guard = guard_whole_text(text, target_range)
     for portion in doomed:
         text.createTextCursorByRange(portion).setString("")
     next_text = _relabel_kept_notes(old_text, new_text, kept_notes)
     _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
+    if guard is not None:
+        drop_guard_paragraph(text, guard)
 
 
 def replace_preserving_format(

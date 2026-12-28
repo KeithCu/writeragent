@@ -1363,3 +1363,54 @@ def test_raise_if_struck_note_kept_ignores_form_field_glyphs(monkeypatch):
             with pytest.raises(ToolExecutionError) as exc_info:
                 fmt.raise_if_struck_note_kept(object(), text, target, f"Revised clause{note_num[0]}")
             assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE", (glyph, note_num)
+
+
+def test_untracked_empty_replace_guards_and_drops_whole_text(monkeypatch):
+    """Untracked empty single- and multi-paragraph replaces guard whole text and drop the guard after clearing."""
+    from unittest.mock import patch
+    from plugin.writer import format_preserving_replace as fmt, record_changes
+
+    guard_token = object()
+    calls: list[str] = []
+
+    def _guard(text_obj, rng):
+        calls.append("guard")
+        return rng, guard_token
+
+    def _drop(text_obj, guard):
+        assert guard is guard_token
+        calls.append("drop")
+
+    def _clear(text_obj, doomed):
+        calls.append("clear")
+        doomed.setString("")
+
+    monkeypatch.setattr(record_changes, "is_recording_changes", lambda _m: False)
+
+    # Single-paragraph empty replacement wraps _apply_para_plan with guard/drop.
+    text = _FakeReplaceText()
+    target = _FakeReplaceRange(text, "Solo")
+    with (
+        patch.object(fmt, "guard_whole_text", side_effect=_guard),
+        patch.object(fmt, "drop_guard_paragraph", side_effect=_drop),
+    ):
+        assert fmt.replace_preserving_format(MagicMock(), target, "") is True
+    assert calls == ["guard", "drop"]
+    assert text.cursor.writes == [""]
+
+    # Multi-paragraph empty replacement guards, clears through clear_range_keeping_para_objects, and drops.
+    calls.clear()
+    multi_text = _FakeReplaceText()
+    multi_paras = [
+        _FakeReplacePara([_FakeReplacePortion("A")]),
+        _FakeReplacePara([_FakeReplacePortion("B")]),
+    ]
+    multi_target = _FakeReplaceRange(multi_text, "A\nB", multi_paras)
+    with (
+        patch.object(fmt, "guard_whole_text", side_effect=_guard),
+        patch.object(fmt, "drop_guard_paragraph", side_effect=_drop),
+        patch.object(fmt, "clear_range_keeping_para_objects", side_effect=_clear),
+        patch.object(fmt, "raise_if_breaks_dropped"),
+    ):
+        assert fmt.replace_preserving_format(MagicMock(), multi_target, "") is True
+    assert calls == ["guard", "clear", "drop"]

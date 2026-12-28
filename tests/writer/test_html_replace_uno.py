@@ -922,3 +922,111 @@ def test_whole_text_search_replace_keeps_header_text_boxes_uno(ctx: Any, doc: An
     assert tuple(doc.getTextFrames().getElementNames()) == ("HeaderBox",)
     assert _dp_names() == ["BoxPic", "HeaderBox"]
     assert len(list(iter_elements(header.createEnumeration()))) == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc: Any) -> None:
+    """Whole multi-paragraph header replaces and plain-text empty whole-text replaces keep AT_PARAGRAPH frames."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    body = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+    undo_mgr = doc.getUndoManager()
+
+    def _dp_names() -> list[str]:
+        dp = doc.getDrawPage()
+        return sorted(shape_name(dp.getByIndex(i)) for i in range(dp.getCount()))
+
+    def _clear() -> None:
+        header.setString("")
+        body.setString("")
+        for _pass in range(5):
+            dp = doc.getDrawPage()
+            if dp.getCount() == 0:
+                break
+            for idx in range(dp.getCount() - 1, -1, -1):
+                dp.getByIndex(idx).dispose()
+
+    def _seed(text_obj: Any, paras: tuple[str, ...], kind: str, anchor_para: int = 0) -> None:
+        _clear()
+        cur = text_obj.createTextCursor()
+        for idx, line in enumerate(paras):
+            if idx:
+                text_obj.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+            text_obj.insertString(cur, line, False)
+        anchor = text_obj.createTextCursor()
+        anchor.gotoStart(False)
+        for _step in range(anchor_para):
+            anchor.gotoNextParagraph(False)
+        if kind == "frame":
+            frame = doc.createInstance("com.sun.star.text.TextFrame")
+            frame.AnchorType = AT_PARAGRAPH
+            frame.Width, frame.Height = 4000, 2000
+            text_obj.insertTextContent(anchor, frame, False)
+            frame.setName("KeepBox")
+            frame.getText().setString("Box text")
+        elif kind == "textbox":
+            shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+            shape.AnchorType = AT_PARAGRAPH
+            shape.setSize(Size(4000, 2000))
+            text_obj.insertTextContent(anchor, shape, False)
+            shape.setName("KeepTB")
+            shape.setPropertyValue("TextBox", True)
+            shape.getPropertyValue("TextBoxContent").getText().setString("TB text")
+        else:
+            pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+            pic.GraphicURL = uno.systemPathToFileUrl(logo_32_path())
+            pic.AnchorType = AT_PARAGRAPH
+            text_obj.insertTextContent(anchor, pic, False)
+            pic.setName("KeepLogo")
+
+    # 1. Whole multi-paragraph header: HTML block, HTML inline, plain shrinking, and plain empty.
+    for kind, anchor_para, content, expected in (
+        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2"),
+        ("textbox", 0, "<b>Inline</b>", "Inline"),
+        ("frame", 1, "New1", "New1"),
+        ("logo", 0, "", ""),
+    ):
+        _seed(header, ("Hdr1", "Hdr2"), kind, anchor_para)
+        before_dp = _dp_names()
+        res = apply_tool.execute(tctx, target="search", old_content="Hdr1\nHdr2", content=content)
+        assert res.get("status") == "ok", (kind, anchor_para, content, res)
+        assert header.getString() == expected, (kind, anchor_para, content, repr(header.getString()))
+        assert _dp_names() == before_dp, (kind, anchor_para, content, before_dp, _dp_names())
+        undo_mgr.undo()
+        assert header.getString() == "Hdr1\nHdr2", (kind, anchor_para, content, "undo")
+        assert _dp_names() == before_dp, (kind, anchor_para, content, "undo dp")
+        undo_mgr.redo()
+        assert header.getString() == expected, (kind, anchor_para, content, "redo")
+        assert _dp_names() == before_dp, (kind, anchor_para, content, "redo dp")
+
+    # 2. Whole one-paragraph text: plain-text empty replacement in header and body (with style kept).
+    for where, text_obj, kind in (
+        ("header", header, "frame"),
+        ("header", header, "textbox"),
+        ("body", body, "frame"),
+        ("body", body, "logo"),
+    ):
+        _seed(text_obj, ("SoloTok",), kind)
+        if where == "body" and kind == "frame":
+            cur = body.createTextCursor()
+            cur.gotoStart(False)
+            cur.setPropertyValue("ParaStyleName", "Heading 1")
+        before_dp = _dp_names()
+        res = apply_tool.execute(tctx, target="search", old_content="SoloTok", content="")
+        assert res.get("status") == "ok", (where, kind, res)
+        assert text_obj.getString() == "", (where, kind, repr(text_obj.getString()))
+        assert _dp_names() == before_dp, (where, kind, before_dp, _dp_names())
+        if where == "body" and kind == "frame":
+            cur = body.createTextCursor()
+            cur.gotoStart(False)
+            assert cur.getPropertyValue("ParaStyleName") == "Heading 1"
+        undo_mgr.undo()
+        assert text_obj.getString() == "SoloTok", (where, kind, "undo")
+        assert _dp_names() == before_dp, (where, kind, "undo dp")
+        undo_mgr.redo()
+        assert text_obj.getString() == "", (where, kind, "redo")
+        assert _dp_names() == before_dp, (where, kind, "redo dp")

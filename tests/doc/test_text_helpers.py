@@ -2895,3 +2895,251 @@ def test_char_value_compares_by_identity(name, value, expected):
     from plugin.doc.text_helpers import char_value_compares_by_identity
 
     assert char_value_compares_by_identity(name, value) is expected
+
+
+class _MiniPara:
+    def __init__(self, text: str, *, style: str = "Standard", anchored: bool = False) -> None:
+        self.text = text
+        self.style = style
+        self.anchored = anchored
+        self.owner = None
+
+    def supportsService(self, svc: str) -> bool:
+        return svc == "com.sun.star.text.Paragraph"
+
+    def createContentEnumeration(self, _svc: str) -> FakeUnoEnum:
+        return FakeUnoEnum([object()] if self.anchored else [])
+
+    def getPropertyValue(self, name: str) -> str:
+        assert name == "ParaStyleName"
+        return self.style
+
+    def setPropertyValue(self, name: str, value: str) -> None:
+        assert name == "ParaStyleName"
+        self.style = value
+
+    def getStart(self):
+        return (self, 0)
+
+    def getEnd(self):
+        return (self, len(self.text))
+
+    def dispose(self) -> None:
+        if self.owner is not None:
+            self.owner.paras.remove(self)
+
+
+class _MiniText:
+    """In-memory multi-paragraph XText fake enforcing IsSelectFrameAnchoredAtPara deletion rules."""
+
+    def __init__(self, paras: list[_MiniPara]) -> None:
+        self.paras = paras
+        for p in paras:
+            p.owner = self
+        self.ops: list[str] = []
+
+    def _index_of(self, para: _MiniPara) -> int:
+        return self.paras.index(para)
+
+    def _resolve(self, pos) -> tuple[int, int]:
+        if isinstance(pos, _MiniCursor):
+            return pos.start
+        para, off = pos
+        return (self._index_of(para), off)
+
+    def getStart(self):
+        return (self.paras[0], 0)
+
+    def getEnd(self):
+        return (self.paras[-1], len(self.paras[-1].text))
+
+    def compareRegionStarts(self, a, b) -> int:
+        pa, pb = self._resolve(a), self._resolve(b)
+        return 1 if pa < pb else (0 if pa == pb else -1)
+
+    def createEnumeration(self) -> FakeUnoEnum:
+        return FakeUnoEnum(list(self.paras))
+
+    def createTextCursorByRange(self, rng):
+        if isinstance(rng, _MiniCursor):
+            return _MiniCursor(self, rng.start, rng.end)
+        if isinstance(rng, tuple):
+            pos = self._resolve(rng)
+            return _MiniCursor(self, pos, pos)
+        return _MiniCursor(self, self._resolve(rng.getStart()), self._resolve(rng.getEnd()))
+
+    def insertControlCharacter(self, pos, _ctrl: int, _absorb: bool) -> None:
+        p_idx, off = self._resolve(pos)
+        para = self.paras[p_idx]
+        tail_style = "Text body" if para.style == "Heading 1" else para.style
+        if off == 0:
+            # Splitting at offset 0 switches the surviving node to FollowStyle.
+            new_para = _MiniPara("", style=para.style, anchored=False)
+            new_para.owner = self
+            para.style = tail_style
+            self.paras.insert(p_idx, new_para)
+        else:
+            new_para = _MiniPara(para.text[off:], style=tail_style, anchored=False)
+            new_para.owner = self
+            para.text = para.text[:off]
+            self.paras.insert(p_idx + 1, new_para)
+        self.ops.append(f"break@{p_idx}:{off}")
+
+    def delete_span(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        s_p, s_o = start
+        e_p, e_o = end
+        if start == end:
+            return
+        self.ops.append(f"del@{s_p}:{s_o}-{e_p}:{e_o}")
+        at_sec_start = s_p == 0 and s_o == 0
+        at_sec_end = e_p == len(self.paras) - 1 and e_o == len(self.paras[-1].text)
+        not_backspace = not (s_p + 1 == e_p and e_o == 0 and s_o == len(self.paras[s_p].text))
+        for idx in range(s_p, e_p + 1):
+            p = self.paras[idx]
+            left = (s_p < idx) or (
+                s_p == idx and ((s_p != e_p and s_o == 0 and not_backspace) or (at_sec_start and at_sec_end))
+            )
+            right = (idx < e_p) or (
+                idx == e_p and ((e_p != s_p and e_o == len(p.text) and not_backspace) or (at_sec_end and at_sec_start))
+            )
+            if left and right:
+                p.anchored = False
+        if s_p == e_p:
+            p = self.paras[s_p]
+            p.text = p.text[:s_o] + p.text[e_o:]
+        else:
+            kept_anchor = any(self.paras[i].anchored for i in range(s_p, e_p + 1))
+            self.paras[s_p].text = self.paras[s_p].text[:s_o] + self.paras[e_p].text[e_o:]
+            self.paras[s_p].anchored = kept_anchor
+            del self.paras[s_p + 1 : e_p + 1]
+
+
+class _MiniCursor:
+    def __init__(self, text: _MiniText, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self._text = text
+        self._start_ref = (text.paras[start[0]], start[1])
+        self._end_ref = (text.paras[end[0]], end[1])
+
+    @property
+    def start(self) -> tuple[int, int]:
+        return (self._text._index_of(self._start_ref[0]), self._start_ref[1])
+
+    @start.setter
+    def start(self, pos: tuple[int, int]) -> None:
+        self._start_ref = (self._text.paras[pos[0]], pos[1])
+
+    @property
+    def end(self) -> tuple[int, int]:
+        return (self._text._index_of(self._end_ref[0]), self._end_ref[1])
+
+    @end.setter
+    def end(self, pos: tuple[int, int]) -> None:
+        self._end_ref = (self._text.paras[pos[0]], pos[1])
+
+    def getText(self) -> _MiniText:
+        return self._text
+
+    def getStart(self):
+        return self._start_ref
+
+    def getEnd(self):
+        return self._end_ref
+
+    def isCollapsed(self) -> bool:
+        return self.start == self.end
+
+    def gotoStartOfParagraph(self, expand: bool) -> bool:
+        pos = (self.start[0], 0)
+        self.start = pos
+        if not expand:
+            self.end = pos
+        return True
+
+    def gotoEndOfParagraph(self, expand: bool) -> bool:
+        p_idx = self.end[0]
+        pos = (p_idx, len(self._text.paras[p_idx].text))
+        self.end = pos
+        if not expand:
+            self.start = pos
+        return True
+
+    def gotoRange(self, other, expand: bool) -> None:
+        pos = self._text._resolve(other.getEnd() if isinstance(other, _MiniCursor) else other)
+        if expand:
+            self.end = pos
+        else:
+            self.start = self.end = pos
+
+    def goLeft(self, n: int, expand: bool) -> bool:
+        assert n == 1
+        p_idx, off = self.start
+        if off > 0:
+            new_pos = (p_idx, off - 1)
+        elif p_idx > 0:
+            new_pos = (p_idx - 1, len(self._text.paras[p_idx - 1].text))
+        else:
+            return False
+        self.start = new_pos
+        if not expand:
+            self.end = new_pos
+        return True
+
+    def goRight(self, n: int, expand: bool) -> bool:
+        assert n == 1
+        p_idx, off = self.end
+        if off < len(self._text.paras[p_idx].text):
+            new_pos = (p_idx, off + 1)
+        elif p_idx + 1 < len(self._text.paras):
+            new_pos = (p_idx + 1, 0)
+        else:
+            return False
+        self.end = new_pos
+        if not expand:
+            self.start = new_pos
+        return True
+
+    def setString(self, value: str) -> None:
+        assert value == ""
+        self._text.delete_span(self.start, self.end)
+        self.end = self.start
+
+    def createEnumeration(self) -> FakeUnoEnum:
+        return FakeUnoEnum(self._text.paras[self.start[0] : self.end[0] + 1])
+
+
+def test_guard_whole_text_and_clear_keeping_para_objects():
+    from plugin.doc.text_helpers import (
+        clear_range_keeping_para_objects,
+        drop_guard_paragraph,
+        guard_whole_text,
+    )
+
+    # Whole multi-paragraph text with AT_PARAGRAPH object on first paragraph: guard + clear keeps it.
+    text = _MiniText([_MiniPara("Line1", anchored=True), _MiniPara("Line2")])
+    whole = _MiniCursor(text, (0, 0), (1, 5))
+    clamped, guard = guard_whole_text(text, whole)
+    assert guard is not None
+    assert clamped.start == (0, 0) and clamped.end == (1, 5)
+    clear_range_keeping_para_objects(text, clamped)
+    # Guard paragraph holds the last slot; dropping it on an empty text keeps the object.
+    drop_guard_paragraph(text, guard)
+    assert len(text.paras) == 1
+    assert text.paras[0].text == ""
+    assert text.paras[0].anchored is True
+
+    # Whole one-paragraph Heading 1 text emptied to "" keeps both the object and Heading 1 style.
+    solo = _MiniText([_MiniPara("Heading", style="Heading 1", anchored=True)])
+    solo_rng = _MiniCursor(solo, (0, 0), (0, 7))
+    solo_clamped, solo_guard = guard_whole_text(solo, solo_rng)
+    assert solo_guard is not None
+    solo_clamped.setString("")
+    drop_guard_paragraph(solo, solo_guard)
+    assert len(solo.paras) == 1
+    assert solo.paras[0].anchored is True
+    assert solo.paras[0].style == "Heading 1"
+
+    # Without an AT_PARAGRAPH object or on a partial range, guard_whole_text returns None.
+    plain = _MiniText([_MiniPara("Line1"), _MiniPara("Line2")])
+    assert guard_whole_text(plain, _MiniCursor(plain, (0, 0), (1, 5)))[1] is None
+    anchored_partial = _MiniText([_MiniPara("Line1", anchored=True), _MiniPara("Line2")])
+    assert guard_whole_text(anchored_partial, _MiniCursor(anchored_partial, (0, 0), (0, 5)))[1] is None

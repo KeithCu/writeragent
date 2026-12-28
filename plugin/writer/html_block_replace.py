@@ -29,6 +29,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     char_value_compares_by_identity,
+    clear_range_keeping_para_objects,
     enumerable_range,
     ElementAnchor,
     imported_span,
@@ -586,7 +587,11 @@ def _replace_whole_paragraphs(
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
     struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with deletion_author_or_noop(model, doomed, strict=True):
-        kept_comments = strike_keeping_comments(model, doomed)
+        if recording:
+            kept_comments = strike_keeping_comments(model, doomed)
+        else:
+            clear_range_keeping_para_objects(text_obj, doomed)
+            kept_comments = False
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
         # on the emptied paragraph so re-importing the same name never mints "... Copy 1".
