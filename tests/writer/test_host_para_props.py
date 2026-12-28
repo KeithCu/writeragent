@@ -677,3 +677,21 @@ def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
     assert p_old.written == {"ParaLeftMargin": 400}
     assert "PageDescName" not in p_old.written
     assert p_bravo.written == {"ParaLeftMargin": 800}
+
+    # Unrelated rewrite with a different count restores nothing.
+    rewrite_hosts = (
+        host_para_props.HostPara("Footer", {"ParaAdjust": 3}, "Title"),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 400}, ""),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 800}, "Body"),
+    )
+    r0 = _FakePara("Footer", "Hello")
+    r1 = _FakePara("Footer", "World")
+    _run_restore(
+        [r0, r1],
+        rewrite_hosts,
+        "<p>Hello</p><p>World</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert r0.written == {}
+    assert r1.written == {}

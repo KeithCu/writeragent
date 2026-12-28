@@ -256,10 +256,11 @@ def restore_host_para_props(
     or header/footer rewrites, which clear the region first) and the counts differ, old and
     new paragraphs are paired by text so a surviving line keeps its direct layout. Exact
     text matches first; a changed block then matches without digits so a page-number field
-    can still pair. Blank paragraphs pair only between those matched lines. When the old
-    first paragraph moves off the first slot, it keeps layout such as tab stops and margins
-    and leaves its break and page style on the new first paragraph. A new line with no old
-    partner stays unmapped.
+    can still pair. Pairing runs only when at least one line matched that way; with no
+    surviving line the write is new text and every imported element stays unmapped. Blank
+    paragraphs pair only between those matched lines. When the old first paragraph moves
+    off the first slot, it keeps layout such as tab stops and margins and leaves its break
+    and page style on the new first paragraph. A new line with no old partner stays unmapped.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -384,7 +385,7 @@ def _match_para_text(text: str) -> str:
         return compact
     if any(ch.isdigit() for ch in text):
         return "#"
-    return compact
+    return ""
 
 
 def _pair_hosts_when_count_differs(
@@ -397,9 +398,11 @@ def _pair_hosts_when_count_differs(
     real lines and pairing stays cheap on documents with many empty paragraphs.
     Exact text matches first; the digit-free key runs only inside a ``replace`` block
     so lines that differ only by number keep their own layout. A same-length
-    ``replace`` on that second pass still pairs a line whose wording changed. Empty
-    paragraphs pair only in the gaps between those matched lines. An inserted line
-    stays unmapped.
+    ``replace`` on that second pass still pairs a line whose wording changed, but
+    only after at least one line matched exactly or without digits. With no
+    surviving line the write is new text, not an edit, so every element stays
+    unmapped. Empty paragraphs pair only in the gaps between those matched lines.
+    An inserted line stays unmapped.
     """
     old = [(i, host.text) for i, host in enumerate(hosts) if host is not None and host.text]
     new_paras = [
@@ -409,6 +412,7 @@ def _pair_hosts_when_count_differs(
     ]
     new = [(i, text) for i, text in new_paras if text]
     anchors: list[tuple[int, int]] = []
+    matched = False
 
     def match(
         old_block: list[tuple[int, str]],
@@ -416,6 +420,7 @@ def _pair_hosts_when_count_differs(
         key: Callable[[str], str],
         last: bool,
     ) -> None:
+        nonlocal matched
         ops = difflib.SequenceMatcher(
             None,
             [key(text) for _idx, text in old_block],
@@ -423,32 +428,35 @@ def _pair_hosts_when_count_differs(
             autojunk=False,
         ).get_opcodes()
         for op, a1, a2, b1, b2 in ops:
+            matched = matched or op == "equal"
             if op == "equal" or (last and op == "replace" and a2 - a1 == b2 - b1):
                 anchors.extend((old_block[a1 + k][0], new_block[b1 + k][0]) for k in range(a2 - a1))
             elif op == "replace" and not last:
                 match(old_block[a1:a2], new_block[b1:b2], _match_para_text, True)
 
     match(old, new, lambda text: text, False)
+    # With no surviving line this is a new text, not an edit.
+    if not matched:
+        return [(el, None) for el in elems]
 
     pairs: list[tuple[Any, HostPara | None]] = [(el, None) for el in elems]
     for old_idx, new_idx in anchors:
         pairs[new_idx] = (elems[new_idx], hosts[old_idx])
     # Empty paragraphs share one text, so pair them only between lines that already matched.
-    if anchors:
-        bounds = [(-1, -1), *anchors, (len(hosts), len(elems))]
-        for (old_lo, new_lo), (old_hi, new_hi) in zip(bounds, bounds[1:]):
-            old_empty = [
-                idx
-                for idx in range(old_lo + 1, old_hi)
-                if (host := hosts[idx]) is not None and not host.text
-            ]
-            new_empty = [
-                idx
-                for idx, text in new_paras
-                if new_lo < idx < new_hi and not text
-            ]
-            for old_idx, new_idx in zip(old_empty, new_empty):
-                pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    bounds = [(-1, -1), *anchors, (len(hosts), len(elems))]
+    for (old_lo, new_lo), (old_hi, new_hi) in zip(bounds, bounds[1:]):
+        old_empty = [
+            idx
+            for idx in range(old_lo + 1, old_hi)
+            if (host := hosts[idx]) is not None and not host.text
+        ]
+        new_empty = [
+            idx
+            for idx, text in new_paras
+            if new_lo < idx < new_hi and not text
+        ]
+        for old_idx, new_idx in zip(old_empty, new_empty):
+            pairs[new_idx] = (elems[new_idx], hosts[old_idx])
     # The first new paragraph keeps the old first paragraph's break and page style.
     first = hosts[0] if hosts else None
     if first is not None:

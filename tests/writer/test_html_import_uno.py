@@ -6979,17 +6979,16 @@ def test_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc: Any) ->
     assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
     assert paras[1].getPropertyValue("ParaLeftMargin") == 1000
 
-    # 2. full_document over 2 hosts: count mismatch pairs B/C with H1/H2 by the
-    # same-length replace of the two surviving paragraph slots.
+    # 2. full_document over 2 hosts: true count mismatch (3 != 2) restores nothing.
     _seed_leading_table_hosts(doc, count=2)
     res2 = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
     assert res2.get("status") == "ok", res2
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["B", "C"]
-    assert int(paras[0].getPropertyValue("ParaAdjust")) == 1  # RIGHT from H1
+    assert int(paras[0].getPropertyValue("ParaAdjust")) == default_adjust
     assert paras[0].getPropertyValue("ParaLeftMargin") == 0
-    assert int(paras[1].getPropertyValue("ParaAdjust")) == 3  # CENTER from H2
-    assert paras[1].getPropertyValue("ParaLeftMargin") == 2000
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
 
     # 3. Mid-document search over H1..H3 in [P0, H1, H2, H3, P4].
     _seed_leading_table_hosts(doc, count=3, prefix=True, suffix=True)
