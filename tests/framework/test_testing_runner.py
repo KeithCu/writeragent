@@ -706,7 +706,7 @@ def test_progress_appends_timestamp_only_to_suite_and_test_lines(
 def _run_filter_discovery(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    suite_names: tuple[str, ...],
+    suite_names: tuple[str, ...] | dict[str, str],
     filters: list[str],
     *,
     shard: int = 0,
@@ -715,14 +715,21 @@ def _run_filter_discovery(
     tests_dir = tmp_path / "tests"
     plugin_dir.mkdir(exist_ok=True)
     tests_dir.mkdir(exist_ok=True)
-    for name in suite_names:
-        (tests_dir / name).write_text(
-            "from plugin.testing_runner import native_test\n"
-            "@native_test\n"
-            "def test_ok(ctx):\n"
-            "    pass\n",
-            encoding="utf-8",
-        )
+    default_body = (
+        "from plugin.testing_runner import native_test\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+    )
+    items = (
+        suite_names.items()
+        if isinstance(suite_names, dict)
+        else ((name, default_body) for name in suite_names)
+    )
+    names: list[str] = []
+    for name, body in items:
+        names.append(name)
+        (tests_dir / name).write_text(body, encoding="utf-8")
 
     opts = tr.current_office().options
     monkeypatch.setattr(opts, "use_user_profile", False)
@@ -735,7 +742,7 @@ def _run_filter_discovery(
     monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
     monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
 
-    mod_names = [f"plugin.tests.{name[:-3]}" for name in suite_names]
+    mod_names = [f"plugin.tests.{name[:-3]}" for name in names]
     try:
         ctx = types.SimpleNamespace(getServiceManager=lambda: object())
         return json.loads(tr.run_all_tests(ctx))
@@ -799,6 +806,134 @@ def test_sharded_path_filters_run_each_shards_file_and_fail_on_typo(
     msg = summary["suites"][0]["log"][0]
     assert typo in msg
     assert all(rel not in msg for rel in rels)
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected_missing", "expected_absent"),
+    [
+        (["test_ok", "test_typo"], "test_typo", "test_ok"),
+        (["tests/test_ok_uno.py", "test_ok", "test_typo"], "test_typo", "test_ok"),
+        (["tests/test_ok_uno.test_ok,test_typo"], "tests/test_ok_uno.test_typo", "test_ok,"),
+        (["test_ok_uno.test_ok,test_typo"], "test_ok_uno.test_typo", "test_ok,"),
+        (["tests/test_ok_uno.test_ok", "tests/test_ok_uno.test_typo"], "tests/test_ok_uno.test_typo", "test_ok'"),
+        (["tests/test_ok_uno.py.test_ok,test_typo"], "tests/test_ok_uno.test_typo", "test_ok,"),
+    ],
+)
+def test_unmatched_function_selector_beside_matching_selector_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    filters: list[str],
+    expected_missing: str,
+    expected_absent: str,
+) -> None:
+    summary = _run_filter_discovery(monkeypatch, tmp_path, ("test_ok_uno.py",), filters)
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 0
+    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    msg = summary["suites"][0]["log"][0]
+    assert expected_missing in msg
+    assert expected_absent not in msg
+
+
+def test_unmatched_packet_and_case_id_beside_match_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suites = {
+        "test_packets_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_f1_sample(ctx):\n"
+            "    pass\n"
+        )
+    }
+    for bad_pair, missing, present in ((["F", "Z"], "Z", "F"), (["f1", "f99"], "f99", "f1")):
+        summary = _run_filter_discovery(monkeypatch, tmp_path, suites, bad_pair)
+        assert summary.get("total_failed") == 1
+        assert summary.get("total_passed") == 0
+        assert [s["name"] for s in summary["suites"]] == ["discovery"]
+        msg = summary["suites"][0]["log"][0]
+        assert repr(missing) in msg
+        assert repr(present) not in msg
+
+
+def test_sharded_function_filters_allow_cross_shard_match_and_fail_on_typo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suites = {
+        name: (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            f"def {fn}(ctx):\n"
+            "    pass\n"
+        )
+        for name, fn in (("test_a_uno.py", "test_alpha"), ("test_b_uno.py", "test_beta"))
+    }
+    rels = [f"tests/{name}" for name in suites]
+    shard_files = {shard: tr._select_shard_paths(rels, shard) for shard in (1, 2)}
+    assert all(len(paths) == 1 for paths in shard_files.values())
+
+    for shard, expected in shard_files.items():
+        summary = _run_filter_discovery(
+            monkeypatch, tmp_path, suites, ["test_alpha", "test_beta"], shard=shard
+        )
+        assert summary.get("total_failed", 0) == 0
+        assert summary.get("total_passed") == 1
+        assert [s["name"] for s in summary["suites"]] == [Path(expected[0]).stem]
+
+    summary = _run_filter_discovery(
+        monkeypatch, tmp_path, suites, ["test_alpha", "test_typo"], shard=1
+    )
+    assert summary.get("total_failed") == 1
+    assert summary.get("total_passed") == 0
+    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    assert "test_typo" in summary["suites"][0]["log"][0]
+
+
+def test_run_module_suite_fails_missing_dotted_function_beside_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @tr.native_test
+    def test_ok(ctx=None):
+        return None
+
+    def test_helper(ctx=None):
+        return None
+
+    module = types.SimpleNamespace(
+        __file__="/tmp/tests/test_sample_uno.py",
+        test_ok=test_ok,
+        test_helper=test_helper,
+    )
+    opts = tr.current_office().options
+    monkeypatch.setattr(opts, "filters", ["/tmp/tests/test_sample_uno.test_ok,test_helper"])
+    monkeypatch.setattr(opts, "tier", "all")
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "test_sample_uno")
+    assert (passed, failed) == (0, 1)
+    assert "test_helper" in suite_log[0]
+    assert "test_ok" not in suite_log[0]
+
+
+def test_run_module_suite_skips_nightly_dotted_function_under_pr_tier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @tr.native_test
+    def test_ok(ctx=None):
+        return None
+
+    @tr.native_test(nightly=True)
+    def test_slow(ctx=None):
+        return None
+
+    module = types.SimpleNamespace(
+        __file__="/tmp/tests/test_sample_uno.py",
+        test_ok=test_ok,
+        test_slow=test_slow,
+    )
+    opts = tr.current_office().options
+    monkeypatch.setattr(opts, "filters", ["/tmp/tests/test_sample_uno.test_ok,test_slow"])
+    monkeypatch.setattr(opts, "tier", "pr")
+    passed, failed, _suite_log = tr.run_module_suite(object(), module, "test_sample_uno")
+    assert (passed, failed) == (1, 0)
 
 
 def test_missing_tests_tree_fails_the_run(monkeypatch, tmp_path) -> None:

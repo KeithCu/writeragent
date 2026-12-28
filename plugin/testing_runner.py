@@ -1024,6 +1024,15 @@ def _function_name_matches(name: str, filters: Sequence[str]) -> bool:
     return False
 
 
+def _test_def_names(full_path: str) -> list[str]:
+    """Return ``def test_*`` names found in *full_path*, or [] if unreadable."""
+    try:
+        source = Path(full_path).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return re.findall(r"(?m)^\s*def (test_\w*)", source)
+
+
 def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
     """True if this UNO file should load given CLI filters (path or test selector)."""
     if not filters:
@@ -1041,38 +1050,63 @@ def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
         return True
     if not func_filters:
         return False
-    try:
-        source = Path(full_path).read_text(encoding="utf-8")
-    except OSError:
-        return False
-    for def_name in re.findall(r"(?m)^\s*def (test_\w*)", source):
-        if _function_name_matches(def_name, func_filters):
-            return True
-    return False
+    return any(_function_name_matches(def_name, func_filters) for def_name in _test_def_names(full_path))
 
 
-def _unmatched_path_filter_error(
+def _unmatched_filter_error(
     filters: Sequence[str], candidates: Sequence[str]
 ) -> str | None:
-    """Return an error when any path filter matches no file in *candidates*.
+    """Return an error when any filter token matches no suite or test in *candidates*.
 
-    A path that selects nothing fails the run; otherwise a typo beside a
-    matching path reads as a pass. Takes the full discovered set, because a
-    path may belong to another shard.
+    Every token is checked so a typo beside a matching selector fails instead
+    of reading as a pass. Takes the full discovered set, because a matching
+    suite or test may belong to another shard.
     """
-    func_filters = _test_function_filters(filters)
-    path_filters = [f for f in filters if f not in func_filters]
-    unmatched = [
-        token
-        for token in path_filters
-        if not any(_module_matches_filters(path, [token]) for path in candidates)
-    ]
-    if not unmatched:
-        return None
-    return (
-        "No native test suites matched path filter(s) %r "
-        "(to run one test, use path/test_file.test_name)" % (unmatched,)
-    )
+    func_filters = set(_test_function_filters(filters))
+    defs_cache: dict[str, list[str]] = {}
+
+    def defs_for(path: str) -> list[str]:
+        if path not in defs_cache:
+            defs_cache[path] = _test_def_names(path)
+        return defs_cache[path]
+
+    unmatched_paths: list[str] = []
+    unmatched_funcs: list[str] = []
+    for token in filters:
+        parsed = _parse_dotted_selector(token)
+        if parsed is not None:
+            file_tok, funcs = parsed
+            matching_paths = [
+                path for path in candidates if _paths_refer_to_same_uno_file(path, file_tok)
+            ]
+            if not matching_paths:
+                unmatched_paths.append(token)
+                continue
+            defined = {name for path in matching_paths for name in defs_for(path)}
+            stem = file_tok[:-3]
+            unmatched_funcs.extend(f"{stem}.{fn}" for fn in funcs if fn not in defined)
+            continue
+        if token in func_filters:
+            if not any(
+                _function_name_matches(def_name, [token])
+                for path in candidates
+                for def_name in defs_for(path)
+            ):
+                unmatched_funcs.append(token)
+            continue
+        norm_tok = token.replace("\\", "/")
+        if not any(norm_tok in path.replace("\\", "/") for path in candidates):
+            unmatched_paths.append(token)
+
+    parts: list[str] = []
+    if unmatched_paths:
+        parts.append(
+            "No native test suites matched path filter(s) %r "
+            "(to run one test, use path/test_file.test_name)" % (unmatched_paths,)
+        )
+    if unmatched_funcs:
+        parts.append("No native tests matched filter(s) %r" % (unmatched_funcs,))
+    return "; ".join(parts) if parts else None
 
 
 # Only these modules run under ``--user-profile`` (and they are skipped otherwise).
@@ -2105,6 +2139,14 @@ def run_module_suite(
     name_filters = _test_function_filters(options.filters)
     dotted_funcs = _dotted_functions_for(str(getattr(module, "__file__", "") or ""), options.filters)
     if dotted_funcs is not None:
+        defined_names = {tf.__name__ for tf in test_funcs}
+        missing_dotted = [fn for fn in dotted_funcs if fn not in defined_names]
+        if missing_dotted:
+            msg = f"No tests matched filters {missing_dotted!r} (tier={options.tier!r}) in {name}"
+            _progress(f"SUITE filter miss {name}: {missing_dotted} tier={options.tier}")
+            set_windows_notebook_host(False)
+            _progress(f"SUITE end {name} passed=0 failed=1")
+            return 0, 1, [msg]
         exact_dotted = set(dotted_funcs)
         selected = [tf for tf in test_funcs if tf.__name__ in exact_dotted]
     elif options.exact_function_names:
@@ -2455,7 +2497,7 @@ def run_all_tests(ctx: Any) -> str:
                 )
                 if not filter_err:
                     options.filters = expanded
-                    filter_err = _unmatched_path_filter_error(expanded, test_candidates)
+                    filter_err = _unmatched_filter_error(expanded, test_candidates)
                 if filter_err:
                     test_candidates = []
 
