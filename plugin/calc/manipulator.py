@@ -86,13 +86,34 @@ from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException,
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_ctx, uno_any
+from plugin.framework.uno_context import enum_has_more, get_ctx, uno_any
 
 
 log = logging.getLogger("writeragent.calc")
 
 MAX_WRITE_CELLS = 250_000
 _CELL_FLAG_ANNOTATION = 8  # com.sun.star.sheet.CellFlags.ANNOTATION (offapi/com/sun/star/sheet/CellFlags.idl)
+_CELL_FLAG_STRING = 4  # com.sun.star.sheet.CellFlags.STRING; queryContentCells also returns CELLTYPE_EDIT
+# Hard formatting on a cell's text. Calc stores Western, Asian and complex-script
+# font, size, posture and weight separately (ScPatternAttr / EditEngine).
+_HARD_CHAR_STATE_PROPS = (
+    "CharColor",
+    "CharFontName",
+    "CharFontNameAsian",
+    "CharFontNameComplex",
+    "CharHeight",
+    "CharHeightAsian",
+    "CharHeightComplex",
+    "CharPosture",
+    "CharPostureAsian",
+    "CharPostureComplex",
+    "CharStrikeout",
+    "CharUnderline",
+    "CharWeight",
+    "CharWeightAsian",
+    "CharWeightComplex",
+)
+_CELL_CHAR_LOOK_PROPS = ("CharComplexColor",) + _HARD_CHAR_STATE_PROPS
 _ARRAY_PREVIEW_ROWS = 5
 _ARRAY_PREVIEW_COLS = 10
 _MAX_REPORTED_CELLS = 10
@@ -1561,6 +1582,41 @@ def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
     return filtered
 
 
+def _edit_char_props(
+    *,
+    bold: bool | None,
+    italic: bool | None,
+    font_color: int | None,
+    font_size: float | None,
+) -> list[tuple[str, Any]]:
+    """Character properties ``set_style`` asked for, including Asian and complex-script variants."""
+    props: list[tuple[str, Any]] = []
+    if bold is not None:
+        weight = FontWeight.BOLD if bold else FontWeight.NORMAL
+        props.extend((name, weight) for name in ("CharWeight", "CharWeightAsian", "CharWeightComplex"))
+    if italic is not None:
+        posture = ITALIC if italic else NONE
+        props.extend((name, posture) for name in ("CharPosture", "CharPostureAsian", "CharPostureComplex"))
+    if font_color is not None:
+        props.append(("CharColor", font_color))
+    if font_size is not None:
+        props.extend((name, font_size) for name in ("CharHeight", "CharHeightAsian", "CharHeightComplex"))
+    return props
+
+
+def _cell_has_hard_char_formatting(cell: Any) -> bool:
+    """True when any text portion in *cell* carries direct character formatting."""
+    paragraphs = cell.createEnumeration()
+    while enum_has_more(paragraphs):
+        portions = paragraphs.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            for name in _HARD_CHAR_STATE_PROPS:
+                if portion.getPropertyState(name).value == "DIRECT_VALUE":
+                    return True
+    return False
+
+
 class CellManipulator:
     """Manages data writing and style application to cells."""
 
@@ -1768,6 +1824,13 @@ class CellManipulator:
             clear_complex_color(target, "CharComplexColor", doc=self.bridge.doc)
         if font_size is not None:
             target.setPropertyValue("CharHeight", font_size)
+        # Cell properties do not rewrite hard edit attributes
+        # (ScDocFunc::ApplyAttributes passes nullptr for ScEditDataArray,
+        # sc/source/ui/docshell/docfunc.cxx:1530). Paint the same character
+        # values onto those text parts before autofit measures the range.
+        self._apply_char_style_to_hard_formatted_text(
+            target, bold=bold, italic=italic, font_color=font_color, font_size=font_size
+        )
         if h_align is not None:
             align_map: dict[str, Any] = {"left": LEFT, "center": CENTER, "right": RIGHT, "justify": BLOCK, "standard": STANDARD}
             if h_align.lower() in align_map:
@@ -1795,6 +1858,51 @@ class CellManipulator:
         elif autofit in ("rows", "both"):
             target.getRows().setPropertyValue("OptimalHeight", True)
         log.info("%s style updated.", address_or_range.upper())
+
+    def _apply_char_style_to_hard_formatted_text(
+        self,
+        target: Any,
+        *,
+        bold: bool | None,
+        italic: bool | None,
+        font_color: int | None,
+        font_size: float | None,
+    ) -> None:
+        """Write requested character properties onto text parts that have their own formatting.
+
+        ``insert_html`` stamps direct colour, size, weight and posture on every
+        run, so those runs keep the old look after the cell properties change.
+        A cursor over the whole cell text updates every part and leaves
+        unmentioned attributes (a bold word stays bold when only colour is set).
+        """
+        cursor_props = _edit_char_props(bold=bold, italic=italic, font_color=font_color, font_size=font_size)
+        if not cursor_props:
+            return
+        sheets = self.bridge.doc.getSheets()
+        # queryContentCells ignores CellFlags.EDITATTR (256); STRING (4) includes
+        # CELLTYPE_EDIT (sc/source/ui/unoobj/cellsuno.cxx:3405-3411).
+        for addr in target.queryContentCells(_CELL_FLAG_STRING).getRangeAddresses():
+            sheet = sheets.getByIndex(int(addr.Sheet))
+            for row in range(int(addr.StartRow), int(addr.EndRow) + 1):
+                for col in range(int(addr.StartColumn), int(addr.EndColumn) + 1):
+                    cell = sheet.getCellByPosition(col, row)
+                    if not _cell_has_hard_char_formatting(cell):
+                        continue
+                    saved = {name: cell.getPropertyValue(name) for name in _CELL_CHAR_LOOK_PROPS}
+                    cursor = cell.createTextCursor()
+                    cursor.gotoStart(False)
+                    cursor.gotoEnd(True)
+                    for name, value in cursor_props:
+                        cursor.setPropertyValue(name, value)
+                    if font_color is not None:
+                        clear_complex_color(cursor, "CharComplexColor", doc=self.bridge.doc)
+                    # ScCellTextData::UpdateData writes the cursor through
+                    # ScDocFunc::PutData (textuno.cxx:833-844, docfunc.cxx:1203-1280).
+                    # Uniform hard attributes on the edit text are copied back onto
+                    # the cell, so a colour write can replace CharHeight with the
+                    # runs' old size. Put the cell look back after the portions change.
+                    for name, value in saved.items():
+                        cell.setPropertyValue(name, value)
 
     def number_format_key(self, format_str: str) -> int:
         """Resolve a preset name or en-US format code to a document NumberFormat key."""

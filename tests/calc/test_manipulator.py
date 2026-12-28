@@ -872,6 +872,7 @@ def test_set_cell_style_clears_complex_colors_for_font_and_bg():
     info = MagicMock()
     info.hasPropertyByName.side_effect = lambda name: name in {"CharComplexColor", "CellBackgroundComplexColor"}
     cell.getPropertySetInfo.return_value = info
+    cell.queryContentCells.return_value.getRangeAddresses.return_value = ()
     bridge.resolve_range_or_address.return_value = cell
 
     blank_cc = object()
@@ -887,6 +888,54 @@ def test_set_cell_style_clears_complex_colors_for_font_and_bg():
     cell.setPropertyValue.assert_any_call("CharColor", 0x0000FF)
     cell.setPropertyValue.assert_any_call("CharComplexColor", blank_cc)
     assert probe.dispose.call_count == 2
+
+
+class _Enum:
+    def __init__(self, items: list[Any]):
+        self._items = list(items)
+
+    def hasMoreElements(self) -> bool:
+        return bool(self._items)
+
+    def nextElement(self) -> Any:
+        return self._items.pop(0)
+
+
+def test_set_cell_style_writes_requested_props_on_hard_formatted_text():
+    """Hard-formatted runs keep their own colour and size unless the text cursor is updated too."""
+    bridge = MagicMock()
+    target = MagicMock()
+    addr = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    target.queryContentCells.return_value.getRangeAddresses.return_value = (addr,)
+    bridge.resolve_range_or_address.return_value = target
+
+    portion = MagicMock()
+    portion.getPropertyState.side_effect = lambda name: SimpleNamespace(
+        value="DIRECT_VALUE" if name == "CharWeight" else "DEFAULT_VALUE"
+    )
+    para = MagicMock()
+    para.createEnumeration.return_value = _Enum([portion])
+    cell = MagicMock()
+    cell.createEnumeration.return_value = _Enum([para])
+    cell.getPropertyValue.side_effect = lambda name: f"saved-{name}"
+    cursor = MagicMock()
+    cursor.getPropertySetInfo.return_value.hasPropertyByName.return_value = False
+    cell.createTextCursor.return_value = cursor
+    sheet = MagicMock()
+    sheet.getCellByPosition.return_value = cell
+    bridge.doc.getSheets.return_value.getByIndex.return_value = sheet
+
+    CellManipulator(bridge).set_cell_style("A1", font_color=0xC00000, font_size=14)
+
+    target.queryContentCells.assert_called_once_with(4)
+    cursor.gotoStart.assert_called_once_with(False)
+    cursor.gotoEnd.assert_called_once_with(True)
+    cursor.setPropertyValue.assert_any_call("CharColor", 0xC00000)
+    cursor.setPropertyValue.assert_any_call("CharHeight", 14)
+    cursor.setPropertyValue.assert_any_call("CharHeightAsian", 14)
+    cursor.setPropertyValue.assert_any_call("CharHeightComplex", 14)
+    assert not any(call.args[0] == "CharWeight" for call in cursor.setPropertyValue.call_args_list)
+    cell.setPropertyValue.assert_any_call("CharHeight", "saved-CharHeight")
 
 
 def test_plan_write_lets_bridge_error_through():
