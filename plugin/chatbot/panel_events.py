@@ -47,9 +47,13 @@ class PanelEventsController:
     """Events controller for MCP, HTTP server events, and inline web search approval."""
 
     _panel: Any
+    _last_mcp_trouble: str
 
     def __init__(self, panel: Any) -> None:
         self._panel = panel
+        # Last MCP trouble line this controller wrote, so recovery can restore
+        # Ready only when that line is still showing.
+        self._last_mcp_trouble = ""
 
     def _torn_down(self) -> bool:
         return bool(self._panel._panel_teardown or self._panel.ctx is None)
@@ -85,9 +89,11 @@ class PanelEventsController:
             self._panel._subscribe(event_bus, "mcp:result", self._on_mcp_result)
             self._panel._subscribe(event_bus, "http:server_started", self._on_http_server_started)
             self._panel._subscribe(event_bus, "http:server_stopped", self._on_http_server_stopped)
-            self._panel._subscribe(event_bus, "http:server_failed", self._on_http_server_failed)
-            # The server starts with LibreOffice, usually before a sidebar exists.
-            self._on_http_server_failed()
+            self._panel._subscribe(event_bus, "http:server_failed", self._on_mcp_trouble)
+            self._panel._subscribe(event_bus, "mcp:tunnel_failed", self._on_mcp_trouble)
+            self._panel._subscribe(event_bus, "mcp:tunnel_synced", self._on_mcp_trouble)
+            # The server and tunnel start with LibreOffice, usually before a sidebar exists.
+            self._on_mcp_trouble()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
 
     def begin_inline_web_approval(self, query: str, event: Any) -> None:
@@ -205,14 +211,33 @@ class PanelEventsController:
 
         self._post_server_status(_("MCP server stopped"))
 
-    def _on_http_server_failed(self, **kwargs: Any) -> None:
+    def _on_mcp_trouble(self, **kwargs: Any) -> None:
         # Weight: a top-level import would pull the HTTP server and tunnel modules
         # into the panel import.
-        from plugin.mcp_server import mcp_start_failure
+        from plugin.framework.i18n import _
+        from plugin.mcp_server import mcp_trouble
 
-        text = mcp_start_failure()
-        if text:
-            self._post_server_status(text)
+        if self._torn_down():
+            return
+
+        def _write() -> None:
+            if self._torn_down():
+                return
+            # Tip: don't overwrite the status of a running send or approval.
+            if self._panel._send_busy or self._panel._approval_event is not None:
+                return
+            # Read here, not when the event is emitted: the tunnel can change
+            # state on a worker before this runs on the main thread.
+            text = mcp_trouble()
+            if text:
+                self._last_mcp_trouble = text
+                self._panel._set_status(text)
+            elif self._last_mcp_trouble and self._panel.status_control and self._panel.status_control.getText() == self._last_mcp_trouble:
+                # Leave a later write (send, start toast, …) in place.
+                self._last_mcp_trouble = ""
+                self._panel._set_status(_("Ready"))
+
+        self.post_to_main(_write)
 
     def _post_server_status(self, text: str) -> None:
         """MCP start/stop goes to the status line; a modal box would eat typed prompts."""
