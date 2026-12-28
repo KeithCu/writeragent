@@ -2615,3 +2615,80 @@ def is_writer_layout_copy(shape: Any, cache: list[tuple[Any, list[Any]]]) -> boo
     """True when *shape* is a Writer ``SwDrawVirtObj`` per-page layout copy."""
     anchor_text = writer_copy_anchor_text(shape)
     return anchor_text is not None and bool(writer_copied_masters(shape, anchor_text, cache))
+
+
+def raw_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
+    try:
+        count = xshapes.getCount()
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        return
+    for i in range(count):
+        try:
+            shape = xshapes.getByIndex(i)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            continue
+        yield i, shape
+
+
+def _pos_size_key(shape: Any) -> tuple[int, int, int, int] | None:
+    def _read() -> tuple[int, int, int, int]:
+        pos = shape.getPosition()
+        size = shape.getSize()
+        return int(pos.X), int(pos.Y), int(size.Width), int(size.Height)
+
+    return uno_read(_read, None)
+
+
+def resolve_writer_shape(page: Any, index: int, shape: Any) -> tuple[int, Any]:
+    """Map a Writer header/footer layout copy on *page* to its real (master) ``(index, shape)``.
+
+    A shape in a header or footer appears once per page on ``SwFmDrawPage``; every
+    slot before the master is a ``SwDrawVirtObj`` (``SwDrawVirtObj::AddToDrawingPage``,
+    ``sw/source/core/draw/dcontact.cxx:2374-2438``) where setting ``PolyPolygon``
+    crashes LibreOffice (``SvxShapePolyPolygon::SetPolygon`` casts it to ``SdrPathObj``,
+    ``svx/source/unodraw/unoshap2.cxx:1155-1161``) and ``dispose()``/``setString()``
+    drop edits. A repeated ``FrameShape`` fly returns the same UNO object on every
+    slot and resolves to the last one.
+    """
+    anchor_text = writer_copy_anchor_text(shape)
+    # Body and page-anchored shapes have one slot, so they need no page walk.
+    if anchor_text is None:
+        return index, shape
+
+    masters = writer_copied_masters(shape, anchor_text, [])
+    if not masters:
+        same = [(j, s) for j, s in raw_children(page) if uno_same(s, shape)]
+        return same[-1] if same else (index, shape)
+
+    if len(masters) > 1:
+        wanted_box = _pos_size_key(shape)
+        if wanted_box is not None:
+            masters = [m for m in masters if _pos_size_key(m) == wanted_box] or masters
+
+    slots = [(j, s) for j, s in raw_children(page) if any(uno_same(s, m) for m in masters)]
+    if not slots:
+        return index, shape
+    return next((pair for pair in slots if pair[0] > index), slots[-1])
+
+
+def writer_layout_master(shape: Any, doc: Any) -> Any:
+    """Return the real shape when *shape* is a Writer layout copy, else *shape*.
+
+    Header, footer, and repeated heading-row pictures appear as ``SwDrawVirtObj``
+    copies on ``SwFmDrawPage``. Reading ``Graphic`` on a copy crashes LibreOffice
+    (``SvxGraphicObject::getPropertyValueImpl`` casts it to ``SdrGrafObj``,
+    ``svx/source/unodraw/unoshap2.cxx:1487``). Two header pictures can share a
+    name, position, and size, so the master is the next matching draw-page slot
+    after the copy (``resolve_writer_shape``).
+    """
+    # Body pictures and Calc/Draw/Impress selections have no per-page copies, so
+    # they never need the draw page.
+    if writer_copy_anchor_text(shape) is None:
+        return shape
+    page = doc.getDrawPage()
+    idx = next((i for i, s in raw_children(page) if uno_same(s, shape)), None)
+    return shape if idx is None else resolve_writer_shape(page, idx, shape)[1]
