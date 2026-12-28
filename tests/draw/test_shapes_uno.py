@@ -5798,6 +5798,7 @@ def test_writer_text_frame_bold_caption_keeps_table_cell_weight_uno(ctx, doc):
     res = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New", bold=True)
 
     assert res["status"] == "ok", res
+    assert res.get("warnings") == [_TABLE_TEXT_WARNING], res
     caption_weights = [
         (portion.getString(), portion.CharWeight)
         for el in iter_elements(text.createEnumeration())
@@ -5807,6 +5808,53 @@ def test_writer_text_frame_bold_caption_keeps_table_cell_weight_uno(ctx, doc):
     ]
     assert caption_weights == [("New", 150.0)], caption_weights
     assert _text_weights(cell) == [("cell", 100.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_frame_edit_reports_tracked_redlines_uno(ctx, doc):
+    """A recorded text-frame text or bold edit reports tracked; a fill-only edit stays untracked."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text", False)
+
+    fill_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    fill_frame.setName("FillFrame")
+    fill_frame.setSize(Size(6000, 4000))
+    fill_frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), fill_frame, False)
+    fill_text = fill_frame.getText()
+    fill_text.insertString(fill_text.getStart(), "Caption", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res_text = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New text")
+        assert res_text["status"] == "ok", res_text
+        assert res_text.get("tracked") is True, res_text
+        assert res_text.get("pending_review") is True, res_text
+        assert "is not tracked" not in str(res_text.get("warning") or ""), res_text
+        assert doc.getRedlines().getCount() >= 1
+
+        # A later bold can fold into the existing redlines without raising the count.
+        res_bold = UpsertShape().execute(tctx, action="edit", name="PlainFrame", bold=True)
+        assert res_bold["status"] == "ok", res_bold
+        assert res_bold.get("warnings") in (None, []), res_bold
+        assert res_bold.get("tracked") is True, res_bold
+        assert "is not tracked" not in str(res_bold.get("warning") or ""), res_bold
+
+        before_fill = doc.getRedlines().getCount()
+        res_fill = UpsertShape().execute(tctx, action="edit", name="FillFrame", fill_color="#FF0000")
+        assert res_fill["status"] == "ok", res_fill
+        assert res_fill.get("tracked") is False, res_fill
+        assert "is not tracked" in str(res_fill.get("warning") or ""), res_fill
+        assert doc.getRedlines().getCount() == before_fill
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test

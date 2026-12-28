@@ -1208,6 +1208,34 @@ def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
     textbox_shape.createTextCursor.assert_not_called()
 
 
+def test_apply_shape_properties_text_frame_bold_skips_missing_char_weight():
+    """A Writer TextFrame has no CharWeight; bold still applies on its paragraphs."""
+
+    def _prop_obj(props: set[str]) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        return obj
+
+    para = _prop_obj({"CharWeight"})
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = para
+
+    frame = _prop_obj(set())
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
+    frame.getPropertyValue.return_value = False
+    frame.getString.return_value = "Caption"
+    frame.createEnumeration.return_value = enum
+
+    assert _apply_shape_properties(frame, {"bold": True}) == []
+    frame.setPropertyValue.assert_not_called()
+    para.setPropertyValue.assert_any_call("CharWeight", 150.0)
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")

@@ -53,8 +53,8 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
-from plugin.writer.record_changes import redline_kinds_covering, redline_spans
-from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
+from plugin.writer.record_changes import has_redline_overlapping, redline_kinds_covering, redline_spans
+from plugin.writer.recorded_edit import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.style_values import para_adjust_to_uno
@@ -1254,9 +1254,12 @@ def _apply_shape_properties(
                 "italic": kwargs.get("italic"),
                 "color": kwargs.get("text_color"),
             }
-            for prop_name, ok in apply_character_properties(shape, **char_props).items():
-                if not ok:
-                    failed_props.append(prop_name)
+            # A Writer TextFrame has no Char* properties (GetFramePropertyMap,
+            # sw/source/core/unocore/unomap1.cxx:786-819); the write belongs on its paragraphs.
+            if not (shape.getShapeType() == "FrameShape" and _is_writer_text_frame(shape)):
+                for prop_name, ok in apply_character_properties(shape, **char_props).items():
+                    if not ok:
+                        failed_props.append(prop_name)
             _apply_run_character_properties(shape, char_props)
 
         _try(failed_props, "text_properties", _apply_text_properties)
@@ -2194,7 +2197,10 @@ def _run_upsert_shape(
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
-        flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
+        if _text_frame_edit_was_recorded(ctx.doc, shape, kwargs, is_text_frame):
+            flag_tracked(result)
+        else:
+            flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
         return result
 
     # validate() rejects other actions; keep execute returning dict[str, Any] for ToolBase.execute.
@@ -3188,6 +3194,34 @@ def _is_writer_graphic(shape: Any) -> bool:
 
 def _is_writer_text_frame(shape: Any) -> bool:
     return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False))
+
+
+def _text_frame_edit_was_recorded(doc: Any, shape: Any, kwargs: dict[str, Any], is_text_frame: bool) -> bool:
+    """True when this text-frame edit left a tracked change on the frame's text.
+
+    Writer records Insert/Delete for a text replace and a Format redline for character
+    formatting. A later format can fold into an existing redline without raising the
+    redline count, so the report follows overlap on the frame text. Fill and name writes
+    record nothing, even when the frame already holds redlines from an earlier edit.
+    """
+    if not (
+        is_text_frame
+        and edit_is_recorded(doc)
+        and (
+            "text" in kwargs
+            or kwargs.get("text_color") not in (None, "")
+            or kwargs.get("font_size")
+            or kwargs.get("font_name")
+            or kwargs.get("bold") is not None
+            or kwargs.get("italic") is not None
+        )
+    ):
+        return False
+    text = shape.getText()
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    return has_redline_overlapping(doc, cursor)
 
 
 def _is_writer_embedded(shape: Any) -> bool:
