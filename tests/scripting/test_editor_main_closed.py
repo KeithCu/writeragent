@@ -139,7 +139,7 @@ def test_notify_save_stamps_session_envelope(monkeypatch):
 
 def test_closed_stamp_ignores_a_load_that_arrives_during_the_write(monkeypatch):
     _reset_closed_state()
-    em.session.remember_session({"session_id": "old", "mode": "calc_cell", "target": {"cell_address": "A1"}})
+    em.session.load({"session_id": "old", "mode": "calc_cell", "target": {"cell_address": "A1"}})
 
     ev1 = threading.Event()
     ev2 = threading.Event()
@@ -182,9 +182,9 @@ def test_write_parent_stamps_a_whole_session_pair(monkeypatch):
         toggle = False
         while not stop_event.is_set():
             if toggle:
-                em.session.remember_session({"session_id": "a", "mode": "calc_cell", "target": {"cell_address": "A1"}})
+                em.session.load({"session_id": "a", "mode": "calc_cell", "target": {"cell_address": "A1"}})
             else:
-                em.session.remember_session({"session_id": "b", "mode": "run_script", "target": {"script_name": "n"}})
+                em.session.load({"session_id": "b", "mode": "run_script", "target": {"script_name": "n"}})
             toggle = not toggle
 
     def write_loop():

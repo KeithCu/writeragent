@@ -138,8 +138,11 @@ class JediSession:
 class EditorSession:
     """Session identity and child process lifecycle under a single lock.
 
-    Guarantees load, closed-stamping, and window destruction coordinate atomically
-    without cross-lock races between pipe reader and GUI thread.
+    The pipe reader stores the id from the latest ``load``. Messages the page
+    sends carry that page's id through ``_write_parent``; ``ready``, ``flushed``,
+    and a window-close ``closed`` stamp this stored id. Guarantees load,
+    closed-stamping, and window destruction coordinate atomically without
+    cross-lock races between pipe reader and GUI thread.
     """
 
     def __init__(self) -> None:
@@ -165,19 +168,21 @@ class EditorSession:
         if new_target is not None:
             self.target = new_target
 
-    def remember_session(self, msg: dict[str, Any]) -> None:
-        with self.lock:
-            self._remember_locked(msg)
-
     def load(self, msg: dict[str, Any]) -> None:
         """Update session identity and clear closed_for in one lock hold so closed() sees the old pair or the new one, never a mix."""
         with self.lock:
             self._remember_locked(msg)
             self.closed_for = None
 
-    def closed(self) -> dict[str, Any] | None:
-        """Return stamped closed message payload if not already closed for current session."""
+    def closed(self, expected_id: str = "") -> dict[str, Any] | None:
+        """Return stamped closed message payload if not already closed for current session.
+
+        When *expected_id* is set, a load that replaced the session under this
+        lock leaves the newer id alone and returns None.
+        """
         with self.lock:
+            if expected_id and expected_id != self.session_id:
+                return None
             if self.closed_for == self.session_id:
                 return None
             self.closed_for = self.session_id
@@ -235,13 +240,31 @@ def _emit(message: dict[str, Any]) -> None:
         write_message(_ipc_stream, message)
 
 
-def _write_parent(message: dict[str, Any]) -> None:
+def _write_parent(
+    message: dict[str, Any],
+    session_id: str = "",
+    mode: str = "",
+    target: Any = None,
+) -> None:
+    """Write *message* to LibreOffice, stamped with a session id.
+
+    A page call passes the id the window is showing. An empty *session_id*
+    stamps the child's current session (``ready`` is left unstamped).
+    """
     kind = message_type(message)
     # Child-side twin of PersistentEditor.send's check; the message is still sent.
     if kind not in CHILD_TO_PARENT_TYPES:
         log.warning("editor_main: type %s is not handled by the host", kind)
     if kind and kind != "ready":
-        message = session.stamp(message)
+        if session_id:
+            message = stamp_session(
+                message,
+                session_id=session_id,
+                mode=mode,
+                target=target if isinstance(target, dict) else None,
+            )
+        else:
+            message = session.stamp(message)
     _emit(message)
 
 
@@ -277,7 +300,11 @@ def _pipe_reader_loop(stdin: IO[bytes]) -> None:
             # is the stdin reader, and evaluate_js deadlocks GTK / WebView2.
             # scripts_manager.js already feeds poll_messages into
             # handleScriptsManagerMessage, so a direct call also applied load twice.
-            if kind in PARENT_TO_CHILD_TYPES:
+            if kind == "flush":
+                # Reply on this pipe so flushed sits behind every message the
+                # window already sent; the host waits for it before opening.
+                _write_parent({"type": "flushed", "seq": msg.get("seq")})
+            elif kind in PARENT_TO_CHILD_TYPES:
                 if kind == "load":
                     session.load(msg)
                 _ui_queue.put(msg)
@@ -400,8 +427,7 @@ class EditorApi:
         return outcome
 
     def notify_dirty(self, dirty: bool = True, session_id: str = "", mode: str = "", target: Any = None) -> None:
-        session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
-        _write_parent({"type": "dirty", "dirty": bool(dirty)})
+        _write_parent({"type": "dirty", "dirty": bool(dirty)}, session_id=session_id, mode=mode, target=target)
 
     def notify_save(
         self,
@@ -424,8 +450,7 @@ class EditorApi:
             payload["action"] = action
         if script_name is not None:
             payload["script_name"] = _js_str(script_name)
-        session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
-        _write_parent(payload)
+        _write_parent(payload, session_id=session_id, mode=mode, target=target)
 
     def notify_run(
         self,
@@ -438,8 +463,7 @@ class EditorApi:
         self.notify_save(code, action="run", session_id=session_id, mode=mode, target=target, script_name=script_name)
 
     def notify_stop_run(self, session_id: str = "", mode: str = "", target: Any = None) -> None:
-        session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
-        _write_parent({"type": "stop_run"})
+        _write_parent({"type": "stop_run"}, session_id=session_id, mode=mode, target=target)
 
     def notify_save_script(
         self,
@@ -451,24 +475,44 @@ class EditorApi:
     ) -> None:
         self.notify_save(code, action="save", session_id=session_id, mode=mode, target=target, script_name=script_name)
 
-    def request_scripts(self) -> None:
-        _write_parent({"type": "request_scripts"})
+    def request_scripts(self, session_id: str = "") -> None:
+        _write_parent({"type": "request_scripts"}, session_id=session_id)
 
-    def save_script(self, name: str, code: str, origin: str = "user", requested: bool = False) -> None:
-        _write_parent({"type": "save_script", "name": name, "code": code, "origin": origin, "requested": bool(requested)})
+    def save_script(
+        self,
+        name: str,
+        code: str,
+        origin: str = "user",
+        requested: bool = False,
+        session_id: str = "",
+    ) -> None:
+        _write_parent(
+            {"type": "save_script", "name": name, "code": code, "origin": origin, "requested": bool(requested)},
+            session_id=session_id,
+        )
 
-    def delete_script(self, name: str, origin: str = "user") -> None:
-        _write_parent({"type": "delete_script", "name": name, "origin": origin})
+    def delete_script(self, name: str, origin: str = "user", session_id: str = "") -> None:
+        _write_parent({"type": "delete_script", "name": name, "origin": origin}, session_id=session_id)
 
-    def select_script(self, name: str) -> None:
-        _write_parent({"type": "select_script", "name": _js_str(name)})
+    def select_script(self, name: str, session_id: str = "") -> None:
+        _write_parent({"type": "select_script", "name": _js_str(name)}, session_id=session_id)
 
-    def ask_unsaved(self, name: str) -> None:
-        _write_parent({"type": "ask_unsaved", "name": _js_str(name)})
+    def ask_unsaved(self, name: str, session_id: str = "") -> None:
+        _write_parent({"type": "ask_unsaved", "name": _js_str(name)}, session_id=session_id)
 
-    def notify_cancel(self) -> None:
+    def notify_cancel(self, session_id: str = "") -> None:
+        # A Close click for a buffer the pipe reader has already replaced must
+        # not hide the window or end the newer session. The id check lives
+        # inside closed() so a load cannot land between the check and the stamp.
+        payload = session.closed(session_id)
+        if payload is None:
+            return
         log.info("editor_main: notify_cancel called; hiding window")
-        _send_closed_once()
+        try:
+            _emit(payload)
+            log.info("editor_main: sent closed")
+        except Exception:
+            log.debug("editor_main: closed write failed", exc_info=True)
         with contextlib.suppress(Exception):
             if session.window is not None:
                 session.window.hide()

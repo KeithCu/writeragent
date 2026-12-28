@@ -158,6 +158,13 @@ def test_run_python_dialog_cancel_keeps_dirty_cell_and_skips_native():
     )
     state.dirty = True
     pe.register_session(state)
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            pe._dispatch_incoming({"type": "flushed", "seq": message.get("seq")})
+
+    pe.send = _send  # type: ignore[method-assign]
     try:
         with patch.object(pr, "get_ctx", return_value=ctx):
             with patch.object(pr, "get_desktop") as mock_desktop:

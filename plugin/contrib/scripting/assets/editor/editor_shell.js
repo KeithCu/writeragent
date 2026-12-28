@@ -445,6 +445,9 @@
     getUi: function () {
       return ui;
     },
+    sessionId: function () {
+      return sessionId;
+    },
     applyUiFromLoad: function (msg) {
       if (msg && msg.ui) {
         ui = msg.ui;
@@ -471,6 +474,9 @@
   }
 
   document.getElementById("btn-run").addEventListener("click", function () {
+    if (!sessionId) {
+      return;
+    }
     if (runInFlight) {
       if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_stop_run) {
         window.pywebview.api.notify_stop_run(sessionId, currentMode, sessionTarget);
@@ -492,6 +498,9 @@
   });
 
   document.getElementById("btn-save").addEventListener("click", function () {
+    if (!sessionId) {
+      return;
+    }
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api) {
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
@@ -524,7 +533,7 @@
       window.editor.setValue("");
     }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_cancel) {
-      window.pywebview.api.notify_cancel();
+      window.pywebview.api.notify_cancel(sessionId);
     }
   });
 
