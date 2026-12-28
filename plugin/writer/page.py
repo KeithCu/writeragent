@@ -664,10 +664,52 @@ def resolve_page_style(doc: Any, style_name: str = "Standard") -> Any:
     return styles.getByName(style_name)
 
 
+def _page_styles_in_use(doc: Any) -> list[str]:
+    """Names of page styles that currently lay out a page of *doc*.
+
+    ``SwXStyle::isInUse`` looks the style up with ``SfxStyleSearchBits::Used``
+    (sw/source/core/unocore/unostyle.cxx).
+    """
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    return [name for name in styles.getElementNames() if styles.getByName(name).isInUse()]
+
+
 def _other_page_styles_in_use(doc: Any, style_name: str) -> list[str]:
     """Names of the page styles that lay out pages of *doc*, without *style_name*."""
+    return [name for name in _page_styles_in_use(doc) if name != style_name]
+
+
+def _first_page_style_name(doc: Any) -> str:
+    """Page style of the document's first page (cursor property ``PageStyleName``)."""
+    cursor = doc.getText().createTextCursor()
+    cursor.gotoStart(False)
+    return str(cursor.getPropertyValue("PageStyleName"))
+
+
+def default_page_style_name(doc: Any) -> str:
+    """``Standard`` when a page uses it; otherwise the style of the first page.
+
+    Word imports often give each section its own page style, so ``Standard`` can
+    exist and still lay out no page.
+    """
     styles = doc.getStyleFamilies().getByName("PageStyles")
-    return [name for name in styles.getElementNames() if name != style_name and styles.getByName(name).isInUse()]
+    if styles.hasByName("Standard") and styles.getByName("Standard").isInUse():
+        return "Standard"
+    return _first_page_style_name(doc)
+
+
+def page_style_name_for_tool(doc: Any, style_name: str | None) -> str:
+    """Named *style_name* when the caller passed one; otherwise ``default_page_style_name``."""
+    return style_name if style_name else default_page_style_name(doc)
+
+
+def _unused_page_style_note(doc: Any, style_name: str) -> str | None:
+    """Note when *style_name* lays out no page, so a header or footer on it does not show."""
+    if resolve_page_style(doc, style_name).isInUse():
+        return None
+    in_use = _page_styles_in_use(doc)
+    used = ", ".join("'%s'" % name for name in in_use) if in_use else "none"
+    return "No page uses page style '%s', so nothing shows. Page styles in use: %s." % (style_name, used)
 
 
 def _region_graphics_report(doc: Any, src_text: Any, dest_text: Any) -> tuple[int, list[str]]:
@@ -830,8 +872,10 @@ def get_page_style_properties(doc: Any, style_name: str = "Standard") -> dict[st
 
 _STYLE_PROPERTY = {
     "type": "string",
-    "default": "Standard",
-    "description": "The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).",
+    "description": (
+        "The name of the page style (see style_list(family='PageStyles')). "
+        "Omit to use Standard when a page uses it, otherwise the style of the first page."
+    ),
 }
 
 
@@ -949,7 +993,7 @@ class PageGetStyleProperties(ToolWriterPageBase):
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"style": _STYLE_PROPERTY}, "required": []}
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        return get_page_style_properties(ctx.doc, kwargs["style"])
+        return get_page_style_properties(ctx.doc, page_style_name_for_tool(ctx.doc, kwargs.get("style")))
 
 
 class PageSetStyleProperties(ToolWriterPageBase):
@@ -1018,7 +1062,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(doc, kwargs.get("style"))
         resolved = _resolve_page_style_target(doc, style_name)
         if isinstance(resolved, dict):
             return resolved
@@ -1142,7 +1186,8 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
     }
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_given = kwargs.get("style")
+        style_name = page_style_name_for_tool(ctx.doc, style_given)
         region = kwargs["region"]
         include_images = kwargs["include_images"]
 
@@ -1170,6 +1215,10 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
             "is_on": is_on,
             "format": "html",
         }
+        if style_given:
+            unused = uno_read(lambda: _unused_page_style_note(ctx.doc, style_name), None)
+            if unused:
+                result["note"] = unused
         if text_obj is not None:
             # Extras only; an unreadable walk reports no fields or images rather than failing the read.
             scan = uno_read(lambda: _scan_region_content(ctx.doc, text_obj), _empty_scan())
@@ -1245,7 +1294,8 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_given = kwargs.get("style")
+        style_name = page_style_name_for_tool(ctx.doc, style_given)
         region = kwargs["region"]
         content = kwargs["content"]
 
@@ -1348,13 +1398,17 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                         }
                     ],
                 )
-            others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
-            if others:
-                res["note"] = (
-                    f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
-                    + ", ".join(f"'{name}'" for name in others)
-                    + "."
-                )
+            unused = uno_read(lambda: _unused_page_style_note(ctx.doc, style_name), None) if style_given else None
+            if unused:
+                res["note"] = unused
+            else:
+                others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
+                if others:
+                    res["note"] = (
+                        f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
+                        + ", ".join(f"'{name}'" for name in others)
+                        + "."
+                    )
             if recording:
                 flag_tracked(res)
             return res
@@ -1614,7 +1668,8 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_given = kwargs.get("style")
+        style_name = page_style_name_for_tool(ctx.doc, style_given)
         region = kwargs["region"]
         old_content = kwargs["old_content"]
         new_text = kwargs["content"]
@@ -1665,6 +1720,10 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             ctx, style_name, region, text_obj, old_content, new_text, occurrence, all_matches, cs, hits, notes
         )
         res.update(MatchMode(cs, False).result_fields())
+        if style_given and res.get("status") == "ok":
+            unused = uno_read(lambda: _unused_page_style_note(ctx.doc, style_name), None)
+            if unused:
+                res["note"] = unused
         return res
 
     def _replace_in_region_text(
@@ -1756,7 +1815,7 @@ class PageGetColumns(ToolWriterPageBase):
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"style": _STYLE_PROPERTY}, "required": []}
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         target = _resolve_text_columns(ctx.doc, style_name)
         if isinstance(target, dict):
             return target
@@ -1797,7 +1856,7 @@ class PageSetColumns(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         column_count: int = kwargs["column_count"]
         spacing_mm = kwargs.get("spacing_mm")
 

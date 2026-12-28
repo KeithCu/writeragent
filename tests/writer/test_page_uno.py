@@ -2354,3 +2354,87 @@ def test_page_insert_break_after_text_ignores_a_table_further_on_uno(ctx, doc):
     assert para is not None
     assert para.getPropertyValue("BreakType") == PAGE_BEFORE
     assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == NONE
+
+
+def _footer_plain(doc, style_name):
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName(style_name)
+    if not style.getPropertyValue("FooterIsOn"):
+        return ""
+    text = style.getPropertyValue("FooterText")
+    return "" if text is None else text.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_footer_tools_follow_page_styles_in_use_uno(ctx, doc):
+    """Omitted header/footer style follows pages in use; a named unused style says nothing shows."""
+    from plugin.app import get_tools
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    tctx = writer_services_tool_context(doc, ctx)
+    tools = get_tools()
+
+    def get_footer(**kwargs):
+        return tools.execute(
+            "page_get_header_footer_text", tctx, region="footer", include_images=False, **kwargs
+        )
+
+    def set_footer(content, **kwargs):
+        return tools.execute(
+            "page_set_header_footer_text", tctx, region="footer", content=content, **kwargs
+        )
+
+    text = doc.getText()
+    text.setString("Body")
+    wrote = set_footer("<p>StdFooter</p>")
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "Standard", wrote
+    got = get_footer()
+    assert got["status"] == "ok", got
+    assert got["style_name"] == "Standard", got
+    assert "StdFooter" in got["content"]
+
+    # First page uses another style, but Standard still lays out a later page.
+    text.createTextCursor().setPropertyValue("PageDescName", "First Page")
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Later", False)
+    text.createTextCursorByRange(text.getEnd()).setPropertyValue("PageDescName", "Standard")
+    assert styles.getByName("Standard").isInUse()
+    assert styles.getByName("First Page").isInUse()
+    first_wrote = set_footer("<p>FirstFooter</p>", style="First Page")
+    assert first_wrote["status"] == "ok", first_wrote
+    got = get_footer()
+    assert got["style_name"] == "Standard", got
+    assert "StdFooter" in got["content"]
+    assert "FirstFooter" not in got["content"]
+    wrote = set_footer("<p>StdFooter2</p>")
+    assert wrote["style_name"] == "Standard", wrote
+    assert "StdFooter2" in _footer_plain(doc, "Standard")
+    assert "FirstFooter" in _footer_plain(doc, "First Page")
+
+    # The only paragraph starts on its own page style, so Standard lays out no page.
+    text.setString("Only")
+    text.createTextCursor().setPropertyValue("PageDescName", "First Page")
+    assert not styles.getByName("Standard").isInUse()
+    shown = set_footer("<p>ShownFooter</p>", style="First Page")
+    assert shown["status"] == "ok", shown
+    hidden = set_footer("<p>HiddenFooter</p>", style="Standard")
+    assert hidden["status"] == "ok", hidden
+    assert hidden["style_name"] == "Standard", hidden
+    assert "note" in hidden, hidden
+    assert "First Page" in hidden["note"]
+    assert "nothing shows" in hidden["note"]
+    named = get_footer(style="Standard")
+    assert named["style_name"] == "Standard", named
+    assert "HiddenFooter" in named["content"]
+    assert "note" in named, named
+    assert "First Page" in named["note"]
+    got = get_footer()
+    assert got["style_name"] == "First Page", got
+    assert "ShownFooter" in got["content"]
+    assert "HiddenFooter" not in got["content"]
+    wrote = set_footer("<p>ChangedFooter</p>")
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "First Page", wrote
+    assert "ChangedFooter" in _footer_plain(doc, "First Page")
+    assert "HiddenFooter" in _footer_plain(doc, "Standard")
