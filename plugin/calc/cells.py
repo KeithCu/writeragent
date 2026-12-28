@@ -574,7 +574,14 @@ class WriteCellRange(ToolBase):
                     msg = f"Copied {rows_copied}×{last['cols_copied']} from {source} onto {len(rn)} ranges."
                     if filtered:
                         msg += filtered_copy_note(filtered, cleared_first_row=rows_copied == 0)
-                extra = {"rows_filtered_out": filtered} if filtered else {}
+                extra: dict[str, Any] = {"rows_filtered_out": filtered} if filtered else {}
+                warnings: list[Any] = []
+                for res in results:
+                    for warn in res.get("warnings", []):
+                        if warn not in warnings:
+                            warnings.append(warn)
+                if warnings:
+                    extra["warnings"] = warnings
                 return make_tool_ok(
                     message=msg,
                     rows_copied=rows_copied,
