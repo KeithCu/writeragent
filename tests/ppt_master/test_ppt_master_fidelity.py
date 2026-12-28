@@ -275,7 +275,7 @@ def test_evaluate_slide_fidelity_closes_on_early_returns(monkeypatch, tmp_path: 
     from plugin.framework import scratch_writer
 
     doc4 = DummyDoc()
-    doc4.getRuntimeUID = lambda: "fidelity-uid"  # type: ignore[attr-defined]
+    doc4.RuntimeUID = "fidelity-uid"  # type: ignore[attr-defined]
     monkeypatch.setattr(scratch_writer, "_scratch_uids", {"fidelity-uid"})
     monkeypatch.setattr(fidelity, "import_pptx_slide_to_odp", lambda *args, **kwargs: (doc4, DummyPage()))
     monkeypatch.setattr(

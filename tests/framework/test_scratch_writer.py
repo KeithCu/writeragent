@@ -216,7 +216,7 @@ def test_new_blank_writer_returns_none_if_load_fails():
 
 def _fake_uid_doc(uid: str):
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = uid
+    doc.RuntimeUID = uid
     return doc
 
 

@@ -384,8 +384,19 @@ class NamedRangeEdit(ToolCalcRangeBase):
 
         old_name = nr.getName()
         new_clean = new_name.strip() if new_name is not None else ""
-        if new_clean == old_name:
+        # ScNamedRangesObj::getByName constructs the object with the caller's spelling
+        # (sc/source/ui/unoobj/nameuno.cxx), so confirm new_clean matches a stored name
+        # from getElementNames before treating the rename as a no-op.
+        if new_clean == old_name and new_clean in container.getElementNames():
             new_clean = ""
+        # Calc looks names up without case using the active locale (ScNamedRangesObj::hasByName,
+        # sc/source/ui/unoobj/nameuno.cxx), so compare TokenIndex instead of Python case folding:
+        # the new spelling is a case-only rename only when it resolves to this same entry.
+        case_only_rename = (
+            bool(new_clean)
+            and container.hasByName(new_clean)
+            and container.getByName(new_clean).getPropertyValue("TokenIndex") == nr.getPropertyValue("TokenIndex")
+        )
         if new_clean:
             # setName does not run IsNameValid, so reject A1, Sales.2026,
             # 1abc, and names with spaces before opening the undo bracket.
@@ -396,7 +407,7 @@ class NamedRangeEdit(ToolCalcRangeBase):
             invalid = _defined_name_error(new_clean)
             if invalid:
                 return self._tool_error(invalid, code="INVALID_NAME")
-            if container.hasByName(new_clean):
+            if not case_only_rename and container.hasByName(new_clean):
                 return self._tool_error(f"Cannot rename to '{new_clean}': a named range with that name already exists in scope '{effective_scope}'.", code="NAMED_RANGE_EXISTS")
 
         try:
@@ -437,21 +448,23 @@ class NamedRangeEdit(ToolCalcRangeBase):
             # Refuse any same-spelled name in the other scope without checking uses:
             # a conditional format, a data validation, or a named range whose base
             # cell is on another sheet would switch to the same-spelled name when
-            # the file is reloaded or a name is edited.
-            if sheet_obj is None:
-                sheets = doc.getSheets()
-                for idx in range(sheets.getCount()):
-                    sh = sheets.getByIndex(idx)
-                    if sh.NamedRanges.hasByName(new_clean):
-                        return self._tool_error(
-                            f"Cannot rename '{old_name}' to '{new_clean}': sheet '{sh.getName()}' already has a local named range '{new_clean}', which would shadow it.",
-                            code="INVALID_PARAM",
-                        )
-            elif doc.NamedRanges.hasByName(new_clean):
-                return self._tool_error(
-                    f"Cannot rename '{old_name}' to '{new_clean}': a global named range '{new_clean}' exists, which the renamed local name would shadow.",
-                    code="INVALID_PARAM",
-                )
+            # the file is reloaded or a name is edited. A case-only rename is
+            # exempt because the names already match, so it adds no new shadow.
+            if not case_only_rename:
+                if sheet_obj is None:
+                    sheets = doc.getSheets()
+                    for idx in range(sheets.getCount()):
+                        sh = sheets.getByIndex(idx)
+                        if sh.NamedRanges.hasByName(new_clean):
+                            return self._tool_error(
+                                f"Cannot rename '{old_name}' to '{new_clean}': sheet '{sh.getName()}' already has a local named range '{new_clean}', which would shadow it.",
+                                code="INVALID_PARAM",
+                            )
+                elif doc.NamedRanges.hasByName(new_clean):
+                    return self._tool_error(
+                        f"Cannot rename '{old_name}' to '{new_clean}': a global named range '{new_clean}' exists, which the renamed local name would shadow.",
+                        code="INVALID_PARAM",
+                    )
             target_sheet_idx = int(sheet_obj.getRangeAddress().Sheet) if sheet_obj is not None else None
             used_cells, _used_names = refs_to_named_range(doc, nr, target_sheet_idx, effective_scope)
             if used_cells:

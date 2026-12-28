@@ -595,11 +595,26 @@ def test_parse_cli_default_is_headless_suite(monkeypatch) -> None:
     monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
     monkeypatch.setattr(tr.current_office().options, "show_window", False)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
     rest = tr._parse_cli_args(["--visible", "test_charts_uno"])
     assert tr.current_office().options.use_user_profile is False
     assert tr.current_office().options.show_window is True
     assert tr.current_office().options.tier == "all"
     assert rest == ["test_charts_uno"]
+
+
+def test_parse_cli_tier_reads_env_and_cli_overrides_env(monkeypatch) -> None:
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "pr")
+    tr._parse_cli_args(["test_charts_uno"])
+    assert tr.current_office().options.tier == "pr"
+
+    tr._parse_cli_args(["--tier", "nightly", "test_charts_uno"])
+    assert tr.current_office().options.tier == "nightly"
+
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "invalid")
+    with pytest.raises(SystemExit) as exc:
+        tr._parse_cli_args(["test_charts_uno"])
+    assert exc.value.code == 2
 
 
 def test_user_profile_soffice_argv_skips_nodefault_and_restore() -> None:
@@ -1026,6 +1041,43 @@ def test_failed_exit_stops_office_and_keeps_profile(
         tr._exit_after_summary(1)
 
     assert exc.value.code == 1
+    assert terminated == [1]
+    assert profile.is_dir()
+    captured = capsys.readouterr()
+    assert str(profile) in captured.err
+
+
+def test_run_main_stops_office_and_keeps_profile_when_main_raises(
+    monkeypatch, tmp_path: Path, _fake_officehelper, capsys
+) -> None:
+    office = tr.current_office()
+    monkeypatch.setattr(office.options, "use_user_profile", False)
+    monkeypatch.setattr(tr, "_seed_throwaway_profile", lambda _p: None)
+    _touch_soffice_next_to_helper(tmp_path)
+
+    tr._soffice_bootstrap_command()
+    profile = office.throwaway_profile_dir
+    assert profile is not None and profile.is_dir()
+
+    terminated: list[int] = []
+
+    class _FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self) -> None:
+            terminated.append(1)
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    monkeypatch.setattr(office, "soffice_proc", _FakeProc())
+    monkeypatch.setattr(tr, "_alias_runner_module", lambda: None)
+    monkeypatch.setattr(tr, "main", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        tr._run_main()
+
     assert terminated == [1]
     assert profile.is_dir()
     captured = capsys.readouterr()

@@ -1480,6 +1480,7 @@ def test_locked_cells_of_a_protected_sheet_are_refused_uno(ctx, doc):
         unlocked_html = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D3", "html": "<b>ok</b>"})
         assert unlocked_html["status"] == "ok", unlocked_html
         assert sheet.getCellByPosition(3, 2).getString() == "ok"
+        assert sheet.getCellByPosition(3, 2).getPropertyValue("CellProtection").IsLocked is False
 
         unlocked_merge = _execute_calc_tool(doc, ctx, "merge_cells", {"range": ["D1:D2"]})
         assert unlocked_merge["status"] == "ok", unlocked_merge
@@ -1964,3 +1965,29 @@ def test_delete_structure_refused_other_sheet_keeps_active_sheet_and_selection_u
         sel_addr = ctrl.getSelection().getRangeAddress()
         assert (sel_addr.Sheet, sel_addr.StartColumn, sel_addr.StartRow) == (0, 2, 3)
         assert costs.getCellRangeByName("A3").getValue() == 42.0
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_structure_names_crossing_array_formula(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(4):
+        sheet.getCellByPosition(0, r).setValue(r + 1)
+    sheet.getCellRangeByName("B1:B4").setArrayFormula("=A1:A4*2")
+    sheet.getCellRangeByName("D2:F4").setArrayFormula("=TRANSPOSE(A1:C3)")
+    doc.calculateAll()
+
+    row_err = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "rows", "start": 3})
+    assert row_err.get("status") == "error" and row_err.get("code") == "INVALID_PARAM", row_err
+    assert "B1:B4" in row_err["message"] and "B3" in row_err["message"], row_err
+
+    col_err = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "columns", "start": "E"})
+    assert col_err.get("status") == "error" and col_err.get("code") == "INVALID_PARAM", col_err
+    assert "D2:F4" in col_err["message"], col_err
+
+    del_err = _execute_calc_tool(doc, ctx, "delete_structure", {"structure_type": "rows", "start": 3})
+    assert del_err.get("status") == "error" and del_err.get("code") == "INVALID_PARAM", del_err
+    assert "B1:B4" in del_err["message"], del_err
+
+    after_ok = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "rows", "start": 5})
+    assert after_ok.get("status") == "ok", after_ok

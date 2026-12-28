@@ -141,13 +141,17 @@ def _wrap_html_fragment(html_content: str, extra_css: str | None = None) -> str:
     return '<!DOCTYPE html>\n<html>\n<head>\n%s\n</head>\n<body>\n%s\n</body>\n</html>' % (head, html_content)
 
 
-def ensure_html_linebreaks(content: str) -> str:
+def ensure_html_linebreaks(content: str, *, close_open_tail: bool = False) -> str:
     """Convert newlines to ``<br>``/``<p>`` when content is plain text
     and the active format is HTML, so LO's filter preserves them.
 
     Do not ``html.unescape`` here. Entry points normalize complete character
     references while keeping ``< > & " '`` escaped, and the StarWriter filter
     decodes entities itself so escaped markup stays literal text.
+
+    When *close_open_tail* is True (importing before text in the same
+    paragraph), append an empty ``<p></p>`` so the markup's last line does not
+    swallow the following paragraph.
     """
     if not content:
         return content
@@ -158,6 +162,16 @@ def ensure_html_linebreaks(content: str) -> str:
         content = strip_html_boilerplate(content)
     # A block tag or <br> means the content has its own paragraphs; wrapping it in <p> is invalid.
     if html_import_styles.LINEBREAK_MARKUP_RE.search(content):
+        # SwHTMLParser::Continue (sw/source/filter/html/swhtml.cxx:821-906) drops an empty
+        # trailing split node onto the following paragraph, keeping that paragraph intact; when
+        # content finishes with a non-zero content index (loose text or <br>), it instead
+        # overwrites the following paragraph's style and attrs and joins it onto the last line.
+        # Appending <p></p> closes any open last line and adds no paragraph when the content is
+        # already closed. It also gives a last line closed without spacing (such as loose text
+        # closed by </div>) the paragraph style's bottom spacing via SwHTMLParser::NewPara ->
+        # AddParSpace (swhtml.cxx:3969-3974, 2514-2539).
+        if close_open_tail:
+            content += "<p></p>"
         return _wrap_html_fragment(content)
 
     paras = html_import_styles.plain_paragraphs(content)
@@ -1082,37 +1096,64 @@ def _clear_one_html_paragraph_space(
     )
 
 
-_HEADING_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+_HTML_INDENT_PROPS = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+# The paragraph styles that <h1> to <h6> arrive in.
+_HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
+# Styles whose direct zero indents the HTML import writes; Text body is the style <p> and <li> arrive in.
+_HTML_INDENT_STYLES = _HTML_HEADING_STYLES | {"Text body"}
 
 
-def _reset_zero_heading_indents(para: Any) -> None:
-    """Reset direct zero indents that StarWriter writes onto ``<h1>``–``<h6>`` with inline CSS.
-
-    ``SwHTMLParser::SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:4858-4895``) sets all
-    three indent items directly to ``0`` whenever their defaults differ from the heading style's,
-    hiding the style's indents. Indents asked for by ``data-lo-para`` or inline ``style`` are
-    written afterwards and still win.
-    """
-    states = para.getPropertyStates(_HEADING_INDENT_PROPS)
-    vals = para.getPropertyValues(_HEADING_INDENT_PROPS)
-    zero = [
+def _zero_direct_indents(para: Any, props: Sequence[str]) -> frozenset[str]:
+    """Return the names in *props* set directly to ``0`` on *para*."""
+    states = para.getPropertyStates(props)
+    vals = para.getPropertyValues(props)
+    return frozenset(
         name
-        for name, state, val in zip(_HEADING_INDENT_PROPS, states, vals)
+        for name, state, val in zip(props, states, vals)
         if state.value == "DIRECT_VALUE" and val == 0
-    ]
+    )
+
+
+def _reset_zero_indents(para: Any, skip: frozenset[str]) -> None:
+    """Reset direct zero indents that StarWriter writes onto headings and ``Text body``.
+
+    ``SwHTMLParser::InsertAttrs`` (``sw/source/filter/html/htmlctxt.cxx:611-675``) writes all
+    three indent items directly from the HTML context stack (``0, 0, 0`` when no context indent
+    is set) for any inline ``style`` attribute, and ``SwHTMLParser::SetTextCollAttrs``
+    (``sw/source/filter/html/swhtml.cxx:4858-4895``) does the same when a style's indents differ
+    from those defaults. For ``<p>`` without ``class``, ``NewPara``
+    (``sw/source/filter/html/swhtml.cxx:4013-4044``) passes no context, so ``Text body``'s
+    indents are never loaded. Indents named in *skip* (from inline ``style`` or the import
+    target paragraph's own direct zeros) are kept; ``data-lo-para`` indents are written
+    afterwards and still win.
+    """
+    props = tuple(name for name in _HTML_INDENT_PROPS if name not in skip)
+    if not props:
+        return
+    zero = _zero_direct_indents(para, props)
     if zero:
         reset_properties_to_default(para, zero)
 
 
-def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any | None) -> None:
-    """Reset the 0.5 cm bottom margin and zero heading indents that LibreOffice's HTML import adds.
+def clear_html_paragraph_space(
+    model: Any,
+    text_obj: Any,
+    start: Any,
+    end: Any | None,
+    records: Sequence[html_import_styles.BlockRecord],
+    first_skip: frozenset[str],
+) -> None:
+    """Reset the 0.5 cm bottom margin and zero indents that LibreOffice's HTML import adds.
 
     LibreOffice gives an imported paragraph whose style has no bottom margin a direct 499 (0.5 cm)
     ``ParaBottomMargin``; resetting it lets each imported paragraph (for example a Word heading)
     show its style's spacing. Because Writer stores twips, any 0.5 cm bottom margin also reads 499
-    and is reset. A direct top margin that differs from the style is kept. For headings in
-    ``_HTML_HEADING_STYLES``, direct zero left, right, and first-line indents are reset too.
-    ``data-lo-para``, inline ``style`` margins and host restores are written afterwards and win.
+    and is reset. A direct top margin that differs from the style is kept. For styles in
+    ``_HTML_INDENT_STYLES`` (``Heading 1``–``Heading 6`` and ``Text body``), direct zero left,
+    right, and first-line indents not declared in *records*' ``inline_para_props`` (nor in
+    *first_skip* for the first walked paragraph, carrying the target paragraph's own direct
+    zeros) are reset too. ``data-lo-para`` margins and host restores are written afterwards and
+    win.
     """
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
@@ -1121,18 +1162,21 @@ def clear_html_paragraph_space(model: Any, text_obj: Any, start: Any, end: Any |
     if not element_names:
         return
     with record_changes.record_changes(model, False):
-        for walk_cur in _paragraph_starts(text_obj, start, end):
+        for idx, walk_cur in enumerate(_paragraph_starts(text_obj, start, end)):
             is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
-            is_heading = walk_cur.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
-            if not is_parspace and not is_heading:
+            is_indent_style = walk_cur.getPropertyValue("ParaStyleName") in _HTML_INDENT_STYLES
+            if not is_parspace and not is_indent_style:
                 continue
             para = paragraph_at(text_obj, walk_cur)
             if para is None:
                 continue
             if is_parspace:
                 _clear_one_html_paragraph_space(fam, element_names, para)
-            if is_heading:
-                _reset_zero_heading_indents(para)
+            if is_indent_style:
+                skip = records[idx].inline_para_props if idx < len(records) else frozenset()
+                if idx == 0:
+                    skip = skip | first_skip
+                _reset_zero_indents(para, skip)
 
 
 def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
@@ -1227,8 +1271,6 @@ def clear_stamped_style_attrs(
 
 
 _CHAR_HEIGHT_NAMES = ("CharHeight", "CharHeightAsian", "CharHeightComplex")
-# The paragraph styles that <h1> to <h6> arrive in.
-_HTML_HEADING_STYLES = frozenset(f"Heading {level}" for level in range(1, 7))
 
 
 def reset_copied_heading_size(
@@ -1599,7 +1641,41 @@ def _direct_char_names(para: Any) -> tuple[str, ...]:
     )
 
 
-def _set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
+_BOLD_WEIGHT_PROPS = ("CharWeight", "CharWeightAsian", "CharWeightComplex")
+
+
+def starts_with_char_formatting(cursor: Any) -> bool:
+    """True when *cursor* sits at offset 0 of a non-empty paragraph starting with bold or a character style.
+
+    Inserting block HTML directly at offset 0 makes ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-595``) copy direct character attributes at offset 0
+    into ``m_pTargetCharAttrs`` (stamped onto every imported paragraph by ``SetTextCollAttrs``,
+    ``:4835-4856``) and carry a starting character style (such as ``Strong Emphasis``) across
+    ``SplitContentNode`` / ``CutText`` (``sw/source/core/txtnode/ndtxt.cxx:642``) onto the first
+    imported paragraph. Uniform direct font/size (such as a monospace paragraph) is left alone
+    so callers that inherit those keep doing so. Checking both the collapsed cursor (which
+    sees run-level formatting even inside a content control or field) and the paragraph (which
+    catches direct bold promoted to the paragraph node) covers both cases.
+    """
+    if not (cursor.isCollapsed() and cursor.isStartOfParagraph() and not cursor.isEndOfParagraph()):
+        return False
+    char_style = cursor.getPropertyValue("CharStyleName")
+    if char_style and char_style != "Default Character Style":
+        return True
+    para = paragraph_at(cursor.getText(), cursor)
+    if para is None:
+        return False
+    for target in (cursor, para):
+        names = supported_para_names(target, _BOLD_WEIGHT_PROPS)
+        if names and any(
+            st.value == "DIRECT_VALUE" and float(val) > 100.0
+            for st, val in zip(target.getPropertyStates(names), target.getPropertyValues(names))
+        ):
+            return True
+    return False
+
+
+def set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
     """Switch *cursor*'s paragraph to *style* while preserving direct character and paragraph attributes.
 
     Changing ``ParaStyleName`` runs ``lcl_RstAttr`` (``sw/source/core/doc/docfmt.cxx:101``),
@@ -1693,7 +1769,7 @@ def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
             for run in iter_elements(para.createEnumeration())
         ):
             return None
-    _set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
+    set_style_keeping_direct(model, cursor, _ROOT_PARA_STYLE)
     return host_style, tail_style
 
 
@@ -1718,7 +1794,7 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
         (text_obj.createTextCursorByRange(end.getStart()),),
     ):
         if cur.getPropertyValue("ParaStyleName") == _ROOT_PARA_STYLE:
-            _set_style_keeping_direct(model, cur, style)
+            set_style_keeping_direct(model, cur, style)
 
 
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
@@ -1838,6 +1914,106 @@ def _drop_leading_block_guard(
         restore_numbering(guard, guard_num)
 
 
+_SPLIT_KEEP_PROPS = ("ParaKeepTogether", "ParaSplit")
+
+
+def _capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
+    """Capture target attributes that ``SwHTMLParser::CallParser`` moves off offset 0.
+
+    Returns ``{}`` when not at a collapsed start of a non-empty paragraph (an empty target is
+    filled rather than inserted before), or while Track Changes is recording (this path does not
+    alter tracked-change behavior). ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-574``) splits the target node twice at the insert
+    point. ``SwTextNode::SplitContentNode`` and ``SwTextNode::MakeNewTextNode``
+    (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3148-3163``, ``:3205-3206``) copy these
+    items to the new preceding node and reset or clear them on the original node.
+    """
+    if (
+        not cursor.isStartOfParagraph()
+        or not cursor.isCollapsed()
+        or cursor.isEndOfParagraph()
+        or record_changes.is_recording_changes(model)
+    ):
+        return {}
+    para = next(iter_elements(cursor.createEnumeration()), None)
+    target = para if para is not None else cursor
+    saved: dict[str, Any] = {
+        name: bool(target.getPropertyValue(name))
+        for name in _SPLIT_KEEP_PROPS
+        if target.getPropertyState(name).value == "DIRECT_VALUE"
+    }
+    fmt = numbering_format(cursor)
+    if fmt.get("NumberingIsNumber") is False:
+        saved["NumberingIsNumber"] = False
+    if fmt.get("ParaIsNumberingRestart"):
+        saved["ParaIsNumberingRestart"] = True
+    if "NumberingStartValue" in fmt:
+        saved["NumberingStartValue"] = fmt["NumberingStartValue"]
+    return saved
+
+
+def _restore_split_start_attrs(
+    model: Any,
+    text_obj: Any,
+    first: Any,
+    tail: Any,
+    saved: Mapping[str, Any],
+    *,
+    clear_first: bool,
+) -> None:
+    """Restore target attributes moved off offset 0 by ``SwHTMLParser::CallParser``'s splits.
+
+    When *clear_first* is True (no sacrificial guard node absorbed the split copies, or
+    ``keep_list`` made ``_drop_leading_block_guard`` copy them back from the guard onto the
+    first added block) and content was added before *tail*, remove those copies from the first
+    imported paragraph so numbering restarts, uncounted flags, and direct keep-with-next /
+    keep-lines-together overrides stay on the target paragraph instead of moving to the first
+    added block. Each clear checks that the first block still matches the saved value so a
+    value the imported content brought itself is left alone.
+    """
+    if clear_first and text_obj.compareRegionStarts(first, tail.getStart()) != 0:
+        first_para = paragraph_at(text_obj, first)
+        if first_para is not None:
+            for name in _SPLIT_KEEP_PROPS:
+                if (
+                    name in saved
+                    and first_para.getPropertyState(name).value == "DIRECT_VALUE"
+                    and bool(first_para.getPropertyValue(name)) == saved[name]
+                ):
+                    first_para.setPropertyToDefault(name)
+            if (
+                "NumberingStartValue" in saved
+                and int(first_para.getPropertyValue("NumberingStartValue")) == saved["NumberingStartValue"]
+            ):
+                # lcl_SetNodeNumStart (sw/source/core/unocore/unoobj.cxx:314-339) resets the start
+                # value for -1 and sets ParaIsNumberingRestart=True, so clear the restart afterwards.
+                first_para.setPropertyValue("NumberingStartValue", -1)
+                first_para.setPropertyValue("ParaIsNumberingRestart", False)
+            elif saved.get("ParaIsNumberingRestart") and bool(first_para.getPropertyValue("ParaIsNumberingRestart")):
+                first_para.setPropertyValue("ParaIsNumberingRestart", False)
+            if saved.get("NumberingIsNumber") is False and not bool(first_para.getPropertyValue("NumberingIsNumber")):
+                first_num = str(first_para.getPropertyValue("NumberingStyleName") or "")
+                if first_num == "Outline":
+                    # UNO ignores NumberingIsNumber=True for every paragraph
+                    # (SwUnoCursorHelper::SetCursorPropertyValue, unoobj.cxx:506-513), and
+                    # SwDoc::DelNumRules marks an outline paragraph not counted again; cycling
+                    # through _ROOT_PARA_STYLE resets RES_PARATR_LIST_ISCOUNTED.
+                    first_style = first_para.getPropertyValue("ParaStyleName")
+                    if first_style and first_style != _ROOT_PARA_STYLE:
+                        first_cur = text_obj.createTextCursorByRange(first.getStart())
+                        set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
+                        set_style_keeping_direct(model, first_cur, first_style)
+                elif is_list_rule(first_num):
+                    first_cur = text_obj.createTextCursorByRange(first.getStart())
+                    html_import_styles.count_in_list(first_cur)
+    tail_para = paragraph_at(text_obj, tail)
+    if tail_para is not None:
+        for name in _SPLIT_KEEP_PROPS:
+            if name in saved:
+                tail_para.setPropertyValue(name, saved[name])
+        restore_numbering(tail_para, saved)
+
+
 def import_at_unstyled_target(
     model: Any,
     text_obj: Any,
@@ -1864,9 +2040,11 @@ def import_at_unstyled_target(
 
     Returns ``(stamp_source, stamped, imported_end, missing_pictures)``: what
     ``clear_stamped_style_attrs`` still has to clear, and a cursor after the import. With
-    *post_walk* False and nothing stamped, *cursor* itself moves past the import and
-    *imported_end* is None. *missing_pictures* is what ``insert_html_fragment_at_cursor`` returned.
+    *post_walk* False, nothing stamped, and no split attributes captured, *cursor* itself
+    moves past the import and *imported_end* is None. *missing_pictures* is what
+    ``insert_html_fragment_at_cursor`` returned.
     """
+    split_saved = _capture_split_start_attrs(model, cursor)
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
         capture_absorb_style_stamp(model, cursor)
@@ -1883,7 +2061,7 @@ def import_at_unstyled_target(
             html = guarded
             guard_marker = candidate
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
-    imported_end = _parked_cursor(cursor) if post_walk or stamped else None
+    imported_end = _parked_cursor(cursor) if post_walk or stamped or split_saved else None
     try:
         missing_pictures = insert_html_fragment_at_cursor(
             cursor, html, wrap=False, advance=imported_end is None, model=model
@@ -1909,6 +2087,15 @@ def import_at_unstyled_target(
             insert_start_from_anchor(text_obj, start_anchor, cursor),
             imported_end or cursor,
             unstyled[1],
+        )
+    if split_saved:
+        _restore_split_start_attrs(
+            model,
+            text_obj,
+            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            imported_end or cursor,
+            split_saved,
+            clear_first=guard_marker is None or keep_list,
         )
     return stamp_source, stamped, imported_end, missing_pictures
 
@@ -1990,11 +2177,18 @@ def insert_mixed_or_plain_html(
     guard_first_block = bool(
         extracted.records and extracted.records[0].filled and extracted.records[0].inline_para_props
     )
+    # Read before the import so direct zero indents on the target survive on the first new block.
+    target_para = paragraph_at(text_obj, cursor)
+    host_zero_indents = (
+        _zero_direct_indents(target_para, _HTML_INDENT_PROPS)
+        if target_para is not None
+        else frozenset()
+    )
     stamp_source, stamped, imported_end, missing_pictures = import_at_unstyled_target(
         model,
         text_obj,
         cursor,
-        ensure_html_linebreaks(clean),
+        ensure_html_linebreaks(clean, close_open_tail=not cursor.isEndOfParagraph()),
         start_anchor,
         post_walk=styled or exit_list,
         guard_leading_block=guard_leading_block,
@@ -2034,12 +2228,17 @@ def insert_mixed_or_plain_html(
         # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
         # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
         space_start = text_obj.createTextCursorByRange(imported_start.getStart())
-        walk_space = (
-            uno_read(lambda: space_start.isStartOfParagraph(), True)
-            or uno_read(lambda: space_start.gotoNextParagraph(False), False)
-        )
+        at_para_start = uno_read(lambda: space_start.isStartOfParagraph(), True)
+        walk_space = at_para_start or uno_read(lambda: space_start.gotoNextParagraph(False), False)
         if walk_space:
-            clear_html_paragraph_space(model, text_obj, space_start, tail)
+            clear_html_paragraph_space(
+                model,
+                text_obj,
+                space_start,
+                tail,
+                extracted.records if at_para_start else extracted.records[1:],
+                host_zero_indents if at_para_start else frozenset(),
+            )
         if stamped:
             clear_stamped_style_attrs(model, text_obj, imported_start, tail, stamp_source, stamped)
 
@@ -2154,7 +2353,7 @@ def drop_leftover_paragraph(
     merge_forward_after_table: bool,
     model: Any = None,
     first_imported: Any = None,
-) -> None:
+) -> bool:
     """Drop the empty paragraph *leftover* left at the import point.
 
     ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) puts every
@@ -2181,11 +2380,14 @@ def drop_leftover_paragraph(
     Trailing content outside a block (``<table>...</table>tail``) takes over the
     paragraph at the insert point and leaves *leftover* at its end. That paragraph
     is not empty, so merging it forward would join the next paragraph onto it.
+
+    Returns True only when *leftover* was kept as the last paragraph of the text
+    after a table (``leftover.goRight(1, True)`` failed), and False otherwise.
     """
     at_paragraph_start = leftover.isStartOfParagraph()
     leftover.gotoEndOfParagraph(True)
     if leftover.getString() != "":
-        return
+        return False
     # A trailing inline (AS_CHARACTER) picture or formula stays in this paragraph and has no
     # text; an AT_CHARACTER object at a replaced paragraph edge (IsDestroyFrameAnchoredAtChar,
     # sw/source/core/undo/undobj.cxx:1690) rides along onto the joined paragraph instead.
@@ -2195,7 +2397,7 @@ def drop_leftover_paragraph(
         )
         for para in iter_elements(leftover.createEnumeration())
     ):
-        return
+        return False
     crossref_bms: list[str] = []
     if model is not None:
         for para in iter_elements(leftover.createEnumeration()):
@@ -2226,20 +2428,22 @@ def drop_leftover_paragraph(
                     bm.setName(bm_name)
                     leftover.getText().insertTextContent(target_cur, bm, False)
     if joined or not merge_forward_after_table or not at_paragraph_start:
-        return
+        return False
     # Joining backward keeps bookmarks, whereas merging forward deletes the
     # leftover paragraph and its bookmarks.
     if any(
         paragraph_has_non_text_portion(para, ignore_markers=True)
         for para in iter_elements(leftover.createEnumeration())
     ):
-        return
+        return False
     if leftover.goRight(1, True):
         following = leftover.getText().createTextCursorByRange(leftover.getEnd())
         if leftover.getString() in PARAGRAPH_BREAKS and not starts_new_page(following):
             leftover.setString("")
         else:
             leftover.collapseToStart()
+        return False
+    return True
 
 
 def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
@@ -2468,8 +2672,11 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # handled by sw/source/filter/html/swhtml.cxx SwHTMLParser::NextToken case HtmlTokenId::TITLE_ON,
     # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
     # Raising lets the caller's undo group roll back any text a replace already deleted.
+    split_saved = _capture_split_start_attrs(model, cursor)
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
+    if split_saved:
+        _restore_split_start_attrs(model, text, tail, tail, split_saved, clear_first=False)
     if text.compareRegionStarts(cursor.getStart(), tail.getStart()) != 0:
         # A range mark collapsed into an emptied paragraph (e.g. the window selection
         # KeepViewSelection holds) or a floating picture added by the import makes
@@ -2568,7 +2775,7 @@ def import_and_drop_leftover(
         # content has a table, the helper merges the leftover forward into the first deleted
         # paragraph, which Accept then empties: the same end state as without recording.
         with record_changes.record_changes(model, False):
-            drop_leftover_paragraph(
+            report.kept_table_tail = drop_leftover_paragraph(
                 leftover,
                 merge_forward_after_table=merge_forward_after_table and "<table" in content.lower(),
                 model=model,

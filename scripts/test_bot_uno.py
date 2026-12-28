@@ -10,7 +10,11 @@ relative to the merge-base with ``origin/master`` (committed, staged, unstaged,
 and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
 ``select_uno_files`` (direct UNO test edits, stem-matched UNO tests, and
 UNO tests using changed helpers under ``tests/``),
-excluding user-profile and demo-only suites. Invokes ``UNO_PROBE`` (default
+excluding user-profile and demo-only suites. Defaults to the ``pr`` tier
+(override with ``--tier`` or ``WRITERAGENT_UNO_TIER``), skipping files outside
+that tier before launching LibreOffice and passing ``WRITERAGENT_UNO_TIER`` to
+``plugin.testing_runner`` through the probe environment (``uno-probe.sh`` does
+not accept ``--tier``). Invokes ``UNO_PROBE`` (default
 ``~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh``) in one process when 6 or
 fewer UNO files are selected, or packs them across ``UNO_DEFAULT_WORKERS`` (3)
 parallel ``UNO_PROBE`` workers using the checked-in suite durations when more
@@ -30,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from plugin.testing_runner import UNO_TIERS, resolve_uno_tier, uno_file_in_tier  # noqa: E402
 from scripts.test_incremental import (  # noqa: E402
     get_branch_changed_files,
     select_uno_files,
@@ -43,6 +48,7 @@ from scripts.uno_parallel import (  # noqa: E402
 
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
 MAIN_CHECKOUT = Path.home() / "Desktop/Python/writeragent"
+DEFAULT_TIER = "pr"
 # Minimum 900s gives multi-file local test-bot runs headroom without waiting for
 # hung soffice processes forever; 25s/file still scales larger chunks upward.
 _PROBE_BASE_TIMEOUT = 900
@@ -94,7 +100,14 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         action="store_true",
         help="Print selected UNO test paths, one per line, and exit without running them.",
     )
+    parser.add_argument(
+        "--tier",
+        choices=UNO_TIERS,
+        default=None,
+        help="UNO test tier to run (default: WRITERAGENT_UNO_TIER env var or pr).",
+    )
     args = parser.parse_args(argv)
+    tier = resolve_uno_tier(args.tier, DEFAULT_TIER, parser)
 
     if os.environ.get("SKIP_UNO") == "1":
         print("test-bot: SKIP_UNO=1 — skipping isolated UNO tests", flush=True)
@@ -107,15 +120,23 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         )
         return 0
 
-    files = list_branch_uno_files(repo_root)
+    selected = list_branch_uno_files(repo_root)
+    files = [rel for rel in selected if uno_file_in_tier(str(repo_root), rel, tier)]
+    skipped = [rel for rel in selected if rel not in files]
     if args.print_files:
         for rel in files:
             print(rel, flush=True)
         return 0
 
+    if skipped:
+        print(
+            f"test-bot: skipping {len(skipped)} UNO test file(s) outside tier={tier}: {', '.join(skipped)}",
+            flush=True,
+        )
+
     if not files:
         print(
-            "test-bot: no matching UNO tests vs merge-base; skipping isolated UNO tests",
+            f"test-bot: no matching UNO tests vs merge-base for tier={tier}; skipping isolated UNO tests",
             flush=True,
         )
         return 0
@@ -131,6 +152,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     user_timeout = os.environ.get("UNO_PROBE_TIMEOUT")
     env = os.environ.copy()
     env.setdefault("WRITERAGENT_UNO_TEST_TIMEOUT", str(_TEST_BOT_UNO_TEST_TIMEOUT_SEC))
+    env["WRITERAGENT_UNO_TIER"] = tier
 
     chunks = uno_worker_chunks(files)
     specs: list[WorkerSpec] = []

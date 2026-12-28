@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 import uno
 import unohelper
 from com.sun.star.document import ChangedByOthersRequest, LockedOnSavingRequest, OwnLockOnDocumentRequest
-from com.sun.star.task import XInteractionHandler
+from com.sun.star.task import PasswordRequest, XInteractionHandler
 
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names
 from plugin.doc.document_research import document_entry, resolve_file_target
@@ -258,7 +258,7 @@ def _lock_refusal(path: str) -> _FilterError | None:
     )
 
 
-class _AbortPrompts(unohelper.Base, XInteractionHandler):  # type: ignore[misc]
+class AbortPrompts(unohelper.Base, XInteractionHandler):  # type: ignore[misc]
     """Answer every question LibreOffice asks during a save with Abort, so no dialog opens.
 
     A document opened from LibreOffice's UI keeps the UI's interaction handler, whose modal
@@ -282,13 +282,17 @@ class _AbortPrompts(unohelper.Base, XInteractionHandler):  # type: ignore[misc]
         # Select Abort before reading getRequest(): PyUNO before LO 26.8 leaves
         # AttributeError("args") set when unboxing a UNO Exception from Any.
         try:
-            self.request = Request.getRequest()
+            req = Request.getRequest()
         except Exception:
-            self.request = None
+            req = None
+        # Keep a PasswordRequest when a later error request follows it (as when
+        # loading an encrypted .odt), so callers report it as password-protected.
+        if not isinstance(self.request, PasswordRequest):
+            self.request = req
 
 
 def _save_failure(
-    prompts: _AbortPrompts,
+    prompts: AbortPrompts,
     exc: Exception,
     path: str,
     fallback_code: str,
@@ -452,7 +456,7 @@ class DocumentSave(ToolBase):
             # (SfxObjectShell::PreDoSaveAs_Impl in sfx2/source/doc/objstor.cxx).
             in_place = open_doc is not None
 
-        prompts = _AbortPrompts()
+        prompts = AbortPrompts()
         handler = create_property_value("InteractionHandler", prompts)
         if in_place:
             if not doc.hasLocation():
@@ -546,7 +550,7 @@ class DocumentExport(ToolBase):
                 if locked is not None:
                     return self._tool_error(locked.message, code=locked.code)
 
-        prompts = _AbortPrompts()
+        prompts = AbortPrompts()
         try:
             if use_sheet_filter:
                 _export_sheet_csv(doc, sheet_obj.getRangeAddress().Sheet + 1, path)

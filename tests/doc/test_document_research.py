@@ -350,11 +350,11 @@ def test_collect_open_file_urls_skips_scratch_document(monkeypatch):
 
         scratch_doc = MagicMock(name="scratch_doc")
         scratch_doc.getURL.return_value = scratch_url
-        scratch_doc.getRuntimeUID.return_value = "scratch-research-1"
+        scratch_doc.RuntimeUID = "scratch-research-1"
 
         real_doc = MagicMock(name="real_doc")
         real_doc.getURL.return_value = real_url
-        real_doc.getRuntimeUID.return_value = "real-1"
+        real_doc.RuntimeUID = "real-1"
 
         enum = MagicMock()
         enum.hasMoreElements.side_effect = [True, True, False]
@@ -387,7 +387,7 @@ def test_close_document_research_document_closes_temporary_open(monkeypatch):
 
     monkeypatch.setattr(scratch_writer, "_scratch_uids", {"uid-temp-1"})
     model = MagicMock()
-    model.getRuntimeUID.return_value = "uid-temp-1"
+    model.RuntimeUID = "uid-temp-1"
     close_document_research_document(model, opened_for_document_research=True)
     model.close.assert_called_once_with(True)
     assert "uid-temp-1" not in scratch_writer._scratch_uids
@@ -601,6 +601,7 @@ def test_get_open_documents_disposed_desktop_is_not_an_empty_list():
     enum = MagicMock()
     enum.hasMoreElements.side_effect = DisposedException("enum dead")
     desktop.getComponents.return_value.createEnumeration.return_value = enum
+    desktop.getFrames.side_effect = DisposedException("desktop dead")
     with patch("plugin.doc.document_research.get_desktop", return_value=desktop):
         with pytest.raises(ListenerBoundary) as exc_info:
             get_open_documents(MagicMock())
@@ -610,6 +611,7 @@ def test_get_open_documents_disposed_desktop_is_not_an_empty_list():
 def test_get_open_documents_disposed_component_access_is_not_empty():
     desktop = MagicMock()
     desktop.getComponents.side_effect = DisposedException("desktop gone")
+    desktop.getFrames.side_effect = DisposedException("desktop gone")
     with patch("plugin.doc.document_research.get_desktop", return_value=desktop):
         with pytest.raises(ListenerBoundary) as exc_info:
             get_open_documents(MagicMock())

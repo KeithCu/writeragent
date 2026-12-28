@@ -19,7 +19,7 @@ import urllib.parse
 
 from plugin.framework.i18n import _
 from plugin.framework.errors import NetworkError, http_status_message
-from plugin.framework.json_utils import safe_json_loads
+from plugin.framework.json_utils import replace_lone_surrogates, safe_json_loads
 from plugin.framework.client.http_security import log_target, public_target, redact_secrets, secrets_from_target
 
 log = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ def format_http_error_response(
         err = data.get("error")
         detail = (err.get("message") or err.get("msg") or err.get("error") or "") if isinstance(err, dict) else (str(err) if err else "")
         if detail:
-            return _join_http_error_body(base, str(detail))
+            return _join_http_error_body(base, replace_lone_surrogates(str(detail)))
     snippet = body.replace("\n", " ")[:400]
     return _join_http_error_body(base, snippet, is_snippet=True)
 
@@ -355,6 +355,14 @@ def parse_provider_envelope(raw: Any, path: str, *, api_key: str = "") -> dict[s
     parsed = parse_strict_json(raw)
     if not isinstance(parsed, dict):
         raise NetworkError("LLM response was not JSON", code="BAD_RESPONSE", details={"url": public_target(path)})
+    try:
+        # Bundle: LibrePy and LibreHarper ship errors.py without stream_normalizer.py (scripts/libre*_bundle_paths.py).
+        from plugin.framework.client.stream_normalizer import SurrogateJoiner, has_surrogate_escape
+    except ImportError:
+        pass
+    else:
+        if has_surrogate_escape(raw):
+            parsed = SurrogateJoiner(hold=False).clean(parsed)
     # The stream loop raises on {"error": ...} inside HTTP 200. Sync chat,
     # images, and STT must do the same, or that body looks like a finished
     # reply and chat_completion_sync returns "". finish_reason=length with

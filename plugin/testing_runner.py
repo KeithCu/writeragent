@@ -1050,6 +1050,31 @@ def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
             return True
     return False
 
+
+def _unmatched_path_filter_error(
+    filters: Sequence[str], candidates: Sequence[str]
+) -> str | None:
+    """Return an error when any path filter matches no file in *candidates*.
+
+    A path that selects nothing fails the run; otherwise a typo beside a
+    matching path reads as a pass. Takes the full discovered set, because a
+    path may belong to another shard.
+    """
+    func_filters = _test_function_filters(filters)
+    path_filters = [f for f in filters if f not in func_filters]
+    unmatched = [
+        token
+        for token in path_filters
+        if not any(_module_matches_filters(path, [token]) for path in candidates)
+    ]
+    if not unmatched:
+        return None
+    return (
+        "No native test suites matched path filter(s) %r "
+        "(to run one test, use path/test_file.test_name)" % (unmatched,)
+    )
+
+
 # Only these modules run under ``--user-profile`` (and they are skipped otherwise).
 _USER_PROFILE_ONLY_UNO = frozenset(
     {
@@ -1088,7 +1113,24 @@ def _suite_rel_path(suite_name: str) -> str:
     return f"tests/{suite_name.replace('.', '/')}.py"
 
 
-def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
+UNO_TIERS = ("all", "pr", "nightly")
+
+
+def resolve_uno_tier(cli_tier: str | None, default: str, parser: argparse.ArgumentParser) -> str:
+    """Resolve the UNO tier from ``--tier``, ``WRITERAGENT_UNO_TIER``, or *default*."""
+    if cli_tier is not None:
+        return cli_tier
+    # Callers that run through uno-probe.sh cannot pass --tier on the CLI;
+    # honor WRITERAGENT_UNO_TIER when --tier is omitted.
+    raw = os.environ.get("WRITERAGENT_UNO_TIER", "").strip()
+    if not raw:
+        return default
+    if raw not in UNO_TIERS:
+        parser.error(f"invalid WRITERAGENT_UNO_TIER {raw!r} (expected {', '.join(UNO_TIERS)})")
+    return raw
+
+
+def uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
     """True if *rel_path* has work to run in *tier* (``all`` / ``pr`` / ``nightly``)."""
     if tier == "all":
         return True
@@ -1102,7 +1144,7 @@ def _uno_file_in_tier(repo_root: str, rel_path: str, tier: str) -> bool:
 def _select_tier_tests(test_funcs: Sequence[Any], rel_path: str, tier: str) -> list[Any]:
     """Tests of *rel_path* that run in *tier* (``pr`` / ``nightly``).
 
-    Discovery has already dropped files outside the tier (``_uno_file_in_tier``),
+    Discovery has already dropped files outside the tier (``uno_file_in_tier``),
     so only a file with single nightly tests is split here.
     """
     if is_nightly_uno_file(rel_path):
@@ -1174,7 +1216,7 @@ def discover_uno_files(
                 continue
             full_path = os.path.join(walk_root, filename)
             rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
-            if not _uno_file_in_tier(root_str, rel_path, tier):
+            if not uno_file_in_tier(root_str, rel_path, tier):
                 continue
             rel_paths.append(rel_path)
     return sorted(_select_shard_paths(rel_paths, shard))
@@ -1202,10 +1244,10 @@ def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     parser.add_argument("--repeat", type=int, default=None)
     parser.add_argument("--pair", default=None)
     parser.add_argument("--shard", type=int, choices=range(1, UNO_SHARD_COUNT + 1), default=0)
-    parser.add_argument("--tier", choices=("all", "pr", "nightly"), default="all")
+    parser.add_argument("--tier", choices=UNO_TIERS, default=None)
     known, filters = parser.parse_known_args(list(argv))
     _office.options.shard = known.shard
-    _office.options.tier = known.tier
+    _office.options.tier = resolve_uno_tier(known.tier, "all", parser)
 
     if known.show_window:
         _office.options.show_window = True
@@ -2060,7 +2102,13 @@ def run_module_suite(
     else:
         selected = list(test_funcs)
     if options.tier != "all":
+        before_tier = selected
         selected = _select_tier_tests(selected, _suite_rel_path(name), options.tier)
+        dropped = [tf.__name__ for tf in before_tier if tf not in selected]
+        if dropped:
+            _progress(
+                f"SUITE skipping {len(dropped)} test(s) outside tier={options.tier} in {name}: {', '.join(dropped)}"
+            )
     if (dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected:
         msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} (tier={options.tier!r}) in {name}"
         _progress(f"SUITE filter miss {name}: {name_filters} tier={options.tier}")
@@ -2138,7 +2186,7 @@ def run_module_suite(
                         sys.stderr = old_err
                     _progress(f"TEST returned {qual}")
                     call_sec = time.monotonic() - call_start
-                    if options.tier == "pr" and call_sec > _PR_TEST_WARN_SEC:
+                    if options.tier == "pr" and on_github_actions() and call_sec > _PR_TEST_WARN_SEC:
                         _progress(
                             f"::warning title=Slow PR test::{qual} took {call_sec:.0f} s. Speed it up or mark it"
                             " @native_test(nightly=True); see docs/tests/ci-test-tiers.md."
@@ -2387,15 +2435,16 @@ def run_all_tests(ctx: Any) -> str:
                 )
             ]
 
-            bare_err: str | None = None
+            filter_err: str | None = None
             if options.filters:
-                expanded, bare_err = _expand_bare_test_filters(
+                expanded, filter_err = _expand_bare_test_filters(
                     options.filters, test_candidates, repo_root
                 )
-                if bare_err:
-                    test_candidates = []
-                else:
+                if not filter_err:
                     options.filters = expanded
+                    filter_err = _unmatched_path_filter_error(expanded, test_candidates)
+                if filter_err:
+                    test_candidates = []
 
             if options.shard and test_candidates:
                 selected = set(
@@ -2414,7 +2463,7 @@ def run_all_tests(ctx: Any) -> str:
             ]
 
             if not test_candidates:
-                reason = bare_err or (
+                reason = filter_err or (
                     "No native test suites matched filters %r" % (options.filters,)
                     if options.filters
                     else "No native test suites found under %s" % tests_root
@@ -2716,6 +2765,13 @@ def main() -> int:
     return 0 if total_failed == 0 else 1
 
 
+def _stop_office_keeping_profiles() -> None:
+    if _office.throwaway_profile_dirs:
+        _terminate_bootstrap_soffice()
+    for profile in _office.throwaway_profile_dirs:
+        _progress("OFFICE PROFILE kept for debugging: %s" % profile)
+
+
 def _exit_after_summary(code: int) -> None:
     """End ``python -m plugin.testing_runner`` after the suite summary.
 
@@ -2735,13 +2791,20 @@ def _exit_after_summary(code: int) -> None:
     if code == 0:
         _remove_throwaway_profiles()
         os._exit(0)
-    if _office.throwaway_profile_dirs:
-        _terminate_bootstrap_soffice()
-    for profile in _office.throwaway_profile_dirs:
-        _progress("OFFICE PROFILE kept for debugging: %s" % profile)
+    _stop_office_keeping_profiles()
     raise SystemExit(code)
 
 
-if __name__ == "__main__":
+def _run_main() -> None:
     _alias_runner_module()
-    _exit_after_summary(main())
+    try:
+        code = main()
+    except BaseException:
+        # Without this, an exception or Ctrl-C leaves the headless office running in its own session.
+        _stop_office_keeping_profiles()
+        raise
+    _exit_after_summary(code)
+
+
+if __name__ == "__main__":
+    _run_main()

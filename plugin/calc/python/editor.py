@@ -23,6 +23,7 @@ from typing import Any, TypeGuard
 
 from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA
+from plugin.calc.manipulator import check_editable, not_editable_user_text
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
 from plugin.calc.python.formula_edit import (
@@ -41,7 +42,7 @@ from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox, msgbox_with_
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc
-from plugin.framework.errors import best_effort, uno_read
+from plugin.framework.errors import CalcError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import guard_uno, main_thread_only
 from plugin.framework.uno_context import get_desktop, get_runtime_uid, product_display_name
@@ -198,21 +199,26 @@ def _apply_formula_save(cell: Any, *, parsed_parts: PyFormula | None, new_code: 
     return {"type": "saved", "ok": True, "save_as_plain": False}
 
 
-def _apply_followed_ref_save(formula_cell: Any, *, code_cell: Any, code_ref: str, new_code: str, data_binding_text: str | None, parsed_parts: PyFormula | None = None) -> dict[str, Any]:
+def _apply_followed_ref_save(
+    formula_cell: Any,
+    *,
+    code_cell: Any,
+    code_ref: str,
+    new_code: str,
+    write_code: bool,
+    new_data_args: list[str] | None,
+    parsed_parts: PyFormula | None = None,
+) -> dict[str, Any]:
     """Write Python to the referenced code cell; keep ``=PY($A$1; …)`` as a ref."""
-    code_cell.setString(new_code)
-    if data_binding_text is not None:
-        data_args = data_args_from_binding_text(parsed_parts, data_binding_text)
-        old_args = _existing_data_args(parsed_parts)
-        # Leave the formula cell alone when only the code changed: save always
-        # sends Data, and rewriting =PY($A$1) when the ranges are unchanged gives Err:508.
-        if data_args != old_args:
-            # Keep the original ref token ($A$1). format_py_data_range strips $
-            # which would make an absolute code ref relative after save.
-            # build_data_suffix already includes the closing ')'.
-            # Keep parsed_parts.prefix (=PYTHON(, add-in names, etc.) instead of hardcoding =PY(.
-            prefix = parsed_parts.prefix if parsed_parts is not None and parsed_parts.prefix else f"={CALC_PYTHON_FN}("
-            formula_cell.setFormula(f"{prefix}{code_ref.strip()}{build_data_suffix(data_args)}")
+    if write_code:
+        code_cell.setString(new_code)
+    if new_data_args is not None:
+        # Keep the original ref token ($A$1). format_py_data_range strips $
+        # which would make an absolute code ref relative after save.
+        # build_data_suffix already includes the closing ')'.
+        # Keep parsed_parts.prefix (=PYTHON(, add-in names, etc.) instead of hardcoding =PY(.
+        prefix = parsed_parts.prefix if parsed_parts is not None and parsed_parts.prefix else f"={CALC_PYTHON_FN}("
+        formula_cell.setFormula(f"{prefix}{code_ref.strip()}{build_data_suffix(new_data_args)}")
     return {"type": "saved", "ok": True, "save_as_plain": False, "status_ok_text": _("Saved code in {0}.").format(code_ref)}
 
 
@@ -229,8 +235,9 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
     # ranges on the =PY($A$1; …) formula cell, where follow ignores the plain box).
     # Monaco, CodeMirror and the built-in dialog all save through here. A plain
     # "Save without =PY()" has no formula to carry the ranges, so it keeps the text.
+    follow = is_follow(code_ref, code_cell, cell)
     refreshed: dict[str, Any] = {}
-    if is_follow(code_ref, code_cell, cell) or not save_as_plain:
+    if follow or not save_as_plain:
         typed_code = new_code
         rewritten = _maybe_apply_xl_static_rewrite(new_code, data_binding_text, parsed_parts=parsed_parts)
         if isinstance(rewritten, dict):
@@ -239,10 +246,44 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
         if new_code != typed_code:
             # Every editor replaces its buffer and Data field with these so the next save starts from what is in the cell.
             refreshed = {"code": new_code, "data_binding": data_binding_text or ""}
+    # Check editability before opening WriterCompoundUndo so a refused save leaves no undo entry.
+    # In follow mode, decide once which cell(s) change: skip rewriting an unchanged code cell,
+    # and leave the formula cell alone when only the code changed (save always sends Data, and
+    # rewriting =PY($A$1) when the ranges are unchanged gives Err:508).
+    write_code = False
+    new_data_args: list[str] | None = None
+    if follow and code_cell is not None:
+        write_code = new_code != code_cell.getString()
+        if data_binding_text is not None:
+            data_args = data_args_from_binding_text(parsed_parts, data_binding_text)
+            if data_args != _existing_data_args(parsed_parts):
+                new_data_args = data_args
+        targets = [target for target, needed in ((code_cell, write_code), (cell, new_data_args is not None)) if needed]
+    else:
+        targets = [cell]
+    try:
+        if targets:
+            for target in targets:
+                check_editable(doc, cell_range=target)
+        else:
+            check_editable(doc)
+    except CalcError as exc:
+        msg = not_editable_user_text(exc)
+        if msg is not None:
+            return {"type": "error", "message": msg}
+        raise
     # Follow saves touch code and formula cells plus geometric recalc; compound undo groups one undo step.
     with WriterCompoundUndo(doc, _("WriterAgent: Save Python cell")):
         if is_follow(code_ref, code_cell, cell):
-            result = _apply_followed_ref_save(cell, code_cell=code_cell, code_ref=code_ref, new_code=new_code, data_binding_text=data_binding_text, parsed_parts=parsed_parts)
+            result = _apply_followed_ref_save(
+                cell,
+                code_cell=code_cell,
+                code_ref=code_ref,
+                new_code=new_code,
+                write_code=write_code,
+                new_data_args=new_data_args,
+                parsed_parts=parsed_parts,
+            )
         elif save_as_plain:
             cell.setString(new_code)
             result = {"type": "saved", "ok": True, "save_as_plain": True, "status_ok_text": _("Saved without =PY().")}

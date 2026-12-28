@@ -41,7 +41,6 @@ from compiled_python_executor._gates import InterpreterError
 from compiled_python_executor.executor import SandboxExecutor
 
 executor = SandboxExecutor([])
-executor.send_tools({})
 run = executor("import math\\ntotal = sum(n * n for n in range(10))\\nprint('printed')\\nmath.sqrt(total)")
 assert run.output == 285 ** 0.5, run.output
 assert run.logs == "printed\\n", run.logs

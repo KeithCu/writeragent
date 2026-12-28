@@ -31,6 +31,8 @@ from plugin.doc.text_helpers import (
     enumerable_range,
     iter_elements,
     paragraph_cursor,
+    writer_copied_masters,
+    writer_copy_anchor_text,
 )
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
@@ -219,7 +221,7 @@ def _refuse_lost_images(
             if objects is not None
             else {}
         )
-        draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
+        draw_shapes = _draw_shapes_by_id(model)
         for name in missing:
             emb_matches = emb_map.get(name, [])
             if emb_matches:
@@ -416,21 +418,30 @@ def _container_id_map(container: Any) -> dict[str, list[tuple[str, Any]]]:
     return uno_read(_collect, {})
 
 
-def _draw_shapes_by_id(model: Any, *, skip_frame_shape: bool = False) -> dict[str, list[tuple[str, Any]]]:
-    """Return ``{xhtml_id: [(real_name, shape), ...]}`` for shapes on *model*'s draw page."""
+def _draw_shapes_by_id(model: Any) -> dict[str, list[tuple[str, Any]]]:
+    """Return ``{xhtml_id: [(real_name, shape), ...]}`` for non-``FrameShape`` shapes on *model*'s draw page.
+
+    Skips Writer per-page ``SwDrawVirtObj`` layout copies so a shape in a header, footer, or
+    repeated table heading row is listed once at its real master slot.
+    """
     def _collect() -> dict[str, list[tuple[str, Any]]]:
         page = model.getDrawPage()
         if page is None:
             return {}
+        masters_cache: list[tuple[Any, list[Any]]] = []
         out: dict[str, list[tuple[str, Any]]] = {}
         for idx in range(page.getCount()):
             shape = page.getByIndex(idx)
-            if skip_frame_shape and shape.getShapeType() == "FrameShape":
+            if shape.getShapeType() == "FrameShape":
                 continue
             real_name = shape.getName()
-            if real_name:
-                for key in _xhtml_id_keys(real_name):
-                    out.setdefault(key, []).append((real_name, shape))
+            if not real_name:
+                continue
+            anchor_text = writer_copy_anchor_text(shape)
+            if anchor_text is not None and writer_copied_masters(shape, anchor_text, masters_cache):
+                continue
+            for key in _xhtml_id_keys(real_name):
+                out.setdefault(key, []).append((real_name, shape))
         return out
 
     return uno_read(_collect, {})
@@ -1183,7 +1194,7 @@ def _capture_frame_wrappers(
     if "draw:text-box" in swapped:
         text_frames = uno_read(lambda: model.getTextFrames(), None)
         frame_ids = _container_id_map(text_frames)
-        draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
+        draw_shapes = _draw_shapes_by_id(model)
         exported_inners: dict[str, str] | None = None
 
         def _exported_inner_for(xhtml_key: str) -> str | None:
@@ -1508,7 +1519,7 @@ _CONTAINER_GETTERS: dict[Literal["image", "frame", "embedded"], Callable[[Any], 
 
 def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
     if kind == "shape":
-        shapes = _draw_shapes_by_id(model, skip_frame_shape=True).get(name, ())
+        shapes = _draw_shapes_by_id(model).get(name, ())
         return any(real_name == name for real_name, _obj in shapes)
     return bool(_CONTAINER_GETTERS[kind](model).hasByName(name))
 

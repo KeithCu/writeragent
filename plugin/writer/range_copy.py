@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterator, Literal, NamedTuple, cast
+from typing import Any, Iterator, Literal, NamedTuple, Sequence, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -20,6 +20,7 @@ from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
     TrackedDeletions,
+    anchored_shapes,
     get_string_without_tracked_deletions,
     go_right,
     iter_elements,
@@ -1257,21 +1258,6 @@ def is_graphic(shape: Any) -> bool:
     return supports_service(shape, "com.sun.star.text.TextGraphicObject")
 
 
-def _anchored_shapes(text_obj: Any) -> Iterator[Any]:
-    """Yield each shape anchored in the paragraphs of *text_obj*, once.
-
-    A paragraph lists its AT_PARAGRAPH shapes, and its ``Frame`` portions hold the AT_CHARACTER
-    and AS_CHARACTER ones (``CollectFrameAtNode``, sw/source/core/unocore/unoobj2.cxx).
-    """
-    for para in iter_elements(text_obj.createEnumeration()):
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        yield from iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent"))
-        for portion, kind in iter_portions(para.createEnumeration()):
-            if kind == "Frame":
-                yield from iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent"))
-
-
 def region_shapes(
     doc: Any,
     text_obj: Any,
@@ -1293,7 +1279,7 @@ def region_shapes(
         return [], False
     deletions = TrackedDeletions(doc)
     texts = list(iter_nested_texts(doc, text_obj, deletions.state_at(text_obj)))
-    anchored = [shape for text in texts for shape in _anchored_shapes(text)]
+    anchored = [shape for text in texts for shape in anchored_shapes(text)]
     out: list[tuple[Any, Any]] = []
     struck = False
     for shape in shapes:
@@ -1650,6 +1636,53 @@ def _table_merge_plan(
     return n_grid_cols, x_grid, rel_sum, merges
 
 
+def set_table_column_separators(target: Any, seps: Sequence[Any]) -> None:
+    """Write ``TableColumnSeparators`` as a typed UNO sequence.
+
+    ``lcl_SetTableSeparators`` (``sw/source/core/unocore/unotbl.cxx``) uses
+    ``o3tl::tryAccess<uno::Sequence<text::TableColumnSeparator>>`` and silently
+    drops the untyped ``[]any`` that a plain Python tuple produces.
+
+    ``lcl_ProcessBoxSet`` (``sw/source/core/table/swtable.cxx:750-753``) truncates
+    each separator delta toward zero in integer twips, which can leave a separator
+    short on every rewrite at any table width. When a read-back differs from the
+    requested positions, one second pass nudged by 1 relative unit closes that
+    rounding gap.
+    """
+    typed = tuple(seps)
+    uno.invoke(
+        target,
+        "setPropertyValue",
+        cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", typed))),
+    )
+    actual = target.getPropertyValue("TableColumnSeparators")
+    if not actual or len(actual) != len(typed):
+        return
+    adjusted = []
+    changed = False
+    for idx, (want, got) in enumerate(zip(typed, actual)):
+        pos = int(want.Position)
+        got_pos = int(got.Position)
+        if got_pos != pos:
+            step = 1 if got_pos < pos else -1
+            lo = int(typed[idx - 1].Position) + 1 if idx > 0 else 1
+            hi = int(typed[idx + 1].Position) - 1 if idx + 1 < len(typed) else 9999
+            cand = pos + step
+            if lo <= cand <= hi:
+                pos = cand
+                changed = True
+        sep: Any = uno.createUnoStruct("com.sun.star.text.TableColumnSeparator")
+        sep.Position = pos
+        sep.IsVisible = bool(want.IsVisible)
+        adjusted.append(sep)
+    if changed:
+        uno.invoke(
+            target,
+            "setPropertyValue",
+            cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", tuple(adjusted)))),
+        )
+
+
 def _apply_table_merges(
     dest_table: Any,
     n_rows: int,
@@ -1670,7 +1703,7 @@ def _apply_table_merges(
                 sep.Position = round(x * dest_rel / rel_sum)
                 sep.IsVisible = True
                 seps.append(sep)
-            dest_table.setPropertyValue("TableColumnSeparators", tuple(seps))
+            set_table_column_separators(dest_table, seps)
 
         best_effort(_set_seps, "copy_table: set initial TableColumnSeparators failed")
 
@@ -1712,8 +1745,12 @@ def copy_table(
 
     Rebuilds the atomic column grid from ``TableColumnSeparators`` and replays
     horizontal/vertical merges from ``RowSpan`` before copying cells by
-    ``getCellNames()``, so merged headers and irregular rows keep their
-    ``colspan``/``rowspan`` layout in scratch reads and page-style clones.
+    ``getCellNames()``, so merged headers and irregular rows keep their column
+    widths and ``colspan``/``rowspan`` layout in scratch reads and page-style
+    clones. A table without a merge plan copies column widths from its first
+    row's separators: ``lcl_GetTableSeparators``
+    (``sw/source/core/unocore/unotbl.cxx``) returns no table-level value when a
+    separator is hidden in some row, which slightly misaligned rows can cause.
     """
     dest_rows, dest_cols, names = _writer_table_copy_layout(src_table)
     merge_plan = _table_merge_plan(src_table, dest_rows, names)
@@ -1725,6 +1762,13 @@ def copy_table(
     if merge_plan is not None:
         n_grid_cols, x_grid, rel_sum, merges = merge_plan
         _apply_table_merges(dest_table, dest_rows, n_grid_cols, x_grid, rel_sum, merges)
+    else:
+        best_effort(
+            lambda: set_table_column_separators(
+                dest_table, src_table.getRows().getByIndex(0).getPropertyValue("TableColumnSeparators")
+            ),
+            "copy_table: set TableColumnSeparators failed",
+        )
     # Table tools take the name the HTML carries; a clone inside the same document keeps its automatic name.
     name = src_table.getName()
     if not dest_doc.getTextTables().hasByName(name):

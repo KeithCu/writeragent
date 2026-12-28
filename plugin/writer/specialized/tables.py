@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import BandDeleteFormulaState, TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -690,8 +690,9 @@ class TableSetCell(ToolWriterTableBase):
         "Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). "
         "Writer: the new text keeps the character formatting of the text it replaces, writing the "
         "cell's current text changes nothing, and the write is recorded as a tracked change while "
-        "Track Changes or review mode is on. With Track Changes off, a cell holding a formula or a "
-        "number value becomes plain text (the formula is removed). A cell that hosts a nested table "
+        "Track Changes or review mode is on. With Track Changes off, a number cell whose new text "
+        "matches its own number format keeps that format and value; a formula cell or non-matching "
+        "text becomes plain text (the formula is removed, and Undo restores it). A cell that hosts a nested table "
         "keeps that table and rewrites only the host paragraphs; edit the nested table by its own name."
     )
     is_mutation: bool | None = True
@@ -828,10 +829,14 @@ class TableSetCell(ToolWriterTableBase):
                     # Last, so any refusal above leaves the undo stack, Redo, and fields alone.
                     refresh.before_write()
 
-                # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
-                # in-place replace would keep them, and Writer would recompute the cell text over
-                # the edit.
-                if is_value_or_formula_cell(cell):
+                # SwXCell::setString clears the formula and value; an in-place replace would keep
+                # them and Writer would recompute the cell text over the edit. CellValueBackup
+                # keeps a matching VALUE cell's NumberFormat and restores VALUE/FORMULA on Undo.
+                if (
+                    backup := CellValueBackup.capture(
+                        ctx.doc, cell, table_name=name, cell_name=cell_name
+                    )
+                ) is not None:
                     guard_value_or_formula_cell(
                         ctx.doc,
                         cell,
@@ -839,8 +844,16 @@ class TableSetCell(ToolWriterTableBase):
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
                     _before_write([cell])
-                    session.record_mutation(lambda: cell.setString(normalized_new))
-                    return write_report.FORMATTING_RESET, recording
+
+                    def _write_value_cell() -> bool:
+                        backup.record_undo()
+                        return backup.write(uno_ctx, cell, normalized_new)
+
+                    kept_value = session.record_mutation(_write_value_cell)
+                    return (
+                        write_report.FORMATTING_KEPT if kept_value else write_report.FORMATTING_RESET,
+                        recording,
+                    )
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
                         session,

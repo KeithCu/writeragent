@@ -33,6 +33,8 @@
   var runPendingAfterSave = false;
   // New in flight; key is the list key being created, and from/text are the script and text shown when Create was clicked.
   var pendingNew = null;
+  // Save As in flight; name/origin are the script shown before submit, and key is the target list key.
+  var saveAsFrom = null;
 
   function uiApi() {
     return window.waEditorUi || null;
@@ -228,6 +230,16 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
+    // A refused Save As returns to the script it came from. Picking a script or a load clears saveAsFrom,
+    // so the name differs from key only while a delete is in flight. A list that has the new name ends
+    // the wait; any other list keeps waiting.
+    if (saveAsFrom !== null && (msg.status_error_text || scriptIndex[currentSelectedName])) {
+      if (msg.status_error_text && currentSelectedName === saveAsFrom.key) {
+        currentSelectedName = saveAsFrom.name;
+        currentOrigin = saveAsFrom.origin;
+      }
+      saveAsFrom = null;
+    }
     // A read-only fallback stores the raw My Scripts name, but the [Doc] row
     // is still listed. Follow that My Scripts row or the next Save retries
     // the document and drops the edit.
@@ -242,6 +254,7 @@
     }
     syncDropdownOnly = true;
     updateToolbarState();
+    var sentSelect = false;
     var select = getSelectEl();
     var hadDeletedScript = !!deletedScriptName;
     deletedScriptName = null;
@@ -255,9 +268,8 @@
         setEditorValueClean("");
         setDataBindingVisible(false);
       }
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-        window.pywebview.api.select_script(newName || "");
-      }
+      sendSelectScript(newName);
+      sentSelect = true;
     }
     // Show the new script only once the host lists it, so the text always belongs to currentSelectedName.
     // An edit or a script switch made while New was in flight stays.
@@ -270,6 +282,7 @@
       if (pendingUnsavedAction === null && deferredAction === null && shown === created.from && window.editor && window.editor.getValue() === created.text) {
         select.value = created.key;
         switchToSelected();
+        sentSelect = true;
       }
     }
     if (msg.status_ok_text) {
@@ -281,6 +294,13 @@
     // Yes in the unsaved prompt: run the deferred action only after the save succeeded.
     if (deferredAction !== null && savedCode !== null && !msg.status_error_text) {
       runUnsavedAction(deferredAction);
+      if (deferredAction.type === "switch") {
+        sentSelect = true;
+      }
+    }
+    // Keep LibreOffice's selection in step when the window stays on another script than the list named.
+    if (!sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
+      sendSelectScript(currentSelectedName);
     }
   }
 
@@ -361,6 +381,7 @@
 
     if (msg.type === "load") {
       pendingNew = null;
+      saveAsFrom = null;
       pendingUnsavedAction = null;
       runPendingAfterSave = false;
       if (window.waEditorUi && window.waEditorUi.applyUiFromLoad) {
@@ -426,6 +447,18 @@
     }
   };
 
+  // Script the editor text belongs to: "" while a delete is in flight so Run skips storing;
+  // a name missing from the list when that script can no longer be read so the host refuses.
+  window.waShownScript = function() {
+    return currentSelectedName;
+  };
+
+  function sendSelectScript(name) {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
+      window.pywebview.api.select_script(name || "");
+    }
+  }
+
   function updateDropdown() {
     var select = getSelectEl();
     if (!select) return;
@@ -462,6 +495,15 @@
       select.value = lastVal;
       currentOrigin = scriptIndex[lastVal].origin;
       restored = true;
+    }
+    if (!restored && currentSelectedName) {
+      // Keep the shown script name when the new list omits it; adopting another
+      // row here would store this editor's text over that script on Run or Save.
+      select.value = "";
+      updateDeleteButtonVisibility();
+      updateToolbarState();
+      syncDropdownOnly = false;
+      return;
     }
     if (!restored) {
       if (selectedScriptName && scriptIndex[selectedScriptName]) {
@@ -512,6 +554,7 @@
     var select = getSelectEl();
     var name = select.value;
     currentSelectedName = name;
+    saveAsFrom = null;
     var selectedOpt = select.options[select.selectedIndex];
     if (name && scriptIndex[name]) {
       currentOrigin = scriptIndex[name].origin;
@@ -531,9 +574,7 @@
     } else {
       setDataBindingVisible(false);
     }
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-      window.pywebview.api.select_script(name || "");
-    }
+    sendSelectScript(name);
   }
 
   // Save As prefills the storage name. The dropdown value for a document or
@@ -543,7 +584,7 @@
   // real name. User-script keys have no prefix and stay unchanged.
   function storageNameForSaveAs(displayName) {
     var entry = scriptIndex[displayName];
-    var origin = entry ? (entry.origin || "") : "";
+    var origin = entry ? (entry.origin || "") : currentOrigin;
     if (origin === "user" || origin === "") {
       return displayName;
     }
@@ -675,6 +716,7 @@
       code = NEW_SCRIPT_TEMPLATE;
       pendingNew = { key: key, from: currentSelectedName, text: text };
     } else {
+      saveAsFrom = { name: currentSelectedName, origin: currentOrigin, key: key };
       currentSelectedName = key;
       currentOrigin = origin;
       pendingSavedCode = code;

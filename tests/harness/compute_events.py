@@ -32,9 +32,9 @@ from tests.harness.compute_sim import (
     RETIRE_AFTER_RUN,
     SOFT_EXECUTION_TIMEOUT,
     FakeWorker,
-    OrderRun,
     SheetClient,
 )
+from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler
 
 MAIN_SESSION = "wb-main"

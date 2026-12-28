@@ -616,6 +616,20 @@ def test_block_only_html_not_wrapped_in_p_or_br():
         assert tag_sample in res
 
 
+def test_ensure_html_linebreaks_closes_trailing_loose_content():
+    assert "<p></p>" not in ensure_html_linebreaks("<p>a</p>tail")
+
+    for open_tail in (
+        "<p>a</p>tail",
+        "<p>a</p>tail</div>",
+        "<p>a</p><br>",
+        "<dl><dd>tail</dd>",
+        "<p>a</p><section>tail</section>",
+    ):
+        res = ensure_html_linebreaks(open_tail, close_open_tail=True)
+        assert f"{open_tail}<p></p>" in res, res
+
+
 def test_run_writer_mutation_with_optional_review_import_error():
     """LibrePy omits edit_review; helper must apply the mutation directly."""
     from unittest.mock import MagicMock

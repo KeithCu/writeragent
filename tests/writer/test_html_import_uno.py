@@ -26,7 +26,7 @@ from plugin.doc.text_helpers import (
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import hyperlink_fixup
+from plugin.writer import html_insert, hyperlink_fixup
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.page import PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
@@ -8390,3 +8390,412 @@ def test_hidden_text_and_underline_kinds_survive_a_write_uno(ctx, doc):
         assert words_at(8, skip, length).getPropertyValue("CharUnderline") == expected, (skip, length, html)
     assert words_at(9, 0, 18).getString() == "Terms & Conditions", html
     assert words_at(9, 0, 6).getPropertyValue("CharUnderline") == 2, html
+
+
+def _seed_numbered_clauses(doc: Any, texts: Sequence[str], num_style: str = "Numbering 123") -> list[Any]:
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", num_style)
+    for idx, line in enumerate(texts):
+        if idx:
+            text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        text.insertString(cur, line, False)
+    return body_paragraphs(text)
+
+
+@native_test
+def test_insert_before_keeps_restart_uncounted_and_keep_with_next_uno(ctx: Any) -> None:
+    """Inserting before a clause keeps restart, uncounted, and direct keep-with-next on the target."""
+    tool = ApplyDocumentContent()
+
+    # 1. Restart at 1 stays "1." (not "3.") when inserting a list before it, including Undo/Redo.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<ol><li>Added A</li><li>Added B</li></ol>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(doc.getText())
+        assert [p.getString() for p in after] == ["First item", "Second item", "Added A", "Added B", "Third item"]
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[4].getPropertyValue("ListLabelString") == "1."
+        assert after[4].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[4].getPropertyValue("NumberingStartValue") == 1
+        doc.getUndoManager().undo()
+        undone = body_paragraphs(doc.getText())
+        assert [p.getString() for p in undone] == ["First item", "Second item", "Third item"]
+        assert undone[2].getPropertyValue("ListLabelString") == "1."
+        assert undone[2].getPropertyValue("ParaIsNumberingRestart") is True
+        doc.getUndoManager().redo()
+        redone = body_paragraphs(doc.getText())
+        assert redone[4].getPropertyValue("ListLabelString") == "1."
+        assert redone[4].getPropertyValue("ParaIsNumberingRestart") is True
+
+    # 2. exit_list=False keeps restart and uncounted flags off the added block and on the target.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 3)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, "<p>Inserted</p>", exit_list=False)
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[2].getPropertyValue("NumberingStartValue") == -1
+        assert after[3].getPropertyValue("ListLabelString") == "3."
+        assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[3].getPropertyValue("NumberingStartValue") == 3
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, "<p>Inserted</p>", exit_list=False)
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("NumberingIsNumber") is True
+        assert after[2].getPropertyValue("ListLabelString") == "3."
+        assert after[3].getPropertyValue("NumberingIsNumber") is False
+        assert after[3].getPropertyValue("ListLabelString") == ""
+
+    # 3. target='beginning' preserves restart and uncounted on the original first paragraph.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item"))
+        paras[0].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[0].setPropertyValue("NumberingStartValue", 3)
+        html_insert.insert_content_at_position(doc, ctx, "<p>Preamble</p>", "beginning")
+        after = body_paragraphs(doc.getText())
+        assert after[0].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyValue("ListLabelString") == "3."
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is True
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item"))
+        paras[0].setPropertyValue("NumberingIsNumber", False)
+        html_insert.insert_content_at_position(doc, ctx, "<p>Preamble</p>", "beginning")
+        after = body_paragraphs(doc.getText())
+        assert after[1].getPropertyValue("NumberingIsNumber") is False
+        assert after[2].getPropertyValue("ListLabelString") == "1."
+
+    # 4. Direct ParaKeepTogether overrides stay on the target (both unguarded and guarded inserts).
+    for html in ("<p>Note</p>", "<h2>Sub</h2>", '<p style="margin-left:1cm">Indented</p>'):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            cur.setPropertyValue("ParaStyleName", "Heading 1")
+            cur.setPropertyValue("ParaKeepTogether", False)
+            cur.setPropertyValue("ParaSplit", False)
+            text.insertString(cur, "Target Heading", False)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Target Heading",
+                position="before",
+                content=html,
+            )
+            assert res["status"] == "ok", res
+            after = body_paragraphs(text)
+            assert after[0].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE", html
+            assert after[0].getPropertyState("ParaSplit").value == "DEFAULT_VALUE", html
+            assert after[1].getPropertyValue("ParaKeepTogether") is False, html
+            assert after[1].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE", html
+            assert after[1].getPropertyValue("ParaSplit") is False, html
+            assert after[1].getPropertyState("ParaSplit").value == "DIRECT_VALUE", html
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaKeepTogether", True)
+        cur.setPropertyValue("ParaSplit", False)
+        text.insertString(cur, "Keep with next", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Keep with next",
+            position="before",
+            content="<p>Inserted</p>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(text)
+        assert after[0].getPropertyValue("ParaKeepTogether") is False
+        assert after[0].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+        assert after[0].getPropertyValue("ParaSplit") is True
+        assert after[0].getPropertyState("ParaSplit").value == "DEFAULT_VALUE"
+        assert after[1].getPropertyValue("ParaKeepTogether") is True
+        assert after[1].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[1].getPropertyValue("ParaSplit") is False
+        assert after[1].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+
+    # 5. Outline-numbered heading keeps restart, uncounted, and direct keep-with-next.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        enable_chapter_numbering(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, "Chapter One", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+        cur.setPropertyValue("ParaKeepTogether", False)
+        text.insertString(cur, "Chapter Five", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Chapter Five",
+            position="before",
+            content="<h2>Added Heading</h2>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(text)
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+        assert after[2].getPropertyValue("ListLabelString") == "5"
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("ParaKeepTogether") is False
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        enable_chapter_numbering(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, "Chapter One", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("NumberingIsNumber", False)
+        text.insertString(cur, "Uncounted Chapter", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Uncounted Chapter",
+            position="before",
+            content="<h2>Added Heading</h2>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(text)
+        assert after[1].getPropertyValue("NumberingIsNumber") is True
+        assert after[2].getPropertyValue("NumberingIsNumber") is False
+        assert after[2].getPropertyValue("ListLabelString") == ""
+
+
+@native_test
+def test_insert_before_inline_and_guarded_keep_list_uno(ctx: Any) -> None:
+    """Inline markup and guarded keep_list inserts before a clause keep numbering and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        paras[2].setPropertyValue("ParaKeepTogether", True)
+        paras[2].setPropertyValue("ParaSplit", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<b>Note:</b> ",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "Note: Third item"
+        assert after[2].getPropertyValue("ListLabelString") == "1."
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("NumberingStartValue") == 1
+        assert after[2].getPropertyValue("ParaKeepTogether") is True
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[2].getPropertyValue("ParaSplit") is False
+        assert after[2].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+        doc.getUndoManager().undo()
+        undone = body_paragraphs(doc.getText())
+        assert undone[2].getString() == "Third item"
+        assert undone[2].getPropertyValue("ListLabelString") == "1."
+        assert undone[2].getPropertyValue("ParaKeepTogether") is True
+        doc.getUndoManager().redo()
+        redone = body_paragraphs(doc.getText())
+        assert redone[2].getString() == "Note: Third item"
+        assert redone[2].getPropertyValue("ListLabelString") == "1."
+        assert redone[2].getPropertyValue("ParaKeepTogether") is True
+        assert redone[2].getPropertyValue("ParaSplit") is False
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<i>See</i> ",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "See Third item"
+        assert after[2].getPropertyValue("NumberingIsNumber") is False
+        assert after[2].getPropertyValue("ListLabelString") == ""
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 3)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, '<p style="margin-left:1cm">Inserted</p>', exit_list=False)
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[2].getPropertyValue("NumberingStartValue") == -1
+        assert after[2].getPropertyValue("ParaLeftMargin") == 1000
+        assert after[3].getPropertyValue("ListLabelString") == "3."
+        assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[3].getPropertyValue("NumberingStartValue") == 3
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, '<p style="margin-left:1cm">Inserted</p>', exit_list=False)
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("NumberingIsNumber") is True
+        assert after[2].getPropertyValue("ListLabelString") == "3."
+        assert after[2].getPropertyValue("ParaLeftMargin") == 1000
+        assert after[3].getPropertyValue("NumberingIsNumber") is False
+        assert after[3].getPropertyValue("ListLabelString") == ""
+
+
+@native_test
+@with_native_doc("writer")
+def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
+    text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
+    text_body.setPropertyValue("ParaLeftMargin", 600)
+    text_body.setPropertyValue("ParaRightMargin", 300)
+    text_body.setPropertyValue("ParaFirstLineIndent", 1270)
+    body = doc.getText()
+    indent_props = ("ParaLeftMargin", "ParaRightMargin", "ParaFirstLineIndent")
+
+    def seed_text_body(text_value):
+        body.setString("")
+        cur = body.createTextCursor()
+        body.insertString(cur, text_value, False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        return cur
+
+    def assert_style_indents(para, label):
+        assert para.getPropertyValue("ParaStyleName") == "Text body", label
+        for prop, expected in zip(indent_props, (600, 300, 1270)):
+            assert para.getPropertyState(prop).value != "DIRECT_VALUE", (label, prop)
+            assert para.getPropertyValue(prop) == expected, (label, prop)
+
+    # Round-trip full_document with an inline styled span.
+    cur = seed_text_body("Original text here")
+    cur.collapseToStart()
+    cur.goRight(9, False)
+    cur.goRight(4, True)
+    cur.setPropertyValue("CharWeight", 150.0)
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "full_document span")
+
+    # Search replace writing <p> with an inline styled span into Text body.
+    seed_text_body("Original text here")
+    args = {
+        "target": "search",
+        "old_content": "Original text here",
+        "content": '<p><span style="font-weight:bold">Updated</span> text</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "search span")
+
+    # data-lo-para text formatting moved to inline CSS by extract_block_lo_styles.
+    args = {
+        "target": "full_document",
+        "content": '<p data-lo-style="Textbody" data-lo-para="font-weight:bold">Bold para</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    assert_style_indents(body_paragraphs(body)[0], "data-lo-para")
+
+    # Explicit inline margin-left:0 stays 0 while sibling indents keep the style's values.
+    args = {
+        "target": "full_document",
+        "content": '<p style="margin-left:0; font-weight:bold">Flush left</p>',
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    para = body_paragraphs(body)[0]
+    assert para.getPropertyValue("ParaStyleName") == "Text body"
+    assert para.getPropertyValue("ParaLeftMargin") == 0
+    assert para.getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert para.getPropertyValue("ParaRightMargin") == 300
+    assert para.getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
+    assert para.getPropertyValue("ParaFirstLineIndent") == 1270
+
+    # Insert at end after a paragraph with deliberate direct zero indents keeps them on the new paragraph.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "First", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Last host", False)
+    paras = body_paragraphs(body)
+    for p in paras:
+        p.setPropertyValue("ParaStyleName", "Text body")
+    paras[1].setPropertyValue("ParaLeftMargin", 0)
+    paras[1].setPropertyValue("ParaFirstLineIndent", 0)
+    args = {"target": "end", "content": "<p>New</p>"}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    new_para = body_paragraphs(body)[2]
+    assert new_para.getPropertyValue("ParaStyleName") == "Text body"
+    assert new_para.getPropertyState("ParaLeftMargin").value == "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaLeftMargin") == 0
+    assert new_para.getPropertyState("ParaFirstLineIndent").value == "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaFirstLineIndent") == 0
+    assert new_para.getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert new_para.getPropertyValue("ParaRightMargin") == 300
+
+    # List items in Text body with styled spans keep non-direct indents through full_document.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "Plain item", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Item word", False)
+    for p in body_paragraphs(body):
+        p.setPropertyValue("ParaStyleName", "Text body")
+        p.setPropertyValue("NumberingStyleName", "List 1")
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    html = html.replace("Item word", '<span style="font-weight:bold">Item</span> word', 1)
+    args = {"target": "full_document", "content": html}
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    item_para = body_paragraphs(body)[1]
+    assert item_para.getPropertyValue("NumberingStyleName") == "List 1"
+    for prop in indent_props:
+        assert item_para.getPropertyState(prop).value != "DIRECT_VALUE", prop
+
+    # Mid-paragraph three-block insert pairs records[1:] so the second block keeps margin-left:0.
+    body.setString("")
+    cur = body.createTextCursor()
+    body.insertString(cur, "Original text here", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "Next para", False)
+    for p in body_paragraphs(body):
+        p.setPropertyValue("ParaStyleName", "Text body")
+    args = {
+        "target": "search",
+        "old_content": "text",
+        "content": (
+            '<p>AAA</p><p style="margin-left:0; font-weight:bold">ZERO</p>'
+            '<p><span style="font-weight:bold">x</span> CCC</p>'
+        ),
+    }
+    assert TestingFactory.execute_tool(doc, ctx, "apply_content", args, doc_type="writer")["status"] == "ok"
+    paras = body_paragraphs(body)
+    assert paras[1].getString() == "ZERO"
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
+    assert paras[1].getPropertyState("ParaRightMargin").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("ParaRightMargin") == 300
+    assert paras[1].getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyValue("ParaFirstLineIndent") == 1270
+    assert_style_indents(paras[2], "mid-paragraph third block")

@@ -3333,3 +3333,66 @@ def test_deferred_run_sends_script_stored_only_when_stored_name_set(stored_name:
         assert sent == [
             ({"type": "saved", "ok": True, "status_ok_text": "done", "action": "run"}, state),
         ]
+
+
+def test_picker_keeps_focused_monaco_buffer_label_in_step() -> None:
+    """select_script and save_script update target['script_name'] for the unsaved-changes label."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    store: dict[str, Any] = {
+        "saved_python_scripts": {"a": "a0", "b": "b0"},
+        "last_python_script_name_writer": "a",
+    }
+    sent: list[dict[str, Any]] = []
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+    pe.send = lambda msg, session=None: sent.append(dict(msg))  # type: ignore[method-assign]
+
+    def _get(key: str, *_a: object) -> Any:
+        return store.get(key)
+
+    def _save(patch_dict: dict[str, Any], *_a: object, **_k: object) -> None:
+        store.update(patch_dict)
+
+    try:
+        state = launch_mod.EditorSessionState(session_id="sid", mode="run_script", target={"script_name": "a"})
+        pe.register_session(state)
+        assert launch_mod.focused_monaco_buffer_label() == "a"
+
+        with (
+            patch("plugin.framework.config.get_config", side_effect=_get),
+            patch("plugin.framework.config.save", side_effect=_save),
+        ):
+            pe._dispatch_incoming({"type": "select_script", "session_id": "sid", "name": "b"})
+            assert launch_mod.focused_monaco_buffer_label() == "b"
+
+            pe._dispatch_incoming({"type": "save_script", "session_id": "sid", "name": "c", "code": "c0", "origin": "user"})
+            assert launch_mod.focused_monaco_buffer_label() == "c"
+            assert sent[-1]["selected_script_name"] == "c"
+
+            pe._dispatch_incoming({"type": "select_script", "session_id": "sid", "name": ""})
+            assert launch_mod.focused_monaco_buffer_label() == ""
+    finally:
+        _reset_persistent_editor()
+
+
+def test_on_save_forwards_script_name_only_when_present() -> None:
+    """Cell/LaTeX/init callbacks omit script_name; Run Script messages pass it through (even empty)."""
+    pe = PersistentEditor()
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+    pe.send = MagicMock()  # type: ignore[method-assign]
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def _on_save(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append((args, kwargs))
+        return {"type": "saved", "ok": True}
+
+    state = launch_mod.EditorSessionState(session_id="sid", mode="run_script", target={"script_name": "a"}, on_save=_on_save)
+    pe.register_session(state)
+
+    pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "x", "action": "cell_save"})
+    pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "y", "action": "run", "script_name": ""})
+    pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "z", "action": "run", "script_name": "a"})
+
+    assert [kwargs for _args, kwargs in calls] == [{}, {"script_name": ""}, {"script_name": "a"}]

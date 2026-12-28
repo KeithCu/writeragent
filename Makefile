@@ -239,7 +239,7 @@ help:
 	@echo "  make check-ext              Verify extension is registered"
 	@echo "  make set-config             List all config keys"
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
-	@echo "  make test-bot               Incremental pytest on changed files, then the branch's added/modified UNO tests via isolated uno-probe.sh (skipped if the probe is absent; sets WRITERAGENT_ROUNDTRIP_FULL=1)"
+	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (sets WRITERAGENT_ROUNDTRIP_FULL=1; UNO skipped if probe absent)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
@@ -568,7 +568,7 @@ else
 endif
 
 lo-kill:
-	$(RUN_SH) $(SCRIPTS)/kill-libreoffice$(EXT)
+	"$(PYTHON)" "$(SCRIPTS)/lo_kill.py" --all
 
 # ── Cache management ─────────────────────────────────────────────────────────
 
@@ -728,7 +728,7 @@ endif
 # sessionstart, or the xdist controller wait, and it cannot abort a native or
 # subprocess block (33447705893: 261s gap, no Failed: Timeout). Not in
 # pyproject addopts — vhs/slowtests need longer.
-# PYTEST_TIER=pr leaves out the tests marked nightly, PYTEST_TIER=nightly runs only those; default is both.
+# PYTEST_TIER=pr leaves out the tests marked nightly, PYTEST_TIER=nightly runs only those; default is both (make test-bot defaults to pr).
 PYTEST_TIER_MARK = $(if $(filter pr,$(PYTEST_TIER)), and not nightly)$(if $(filter nightly,$(PYTEST_TIER)), and nightly)
 PYTEST_UNIT_FLAGS = -m "not slow and not integration$(PYTEST_TIER_MARK)" --ignore-glob="*_uno.py" --timeout=300 --timeout-method=thread $(PYTEST_XDIST) $(PYTEST_CI_DEBUG_FLAGS)
 PYTEST_UNIT = PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" -u -m pytest tests $(PYTEST_UNIT_FLAGS)
@@ -740,10 +740,11 @@ pytest: proxy-stubs
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh
 
+test-bot: PYTEST_TIER ?= pr
 test-bot: proxy-stubs
 	@echo "=== test-bot (incremental pytest) ==="
 	@PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_incremental.py -- "$(PYTHON)" -u -m pytest $(PYTEST_UNIT_FLAGS); \
-	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest; rc=$$?; fi; \
+	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest PYTEST_TIER="$(PYTEST_TIER)"; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
 	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
