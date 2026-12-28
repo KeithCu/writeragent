@@ -59,8 +59,8 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 | One seed of a chat part | `WRITERAGENT_CHAT_SEED=17 python -m pytest …` |
 | Compaction with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_compaction_orders.py` |
 | One compaction seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest tests/chatbot/test_compaction_orders.py` |
-| Voice orders with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_chat_mode_orders.py` ([`voice_sim.py`](../../tests/harness/voice_sim.py) runs the recording scenarios) |
-| One voice seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest tests/chatbot/test_chat_mode_orders.py` |
+| Voice orders with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 -k voice tests/chatbot/test_chat_mode_orders.py` ([`voice_sim.py`](../../tests/harness/voice_sim.py) runs the recording scenarios) |
+| One voice seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest -k voice tests/chatbot/test_chat_mode_orders.py` |
 | The editor with more seeds | `WRITERAGENT_EDITOR_ORDERS=200 python -m pytest --timeout=0 tests/scripting/test_editor_orders.py` |
 | One editor seed | `WRITERAGENT_EDITOR_SEED=17 python -m pytest …` |
 

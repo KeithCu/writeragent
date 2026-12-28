@@ -57,8 +57,6 @@ The storm asks a different question: does the service cope when far more cells w
 |---|---|
 | Everything on the scheduler, for as long as you like | `make compute-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
 | One failure from it again | `make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json` |
-| Chat and main-thread orders, for as long as you like | `make chat-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
-| One chat-order failure again | `make chat-fuzz REPLAY=build/chat-fuzz/two-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
 | Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |

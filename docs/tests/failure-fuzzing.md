@@ -50,10 +50,12 @@ Except in the speech tests, a failed seed prints the command that repeats it. Th
 | One killed-child seed | `WRITERAGENT_KILLED_CHILD_SEED=17 python -m pytest tests/scripting/test_killed_child_orders.py` |
 | MCP tunnel with more seeds | `WRITERAGENT_TUNNEL_ORDERS=200 python -m pytest --timeout=0 tests/mcp_server/test_tunnel_orders.py` |
 | One tunnel seed | `WRITERAGENT_TUNNEL_SEED=17 python -m pytest tests/mcp_server/test_tunnel_orders.py` |
-| MCP server or client with more seeds | `WRITERAGENT_MCP_ORDERS=200 python -m pytest --timeout=0 tests/mcp_server/test_mcp_server_orders.py` |
-| One MCP seed | `WRITERAGENT_MCP_SEED=17 python -m pytest tests/mcp_server/test_mcp_server_orders.py` |
+| MCP server or client with more seeds | `WRITERAGENT_MCP_ORDERS=200 python -m pytest --timeout=0 tests/mcp_server/test_mcp_server_orders.py tests/mcp_client/test_mcp_client_orders.py` |
+| One MCP seed | `WRITERAGENT_MCP_SEED=17 python -m pytest tests/mcp_server/test_mcp_server_orders.py tests/mcp_client/test_mcp_client_orders.py` |
 | Harper with more seeds | `WRITERAGENT_HARPER_ORDERS=200 python -m pytest --timeout=0 tests/writer/locale/test_harper_orders.py` |
 | One Harper seed | `WRITERAGENT_HARPER_SEED=17 python -m pytest tests/writer/locale/test_harper_orders.py` |
+
+Use `.venv/bin/python`.
 
 ## What is checked
 
