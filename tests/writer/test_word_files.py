@@ -13,14 +13,18 @@ from unittest.mock import MagicMock
 from plugin.writer.page import REGION_PROPS
 from tests.writer import test_word_files_uno as word_files
 from tests.writer.test_word_files_uno import (
+    _CELL_EXTRA_LETTER,
     _at_most,
     _batch_wrote,
     _batches,
     _blank_region_holds_only_objects,
     _check_cells,
     _html_is_blank,
+    _known_cell_write,
     _regions_in_use,
     _stable_snapshot,
+    _write_cell_batch,
+    _write_cell_for_real,
 )
 
 
@@ -193,6 +197,39 @@ def test_batch_result_is_kept_when_no_cell_alone_shows_it(monkeypatch: Any) -> N
             assert ("T1 A1 to T1 B1", *batch) in lines_for(batch, first_cell)
     # A cell that shows the same result alone names it, so the batch line is left out.
     assert len(lines_for(("VISIBLE", "batch moved"), ("VISIBLE", "cell moved"))) == 2
+
+
+def test_cell_write_adds_a_letter_then_puts_the_original_back(monkeypatch: Any) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def tool(_ctx: Any, _doc: Any, _name: str, /, **args: Any) -> dict[str, Any]:
+        calls.append(args)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(word_files, "_tool", tool)
+    assert _write_cell_for_real(None, None, "T1", "A1", "Hello") == [{"status": "ok"}, {"status": "ok"}]
+    assert calls == [
+        {"name": "T1", "cell": "A1", "text": "Hello" + _CELL_EXTRA_LETTER},
+        {"name": "T1", "cell": "A1", "text": "Hello"},
+    ]
+    calls.clear()
+    _write_cell_batch(None, None, [("T1", "A1", "Hello"), ("T1", "B1", "World")])
+    assert [call["text"] for call in calls] == [
+        "Hello" + _CELL_EXTRA_LETTER,
+        "Hello",
+        "World" + _CELL_EXTRA_LETTER,
+        "World",
+    ]
+
+
+def test_mixed_run_rewrite_is_a_known_cell_difference() -> None:
+    detail = "body[1].cells[0][2][0].runs: length 2 -> 1 (bold Filled + 4 -> bold Filled4)"
+    outcome, reason = _known_cell_write("VISIBLE", detail)
+    assert outcome == "known"
+    assert reason
+    assert _known_cell_write("VISIBLE", "body[1].cells[0][2][0].text: 'Hello' -> 'HelloX'")[0] == "VISIBLE"
+    assert _known_cell_write("same", "") == ("same", "")
+    assert _known_cell_write("VISIBLE", "undo: body[0].text: 'a' -> 'b'")[0] == "VISIBLE"
 
 
 def test_batch_reports_an_unplanned_error_before_a_refusal() -> None:

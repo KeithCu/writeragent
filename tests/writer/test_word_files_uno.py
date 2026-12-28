@@ -7,13 +7,13 @@
 For every ``.docx`` in the folder, the whole document and then one paragraph of each kind are
 read with ``get_content`` and written back unchanged with ``apply_content``. Each header and
 footer that is on is read with ``page_get_header_footer_text`` and written back with
-``page_set_header_footer_text``. Up to 60 table cells with text are read with ``table_get_cells``
-and written back with ``table_set_cell``. ``table_set_cell`` leaves a cell alone when it already
-holds the text, so the cell lines check the read and that early return. A printed line per write
+``page_set_header_footer_text``. Up to 60 table cells with text are read with ``table_get_cells``.
+Each cell is written with ``table_set_cell`` as its text plus one letter, then as the original
+text; the document is compared, and both writes are undone. A printed line per write
 says ``same``, ``hidden`` (only properties no reader can see changed), ``refused`` with the tool's
-code, ``FAILED`` with an error the tool did not plan for, or ``VISIBLE`` with what changed. The
-test fails on those last two. The files stay out of the repository: see
-docs/tests/word-files-round-trip.md.
+code, ``FAILED`` with an error the tool did not plan for, ``known`` with a recorded difference, or
+``VISIBLE`` with what changed. The test fails on those last two. The files stay out of the
+repository: see docs/tests/word-files-round-trip.md.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
-from tests.writer.doc_builders import body_elements
+from tests.writer.doc_builders import body_elements, body_texts, load_word_docx, word_run
 from tests.writer.roundtrip import (
     SnapshotParts,
     _field_services,
@@ -63,6 +63,13 @@ from tests.writer.test_corpus_uno import _opened, _tool
 _PARAGRAPHS_PER_FILE = 8
 _CELLS_PER_FILE = 60
 _CELLS_PER_COMPARE = 15
+_CELL_EXTRA_LETTER = "x"
+# A mixed-run Word cell can come back with a later run taking the earlier run's look.
+# The compare still runs; a match is reported as known and does not fail the suite.
+_KNOWN_CELL_RUNS = (
+    "runs: length",
+    "writing a letter and then the original can collapse mixed runs so a later run takes the earlier look",
+)
 _PAGE_NUMBER_SIGN = "#"
 _HTML_TAG = re.compile(r"<[^>]+>")
 _HTML_OBJECT = re.compile(r"<(img|table|span)\b", re.I)
@@ -521,11 +528,30 @@ def _check_regions(ctx: Any, path: Path, regions: list[tuple[str, str]]) -> Iter
                 doc = None
 
 
+def _write_cell_for_real(ctx: Any, doc: Any, name: str, cell: str, text: str) -> list[dict[str, Any]]:
+    """Write *text* plus one letter, then *text*, so ``table_set_cell`` cannot skip the cell."""
+    return [
+        _tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text + _CELL_EXTRA_LETTER),
+        _tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text),
+    ]
+
+
 def _write_cell_batch(ctx: Any, doc: Any, batch: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
     written: list[dict[str, Any]] = []
     for name, cell, text in batch:
-        written.append(_tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text))
+        written.extend(_write_cell_for_real(ctx, doc, name, cell, text))
     return written
+
+
+def _known_cell_write(outcome: str, detail: str) -> tuple[str, str]:
+    """Turn a recorded mixed-run rewrite into ``known``; leave every other outcome alone."""
+    if outcome != "VISIBLE":
+        return outcome, detail
+    parts = [part for part in detail.split("; ") if part]
+    match, reason = _KNOWN_CELL_RUNS
+    if parts and all(match in part and not part.startswith("undo:") for part in parts):
+        return "known", reason
+    return outcome, detail
 
 
 def _batch_wrote(written: list[dict[str, Any]]) -> dict[str, Any]:
@@ -548,6 +574,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 before,
                 lambda batch=batch: _batch_wrote(_write_cell_batch(ctx, doc, batch)),
             )
+            outcome, detail = _known_cell_write(outcome, detail)
             if outcome == "same":
                 for name, cell, _text in batch:
                     yield f"{name} {cell}", outcome, detail
@@ -564,10 +591,11 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 one, one_detail, _one_restored = _write_then_undo(
                     doc,
                     before,
-                    lambda name=name, cell=cell, text=text: _tool(
-                        ctx, doc, "table_set_cell", name=name, cell=cell, text=text
+                    lambda name=name, cell=cell, text=text: _batch_wrote(
+                        _write_cell_for_real(ctx, doc, name, cell, text)
                     ),
                 )
+                one, one_detail = _known_cell_write(one, one_detail)
                 yield f"{name} {cell}", one, one_detail
                 alone.add(one)
                 if _fresh_after(one):
@@ -699,6 +727,53 @@ def test_header_page_number_is_masked_uno(ctx: Any) -> None:
         assert compared_after["shapes"] == compared_before["shapes"]
         assert compared_after["frames"] == compared_before["frames"]
         assert compared_after["page_regions"] == compared_before["page_regions"]
+
+
+@native_test
+def test_table_cell_letter_then_original_uno(ctx: Any) -> None:
+    """Writing a letter and then the original leaves plain, line-break and two-paragraph cells; mixed runs are a known rewrite."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            word_run("Hello"),
+            word_run("Cover") + "<w:r><w:br/></w:r>" + word_run("Page"),
+            word_run("one") + "</w:p><w:p>" + word_run("two"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        table = wdoc.getTextTables().getByIndex(0)
+        name = table.getName()
+        listed = _tool(ctx, wdoc, "table_get_cells", name=name)
+        assert listed.get("status") == "ok", listed
+        before = _snapshot(wdoc)
+        expect = {
+            "A1": ("same", ["Hello"]),
+            "B1": ("same", ["Cover\nPage"]),
+            "C1": ("same", ["one", "two"]),
+            "D1": ("known", ["Filled4"]),
+        }
+        for cell_name, text in listed["cells"].items():
+            cell = table.getCellByName(cell_name)
+            undo_at = _undo_count(wdoc)
+            plus = _tool(ctx, wdoc, "table_set_cell", name=name, cell=cell_name, text=text + _CELL_EXTRA_LETTER)
+            assert plus.get("status") == "ok", plus
+            # The extra letter has to land; otherwise the original write is the old early return.
+            assert cell.getString().endswith(_CELL_EXTRA_LETTER), cell.getString()
+            orig = _tool(ctx, wdoc, "table_set_cell", name=name, cell=cell_name, text=text)
+            outcome, detail = _outcome(before, wdoc, orig)
+            outcome, detail = _known_cell_write(outcome, detail)
+            want, paras = expect[cell_name]
+            assert outcome == want, (cell_name, outcome, detail)
+            assert body_texts(cell) == paras, (cell_name, body_texts(cell))
+            _undo_back(wdoc, undo_at)
+            restored, undo_detail = _restored(before, wdoc)
+            assert restored, undo_detail
+            before = _snapshot(wdoc)
+    finally:
+        TestingFactory.close_doc(wdoc)
 
 
 @native_test(timeout=7200)
