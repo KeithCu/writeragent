@@ -619,6 +619,16 @@ class _FakeUno:
                 docs.append(entry)
             if self.mode == "startup":
                 docs.append({"id": "other0", "kind": "writer", "text": "", "extra": True})
+            if self.mode == "startup_start_error":
+                extra: dict[str, Any] = {
+                    "id": "other0",
+                    "kind": "writer",
+                    "text": "" if self.snaps == 1 else "held",
+                    "extra": True,
+                }
+                if self.snaps == 1:
+                    extra["error"] = "dump failed"
+                docs.append(extra)
             return {"ok": True, "docs": docs}
         if op == "refresh_open":
             return {"ok": True, "open": [item["id"] for item in self.created]}
@@ -642,6 +652,8 @@ class _FakeUno:
                 )
             if self.mode == "startup":
                 docs.append({"id": "other0", "undo_count": 1, "steps": [{"after": "left"}], "after": "left"})
+            if self.mode == "startup_start_error":
+                docs.append({"id": "other0", "undo_count": 1, "steps": [{"after": "held"}], "after": "held"})
             return {"ok": True, "docs": docs}
         if op == "quit":
             return {"ok": True, "quit": True}
@@ -1044,12 +1056,20 @@ def test_undo_all_undoes_the_startup_window(monkeypatch: Any) -> None:
     helper_mod = _load_uno_helper()
 
     class _FakeDoc:
-        def __init__(self, uid: str, texts: list[str]) -> None:
+        def __init__(self, uid: str, texts: list[str], hidden: bool = False) -> None:
             self.RuntimeUID = uid
             self.texts = texts
+            self.hidden = hidden
 
         def supportsService(self, _name: str) -> bool:
             return False
+
+        def getCurrentController(self) -> Any:
+            hidden = self.hidden
+            frame = types.SimpleNamespace(
+                getPropertyValue=lambda name: hidden if name == "IsHidden" else None
+            )
+            return types.SimpleNamespace(getFrame=lambda: frame)
 
         def getUndoManager(self) -> Any:
             return types.SimpleNamespace(
@@ -1060,18 +1080,21 @@ def test_undo_all_undoes_the_startup_window(monkeypatch: Any) -> None:
 
     planned = _FakeDoc("uid-d0", ["p", "p1"])
     startup = _FakeDoc("uid-start", ["", "b0aa"])
+    hidden = _FakeDoc("uid-hidden", ["x\nb0c2\n"], hidden=True)
     monkeypatch.setattr(helper_mod, "_dump", lambda doc: doc.texts[-1])
     helper = helper_mod.Helper.__new__(helper_mod.Helper)
     helper.docs = {"d0": planned}
     helper.uids = {"d0": "uid-d0"}
-    helper._open_models = lambda: [startup, planned]
+    helper._open_models = lambda: [hidden, startup, planned]
     assert [(d["id"], d["extra"], d["text"]) for d in helper.snapshot()["docs"]] == [
         ("d0", False, "p1"),
         ("other0", True, "b0aa"),
     ]
     undone = {d["id"]: d for d in helper.undo_all()["docs"]}
+    assert "other1" not in undone
     assert undone["d0"]["after"] == "p"
     assert undone["other0"]["steps"] == [{"after": ""}]
+    assert hidden.texts == ["x\nb0c2\n"]
 
 
 def test_run_session_records_the_undo_of_the_startup_window(monkeypatch: Any, tmp_path: Path) -> None:
@@ -1092,3 +1115,25 @@ def test_run_session_records_the_undo_of_the_startup_window(monkeypatch: Any, tm
         home_dir=tmp_path / "home",
     )
     assert "document other0 is not as it was at the start" in problems
+
+
+def test_run_session_keeps_a_startup_window_start_read_error(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "SESSION_SEC", 0)
+    monkeypatch.setattr(fuzz, "office_pids_for_home", lambda _home: [1])
+    monkeypatch.setattr(fuzz.McpClient, "health", lambda self, timeout: True)
+    monkeypatch.setattr(fuzz.Session, "run_agent", lambda self, idx, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "run_user", lambda self, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "ping_loop", lambda self, deadline: None)
+    _record, problems = run_session(
+        seed=1,
+        env={},
+        uno=_FakeUno("startup_start_error"),
+        base_url="http://127.0.0.1:1",
+        files_dir=tmp_path / "docs",
+        home_dir=tmp_path / "home",
+    )
+    assert "document other0 could not be read: dump failed" in problems

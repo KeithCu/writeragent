@@ -66,7 +66,7 @@ Each agent's edit and each word of the user has a name that occurs nowhere else.
 - each Undo step takes back the work of one author, and after the last step the document is as it was at the start;
 - LibreOffice was never busy for more than three seconds, and the server still answers.
 
-Undo and Redo in a document switch off the strict checks for that document only. One session in four leaves Undo and Redo out, so those checks still run.
+The dump includes LibreOffice's start-up window and leaves out hidden documents, such as the Writer that Calc `insert_html` keeps for the last paste. Undo and Redo in a document switch off the strict checks for that document only. One session in four leaves Undo and Redo out, so those checks still run.
 
 A smaller check found the most: the user is in the middle of a word, one tool runs, and the user goes on typing. It was done with every tool, once with the cursor in the text and once with a selection. A second small check runs every tool on a document in the background and looks whether the one in front changed. Both of those smaller checks were done once; they have no test in the repo. The `make mcp-live-fuzz` command below runs the live sessions, not those two checks.
 

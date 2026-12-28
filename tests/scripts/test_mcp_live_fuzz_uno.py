@@ -2,9 +2,11 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""UNO test that the live fuzzer's Writer cursor lands at the end of the user's line."""
+"""UNO tests for the live fuzzer helper: user cursor, and hidden documents."""
 
 from __future__ import annotations
+
+from com.sun.star.beans import PropertyValue
 
 from plugin.testing_runner import native_test
 from scripts.mcp_live_fuzz_uno import Helper
@@ -50,4 +52,30 @@ def test_user_cursor_reaches_the_end_of_the_user_line(ctx):
         first = str(doc.getText().getString() or "").splitlines()[0]
         assert first == "USERd0 typed more", first
     finally:
+        helper.close_all()
+
+
+@native_test
+def test_snapshot_leaves_out_a_hidden_document(ctx):
+    helper = Helper(ctx)
+    hidden = None
+    word = "HIDDENfuzz9z"
+    try:
+        prop = PropertyValue()
+        prop.Name = "Hidden"
+        prop.Value = True
+        hidden = helper.desktop.loadComponentFromURL(
+            "private:factory/swriter", "_blank", 0, (prop,)
+        )
+        hidden.getText().setString(word)
+        snap = helper.snapshot()
+        assert snap.get("ok"), snap
+        for entry in snap["docs"]:
+            assert word not in (entry.get("text") or ""), entry
+    finally:
+        if hidden is not None:
+            try:
+                hidden.close(True)
+            except Exception:
+                hidden.dispose()
         helper.close_all()

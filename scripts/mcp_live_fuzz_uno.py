@@ -222,13 +222,22 @@ class Helper:
         return models
 
     def _all_docs(self) -> list[tuple[str, Any, bool]]:
-        """Planned documents, then every other open one as ``other0``, ``other1``..."""
+        """Planned documents, then every other visible open one as ``other0``, ``other1``..."""
         planned_uids = set(self.uids.values())
         others = []
         for model in self._open_models():
             try:
-                if str(model.RuntimeUID) not in planned_uids:
-                    others.append(model)
+                if str(model.RuntimeUID) in planned_uids:
+                    continue
+                # Calc insert_html keeps a hidden Writer that holds the last HTML
+                # it pasted (plugin/calc/rich_html.py _take_hidden_writer). That
+                # document is not one of the user's. A hidden frame reports
+                # IsHidden (framework/source/services/frame.cxx
+                # FramePropHandle::IsHidden).
+                frame = model.getCurrentController().getFrame()
+                if frame.getPropertyValue("IsHidden"):
+                    continue
+                others.append(model)
             except Exception:
                 continue
         return [(doc_id, doc, False) for doc_id, doc in self.docs.items()] + [
@@ -236,10 +245,12 @@ class Helper:
         ]
 
     def snapshot(self) -> dict[str, Any]:
-        """Dump planned documents and any other open office document.
+        """Dump planned documents and any other visible open office document.
 
         LibreOffice's ``--writer`` start-up window stays open and is not in
         the plan. An unnamed edit can land there, so the dump includes it.
+        Hidden documents, such as the Writer Calc ``insert_html`` keeps, are
+        left out.
         """
         out: list[dict[str, Any]] = []
         for doc_id, doc, extra in self._all_docs():

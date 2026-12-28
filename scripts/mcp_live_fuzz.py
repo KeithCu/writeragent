@@ -837,8 +837,8 @@ class Session:
         name = _token(rng, "u", used)
         # AutoCorrect's replacement table is on by default
         # (officecfg/registry/schema/org/openoffice/Office/Common.xcs
-        # UseReplacementTable). Every three-letter entry is letters, and no
-        # four-letter entry starts with u, so digits cannot be rewritten.
+        # UseReplacementTable). No entry is all digits, and no four-letter
+        # entry starts with u, so digits cannot be rewritten.
         word = name + " " + "".join(rng.choice("0123456789") for _idx in range(3))
         delay = str(rng.choice((8, 20, 40, 80)))
         row = 0
@@ -1167,6 +1167,7 @@ def run_session(
         for item in end_extras:
             started = extra_start.get(item["id"]) or {}
             item["start"] = started.get("start") or ""
+            item["error"] = item["error"] or started.get("error") or ""
             extras.append(item)
         # Start-up extras that vanished still need to be in the record for unnamed edits.
         end_ids = {item["id"] for item in extras}
