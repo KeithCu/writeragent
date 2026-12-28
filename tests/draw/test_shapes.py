@@ -1173,15 +1173,34 @@ def test_apply_shape_properties_clears_fill_complex_color_when_present():
         assert invoked == []
 
 
-def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
-    def _prop_obj(props: set[str], *, text_box: bool = False) -> MagicMock:
-        obj = MagicMock()
-        info = MagicMock()
-        info.hasPropertyByName.side_effect = lambda name: name in props
-        obj.getPropertySetInfo.return_value = info
-        obj.getPropertyValue.side_effect = lambda name: text_box if name == "TextBox" else None
-        return obj
+def _prop_obj(props: set[str], *, text_box: bool = False) -> MagicMock:
+    obj = MagicMock()
+    info = MagicMock()
+    info.hasPropertyByName.side_effect = lambda name: name in props
+    obj.getPropertySetInfo.return_value = info
+    obj.getPropertyValue.side_effect = lambda name: text_box if name == "TextBox" else None
+    return obj
 
+
+def _mock_writer_text_frame(*, text: str, para_props: set[str] | None = None) -> tuple[MagicMock, MagicMock | None]:
+    """Mock Writer TextFrame with a property set, text, and optional top-level paragraph."""
+    para = None
+    frame = _prop_obj(set())
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
+    frame.getPropertyValue.return_value = False
+    frame.getString.return_value = text
+    if para_props is not None:
+        para = _prop_obj(para_props)
+        para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = [True, False]
+        enum.nextElement.return_value = para
+        frame.createEnumeration.return_value = enum
+    return frame, para
+
+
+def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
     shape = _prop_obj({"CharColor", "CharColorTheme"})
     cursor = _prop_obj({"CharColor", "CharColorTheme"})
     shape.getString.return_value = "Hello"
@@ -1210,26 +1229,8 @@ def test_apply_shape_properties_text_color_clears_theme_on_shape_and_runs():
 
 def test_apply_shape_properties_text_frame_bold_skips_missing_char_weight():
     """A Writer TextFrame has no CharWeight; bold still applies on its paragraphs."""
-
-    def _prop_obj(props: set[str]) -> MagicMock:
-        obj = MagicMock()
-        info = MagicMock()
-        info.hasPropertyByName.side_effect = lambda name: name in props
-        obj.getPropertySetInfo.return_value = info
-        return obj
-
-    para = _prop_obj({"CharWeight"})
-    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = para
-
-    frame = _prop_obj(set())
-    frame.getShapeType.return_value = "FrameShape"
-    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
-    frame.getPropertyValue.return_value = False
-    frame.getString.return_value = "Caption"
-    frame.createEnumeration.return_value = enum
+    frame, para = _mock_writer_text_frame(text="Caption", para_props={"CharWeight"})
+    assert para is not None
 
     assert _apply_shape_properties(frame, {"bold": True}) == []
     frame.setPropertyValue.assert_not_called()
@@ -1238,26 +1239,7 @@ def test_apply_shape_properties_text_frame_bold_skips_missing_char_weight():
 
 def test_apply_shape_properties_text_frame_reports_failed_paragraph_format():
     """A character format that fails on a Writer TextFrame paragraph is reported."""
-
-    def _prop_obj(props: set[str]) -> MagicMock:
-        obj = MagicMock()
-        info = MagicMock()
-        info.hasPropertyByName.side_effect = lambda name: name in props
-        obj.getPropertySetInfo.return_value = info
-        return obj
-
-    para = _prop_obj(set())
-    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = para
-
-    frame = _prop_obj(set())
-    frame.getShapeType.return_value = "FrameShape"
-    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
-    frame.getPropertyValue.return_value = False
-    frame.getString.return_value = "Caption"
-    frame.createEnumeration.return_value = enum
+    frame, _para = _mock_writer_text_frame(text="Caption", para_props=set())
 
     assert _apply_shape_properties(frame, {"text_color": "#0000FF"}) == ["CharColor"]
     frame.setPropertyValue.assert_not_called()
@@ -1265,23 +1247,60 @@ def test_apply_shape_properties_text_frame_reports_failed_paragraph_format():
 
 def test_apply_shape_properties_empty_text_frame_reports_requested_format():
     """Bold on an empty Writer TextFrame is reported as not applied."""
-
-    def _prop_obj(props: set[str]) -> MagicMock:
-        obj = MagicMock()
-        info = MagicMock()
-        info.hasPropertyByName.side_effect = lambda name: name in props
-        obj.getPropertySetInfo.return_value = info
-        return obj
-
-    frame = _prop_obj(set())
-    frame.getShapeType.return_value = "FrameShape"
-    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
-    frame.getPropertyValue.return_value = False
-    frame.getString.return_value = ""
+    frame, _para = _mock_writer_text_frame(text="")
 
     assert _apply_shape_properties(frame, {"bold": True}) == ["CharWeight"]
     frame.setPropertyValue.assert_not_called()
     frame.createEnumeration.assert_not_called()
+
+
+def _writer_text_frame_edit_execute(frame: MagicMock, **kwargs: Any) -> dict[str, Any]:
+    """Run a recorded Writer text-frame edit against *frame*."""
+    frame.Name = kwargs.pop("_frame_name", "F")
+    frame.getText.return_value = MagicMock()
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = frame
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    doc.getPropertyValue.side_effect = lambda name: True if name == "RecordChanges" else None
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.has_redline_overlapping", return_value=True),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        return UpsertShape().execute(ctx, action="edit", **kwargs)
+
+
+def test_text_frame_modifier_params_do_not_warn_untracked_on_text_edit():
+    """gradient_angle and rotation_origin alone are not untracked text-frame changes."""
+    frame, _para = _mock_writer_text_frame(text="Old text")
+    for extra in (
+        {"gradient": ["notacolor", "#0000FF"], "gradient_angle": 45},
+        {"gradient_angle": 45},
+        {"rotation_origin": "center"},
+    ):
+        out = _writer_text_frame_edit_execute(frame, name="F", text="T", **extra)
+        assert out["status"] == "ok", out
+        assert out.get("tracked") is True, out
+        assert "are not tracked" not in str(out.get("warning") or ""), out
+
+
+def test_text_frame_index_and_current_name_is_not_a_rename():
+    """Sending index plus the frame's current name is identification, not a rename."""
+    frame, _para = _mock_writer_text_frame(text="Old text")
+    same = _writer_text_frame_edit_execute(frame, index=0, name="F", text="T")
+    assert same["status"] == "ok", same
+    assert same.get("tracked") is True, same
+    assert "are not tracked" not in str(same.get("warning") or ""), same
+
+    renamed = _writer_text_frame_edit_execute(frame, index=0, name="G", text="T")
+    assert renamed["status"] == "ok", renamed
+    assert renamed.get("tracked") is True, renamed
+    assert "are not tracked" in str(renamed.get("warning") or ""), renamed
 
 
 def test_clamp_shape_text_autogrow_disposal_propagates():

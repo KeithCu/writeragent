@@ -5870,6 +5870,50 @@ def test_writer_text_frame_edit_reports_tracked_redlines_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_writer_text_frame_batch_edit_reports_tracked_redlines_uno(ctx, doc):
+    """A recorded batch text-frame edit reports tracked; a mixed batch also warns."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    created = UpsertShape().execute(
+        tctx, action="create", shape_type="rectangle", name="Box", x=1000, y=1000, width=2000, height=2000
+    )
+    assert created["status"] == "ok", created
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        batch_text = UpsertShapesMany().execute(
+            tctx, shapes=[{"action": "edit", "name": "PlainFrame", "text": "New text"}]
+        )
+        assert batch_text["status"] == "ok", batch_text
+        assert batch_text.get("tracked") is True, batch_text
+        assert "is not tracked" not in str(batch_text.get("warning") or ""), batch_text
+        assert not any("is not tracked" in str(w) for w in (batch_text.get("warnings") or [])), batch_text
+
+        batch_mixed = UpsertShapesMany().execute(
+            tctx,
+            shapes=[
+                {"action": "edit", "name": "PlainFrame", "text": "Again"},
+                {"action": "edit", "name": "Box", "fill_color": "#FF0000"},
+            ],
+        )
+        assert batch_mixed["status"] == "ok", batch_mixed
+        assert batch_mixed.get("tracked") is True, batch_mixed
+        mixed_blob = str(batch_mixed.get("warning") or "") + " ".join(
+            str(w) for w in (batch_mixed.get("warnings") or [])
+        )
+        assert "is not tracked" in mixed_blob, batch_mixed
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_writer_shape_geometry_and_align_on_picture_point_to_image_set_properties_uno(ctx, doc):
     """shape_upsert geometry edits, shape_align, and shape_distribute on a Writer picture point to image_set_properties."""
     text = doc.getText()

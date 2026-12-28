@@ -1046,35 +1046,33 @@ def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
     old.setString("")
 
 
-def _character_format_requested(kwargs: dict[str, Any]) -> bool:
-    """True when *kwargs* asks for a character format (colour, font, size, bold, or italic)."""
-    return bool(
-        kwargs.get("text_color") not in (None, "")
-        or kwargs.get("font_size")
-        or kwargs.get("font_name")
-        or kwargs.get("bold") is not None
-        or kwargs.get("italic") is not None
-    )
+# shape_upsert character-format parameters and the UNO names they write.
+_CHAR_KWARG_UNO = (
+    ("text_color", "CharColor"),
+    ("font_size", "CharHeight"),
+    ("font_name", "CharFontName"),
+    ("bold", "CharWeight"),
+    ("italic", "CharPosture"),
+)
 
 
-def _requested_character_uno_names(char_props: dict[str, Any]) -> list[str]:
-    """UNO ``Char*`` names for the character properties requested in *char_props*."""
+def _requested_character_uno_names(kwargs: dict[str, Any]) -> list[str]:
+    """UNO ``Char*`` names for the character formats requested in *kwargs*."""
     names: list[str] = []
-    if char_props.get("font_name") is not None:
-        names.append("CharFontName")
-    if char_props.get("font_size_pt") is not None:
-        names.append("CharHeight")
-    if char_props.get("bold") is not None:
-        names.append("CharWeight")
-    if char_props.get("italic") is not None:
-        names.append("CharPosture")
-    if char_props.get("color") is not None:
-        names.append("CharColor")
+    for key, uno_name in _CHAR_KWARG_UNO:
+        if key == "text_color":
+            requested = kwargs.get("text_color") not in (None, "")
+        elif key in ("font_size", "font_name"):
+            requested = bool(kwargs.get(key))
+        else:
+            requested = kwargs.get(key) is not None
+        if requested:
+            names.append(uno_name)
     return names
 
 
-def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> list[str]:
-    """Apply the character properties in *char_props* to existing runs in *shape*.
+def _apply_run_character_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
+    """Apply the character formats requested in *kwargs* to existing runs in *shape*.
 
     Setting a character property on an ``SvxShape`` updates only paragraph attributes
     (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
@@ -1092,9 +1090,16 @@ def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> l
         return []
     is_text_frame = _is_writer_text_frame(shape)
     if not shape.getString():
-        # An empty drawing shape has no runs to restyle. An empty text frame cannot
-        # take the format either, so report the requested Char* names as not applied.
-        return _requested_character_uno_names(char_props) if is_text_frame else []
+        # An empty drawing shape has no runs to restyle. The tool formats existing
+        # text only, so an empty frame reports the requested format as not applied.
+        return _requested_character_uno_names(kwargs) if is_text_frame else []
+    char_props = {
+        "font_name": kwargs.get("font_name"),
+        "font_size_pt": kwargs.get("font_size"),
+        "bold": kwargs.get("bold"),
+        "italic": kwargs.get("italic"),
+        "color": kwargs.get("text_color"),
+    }
     if shape.getShapeType() == "FrameShape":
         # A start-to-end cursor on a Writer frame spans any table inside it and restyles
         # its cells too, so walk only the frame's top-level paragraphs.
@@ -1278,7 +1283,7 @@ def _apply_shape_properties(
                 _try(failed_props, param, lambda p=prefix, m=str(marker): _set_arrowhead(shape, p, m))
 
     # Character properties (font, size, color, bold, italic)
-    if _character_format_requested(kwargs):
+    if _requested_character_uno_names(kwargs):
 
         def _apply_text_properties() -> None:
             char_props = {
@@ -1294,7 +1299,7 @@ def _apply_shape_properties(
                 for prop_name, ok in apply_character_properties(shape, **char_props).items():
                     if not ok:
                         failed_props.append(prop_name)
-            failed_props.extend(_apply_run_character_properties(shape, char_props))
+            failed_props.extend(_apply_run_character_properties(shape, kwargs))
 
         _try(failed_props, "text_properties", _apply_text_properties)
 
@@ -2238,7 +2243,9 @@ def _run_upsert_shape(
             flag_tracked(result)
             # Fill, line, name and z on a text frame are applied directly even while the
             # text write is recorded, so a mixed call keeps tracked: True and still warns.
-            if _text_frame_applied_non_text_property(kwargs, failed_props):
+            if _text_frame_applied_non_text_property(
+                kwargs, failed_props, name_changed=bool(new_name and new_name != old_name)
+            ):
                 flag_untracked(result, ctx.doc, _(_TEXT_FRAME_MIXED_UNTRACKED_WARNING))
         else:
             flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
@@ -3135,6 +3142,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
+        any_tracked = False
+        any_untracked = False
         # One page walk for the batch; a per-item walk makes the batch quadratic.
         taken_names = set(page_shape_names(page))
 
@@ -3196,6 +3205,10 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                             warnings.append(w)
                     if res.get("warning") and res["warning"] not in warnings:
                         warnings.append(res["warning"])
+                    if res.get("tracked") is True:
+                        any_tracked = True
+                    elif res.get("tracked") is False:
+                        any_untracked = True
 
             writer = is_writer(ctx.doc)
             if writer:
@@ -3225,7 +3238,16 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
             out["warnings"] = warnings
-        flag_untracked(out, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+        # Each item already decided tracked from what LibreOffice recorded; the batch
+        # only combines those results. A mixed item's warning is already in warnings.
+        if any_tracked:
+            flag_tracked(out)
+        if any_untracked:
+            flag_untracked(
+                out,
+                ctx.doc,
+                _(_UNTRACKED_SHAPE_INSERT_WARNING if created_shapes else _SHAPE_EDIT_UNTRACKED_WARNING),
+            )
         return out
 
 
@@ -3234,21 +3256,20 @@ def _is_writer_graphic(shape: Any) -> bool:
 
 
 def _is_writer_text_frame(shape: Any) -> bool:
-    # FrameShape is required: a bare MagicMock answers supportsService truthy, so unit
-    # tests would otherwise take the text-frame path.
+    # Writer frames, pictures and embedded objects all report FrameShape, and the
+    # service tells a text frame apart.
     return shape.getShapeType() == "FrameShape" and bool(
         uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False)
     )
 
 
 _TEXT_FRAME_TEXT_EDIT_KEYS = frozenset({"text", "text_color", "font_size", "font_name", "bold", "italic"})
-_SHAPE_EDIT_LOOKUP_KEYS = frozenset({"action", "page", "index", "shape_type", "origin", "closed"})
-_CHAR_KWARG_UNO = (
-    ("text_color", "CharColor"),
-    ("font_size", "CharHeight"),
-    ("font_name", "CharFontName"),
-    ("bold", "CharWeight"),
-    ("italic", "CharPosture"),
+# Keys that identify the shape or only modify another parameter, so they are not
+# themselves an untracked text-frame change. ``gradient_angle`` does nothing without
+# a ``gradient`` that applied, and ``rotation_origin`` does nothing without
+# ``rotation_angle``, which a text frame refuses.
+_TEXT_FRAME_NON_EDIT_KEYS = frozenset(
+    {"action", "page", "index", "shape_type", "origin", "closed", "gradient_angle", "rotation_origin"}
 )
 
 
@@ -3257,32 +3278,26 @@ def _text_frame_text_edit_applied(kwargs: dict[str, Any], failed_props: list[str
     failed = set(failed_props)
     if "text" in kwargs and "text" not in failed:
         return True
-    if not _character_format_requested(kwargs) or "text_properties" in failed:
+    requested = _requested_character_uno_names(kwargs)
+    if not requested or "text_properties" in failed:
         return False
-    for key, uno_name in _CHAR_KWARG_UNO:
-        if key == "text_color":
-            requested = kwargs.get("text_color") not in (None, "")
-        elif key in ("font_size", "font_name"):
-            requested = bool(kwargs.get(key))
-        else:
-            requested = kwargs.get(key) is not None
-        if requested and uno_name not in failed:
-            return True
-    return False
+    return any(name not in failed for name in requested)
 
 
-def _text_frame_applied_non_text_property(kwargs: dict[str, Any], failed_props: list[str]) -> bool:
+def _text_frame_applied_non_text_property(
+    kwargs: dict[str, Any], failed_props: list[str], *, name_changed: bool
+) -> bool:
     """True when this text-frame edit applied a property Writer does not record.
 
-    Lookup keys (``action``, ``page``, ``index``, and ``name`` when there is no
-    ``index``) are not edits. A parameter in *failed_props* did not change the frame.
+    Identification keys and parameters that only modify another one are not edits.
+    ``name`` counts only when it really changed. A parameter in *failed_props* did
+    not change the frame.
     """
     failed = set(failed_props)
-    rename = "index" in kwargs
     for key, value in kwargs.items():
-        if key in _SHAPE_EDIT_LOOKUP_KEYS or key in _TEXT_FRAME_TEXT_EDIT_KEYS:
+        if key in _TEXT_FRAME_NON_EDIT_KEYS or key in _TEXT_FRAME_TEXT_EDIT_KEYS:
             continue
-        if key == "name" and not rename:
+        if key == "name" and not name_changed:
             continue
         if key in failed or value in (None, ""):
             continue
