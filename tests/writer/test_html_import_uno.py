@@ -29,7 +29,7 @@ from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
 from plugin.writer import html_insert, hyperlink_fixup
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.page import PageSetHeaderFooterText
+from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -63,6 +63,7 @@ from tests.writer.roundtrip import assert_roundtrip, roundtrip
 from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
+from com.sun.star.style.CaseMap import SMALLCAPS, UPPERCASE
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE, PAGE_BOTH
 from com.sun.star.style.ParagraphAdjust import (
@@ -9277,3 +9278,152 @@ def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     assert paras[1].getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
     assert paras[1].getPropertyValue("ParaFirstLineIndent") == 1270
     assert_style_indents(paras[2], "mid-paragraph third block")
+
+
+def _run_cases(para: Any) -> list[tuple[str, int]]:
+    return [
+        (run.getString(), int(run.getPropertyValue("CharCaseMap")))
+        for run in iter_elements(para.createEnumeration())
+        if run.getString()
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_normal_case_paragraph_in_capitals_style_stays_normal_uno(ctx: Any, doc: Any) -> None:
+    """A paragraph set back to normal case in a capitals style stays normal in the body and a header."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Standard").setPropertyValue("CharCaseMap", UPPERCASE)
+    text = doc.getText()
+    text.setString("Hello World Now")
+    para = body_paragraphs(text)[0]
+    para.setPropertyValue("CharCaseMap", 0)
+    word = text.createTextCursorByRange(para.getStart())
+    word.goRight(6, False)
+    word.goRight(5, True)
+    word.setPropertyValue("CharCaseMap", SMALLCAPS)
+    caps = text.createTextCursorByRange(para.getEnd())
+    caps.goLeft(3, True)
+    caps.setPropertyValue("CharCaseMap", UPPERCASE)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    assert "text-transform:none" in html, html
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=html)
+    assert res["status"] == "ok", res
+    assert _run_cases(body_paragraphs(text)[0]) == [
+        ("Hello ", 0),
+        ("World", SMALLCAPS),
+        (" ", 0),
+        ("Now", UPPERCASE),
+    ], html
+
+    page_ctx = writer_services_tool_context(doc, ctx)
+    page_style = text.createTextCursor().getPropertyValue("PageStyleName")
+    styles.getByName("Header").setPropertyValue("CharCaseMap", UPPERCASE)
+    header_html = (
+        '<p style="text-transform:none">Hello <span style="font-variant:small-caps">World</span>'
+        ' <span style="text-transform:uppercase">Now</span></p>'
+    )
+    set_header = PageSetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", content=header_html
+    )
+    assert set_header["status"] == "ok", set_header
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    header_para = body_paragraphs(header)[0]
+    header_para.setPropertyValue("CharCaseMap", 0)
+    header_word = header.createTextCursorByRange(header_para.getStart())
+    header_word.goRight(6, False)
+    header_word.goRight(5, True)
+    header_word.setPropertyValue("CharCaseMap", SMALLCAPS)
+    header_caps = header.createTextCursorByRange(header_para.getEnd())
+    header_caps.goLeft(3, True)
+    header_caps.setPropertyValue("CharCaseMap", UPPERCASE)
+    got = PageGetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", include_images=False
+    )
+    assert got["status"] == "ok", got
+    again = PageSetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", content=got["content"]
+    )
+    assert again["status"] == "ok", again
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    cases = _run_cases(body_paragraphs(header)[0])
+    assert ("World", SMALLCAPS) in cases, cases
+    assert all(case != UPPERCASE or run == "Now" for run, case in cases), cases
+    assert any(run.strip() == "Hello" and case == 0 for run, case in cases), cases
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unnumbered_heading_stays_unnumbered_after_rewrite_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a heading whose numbering is off leaves it unnumbered in the body and in a cell."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Heading 2").setPropertyValue("NumberingStyleName", "Numbering 123")
+    styles.getByName("Text body").setPropertyValue("CharFontName", "Arial")
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para, label in zip(paras, ("First", "Plain", "After")):
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    before_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    before_first = str(paras[0].getPropertyValue("ListLabelString") or "")
+    assert before_first and before_after, (before_first, before_after)
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+
+    undo_mgr = doc.getUndoManager()
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>Plain</h2>", content="<h2>Plain edited</h2>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert paras[1].getString() == "Plain edited"
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[0].getPropertyValue("ListLabelString") or "") == before_first
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == before_after
+    undo_mgr.undo()
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First", "Plain", "After"]
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+
+    numbered = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>First</h2>", content="<h2>First edited</h2>"
+    )
+    assert numbered["status"] == "ok", numbered
+    paras = body_paragraphs(text)
+    assert paras[0].getString() == "First edited"
+    assert str(paras[0].getPropertyValue("ListLabelString") or "") == before_first
+
+    listed = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>Plain</h2>", content="<ol><li>Item</li></ol>"
+    )
+    assert listed["status"] == "ok", listed
+    item = next(p for p in body_paragraphs(text) if p.getString() == "Item")
+    assert numbering_style_name(item.getPropertyValue("NumberingStyleName")), item.getPropertyValue("NumberingStyleName")
+    assert str(item.getPropertyValue("ListLabelString") or "")
+
+    text.setString("")
+    table = insert_named_table(doc, "HeadCell", 1, 1, {"A1": ""})
+    cell = table.getCellByName("A1")
+    cell_text = cell.getText()
+    cell_text.setString("In a cell\rNext cell")
+    cell_paras = body_paragraphs(cell_text)
+    for para in cell_paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    cell_paras[0].setPropertyValue("NumberingStyleName", "")
+    next_label = str(cell_paras[1].getPropertyValue("ListLabelString") or "")
+    assert next_label
+    cell_res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>In a cell</h2>", content="<h2>In my cell</h2>"
+    )
+    assert cell_res["status"] == "ok", cell_res
+    cell_paras = body_paragraphs(cell.getText())
+    assert cell_paras[0].getString() == "In my cell"
+    assert str(cell_paras[0].getPropertyValue("ListLabelString") or "") == ""
+    assert str(cell_paras[1].getPropertyValue("ListLabelString") or "") == next_label
+    undo_mgr.undo()
+    cell_paras = body_paragraphs(table.getCellByName("A1").getText())
+    assert cell_paras[0].getString() == "In a cell"
+    assert str(cell_paras[0].getPropertyValue("ListLabelString") or "") == ""

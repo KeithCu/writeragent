@@ -295,6 +295,10 @@ _VERTICAL_ALIGN_RE = re.compile(r"(?:^|;)\s*vertical-align\s*:\s*(super|sub)\b",
 _FONT_PERCENT_RE = re.compile(r"(?:^|;)\s*font-size\s*:\s*([1-9]\d?|100)%", re.IGNORECASE)
 _DISPLAY_RE = re.compile(r"(?:^|;)\s*display\s*:\s*([^;\s!]+)", re.IGNORECASE)
 _TEXT_DECORATION_RE = re.compile(r"(?:^|;)\s*text-decoration\s*:\s*([^;]+)", re.IGNORECASE)
+_TEXT_TRANSFORM_RE = re.compile(r"(?:^|;)\s*text-transform\s*:\s*([^;\s!]+)", re.IGNORECASE)
+_FONT_VARIANT_RE = re.compile(r"(?:^|;)\s*font-variant\s*:\s*([^;\s!]+)", re.IGNORECASE)
+# CharCaseMap values for cases StarWriter's HTML import already applies; restored after an outer ``n``.
+_CASE_MARK = {"uppercase": "c1", "lowercase": "c2", "capitalize": "c3"}
 _UNDERLINE_STYLE_RE = re.compile(
     r"(?:^|;)\s*text-decoration-style\s*:\s*(double|dotted|dashed|wavy)\b",
     re.IGNORECASE,
@@ -314,7 +318,7 @@ _QUOTED_TAG_RE = re.compile(r"""<(?:"[^"]*"|'[^']*'|[^'">])*>""")
 _UNCOUNTABLE_RE = re.compile(
     r"<(?!/?(?:span|a|b|i|u|s|em|strong|font|br|sup|sub)\b)|\[\[WA-|[\r\n]", re.IGNORECASE
 )
-DROPPED_CSS_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):([ehuv0-9,]+):(\d+)\]\]")
+DROPPED_CSS_TOKEN_RE = re.compile(r"\[\[WA-ESC:([a-zA-Z0-9]+):([cehnuv0-9,]+):(\d+)\]\]")
 # White space at the start of text that StarWriter merges into a space before it.
 # A tab with no line break beside it is left out because mark_inline_tabs keeps it.
 _COLLAPSED_SPACE_RE = re.compile(r"[ \t]*[\r\n][ \t\r\n]*| +")
@@ -368,6 +372,7 @@ def _css_marks(
     include_escapement: bool,
     in_hidden: bool = False,
     in_underline: bool = False,
+    in_none: bool = False,
 ) -> list[str]:
     marks: list[str] = []
     if include_escapement and (percent := _FONT_PERCENT_RE.search(css)):
@@ -385,6 +390,21 @@ def _css_marks(
     elif in_underline and (decs := _TEXT_DECORATION_RE.findall(css)) and "underline" in decs[-1].lower():
         # Give a plain underlined span inside a double/bold container its own u1 so it overrides the container.
         marks.append("u1")
+    # aTextTransformTable (sw/source/filter/html/svxcss1.cxx:118-124) lists uppercase,
+    # lowercase and capitalize, not none, so a paragraph set back to normal case would
+    # keep the style's capitals unless the token carries n past the import.
+    transforms = _TEXT_TRANSFORM_RE.findall(css)
+    last_transform = transforms[-1].lower() if transforms else ""
+    variants = _FONT_VARIANT_RE.findall(css)
+    last_variant = variants[-1].lower() if variants else ""
+    if last_transform == "none":
+        marks.append("n")
+    elif in_none:
+        # An outer n later sets CharCaseMap 0 on the whole paragraph; re-apply a nested case.
+        if last_variant == "small-caps":
+            marks.append("c4")
+        elif last_transform in _CASE_MARK:
+            marks.append(_CASE_MARK[last_transform])
     return marks
 
 
@@ -422,6 +442,19 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
             any(m.startswith("u") for _tag, _name, marks, _start in self._spans for m in marks)
             or any(m.startswith("u") for _tag, marks, _start in self._blocks for m in marks)
         )
+
+    def _is_none_case(self) -> bool:
+        for _tag, _name, marks, _start in reversed(self._spans):
+            if any(m.startswith("c") for m in marks):
+                return False
+            if "n" in marks:
+                return True
+        for _tag, marks, _start in reversed(self._blocks):
+            if any(m.startswith("c") for m in marks):
+                return False
+            if "n" in marks:
+                return True
+        return False
 
     def _lookback_before(self, index: int, limit: int = 1000) -> str:
         """Return up to about *limit* chars before ``self._out[index]`` without copying the whole document."""
@@ -501,6 +534,7 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                 include_escapement=bool(name),
                 in_hidden=self._is_hidden(),
                 in_underline=self._is_underlined(),
+                in_none=self._is_none_case(),
             )
             self._spans.append((tag, name, marks, len(self._out) + 1))
         elif tag == "a" and self._is_underlined() and any(k.lower() == "href" for k, _v in attrs):
@@ -516,6 +550,7 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                 include_escapement=False,
                 in_hidden=self._is_hidden(),
                 in_underline=self._is_underlined(),
+                in_none=self._is_none_case(),
             )
             self._blocks.append((tag, marks, len(self._out) + 1))
         self._out.append(_strip_thickness_decl(raw))
@@ -552,15 +587,15 @@ def tag_dropped_css(html: str, nonce: str) -> tuple[str, bool]:
     """Wrap raised/lowered spans in ``<sup>``/``<sub>``, strip ``text-decoration-thickness``, and append tokens for CSS the HTML import drops or misparses.
 
     The StarWriter CSS parser has no rule for ``vertical-align:super/sub`` with a custom size,
-    ``display:none`` (or ``display:true``), or ``text-decoration-style`` (``aCSS1PropFnTab``,
-    ``sw/source/filter/html/svxcss1.cxx``), and misparses ``text-decoration-thickness`` as
-    ``text-indent`` (``DeclarationParsed``, ``svxcss1.cxx:3148-3158``). The thickness declaration
-    is stripped from every tag; a ``[[WA-ESC:...]]`` token after each span (or at the end of a
-    block) carries the properties and text length so ``html_import._restore_dropped_css`` restores
-    them after import.
+    ``display:none`` (or ``display:true``), ``text-decoration-style``, or ``text-transform:none``
+    (``aCSS1PropFnTab`` and ``aTextTransformTable``, ``sw/source/filter/html/svxcss1.cxx``), and
+    misparses ``text-decoration-thickness`` as ``text-indent`` (``DeclarationParsed``,
+    ``svxcss1.cxx:3148-3158``). The thickness declaration is stripped from every tag; a
+    ``[[WA-ESC:...]]`` token after each span (or at the end of a block) carries the properties
+    and text length so ``html_import._restore_dropped_css`` restores them after import.
     """
     low = html.lower()
-    if not any(key in low for key in ("vertical-align", "display", "text-decoration-")):
+    if not any(key in low for key in ("vertical-align", "display", "text-decoration-", "text-transform")):
         return html, False
     tagger = _DroppedCssTagger(dropped_css_token_prefix(nonce))
     tagger.feed(html)
