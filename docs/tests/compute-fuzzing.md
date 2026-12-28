@@ -141,6 +141,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
+[`test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) uses the same runner to send requests from one to four real `LlmClient`s to a local HTTP server that answers, returns 429/503/529/500, resets, cuts the reply, delays or stalls, with Stop on some clients. `WRITERAGENT_BUSY_ORDERS=100` runs more seeds and `WRITERAGENT_BUSY_SEED=17` repeats one. A repeat is close but not exact, because real sockets add timing noise. The seeded orders run in the nightly tier.
+
 ## The files
 
 | | |

@@ -28,8 +28,6 @@ from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import random
-import socket
-import struct
 import sys
 import threading
 import time
@@ -47,6 +45,7 @@ from plugin.framework.client.request_controls import (
 )
 from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.framework.send_cancellation import SendCancellation
+from tests.harness.compute_raw_client import reset_socket
 from tests.harness.order_runs import OrderFailure, OrderRun, planted, resolve_seeds, run_orders
 
 BUSY_SEED_ENV = "WRITERAGENT_BUSY_SEED"
@@ -232,17 +231,6 @@ def _stream_tool_body(name: str) -> bytes:
     return _sse_bytes(events)
 
 
-def _reset_connection(conn: socket.socket) -> None:
-    try:
-        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    except OSError:
-        pass
-    try:
-        conn.close()
-    except OSError:
-        pass
-
-
 @dataclass
 class _BusyState:
     seed: int
@@ -275,7 +263,7 @@ class _BusyHTTPServer(ThreadingHTTPServer):
         # Stop and connection resets close the socket while this handler is
         # still reading or writing; those disconnects are part of the order.
         err = sys.exc_info()[1]
-        if isinstance(err, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, json.JSONDecodeError)):
+        if isinstance(err, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
             return
         super().handle_error(request, client_address)
 
@@ -300,7 +288,7 @@ class _BusyHandler(BaseHTTPRequestHandler):
         try:
             name = _last_message_name(body)
             stream = _request_wants_stream(body)
-        except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
             state.record_parse_failure(f"{type(exc).__name__}: {exc}")
             return
         attempt = state.next_try(name)
@@ -313,7 +301,7 @@ class _BusyHandler(BaseHTTPRequestHandler):
             self._write_error(_ERROR_STATUS[outcome], rng)
             return
         if outcome == "reset":
-            _reset_connection(self.connection)
+            reset_socket(self.connection)
             # rfile still holds the socket, so close() alone leaves the fd
             # open and the handler waits for another request. Closing the
             # connection after the handler returns sends the RST.
@@ -712,6 +700,7 @@ def _run_busy_orders_parallel(seeds: int | list[int], *, respect_env: bool = Tru
         raise OrderFailure("\n\n".join(failures))
 
 
+@pytest.mark.nightly
 def test_busy_server_orders() -> None:
     with _patched_retry_delays():
         _run_busy_orders_parallel(_DEFAULT_ORDERS)
@@ -728,6 +717,7 @@ def test_planted_clear_pacing_gap_when_unspent_noop() -> None:
             _run_busy_orders_parallel([46], respect_env=False)
 
 
+@pytest.mark.nightly
 def test_planted_wait_abortable_loop_stop_check_removed() -> None:
     loop_check = "        if is_cancelled(cancel):\n            return False\n        remaining = deadline - now()"
     with _patched_retry_delays(), planted(
