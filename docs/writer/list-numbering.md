@@ -137,11 +137,12 @@ project does not turn it on for these tests.
   instead of letting `SwHTMLParser::CallParser`'s split move or clear them, both with
   Track Changes off and while Track Changes is recording (except the uncounted flag
   on block inserts before a paragraph that starts with bold text or a character
-  style). With Track Changes off, inline
-  markup and empty imports (such as `<p></p>`) at the start of a paragraph (including
-  an empty paragraph) also keep direct `BreakType`, `PageDescName`, and
+  style). With Track Changes off, inline markup at the start of a paragraph (including
+  an empty paragraph) also keeps direct `BreakType`, `PageDescName`, and
   `PageNumberOffset` values, while block inserts that add a paragraph still move them
-  onto the first added block.
+  onto the first added block. An insert before or after a paragraph, or at a caret
+  inside text, whose content adds nothing (`<p></p>` or an HTML comment) returns
+  before import, so it does not split the host paragraph or add an undo step.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

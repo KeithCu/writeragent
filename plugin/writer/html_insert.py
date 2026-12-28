@@ -56,6 +56,8 @@ def _insert_block_at_cursor(
     untouched, and the opened paragraph is dropped afterward (or joined forward when nothing was
     added).
     """
+    if html_import.content_adds_nothing(content):
+        return write_report.WriteReport(added_content=False)
     if html_import.starts_with_char_formatting(cursor):
         text_obj = cursor.getText()
         host = text_obj.createTextCursorByRange(cursor.getStart())
@@ -140,6 +142,8 @@ def insert_html_after_paragraph(
     When *apply_styles* is True, block ``data-lo-style`` and ``data-lo-para`` are safe
     here because the import goes into a fresh empty paragraph and never merges.
     """
+    if html_import.content_adds_nothing(content):
+        return write_report.WriteReport(added_content=False)
     cursor.gotoEndOfParagraph(False)
     text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
     # The import puts every block (each with its own break) BEFORE that paragraph,
