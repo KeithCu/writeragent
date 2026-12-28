@@ -76,9 +76,18 @@ def test_document_undo_redo_in_slide_sorter_uno(ctx, doc):
         assert pages.getCount() == 3
         assert controller.getCurrentPage().Name == "A"
 
+        # Redoing slide_delete while the last slide is current does not abort LibreOffice.
+        um.clear()
+        deleted = exec_tool(doc, ctx, "slide_delete", {"page": 2})
+        assert deleted.get("status") == "ok", deleted
+        undone = exec_tool(doc, ctx, "document_undo", {})
+        assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+        assert pages.getCount() == 3
+        controller.setCurrentPage(pages.getByIndex(2))
         redone = exec_tool(doc, ctx, "document_redo", {})
         assert redone.get("status") == "ok" and redone.get("redone") == 1, redone
-        assert pages.getCount() == 4
+        assert pages.getCount() == 2
+        assert controller.getCurrentPage().Name == "A"
     finally:
         execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
         _settle_view_switch(ctx, controller, want_sorter=False)

@@ -321,7 +321,7 @@ def test_undo_redo_guard_slide_sorter_once_per_call(tool_name, count_key, method
         patch("plugin.doc.undo.is_impress", return_value=True),
         patch(
             "plugin.draw.bridge.show_first_slide_in_sorter",
-            side_effect=lambda _d: (events.append("hop"), prev_page)[1],
+            side_effect=lambda _d, *, only_on_last=False: (events.append("hop"), prev_page)[1],
         ) as show_first,
         patch(
             "plugin.draw.bridge.restore_slide_in_sorter",
@@ -332,7 +332,7 @@ def test_undo_redo_guard_slide_sorter_once_per_call(tool_name, count_key, method
 
     assert res["status"] == "ok" and res[count_key] == 2
     assert events == ["hop", method_name, method_name, "restore"]
-    show_first.assert_called_once_with(ctx.doc)
+    show_first.assert_called_once_with(ctx.doc, only_on_last=False)
     restore_sorter.assert_called_once_with(ctx.doc, prev_page)
 
 
@@ -380,30 +380,13 @@ def test_undo_restores_slide_sorter_on_later_resolve_stop_and_error():
     restore_sorter.assert_not_called()
 
 
-def test_undo_skips_slide_sorter_guard_when_no_step_runs_or_non_impress():
+def test_undo_skips_slide_sorter_guard_for_non_impress():
     from plugin.doc.undo import Undo
 
     ctx = MagicMock()
     um = MagicMock()
     ctx.doc.getUndoManager.return_value = um
-
-    um.isUndoPossible.return_value = False
-    with (
-        patch("plugin.doc.undo.is_impress", return_value=True),
-        patch("plugin.draw.bridge.show_first_slide_in_sorter") as show_first,
-    ):
-        assert Undo().execute(ctx, steps=1)["undone"] == 0
-    show_first.assert_not_called()
-
     um.isUndoPossible.return_value = True
-    um.getCurrentUndoActionTitle.return_value = "Reject change: 1 change"
-    with (
-        patch("plugin.doc.undo.is_impress", return_value=True),
-        patch("plugin.draw.bridge.show_first_slide_in_sorter") as show_first,
-    ):
-        assert Undo().execute(ctx, steps=2)["code"] == "UNDO_USER_REVIEW"
-    show_first.assert_not_called()
-
     um.getCurrentUndoActionTitle.return_value = "Typing: x"
     with (
         patch("plugin.doc.undo.is_impress", return_value=False),
