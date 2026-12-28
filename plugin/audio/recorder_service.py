@@ -265,7 +265,14 @@ class Recording:
             raise RuntimeError("Recording subprocess stdin is not available.")
         try:
             write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
+        except BrokenPipeError:
+            # On POSIX a child closes pipes before waitpid reports exit, so
+            # poll() above can still be None. The monitor and finish() report
+            # the crash.
+            return
         except OSError as exc:
+            if proc.poll() is not None:
+                return
             raise RuntimeError(f"Failed to signal recording subprocess: {exc}") from exc
 
     def finish(self, *, timeout_sec: float | None = None) -> str:

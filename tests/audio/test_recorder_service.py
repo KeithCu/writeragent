@@ -100,6 +100,76 @@ def test_signal_recording_stop_noop_when_already_exited():
     assert proc.stdin.getvalue() == ""
 
 
+def test_signal_recording_stop_broken_pipe_while_poll_still_running():
+    """poll() can still report running after the child has closed stdin.
+
+    On POSIX a child closes pipes before waitpid reports exit, so the stop
+    write raises BrokenPipeError while poll() is still None.
+    """
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = os.fdopen(write_fd, "w")
+    try:
+        _recording_child(proc).signal_stop()
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+
+def test_signal_recording_stop_write_failure_while_alive_raises():
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdin.write.side_effect = OSError("stdin write failed")
+
+    with pytest.raises(RuntimeError, match="Failed to signal recording subprocess"):
+        _recording_child(proc).signal_stop()
+
+
+def test_signal_stop_broken_pipe_leaves_crash_to_monitor_and_finish():
+    """A stop write that loses the exit race must not replace crash reporting."""
+    stdin_r, stdin_w = os.pipe()
+    os.close(stdin_r)
+    stdout_r, stdout_w = os.pipe()
+    alive = True
+    proc = MagicMock()
+    proc.poll.side_effect = lambda: None if alive else -11
+    proc.wait.return_value = -11
+    proc.stdin = os.fdopen(stdin_w, "w")
+    proc.stdout = os.fdopen(stdout_r, "r")
+    errors: list[str] = []
+    child = _recording_child(proc)
+    try:
+        child.start_monitor(on_auto_stopped=lambda _p: None, on_error=errors.append)
+        child.signal_stop()
+        alive = False
+        os.close(stdout_w)
+        stdout_w = -1
+        assert child.monitor is not None
+        child.monitor.join(timeout=2.0)
+        with pytest.raises(RuntimeError, match="Recording subprocess exited unexpectedly"):
+            child.finish(timeout_sec=0.5)
+    finally:
+        if stdout_w >= 0:
+            try:
+                os.close(stdout_w)
+            except OSError:
+                pass
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if child.monitor is not None:
+            child.monitor.join(timeout=2.0)
+
+    assert errors == ["Recording subprocess exited unexpectedly."]
+    assert child.handoff.snapshot_error() == "Recording subprocess exited unexpectedly."
+
+
 def test_finish_recording_stop_returns_path_and_reaps():
     proc = MagicMock()
     proc.poll.return_value = None
