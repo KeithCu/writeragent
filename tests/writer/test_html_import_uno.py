@@ -8667,6 +8667,125 @@ def test_insert_before_inline_and_guarded_keep_list_uno(ctx: Any) -> None:
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any, doc: Any) -> None:
+    """Inline markup and empty <p></p> keep direct breaks/page style; block inserts still move them."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    # Inline markup at paragraph start keeps PAGE_BEFORE/AFTER/BOTH, with Undo/Redo.
+    for brk in (PAGE_BEFORE, PAGE_AFTER, PAGE_BOTH):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("BreakType", brk)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+        assert res["status"] == "ok", (brk.value, res)
+        after = body_paragraphs(text)
+        assert after[1].getString() == "Note: Target"
+        assert after[1].getPropertyValue("BreakType") == brk
+        assert after[1].getPropertyState("BreakType").value == "DIRECT_VALUE"
+        if brk == PAGE_BEFORE:
+            undo_mgr.undo()
+            undone = body_paragraphs(text)
+            assert undone[1].getString() == "Target"
+            assert undone[1].getPropertyValue("BreakType") == PAGE_BEFORE
+            undo_mgr.redo()
+            redone = body_paragraphs(text)
+            assert redone[1].getString() == "Note: Target"
+            assert redone[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # Inline markup with <br> and direct PageDescName + PageNumberOffset survive.
+    seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+    target = body_paragraphs(text)[1]
+    target.setPropertyValue("PageDescName", "First Page")
+    target.setPropertyValue("PageNumberOffset", 3)
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b><br>")
+    assert res["status"] == "ok", res
+    after = body_paragraphs(text)
+    assert after[1].getString() == "Note:\nTarget"
+    assert after[1].getPropertyValue("PageDescName") == "First Page"
+    assert after[1].getPropertyValue("PageNumberOffset") == 3
+
+    # Empty <p></p> before plain, bold-start, beginning, and PageDescName targets keeps the break.
+    for bold, kwargs, page_desc in (
+        (False, {"target": "search", "old_content": "Target", "position": "before"}, False),
+        (True, {"target": "search", "old_content": "Target", "position": "before"}, False),
+        (True, {"target": "search", "old_content": "Target", "position": "before"}, True),
+        (False, {"target": "beginning"}, False),
+    ):
+        idx = 0 if kwargs["target"] == "beginning" else 1
+        rows = [("Standard", "Target"), ("Standard", "After")] if idx == 0 else [
+            ("Standard", "Before"),
+            ("Standard", "Target"),
+            ("Standard", "After"),
+        ]
+        seed_styled_body(doc, rows)
+        target = body_paragraphs(text)[idx]
+        if bold:
+            cur = text.createTextCursorByRange(target)
+            cur.setPropertyValue("CharWeight", BOLD)
+        if page_desc:
+            target.setPropertyValue("PageDescName", "First Page")
+            target.setPropertyValue("PageNumberOffset", 3)
+        else:
+            target.setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, content="<p></p>", **kwargs)
+        assert res["status"] == "ok", (bold, kwargs, page_desc, res)
+        kept = body_paragraphs(text)[idx]
+        assert kept.getString() == "Target"
+        if page_desc:
+            assert kept.getPropertyValue("PageDescName") == "First Page"
+            assert kept.getPropertyValue("PageNumberOffset") == 3
+        else:
+            assert kept.getPropertyValue("BreakType") == PAGE_BEFORE
+            assert kept.getPropertyState("BreakType").value == "DIRECT_VALUE"
+
+    # Empty <p></p> into a standalone empty paragraph keeps PAGE_BEFORE.
+    seed_styled_body(doc, [("Standard", "Before"), ("Standard", ""), ("Standard", "After")])
+    target = body_paragraphs(text)[1]
+    target.setPropertyValue("BreakType", PAGE_BEFORE)
+    cur = text.createTextCursorByRange(target.getStart())
+    html_insert.insert_content_at_position(doc, ctx, "<p></p>", "selection", selection=cur)
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # Style-borne break stays inherited; direct NONE override stays direct.
+    h1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    h1.setPropertyValue("BreakType", PAGE_BEFORE)
+    seed_styled_body(doc, [("Standard", "Before"), ("Heading 1", "Target"), ("Standard", "After")])
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+    assert res["status"] == "ok", res
+    styled_after = body_paragraphs(text)[1]
+    assert styled_after.getPropertyValue("BreakType") == PAGE_BEFORE
+    assert styled_after.getPropertyState("BreakType").value == "DEFAULT_VALUE"
+
+    seed_styled_body(doc, [("Standard", "Before"), ("Heading 1", "Target"), ("Standard", "After")])
+    body_paragraphs(text)[1].setPropertyValue("BreakType", BREAK_NONE)
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+    assert res["status"] == "ok", res
+    none_after = body_paragraphs(text)[1]
+    assert none_after.getPropertyValue("BreakType") == BREAK_NONE
+    assert none_after.getPropertyState("BreakType").value == "DIRECT_VALUE"
+
+    # Block inserts that add a paragraph still move PAGE_BEFORE onto the first added block.
+    for bold in (False, True):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        if bold:
+            cur = text.createTextCursorByRange(target)
+            cur.setPropertyValue("CharWeight", BOLD)
+        target.setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<p>Intro</p>")
+        assert res["status"] == "ok", (bold, res)
+        after = body_paragraphs(text)
+        assert [p.getString() for p in after] == ["Before", "Intro", "Target", "After"]
+        assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        assert after[2].getPropertyValue("BreakType") == BREAK_NONE
+
+
+@native_test
 @with_native_doc("writer")
 def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
