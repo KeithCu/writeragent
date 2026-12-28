@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 from plugin.framework import vcl_pumping, worker_pool
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.errors import best_effort
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.quit_hooks import register_quit_hook
 from plugin.scripting.sandbox import wrap_command_for_sandbox
@@ -118,6 +119,57 @@ _HARPER_FAIL_COOLDOWN_SEC = 30.0
 _MAX_LINT_FAILURES = 3
 
 
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    """Walk ``exc`` and its causes so a wrapped download error still classifies."""
+    seen: set[int] = set()
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def harper_start_failure_message(exc: BaseException) -> str:
+    """Short user-facing reason when harper-ls could not be fetched or started."""
+    chain = _exception_chain(exc)
+    texts = " ".join(str(item) for item in chain).lower()
+    codes = {getattr(item, "code", None) for item in chain}
+    download = any(
+        token in texts
+        for token in ("download", "releases api", "github", "harper binary", "auto-download")
+    )
+    if 407 in codes or "proxy" in texts:
+        reason = _("proxy")
+    elif 403 in codes or 429 in codes or "rate limit" in texts:
+        reason = _("GitHub request limit")
+    elif any(
+        token in texts
+        for token in (
+            "no connection",
+            "network",
+            "unreachable",
+            "name or service",
+            "nodename",
+            "timed out",
+            "timeout",
+            "temporary failure",
+            "connection refused",
+            "connection reset",
+        )
+    ) or any(item.__class__.__name__ in {"URLError", "timeout", "gaierror"} for item in chain):
+        reason = _("no connection")
+    else:
+        reason = ""
+    retry = _("It tries again while you write.")
+    if download:
+        if not reason:
+            return _("couldn't download the grammar checker. {retry}").format(retry=retry)
+        return _("couldn't download the grammar checker ({reason}). {retry}").format(reason=reason, retry=retry)
+    return _("couldn't start the grammar checker. {retry}").format(retry=retry)
+
+
 class HarperRuntimeState(enum.Enum):
     IDLE = "idle"
     RESOLVING = "resolving"
@@ -145,6 +197,8 @@ class HarperRuntime:
     failed_at: float
     linting_client: HarperLSClient | None
     failed_lints: collections.Counter[str]
+    start_failure_message: str
+    start_failure_shown: bool
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -153,6 +207,8 @@ class HarperRuntime:
         self.failed_at = 0.0
         self.linting_client = None
         self.failed_lints = collections.Counter()
+        self.start_failure_message = ""
+        self.start_failure_shown = False
 
     def shutdown(self) -> None:
         """Close every cached harper-ls client.
@@ -177,6 +233,8 @@ class HarperRuntime:
             self.failed_lints.clear()
             self.state = HarperRuntimeState.IDLE
             self.failed_at = 0.0
+            self.start_failure_message = ""
+            self.start_failure_shown = False
         finally:
             self.lock.release()
         for client in clients:
@@ -275,12 +333,17 @@ class HarperRuntime:
             _schedule_proofread_again()
         except Exception as exc:
             log.exception("[harper] Background ensure failed")
-            get_grammar_status().failed("Harper", result=str(exc))
+            message = harper_start_failure_message(exc)
             # The state is RESOLVING here (ensure_async sets it before submitting this job);
             # record FAILED and failed_at so the cooldown in ensure_async applies.
+            # shown stays False until a window actually paints the line: warmup can fail
+            # before any document frame exists.
             with self.lock:
                 self.state = HarperRuntimeState.FAILED
                 self.failed_at = time.monotonic()
+                self.start_failure_message = message
+                self.start_failure_shown = False
+            get_grammar_status().failed("Harper", result=message)
 
     def ensure_async(self, user_config_dir: str, bcp47: str) -> bool:
         if not self._acquire_state_lock():
@@ -295,6 +358,7 @@ class HarperRuntime:
                 if time.monotonic() - self.failed_at < _HARPER_FAIL_COOLDOWN_SEC:
                     return False
             self.state = HarperRuntimeState.RESOLVING
+            self.start_failure_shown = False
             try:
                 worker_pool.run_in_background(
                     self.ensure_body,
@@ -768,6 +832,34 @@ def _schedule_proofread_again() -> None:
 def harper_ensure_ready_async(user_config_dir: str, bcp47: str) -> bool:
     """Start at most one download/start job. Returns True if a job was submitted."""
     return runtime.ensure_async(user_config_dir, bcp47)
+
+
+def harper_start_failed() -> bool:
+    """True when the last harper-ls fetch/start failed and the retry pause is in effect or waiting."""
+    if not runtime._acquire_state_lock():
+        return False
+    try:
+        return runtime.state is HarperRuntimeState.FAILED
+    finally:
+        runtime.lock.release()
+
+
+def note_harper_start_failure_shown() -> None:
+    """Record that the current start-failure line reached a window."""
+    with runtime.lock:
+        if runtime.state is HarperRuntimeState.FAILED:
+            runtime.start_failure_shown = True
+
+
+def show_harper_start_failure_once() -> None:
+    """Paint the last start failure once per failed try; later keystrokes stay quiet."""
+    with runtime.lock:
+        if runtime.state is not HarperRuntimeState.FAILED or runtime.start_failure_shown:
+            return
+        message = runtime.start_failure_message
+        runtime.start_failure_shown = True
+    if message:
+        get_grammar_status().failed("Harper", result=message)
 
 
 def maybe_start_harper_async(user_config_dir: str) -> bool:

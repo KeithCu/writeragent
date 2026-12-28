@@ -1154,7 +1154,9 @@ def test_try_harper_fast_path_emits_starting_when_ensure(
     mock_config_fixture, mock_locale_fixture, mock_queue_fixture
 ) -> None:
     from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.harper import shutdown_harper_runtime
 
+    shutdown_harper_runtime()
     ctx = MagicMock()
     with (
         patch("plugin.framework.logging.init_logging"),

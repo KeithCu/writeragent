@@ -296,14 +296,34 @@ def test_frame_from_bound_grammar_docs_reads_registry_model() -> None:
 def test_resolve_status_bar_frame_uses_bound_document_without_desktop() -> None:
     mock_frame = MagicMock(name="bound_frame")
     mock_ctx = MagicMock()
+    mock_ctx.getValueByName.return_value = None
     with (
         patch.object(go, "_frame_from_bound_grammar_docs", return_value=mock_frame),
+        patch.object(go, "desktop_create_is_unsafe", return_value=False),
         patch("plugin.framework.uno_context.get_desktop") as mock_desktop,
         patch("plugin.framework.uno_context.get_active_document") as mock_doc,
     ):
         assert go.resolve_status_bar_frame(mock_ctx) is mock_frame
-        mock_ctx.getValueByName.assert_not_called()
+        mock_ctx.getValueByName.assert_called_once_with("/singletons/com.sun.star.frame.theDesktop")
         mock_desktop.assert_not_called()
+        mock_doc.assert_not_called()
+
+
+def test_resolve_status_bar_frame_uses_current_document_when_two_are_open() -> None:
+    first_frame = MagicMock(name="first_checked_frame")
+    current_frame = MagicMock(name="current_frame")
+    mock_desktop = MagicMock()
+    mock_desktop.getCurrentFrame.return_value = current_frame
+    mock_ctx = MagicMock()
+    mock_ctx.getValueByName.return_value = mock_desktop
+    with (
+        patch.object(go, "_frame_from_bound_grammar_docs", return_value=first_frame),
+        patch.object(go, "desktop_create_is_unsafe", return_value=False),
+        patch("plugin.framework.uno_context.get_desktop") as mock_create,
+        patch("plugin.framework.uno_context.get_active_document") as mock_doc,
+    ):
+        assert go.resolve_status_bar_frame(mock_ctx) is current_frame
+        mock_create.assert_not_called()
         mock_doc.assert_not_called()
 
 
@@ -1053,3 +1073,32 @@ def test_status_bar_paint_translates_status_texts() -> None:
         "Grammar check failed",
         "Grammar check complete",
     ]
+
+
+def test_status_bar_harper_start_failure_shows_reason_then_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    sink = go.StatusBarGrammarStatus()
+    go.set_grammar_status(sink)
+    mock_indicator = MagicMock()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.return_value = mock_indicator
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("failed", reason, False, "Harper")
+        started = mock_indicator.start.call_args.args[0]
+        assert "Starting" not in started
+        assert reason in started
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+        mock_indicator.end.assert_called()
+        assert sink._indicator is None
