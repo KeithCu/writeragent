@@ -1211,3 +1211,69 @@ def test_header_table_write_bare_url_link_does_not_turn_blue_uno(ctx: Any, doc: 
     link = _portion_with(_paragraphs(table.getCellByName("A1"))[0], "bare link")
     assert link.getPropertyValue("CharColor") in (-1, 0), link.getPropertyValue("CharColor")
     assert link.getPropertyValue("CharUnderline") == 0, link.getPropertyValue("CharUnderline")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_copy_cell_xtext_keeps_bare_url_field_size_uno(ctx: Any, doc: Any) -> None:
+    """A cell copy keeps a 7pt URL-only page-number field after normal-size text."""
+    from plugin.doc.text_helpers import TrackedDeletions
+    from plugin.writer.range_copy import _copy_cell_xtext
+
+    text = doc.getText()
+    src_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    src_tbl.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), src_tbl, False)
+    cell = src_tbl.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cell.insertString(cur, "Page ", False)
+    _insert_page_number(doc, cell)
+    field_run = cell.createTextCursor()
+    field_run.gotoEnd(False)
+    field_run.goLeft(1, True)
+    field_run.setPropertyValue("CharHeight", 7.0)
+    field_run.setPropertyValue("HyperLinkURL", "https://example.com/t")
+    field_run.setPropertyValue("CharColor", -1)
+    field_run.setPropertyValue("CharUnderline", 0)
+
+    dest_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    dest_tbl.initialize(1, 1)
+    text.insertTextContent(text.getEnd(), dest_tbl, False)
+    _copy_cell_xtext(doc, cell, doc, dest_tbl.getCellByName("A1"), TrackedDeletions(doc))
+
+    copied = _text_field_portion(_paragraphs(dest_tbl.getCellByName("A1"))[0])
+    assert copied.getPropertyValue("CharHeight") == 7.0, copied.getPropertyValue("CharHeight")
+    assert copied.getPropertyValue("HyperLinkURL") == "https://example.com/t", copied.getPropertyValue("HyperLinkURL")
+    assert copied.getPropertyValue("CharUnderline") == 0, copied.getPropertyValue("CharUnderline")
+    assert copied.getPropertyValue("CharColor") in (-1, 0), copied.getPropertyValue("CharColor")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_joined_bare_url_link_keeps_plain_look_uno(ctx: Any, doc: Any) -> None:
+    """A range read of a tracked join keeps a URL-only link black and un-underlined, like the full read."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.doc_builders import strike_substring
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Alpha gone", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "bare link end", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "last", False)
+    _apply_bare_url_link(text, "bare link")
+    strike_substring(doc, text, "gone\n", ctx=ctx, author="Alice")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert full.get("status") == "ok", full
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=full["document_length"])
+    assert rng.get("status") == "ok", rng
+    full_block = _plain_html_block(full["content"], "bare link")
+    range_block = _plain_html_block(rng["content"], "bare link")
+    assert "color:#000000" in full_block, full_block
+    assert "text-decoration:none" in full_block, full_block
+    assert "color:#000000" in range_block, range_block
+    assert "text-decoration:none" in range_block, range_block

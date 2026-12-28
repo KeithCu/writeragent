@@ -63,15 +63,11 @@ def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None
     run.gotoRange(cursor.getEnd(), True)
     # One call per range instead of one per property: a table read copies a run per cell.
     wanted = portion.getPropertyValues(_COPIED_CHAR_PROPERTIES)
-    # CharStyleName is first in the tuple. A run in "Internet link", or a run
-    # that only has HyperLinkURL, inherits the link's blue and underline, so
-    # automatic CharColor (-1) and underline 0 match the unstyled copy until
-    # the style and URL are on the run.
-    if wanted[0]:
-        best_effort(lambda: run.setPropertyValue("CharStyleName", wanted[0]), "copy_text_run: refused property")
-    url = wanted[_COPIED_CHAR_PROPERTIES.index("HyperLinkURL")]
-    if url:
-        best_effort(lambda: run.setPropertyValue("HyperLinkURL", url), "copy_text_run: refused property")
+    # CharStyleName and HyperLinkURL are the first two names. A link inherits
+    # blue and underline, so later values are compared with what the link gives the run.
+    for name, value in zip(_COPIED_CHAR_PROPERTIES[:2], wanted[:2]):
+        if value:
+            best_effort(lambda: run.setPropertyValue(name, value), "copy_text_run: refused property")
     current = run.getPropertyValues(_COPIED_CHAR_PROPERTIES)
     for name, value, have in zip(_COPIED_CHAR_PROPERTIES, wanted, current):
         if value != have:
@@ -131,16 +127,19 @@ def _copy_math_or_text(
 # HyperLink* is not a Char* style. The temp copy is setString, which drops the
 # source portion's URL, so the XHTML filter would export the TOC line with no
 # href. Full-document export does not use this list; it filters the real model.
+# CharStyleName and HyperLinkURL must come first: a run in "Internet link", or a
+# run that only has HyperLinkURL, inherits the link's blue and underline, so the
+# values after them are compared with what the link gives the run.
 # RubyText / RubyPosition / RubyAdjust / RubyCharStyleName are omitted on purpose: they live on the
 # empty Ruby *start* mark, not the visible Text run (plugin.doc.text_helpers.visible_portions skips
 # empty marks). Painting them from the Text run copies None. Recreating live
 # ruby on the temp doc would still glue in XHTML (no text:ruby rule). Range
 # export instead rewrites HTML from source spans (inject_ruby_into_html).
 _COPIED_CHAR_PROPERTIES = (
-    "CharStyleName", "CharFontName", "CharHeight", "CharWeight", "CharPosture",
+    "CharStyleName", "HyperLinkURL", "CharFontName", "CharHeight", "CharWeight", "CharPosture",
     "CharUnderline", "CharStrikeout", "CharColor", "CharBackColor", "CharHighlight",
     "CharCaseMap", "CharEscapement", "CharEscapementHeight", "CharHidden", "CharKerning",
-    "HyperLinkURL", "HyperLinkName", "HyperLinkTarget",
+    "HyperLinkName", "HyperLinkTarget",
 )
 # Every UNO property that html_import_styles._para_writers() sets must be listed
 # in _COPIED_PARA_PROPERTIES or _PARA_LEVEL_CHAR_PROPERTIES so range, selection,
@@ -2043,13 +2042,12 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
                     field = portion_field(portion)
                     if field is None:
                         continue
-                    if copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
+                    copied = copy_field_into(doc, dest_text, cursor, field, src_doc=doc)
+                    cursor.gotoEnd(False)
+                    if copied:
                         fields_copied += 1
-                        cursor.gotoEnd(False)
                         # A field has no text run to carry its size.
                         _paint_field(portion, dest_text, cursor)
-                    else:
-                        cursor.gotoEnd(False)
                 elif kind == "Frame":
                     clone_graphics(portion, doc, dest_text, cursor, deletions)
                     cursor.gotoEnd(False)
