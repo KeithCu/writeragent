@@ -149,12 +149,14 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) runs the real MCP HTTP server against two to eight clients that leave, reset, send half a request or cancel. [`test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) runs the real MCP client against a pretend server that fails, restarts and forgets sessions. `WRITERAGENT_MCP_ORDERS=<n>` runs more seeds and `WRITERAGENT_MCP_SEED=<n>` repeats one, for both files.
 
+[`test_killed_child_orders.py`](../../tests/scripting/test_killed_child_orders.py) runs scripts in a real Python worker while a second thread kills or stops it. It checks that no script runs twice and that the next script works. Set `WRITERAGENT_KILLED_CHILD_ORDERS=200` and add `--timeout=0` to run more seeds, or `WRITERAGENT_KILLED_CHILD_SEED=17` to repeat one. A repeated worker seed gives the same scripts and signal choices but not the same thread timing. [`test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) runs the real Harper client against a small fake `harper-ls` that dies, hangs or sends broken replies. It checks that every sentence gets a result or is given up after three failures. Set `WRITERAGENT_HARPER_ORDERS=200` and add `--timeout=0` to run more seeds, or `WRITERAGENT_HARPER_SEED=17` to repeat one. The random orders of both run in the nightly tier, on POSIX only.
+
 ## The files
 
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
 | [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |
 | [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
