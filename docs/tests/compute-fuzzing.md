@@ -133,12 +133,15 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
 
+[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to it as well.
+
 ## The files
 
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
 | [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
+| [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |

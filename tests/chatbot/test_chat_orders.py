@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import pytest
 
-from plugin.chatbot.panel import SendButtonListener
+from plugin.chatbot.chat_session import ChatSession
+from plugin.chatbot.panel import ClearButtonListener, SendButtonListener
 from plugin.chatbot.tool_loop_actions import TurnController
 from plugin.framework.async_stream import _EventDrain
 from plugin.framework.stream_batch import BatchingStreamQueue
@@ -85,3 +86,28 @@ def test_planted_close_turn_ui_skips_drop_turn() -> None:
     with planted(SendButtonListener, "_close_turn_ui", "drop_turn(self)", "pass"):
         with pytest.raises(OrderFailure, match="still has a turn"):
             _run_scenario("approval", 5)
+
+
+def test_planted_clear_leaves_old_text_painted() -> None:
+    with planted(ClearButtonListener, "on_action_performed", "sl.render_session_messages(self.session, greeting=greeting)", "pass"):
+        with pytest.raises(OrderFailure, match="is still in the chat"):
+            _run_scenario("one", 20)
+
+
+def test_planted_close_stopped_reorders_text() -> None:
+    with planted(TurnController, "close_stopped", "persist_assistant_on_turn(host, content=chosen)", "persist_assistant_on_turn(host, content=' '.join(reversed(chosen.split())))"):
+        with pytest.raises(OrderFailure, match="out of order"):
+            _run_scenario("one", 60)
+
+
+def test_planted_doubled_user_message_in_a_stopped_send() -> None:
+    # In these seeds only stopped sends make a request, so skipping them would hide the fault.
+    with planted(ChatSession, "messages_for_request", "for m in messages_for_llm(self)]", "for m in messages_for_llm(self) for _idx in range(1 + (m['role'] == 'user'))]"):
+        with pytest.raises(OrderFailure, match="two user messages in a row"):
+            _run_scenario("one", (7, 14, 16))
+
+
+def test_planted_event_drain_runs_under_the_newest_drains_send() -> None:
+    with planted(_EventDrain, "_schedule_next", "        with send_scope(self._scope):\n            self._slice()", "        with send_scope((_event_drain or self)._scope):\n            self._slice()"):
+        with pytest.raises(OrderFailure, match="under another chat's send"):
+            _run_scenario("two", 20)

@@ -115,7 +115,7 @@ class FakeDocument:
         send = world.send_for_scope(scope)
         started = world.sched.now if started_at is None else started_at
         seq = world.next_seq() if started_seq is None else started_seq
-        self.edits.append({"t": world.sched.now, "started_at": started, "started_seq": seq, "text": text, "chat": self.chat.letter, "send_id": None if send is None else send.send_id, "scope": scope})
+        self.edits.append({"t": world.sched.now, "started_at": started, "started_seq": seq, "text": text, "chat": self.chat.letter, "send_id": None if send is None else send.send_id})
         world.record(f"t={world.sched.now:.3f} edit {self.chat.letter} {text} send={None if send is None else send.send_id}")
 
 
@@ -464,13 +464,10 @@ def _openai_schemas(**kwargs: Any) -> list[dict[str, Any]]:
 class ChatWorld:
     """One seeded chat-sidebar run: VCL loop, chats, model, and recorded trace."""
 
-    def __init__(self, seed: int, run: OrderRun, sched: Scheduler, *, scenario: str, line_trace: bool, fresh_context: bool, approval: bool) -> None:
-        self.seed = seed
+    def __init__(self, run: OrderRun, sched: Scheduler, *, scenario: str, fresh_context: bool) -> None:
         self.run = run
         self.scenario = scenario
-        self.line_trace = line_trace
         self.fresh_context = fresh_context
-        self.approval = approval
         self.sched = sched
         self.chats: dict[str, Chat] = {}
         self.sends: list[SendRecord] = []
@@ -871,7 +868,7 @@ def check_world(world: ChatWorld) -> None:
     def fail(msg: str) -> None:
         raise AssertionError(f"{msg}\n{world.diagnostics()}")
 
-    if world.vcl is not None and world.vcl.errors:
+    if world.vcl.errors:
         fail(f"exception reached LibreOffice: {world.vcl.errors[0]!r}")
 
     for send in world.sends:
@@ -904,9 +901,13 @@ def check_world(world: ChatWorld) -> None:
         stored = _stored_text(chat)
         painted = chat.response.getText()
         for send in chat.sends:
-            if send.cleared:
-                continue
             pieces = send.text_pieces
+            if send.cleared:
+                # Request numbers never repeat, so a hit here is a late write from before Clear.
+                for piece in pieces + send.thinking_pieces:
+                    if _find_piece(stored, piece) >= 0 or _find_piece(painted, piece) >= 0:
+                        fail(f"cleared send {send.send_id} piece {piece!r} is still in the chat")
+                continue
             if send.stopped_at is None:
                 # Pieces may be split across rows; require each piece once and in order.
                 pos = 0
@@ -919,15 +920,21 @@ def check_world(world: ChatWorld) -> None:
                     pos = found + len(_piece_token(piece))
             else:
                 # Stop drops text still in the batcher, so stored text is a start of what was sent.
+                # Search the whole stored text, so a swapped piece is reported as out of order.
                 missing = False
+                pos = 0
                 for piece in pieces:
-                    found = _find_piece(stored, piece) >= 0
-                    if not found:
+                    found = _find_piece(stored, piece)
+                    if found < 0:
                         missing = True
                     elif missing:
                         fail(f"stopped send {send.send_id} stored {piece!r} after a dropped piece")
                     elif _count_piece(stored, piece) != 1:
                         fail(f"stopped send {send.send_id} stored piece {piece!r} more than once")
+                    elif found < pos:
+                        fail(f"stopped send {send.send_id} stored piece {piece!r} out of order")
+                    else:
+                        pos = found
             for piece in pieces + send.thinking_pieces:
                 if _count_piece(painted, piece) > 1:
                     fail(f"piece {piece!r} painted twice")
@@ -938,7 +945,7 @@ def check_world(world: ChatWorld) -> None:
         for idx, send in enumerate(chat.sends):
             if send.cleared:
                 last_clear = idx
-        asked = [send.question for send in chat.sends[last_clear + 1 :] if not send.cleared]
+        asked = [send.question for send in chat.sends[last_clear + 1 :]]
         stored_qs = []
         for msg in questions:
             content = msg.get("content")
@@ -946,14 +953,12 @@ def check_world(world: ChatWorld) -> None:
                 stored_qs.append(content)
             elif isinstance(content, list):
                 stored_qs.append("".join(str(p.get("text") or "") if isinstance(p, dict) else str(p) for p in content))
-        if stored_qs != asked and not (not asked and not stored_qs):
+        if stored_qs != asked:
             # Stop before the drain starts can end the send before the user row is stored.
             asked_kept = []
             stored_iter = iter(stored_qs)
             next_stored = next(stored_iter, None)
             for send in chat.sends[last_clear + 1 :]:
-                if send.cleared:
-                    continue
                 if next_stored == send.question:
                     asked_kept.append(send.question)
                     next_stored = next(stored_iter, None)
@@ -993,9 +998,6 @@ def check_world(world: ChatWorld) -> None:
                 fail("open transcript row still last at the end")
 
         for send in chat.sends:
-            cancelled = send.stopped_at is not None or (send.scope is not None and send.scope.is_cancelled())
-            if cancelled:
-                continue
             for req in send.requests:
                 roles = [m.get("role") for m in req if isinstance(m, dict)]
                 for a, b in zip(roles, roles[1:]):
@@ -1004,15 +1006,15 @@ def check_world(world: ChatWorld) -> None:
                 if roles and roles[-1] == "assistant":
                     fail("request ends with the assistant's own answer")
 
-        stopped_ids = {send.send_id for send in chat.sends if send.stopped_at is not None}
         for edit in chat.doc.edits:
             send_id = edit["send_id"]
             if send_id is None:
                 fail(f"edit {edit['text']!r} was not attributed to a send")
-            if send_id in stopped_ids:
-                send = next(s for s in chat.sends if s.send_id == send_id)
-                if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
-                    fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
+            send = next((s for s in chat.sends if s.send_id == send_id), None)
+            if send is None:
+                fail(f"edit {edit['text']!r} on {chat.letter} ran under another chat's send {send_id}")
+            if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
+                fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
 
         n_banners = stored.count(STOP_BANNER)
         n_stopped = sum(1 for send in chat.sends if send.stopped_at is not None and not send.cleared)
@@ -1034,7 +1036,7 @@ def check_world(world: ChatWorld) -> None:
         fail(f"{main.pending_work_count()} queue item(s) still waiting")
     if llm_lanes._LLM_REQUEST_LOCK.locked():
         fail("model lane still held")
-    if world.vcl is not None and (world.vcl.callbacks or world.vcl.clicks):
+    if world.vcl.callbacks or world.vcl.clicks:
         fail("VCL still has callbacks or clicks")
 
 
@@ -1072,7 +1074,7 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
         with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed) as sched:
             run.scheduler = sched
             _tag_background(sched)
-            chat_world = ChatWorld(seed, run, sched, scenario=scenario, line_trace=use_line, fresh_context=use_fresh, approval=approval)
+            chat_world = ChatWorld(run, sched, scenario=scenario, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
             run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={approval}")
 
