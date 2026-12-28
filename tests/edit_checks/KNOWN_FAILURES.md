@@ -116,7 +116,7 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 
 #### Draw (1, `.odg` only)
 
-`draw_save_snapshots` (`tests/edit_checks/impress.py`) saves `.odg` only. `shape_edit_fill`, `shape_edit_outline`, `shape_many_mixed`, and `shape_many_fail` no longer fail `save` after `_save_rule` (`tests/edit_checks/impress.py`) allows `theme` drift when the pre-edit fill or outline was `NONE`:
+`draw_save_snapshots` (`tests/edit_checks/impress.py`) saves `.odg` only.
 
 | Action | Observed `[.odg]` diff | Category | One-line reason |
 | --- | --- | --- | --- |
