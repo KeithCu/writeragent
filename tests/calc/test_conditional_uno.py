@@ -449,6 +449,17 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         assert res_rem_overlap.get("status") == "error" and res_rem_overlap.get("code") == "INVALID_PARAM", res_rem_overlap
         assert len(_touching_sheet_formats(loaded_sheet, "A4:A6")) == 2
 
+        res_add_overlap = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A4:A6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+        )
+        assert res_add_overlap.get("status") == "error" and res_add_overlap.get("code") == "INVALID_PARAM", res_add_overlap
+        touching = _touching_sheet_formats(loaded_sheet, "A4:A6")
+        assert len(touching) == 2
+        assert {fmt.getByIndex(0).getPropertyValue("StyleName") for fmt in touching} == {"Good", "Bad"}
+
 
 @native_test
 @with_native_doc("calc", reuse=False)

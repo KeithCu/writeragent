@@ -349,6 +349,18 @@ class AddConditionalFormat(ToolCalcConditionalBase):
         # refuses any protected sheet regardless of cell lock.
         cell_range = bridge.resolve_range_or_address(range_str)
         check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+        # Same full-coverage guard as RemoveConditionalFormats: GetOnePropertyValue
+        # (cellsuno.cxx:2406-2412) reads only rIndex[0], while SetOnePropertyValue
+        # (cellsuno.cxx:2233-2240) strips every format on the range. Refuse before
+        # creating any inline style so nothing is overwritten or orphaned.
+        # Merging via TableConditionalFormat cannot preserve non-classic entries or
+        # SourcePosition (condformatuno.cxx:67-76, 772-785) and would resurrect
+        # deleted rules left stale by handleOneRange (rangelst.cxx:551-577).
+        if len(_sheet_formats_covering(cell_range)) > 1:
+            return self._tool_error(
+                f"Multiple conditional formats cover {range_str}; cannot add a rule without overwriting them.",
+                code="INVALID_PARAM",
+            )
         ra = cell_range.getRangeAddress()
         addr = make_cell_address(ra.Sheet, ra.StartColumn, ra.StartRow)
 
