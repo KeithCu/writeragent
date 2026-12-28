@@ -621,6 +621,8 @@ def test_named_range_content_must_parse_uno(ctx, doc):
         sheets.insertNewByName("My Sheet", sheets.getCount())
     if not sheets.hasByName("TblSheet"):
         sheets.insertNewByName("TblSheet", sheets.getCount())
+    if not sheets.hasByName("Data 2"):
+        sheets.insertNewByName("Data 2", sheets.getCount())
     named = doc.NamedRanges
     names = (
         "BadSheet",
@@ -640,6 +642,9 @@ def test_named_range_content_must_parse_uno(ctx, doc):
         "GoodBroken",
         "GoodLn",
         "GoodTable",
+        "GoodArity",
+        "SkipLast",
+        "Rate",
         "Twice",
         "EditTarget",
         "EditFormula",
@@ -671,6 +676,11 @@ def test_named_range_content_must_parse_uno(ctx, doc):
         assert "$'Bob''s list'.$B$2:$B$3" in quoted.get("message", "")
         assert not named.hasByName("BadQuote")
 
+        bang_quote = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadQuote", "content": "Bob's list!B2"})
+        assert bang_quote.get("status") == "error" and bang_quote.get("code") == "INVALID_PARAM", bang_quote
+        assert "'Bob''s list'!B2" in bang_quote.get("message", "")
+        assert not named.hasByName("BadQuote")
+
         mixed = _execute_calc_tool(
             doc, ctx, "named_range_add", {"name": "BadMixed", "content": "$'My Sheet'.$B$2+Bugdet.B1"}
         )
@@ -682,6 +692,19 @@ def test_named_range_content_must_parse_uno(ctx, doc):
         assert trailing.get("status") == "error" and trailing.get("code") == "INVALID_PARAM", trailing
         assert "$a$3x" in trailing.get("message", "").lower()
         assert not named.hasByName("BadTail")
+
+        missing_join = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadSheet", "content": "$Q9 Data 2.$A$1"})
+        assert missing_join.get("status") == "error" and missing_join.get("code") == "INVALID_PARAM", missing_join
+        assert "Use " not in missing_join.get("message", "")
+        assert not named.hasByName("BadSheet")
+
+        in_string = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "BadSheet", "content": 'IF($A$1="My Sheet.B2";My Sheet.B2;1)'}
+        )
+        assert in_string.get("status") == "error" and in_string.get("code") == "INVALID_PARAM", in_string
+        assert 'IF($A$1="My Sheet.B2";\'My Sheet\'.B2;1)' in in_string.get("message", "")
+        assert "\"'My Sheet'.B2\"" not in in_string.get("message", "")
+        assert not named.hasByName("BadSheet")
 
         assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "EditTarget", "content": "$Sheet1.$A$1"}).get("status") == "ok"
         old = named.getByName("EditTarget").getContent()
@@ -727,6 +750,32 @@ def test_named_range_content_must_parse_uno(ctx, doc):
         warnings = broken.get("warnings") or []
         assert warnings and "Err:" in str(warnings[0]), broken
         assert last.getType() == EMPTY
+
+        arity = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodArity", "content": "SUBTOTAL(9)"})
+        assert arity.get("status") == "ok", arity
+        assert named.hasByName("GoodArity")
+        assert not arity.get("warnings"), arity
+        assert last.getType() == EMPTY
+
+        last.setString("keep")
+        try:
+            skipped_last = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "SkipLast", "content": "=B2+"})
+            assert skipped_last.get("status") == "ok", skipped_last
+            assert named.hasByName("SkipLast")
+            assert not skipped_last.get("warnings"), skipped_last
+            assert last.getString() == "keep"
+        finally:
+            last.clearContents(CELL_CONTENT_FLAGS)
+
+        local_broken = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Rate", "content": "=B2+", "scope": sheet.getName()}
+        )
+        assert local_broken.get("status") == "ok", local_broken
+        shadowed = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Rate", "content": "5"})
+        assert shadowed.get("status") == "ok", shadowed
+        assert named.hasByName("Rate")
+        assert not shadowed.get("warnings"), shadowed
+        sheet.NamedRanges.removeByName("Rate")
 
         ctrl = doc.getCurrentController()
         before = ctrl.getSelection().getRangeAddress()
@@ -785,6 +834,10 @@ def test_named_range_content_must_parse_uno(ctx, doc):
             sheet.unprotect("")
         if db_ranges.hasByName("Tbl"):
             db_ranges.removeByName("Tbl")
+        if last.getType() != EMPTY:
+            last.clearContents(CELL_CONTENT_FLAGS)
+        if sheet.NamedRanges.hasByName("Rate"):
+            sheet.NamedRanges.removeByName("Rate")
         for name in names:
             if named.hasByName(name):
                 named.removeByName(name)

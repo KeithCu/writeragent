@@ -251,35 +251,27 @@ def _unread_part_followed_by_bang(part: str, content: str) -> bool:
     return False
 
 
-def _replace_unquoted(text: str, needle: str, replacement: str) -> str:
-    """Replace every *needle* that is not already inside a quoted sheet name."""
-    out: list[str] = []
-    start = 0
-    while True:
-        idx = text.find(needle, start)
-        if idx < 0:
-            out.append(text[start:])
-            return "".join(out)
-        if idx > 0 and text[idx - 1] == "'":
-            out.append(text[start : idx + len(needle)])
-        else:
-            out.append(text[start:idx])
-            out.append(replacement)
-        start = idx + len(needle)
-
-
 def _quoted_sheet_spelling(content: str, sheets: list[str]) -> str | None:
     """Rewrite *content* so every sheet name that needs quotes is quoted.
 
     Longer names run first so ``Q1 Data 2`` is not rewritten as ``Q1 Data``.
+    A sheet name is replaced only where a reference can start, so a missing
+    sheet such as ``Q9 Data 2`` is not rewritten as a join of a cell and
+    ``Data 2``, and a sheet name inside a string literal is left alone.
     """
     rewritten = content
     for sheet in sorted(sheets, key=len, reverse=True):
         quoted = quote_sheet_name(sheet)
         if quoted == sheet:
             continue
-        rewritten = _replace_unquoted(rewritten, sheet + ".", quoted + ".")
-        rewritten = _replace_unquoted(rewritten, sheet + "!", quoted + "!")
+        def _quote_match(match: re.Match[str], quoted: str = quoted) -> str:
+            return match.group(1) + quoted
+
+        rewritten = re.sub(
+            r"(^|[$=(;,:+\-*/^&<>~{|]\s*)" + re.escape(sheet) + r"(?=[.!])",
+            _quote_match,
+            rewritten,
+        )
     if rewritten == content:
         return None
     return rewritten
@@ -303,7 +295,7 @@ def _unreadable_content_error(doc: Any, content: str, parts: list[str], pos: Any
 
 
 def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Diagnostic | None:
-    """Warn when a formula name's value is a compiler syntax error.
+    """Warn when a formula name fails to compile as a syntax error.
 
     A plain range has referred cells and is skipped: reading a multi-cell
     range as one cell yields ``#VALUE!``, which is not a syntax error.
@@ -311,7 +303,9 @@ def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Dia
     would be saved as a tracked change), the sheet is protected
     (``ScDocFunc::DeleteContents`` honours protection,
     ``sc/source/ui/docshell/docfunc.cxx``), the last cell is not empty, or a
-    sheet-local name would shadow a global one. ``#DIV/0!`` and other ``#``
+    sheet-local name would shadow a global one. The scratch formula compiles
+    the name without calculating it, so a missing function argument (found
+    only while calculating) is not warned. ``#DIV/0!`` and other ``#``
     errors are ordinary results. ``ScGlobal::GetErrorString``
     (``sc/source/core/data/global.cxx``) prints a localized ``Err:`` prefix,
     so the decision uses ``getError()`` and ``_SYNTAX_ERROR_CODES``.
@@ -326,7 +320,7 @@ def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Dia
         return None
     if sheet_obj is None and sheet.NamedRanges.hasByName(name):
         return None
-    # The last cell is almost never an input of the name. Writing ``=Name`` into
+    # The last cell is almost never an input of the name. Writing the name into
     # the base cell makes a formula that reads that cell circular (Err:522).
     cell = sheet.getCellByPosition(MAX_COL, MAX_ROW)
     if cell.getType() != EMPTY:
@@ -334,8 +328,11 @@ def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Dia
     try:
         # One UndoLock does not hold across two cell writes: the manager is
         # unlocked after the first setFormula (plugin/calc/sheets.py move_to).
+        # IF(TRUE();0;Name) still compiles Name, so a syntax error shows, but
+        # Calc never calculates that branch, so PROMPT, PY, and other side
+        # effects do not run.
         with UndoLock(doc):
-            cell.setFormula("=" + name)
+            cell.setFormula("=IF(TRUE();0;" + name + ")")
         err = int(cell.getError())
         shown = str(cell.getString())
     finally:

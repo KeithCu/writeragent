@@ -808,10 +808,11 @@ def test_unreadable_named_range_content_is_refused():
     my_sheet = _sheet("My Sheet", {})
     q1 = _sheet("Q1 Data", {})
     q1_2 = _sheet("Q1 Data 2", {})
+    data2 = _sheet("Data 2", {})
     year = _sheet("2024", {})
     ctx = _workbook(
         "Sheet1",
-        [sheet1, budget, bobs, my_sheet, q1, q1_2, year],
+        [sheet1, budget, bobs, my_sheet, q1, q1_2, data2, year],
         {"TaxRate": _nr("TaxRate", "$Sheet1.$A$1")},
     )
     _attach_formula_parser(
@@ -821,9 +822,14 @@ def test_unreadable_named_range_content_is_refused():
             "Bugdet!B2": ["bugdet"],
             "$Bob's list.$B$2:$B$3": ["$bob", "'s list.$b$2:$b$3"],
             "$Bob's list.$B$2+$Bob's list.$B$3": ["$bob", "'s list.$b$2+$bob", "'s list.$b$3"],
+            "Bob's list!B2": ["bob's list"],
             "$Budget.$A$1:$A$3x": ["$a$3x"],
             "$'My Sheet'.$B$2+Bugdet.B1": ["bugdet.b1"],
             "$Q1 Data 2.$A$1": ["$q1", "data", "2.$a$1"],
+            "$Q9 Data 2.$A$1": ["$q9", "data", "2.$a$1"],
+            "SUM(My Sheet.B2;Q1 Data.B3)": ["my sheet.b2", "q1 data.b3"],
+            "$My Sheet.$A$1:$Q1 Data.$B$2": ["$my", "sheet.$a$1:$q1", "data.$b$2"],
+            'IF($A$1="My Sheet.B2";My Sheet.B2;1)': ["my sheet.b2"],
         },
     )
     add = calc_tool("named_range_add")
@@ -832,7 +838,7 @@ def test_unreadable_named_range_content_is_refused():
     assert miss["status"] == "error"
     assert miss["code"] == "INVALID_PARAM"
     assert "bugdet.b2" in miss["message"]
-    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, 2024" in miss["message"]
+    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, Data 2, 2024" in miss["message"]
     ctx.doc.NamedRanges.addNewByName.assert_not_called()
 
     bang = add.execute_safe(ctx, name="Sales", content="Bugdet!B2", scope="global", base_cell="A1")
@@ -845,8 +851,13 @@ def test_unreadable_named_range_content_is_refused():
     assert quoted["code"] == "INVALID_PARAM"
     assert '"$bob"' in quoted["message"]
     assert "\"'s list.$b$2:$b$3\"" in quoted["message"]
-    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, 2024" in quoted["message"]
+    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, Data 2, 2024" in quoted["message"]
     assert "$'Bob''s list'.$B$2:$B$3" in quoted["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    bang_quote = add.execute_safe(ctx, name="Sales", content="Bob's list!B2", scope="global", base_cell="A1")
+    assert bang_quote["code"] == "INVALID_PARAM"
+    assert "'Bob''s list'!B2" in bang_quote["message"]
     ctx.doc.NamedRanges.addNewByName.assert_not_called()
 
     both = add.execute_safe(ctx, name="Sales", content="$Bob's list.$B$2+$Bob's list.$B$3", scope="global", base_cell="A1")
@@ -868,6 +879,37 @@ def test_unreadable_named_range_content_is_refused():
     assert longer["code"] == "INVALID_PARAM"
     assert "$'Q1 Data 2'.$A$1" in longer["message"]
     assert "$'Q1 Data' 2.$A$1" not in longer["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    two_sheets = add.execute_safe(
+        ctx, name="Sales", content="SUM(My Sheet.B2;Q1 Data.B3)", scope="global", base_cell="A1"
+    )
+    assert two_sheets["code"] == "INVALID_PARAM"
+    assert "SUM('My Sheet'.B2;'Q1 Data'.B3)" in two_sheets["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    spanned = add.execute_safe(
+        ctx, name="Sales", content="$My Sheet.$A$1:$Q1 Data.$B$2", scope="global", base_cell="A1"
+    )
+    assert spanned["code"] == "INVALID_PARAM"
+    assert "$'My Sheet'.$A$1:$'Q1 Data'.$B$2" in spanned["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    missing_join = add.execute_safe(ctx, name="Sales", content="$Q9 Data 2.$A$1", scope="global", base_cell="A1")
+    assert missing_join["code"] == "INVALID_PARAM"
+    assert "Use " not in missing_join["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    in_string = add.execute_safe(
+        ctx,
+        name="Sales",
+        content='IF($A$1="My Sheet.B2";My Sheet.B2;1)',
+        scope="global",
+        base_cell="A1",
+    )
+    assert in_string["code"] == "INVALID_PARAM"
+    assert 'IF($A$1="My Sheet.B2";\'My Sheet\'.B2;1)' in in_string["message"]
+    assert "\"'My Sheet'.B2\"" not in in_string["message"]
     ctx.doc.NamedRanges.addNewByName.assert_not_called()
 
     nr = ctx.doc.NamedRanges.getByName("TaxRate")
