@@ -248,3 +248,15 @@ def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     chat_out = _make_dry_run("chat-fuzz")
     assert "fuzz_orders.py chat" in chat_out
     assert '--minutes "480"' in chat_out
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_typecheck_nice_prefixes_checkers_not_pytest() -> None:
+    """Checkers add nice -n 5 in front of NICE; pytest stays on NICE; NICE= clears both."""
+    prefix = "nice -n 5 nice -n 10"
+    for target in ("bare-underscore-check", "ruff-fix"):
+        assert prefix in _make_dry_run(target, "NICE=nice -n 10")
+    assert prefix not in _make_dry_run("pytest", "NICE=nice -n 10")
+    for target in ("bare-underscore-check", "ruff-fix", "pytest"):
+        out = _make_dry_run(target, "NICE=").replace(str(PROJECT_ROOT), "")
+        assert "nice" not in out

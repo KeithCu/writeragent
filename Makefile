@@ -113,8 +113,9 @@ ifeq ($(UNAME_S),Linux)
     endif
 endif
 NICE ?=
-# Typecheck and lint run 5 steps below the tests so a parallel test run keeps priority.
-# Derived from NICE: NICE= disables both.
+# Checkers run 5 nice levels below tests, only among processes in one terminal
+# or systemd unit. No effect at nice 19 or under SCHED_IDLE (bot pool:
+# ananicy-cpp sets node to nice 16 + idle). NICE= disables both.
 TYPECHECK_NICE = $(if $(strip $(NICE)),nice -n 5 $(NICE))
 
 # Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
@@ -976,7 +977,7 @@ uno-thread-lint: opengrep-lint thread-safety-lint
 opengrep-lint-advisory: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	$(OPENGREP_ENV) $(TYPECHECK_NICE) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 uno-thread-lint-advisory: opengrep-lint-advisory
 
@@ -985,7 +986,7 @@ opengrep-rules-sync:
 
 opengrep-rules-audit:
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
-	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
+	$(OPENGREP_ENV) $(TYPECHECK_NICE) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
 
 opengrep-install:
 	"$(PYTHON)" "$(SCRIPTS)/install_opengrep.py"
@@ -1226,17 +1227,17 @@ pyspector-incr:
 pyspector-report:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
 	@$(MKDIR) build
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
+	$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
 endif
 
 # Dead code analysis with repo whitelist
 vulture:
 	@if command -v vulture >/dev/null 2>&1; then \
-		$(NICE) vulture; \
+		$(TYPECHECK_NICE) vulture; \
 	elif command -v uv >/dev/null 2>&1; then \
-		$(NICE) uv run --with vulture vulture; \
+		$(TYPECHECK_NICE) uv run --with vulture vulture; \
 	else \
-		$(NICE) "$(PYTHON)" -m vulture; \
+		$(TYPECHECK_NICE) "$(PYTHON)" -m vulture; \
 	fi
 
 # demos/ is never in the ruff gate (local packs only).
@@ -1246,7 +1247,7 @@ ruff:
 	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
 
 ruff-fix:
-	"$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
 
 # Bare `_` is gettext's name; throwaway bindings must use `_unused` (AGENTS.md, Translations).
 bare-underscore-check:
@@ -1260,4 +1261,4 @@ ruff-format-check:
 
 # Grammar proofreader: formatting this file only is faster than `ruff format plugin`.
 ruff-format-grammar:
-	$(NICE) "$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py
