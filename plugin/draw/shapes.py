@@ -2004,13 +2004,20 @@ def _run_upsert_shape(
 
         has_pos = "x" in kwargs or "y" in kwargs
         has_size = "width" in kwargs or "height" in kwargs
-        is_line = _is_line_shape_type(shape.getShapeType())
+        shape_type = shape.getShapeType()
+        is_line = _is_line_shape_type(shape_type)
+        writer = is_writer(ctx.doc)
+        is_text_frame = (
+            writer
+            and shape_type == "FrameShape"
+            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
+        )
 
-        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape.getShapeType() == "FrameShape":
+        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape_type == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
             # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame and SwXTextGraphicObject
             # inherit SwXFrame and are edited through their own tools rather than draw-shape geometry.
-            if uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False):
+            if is_text_frame:
                 frame_label = old_name or str(shape_idx)
                 return make_tool_error(
                     f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
@@ -2074,8 +2081,10 @@ def _run_upsert_shape(
             shape_ref = capture_shape_ref(page, actual_idx, shape, shape_idx)
             undo_props = _edit_undo_props(kwargs, shape)
             before_props = {p: _read_undo_prop(shape, p) for p in undo_props}
-            # Writer records text-box text itself, as ordinary frame text.
-            if shape_has_text(shape) and not shape_is_text_box(shape) and any(
+            # Writer records text-box and text-frame text itself, as ordinary frame text.
+            # Skipping snapshot_edit_text avoids AttributeError on a TextTable inside a TextFrame
+            # and avoids restore_edit_text wiping tables or anchored objects on Undo.
+            if shape_has_text(shape) and not shape_is_text_box(shape) and not is_text_frame and any(
                 k in kwargs for k in ("text", "text_color", "font_size", "font_name", "bold", "italic", "h_align")
             ):
                 before_text = snapshot_edit_text(shape)
@@ -2107,10 +2116,13 @@ def _run_upsert_shape(
             elif has_pos:
                 shape.setPosition(Point(box_x, box_y))
 
-        writer = is_writer(ctx.doc)
         tb_frame = (
-            text_box_frame(shape)
-            if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
+            (
+                text_box_frame(shape)
+                if uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True
+                else (shape if is_text_frame else None)
+            )
+            if (writer and "text" in kwargs)
             else None
         )
         tb_objects, tb_struck = _text_box_objects(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
