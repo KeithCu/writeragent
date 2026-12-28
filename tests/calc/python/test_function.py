@@ -42,7 +42,7 @@ def _cell(ctx: Any, code: str, doc: Any = None, *, on_main: bool | None = None, 
 
 def _show(cell: Any, value: Any) -> None:
     """Set the stub cell's shown result without clearing its formula."""
-    cell._shown_override = value
+    cell.show_result(value)
     if isinstance(value, str):
         cell._string = value
         cell._value = 0.0
@@ -181,8 +181,6 @@ def test_insert_image_result_targets_formula_cell_sheet_when_another_sheet_activ
     pos = SimpleNamespace(X=5000, Y=3000)
     size = SimpleNamespace(Width=9000, Height=6000)
     monkeypatch.setattr(_image_egress, "get_cell_geometry", lambda _sheet, _cell: (pos, size))
-
-    from plugin.calc.python.formula_locator_cache import FormulaOrigin
 
     _image_egress.insert_image_result_on_sheet(
         {"data": b"abc", "format": "png"},
@@ -1302,8 +1300,6 @@ def test_selection_does_not_suppress_spill(monkeypatch: pytest.MonkeyPatch) -> N
 
     _install_immediate_spill_timer(monkeypatch)
 
-    from plugin.calc.python.formula_locator_cache import FormulaOrigin
-
     with patch(
         "plugin.calc.python.function.locate_formula_origins",
         return_value=[FormulaOrigin(sheet, formula_cell, "Sheet1", 0, 0)],
@@ -2372,6 +2368,8 @@ def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytes
     posted[0]()
     st = WorkbookState.known(doc)
     assert st is not None
+    # An unloaded registry still looks for an old spill; this skip is for a loaded workbook with none.
+    st.loaded = True
     st.debounce.flush_for_tests("code:off_plot")
     assert located == []
 

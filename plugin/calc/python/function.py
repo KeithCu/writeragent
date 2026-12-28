@@ -79,8 +79,8 @@ class CellContext:
     code: str = ""
     # The document's settings block, read once per document and kept on state (no UNO after that).
     calc_settings: dict[str, Any] | None = None
-    data: Any = None
-    deferred: bool = False
+    data: Any = None  # raw argument tuple kept so deferred_results can pair the cell after the call
+    deferred: bool = False  # cell cannot be told during the call, so the result is queued for deferred_results._settle
 
 
 def _init_kwargs_for_doc(doc: Any, *, shared_session: bool) -> dict[str, Any]:

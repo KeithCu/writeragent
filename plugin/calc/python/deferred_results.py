@@ -39,6 +39,9 @@ _NUMBER_RE = re.compile(r"-?\d+(\.\d*)?(E[+-]?\d+)?", re.IGNORECASE)
 _STRING_RE = re.compile(r'"(?:[^"]|"")*"')
 # A named range whose content is one absolute area; a relative one moves with the cell that uses it.
 _ABSOLUTE_AREA_RE = re.compile(r"[^;~]+\.\$[A-Z]+\$\d+(:\$[A-Z]+\$\d+)?")
+# Notes on a plot cell whose image was withheld. These stay untranslated.
+_UNREADABLE_ARGUMENT = "argument is not a plain cell, range, or name"
+_PRECISION_AS_SHOWN = "Precision as shown"
 
 ArgsKey = tuple[bytes, ...]
 
@@ -50,6 +53,7 @@ class DeferredResult(NamedTuple):
     shown: float | str | None  # None: an error
     grid: list[list[Any]] | None  # [] clears the old spill, None leaves spills alone
     images: list[dict[str, Any]]
+    withheld: str = ""  # reason the plot was withheld; empty when the images were kept
 
 
 def _arg_digest(arg: Any) -> bytes:
@@ -74,6 +78,8 @@ def queue_result(ctx: Any, doc: Any, code: str, data: Any, shown: Any, grid: lis
     result = DeferredResult(args, shown, grid, images)
 
     def _store() -> None:
+        # The UI thread is the only place the state may be created, and an off-main call may be
+        # the first for its document.
         state = WorkbookState.for_doc(doc)
         if state is None:
             return
@@ -127,12 +133,14 @@ class _ArgReader:
 
 
 def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[DeferredResult]) -> Iterator[tuple[FormulaOrigin, DeferredResult]]:
-    """Pair each cell with the call that calculated it; a cell that was not recalculated is left out.
+    """Pair each cell with the call that calculated it; a readable cell that was not recalculated is left out.
 
     The call has the cell's data and returned the value the cell shows, so two cells with random code
-    and the same data each keep their own draw. Equal calls give equal output, so any of them will do.
+    and the same data each keep their own draw when the corner differs. Calls with the same data and
+    the same corner share the newest result. Equal calls give equal output, so any of them will do.
     A cell with an argument that cannot be read is paired by the shown value alone, and only when it
     is the one cell showing it; otherwise its old output is cleared, never left beside a new value.
+    An unreadable cell showing a batch's value is cleared whether or not it ran.
     """
     # Precision as shown rounds arguments and results, so neither can be compared.
     rounds = bool(doc.getPropertyValue("CalcAsShown"))
@@ -151,13 +159,18 @@ def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[Defe
         elif (args, shown) in by_call:
             yield origin, by_call[args, shown]
     showing = Counter(shown for _origin, shown in unread)
+    reason = _PRECISION_AS_SHOWN if rounds else _UNREADABLE_ARGUMENT
     for origin, shown in unread:
         result = by_shown.get(shown)
         if result is None:
             continue
         if len(unread) < len(origins) or showing[shown] > 1:
-            log.debug("=PY() output not placed at %s row %d column %d: argument is not a range", origin.sheet_name, origin.row, origin.col)
-            result = result._replace(grid=None if result.grid is None else [], images=[])
+            log.debug("=PY() output not placed at %s row %d column %d: %s", origin.sheet_name, origin.row, origin.col, reason)
+            result = result._replace(
+                grid=None if result.grid is None else [],
+                images=[],
+                withheld=reason if result.images else "",
+            )
         yield origin, result
 
 
@@ -183,5 +196,8 @@ def _settle(ctx: Any, doc: Any, state: WorkbookState, code: str) -> None:
                     set_image_cell_annotation(doc, origin, str(failed))
             elif (origin.sheet_name, origin.row, origin.col) in with_images:
                 clear_image_results_on_sheet(doc, origin)
+            # The clear removes the old note, so the withheld reason is written after it, on every settle.
+            if result.withheld:
+                set_image_cell_annotation(doc, origin, result.withheld)
     except Exception:
         log.exception("Could not write the output of =PY() cells with the same code")

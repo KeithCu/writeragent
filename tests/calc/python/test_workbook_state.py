@@ -10,6 +10,22 @@ from plugin.calc.python.workbook_state import Debounce, WorkbookState
 from tests.calc.python.calc_workbook_test_access import ensure_workbook_state
 
 
+def test_may_have_spill_when_registry_not_loaded() -> None:
+    """Until the spill registry is loaded, a scalar settle still has to look for an old spill."""
+    from plugin.calc.python.spill import SpillRecord
+
+    state = WorkbookState(key="uid-may-have-spill")
+    assert state.may_have_spill("code") is True
+    state.loaded = True
+    assert state.may_have_spill("code") is False
+    state.pending_spills[("Sheet1", 0, 0)] = 1
+    assert state.may_have_spill("code") is True
+    state.pending_spills.clear()
+    state.spills[("Sheet1", 0, 0)] = SpillRecord(code="code", rows=2, cols=1)
+    assert state.may_have_spill("code") is True
+    assert state.may_have_spill("other") is False
+
+
 def test_spill_timers_prune_on_fire_register_and_cancel() -> None:
     """Finished debounce timers must not keep callbacks in registry."""
     debounce = Debounce()

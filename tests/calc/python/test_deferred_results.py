@@ -8,13 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugin.calc.python.deferred_results import DeferredResult, _arg_digest, results_for_cells
+import pytest
+
+from plugin.calc.python.deferred_results import DeferredResult, _arg_digest, _settle, results_for_cells
 from plugin.calc.python.formula_locator_cache import FormulaOrigin
+from plugin.calc.python.workbook_state import WorkbookState
 from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
 
 
 def _show(cell: Any, value: Any) -> None:
-    cell._shown_override = value
+    cell.show_result(value)
     if isinstance(value, str):
         cell._string = value
         cell._value = 0.0
@@ -147,7 +150,7 @@ def test_300_cells_sharing_a_range_read_it_once() -> None:
     results = [_result((((1.0,), (2.0,), (3.0,), (4.0,), (5.0,), (6.0,), (7.0,), (8.0,), (9.0,), (10.0,)),), float(row)) for row in range(300)]
     paired = list(results_for_cells(doc, origins, results))
     assert len(paired) == 300
-    # 300 shown-value reads plus one shared range read.
+    # The counter only counts range reads; the shared $A$1:$A$10 range is read once.
     assert reads["n"] == 1
 
 
@@ -172,3 +175,62 @@ def test_precision_as_shown_clears_several_cells() -> None:
     paired = list(results_for_cells(doc, [o1, o2], [r1, r2]))
     assert len(paired) == 2
     assert all(r.grid == [] for _o, r in paired)
+
+
+def test_withheld_plot_note_is_written_after_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plot whose image was withheld keeps a note that names why, written after the old plot is cleared."""
+    from plugin.framework.queue_executor import main
+
+    monkeypatch.setattr(main, "is_current", lambda: True)
+    code = "plot(data)"
+    img = [{"png": "x"}]
+
+    def _run(*, rounds: bool, reason: str) -> None:
+        sheet = CalcSheetStub("Sheet1")
+        props = {"RuntimeUID": "uid-withheld-plot", "CalcAsShown": rounds}
+        doc = CalcDocStub(sheets=[sheet], props=props)
+        for row, formula in (
+            (0, f'=PY("{code}";A1:A3*2)'),
+            (1, f'=PY("{code}";B1:B3*2)'),
+        ):
+            sheet.getCellByPosition(2, row).setFormula(formula)
+            _show(sheet.getCellByPosition(2, row), "Image inserted")
+        r1 = DeferredResult((_arg_digest(((2.0,), (4.0,))),), "Image inserted", [], img)
+        r2 = DeferredResult((_arg_digest(((6.0,), (8.0,))),), "Image inserted", [], img)
+        paired = list(results_for_cells(doc, [
+            FormulaOrigin(sheet, sheet.getCellByPosition(2, 0), "Sheet1", 0, 2),
+            FormulaOrigin(sheet, sheet.getCellByPosition(2, 1), "Sheet1", 1, 2),
+        ], [r1, r2]))
+        assert [r.images for _o, r in paired] == [[], []]
+        assert [r.withheld for _o, r in paired] == [reason, reason]
+
+        order: list[tuple[str, int, str]] = []
+        monkeypatch.setattr(
+            "plugin.calc.python.deferred_results.image_egress_cells",
+            lambda _doc: {("Sheet1", 0, 2), ("Sheet1", 1, 2)},
+        )
+        monkeypatch.setattr(
+            "plugin.calc.python.deferred_results.clear_image_results_on_sheet",
+            lambda _doc, origin: order.append(("clear", origin.row, "")),
+        )
+        monkeypatch.setattr(
+            "plugin.calc.python.deferred_results.set_image_cell_annotation",
+            lambda _doc, origin, text: order.append(("note", origin.row, text)),
+        )
+        state = WorkbookState.for_doc(doc)
+        assert state is not None
+        try:
+            state.deferred_results[code] = [r1, r2]
+            _settle(None, doc, state, code)
+        finally:
+            WorkbookState.forget_key(state.key)
+        assert order == [
+            ("clear", 0, ""),
+            ("note", 0, reason),
+            ("clear", 1, ""),
+            ("note", 1, reason),
+        ]
+
+    _run(rounds=False, reason="argument is not a plain cell, range, or name")
+    WorkbookState.reset_for_tests()
+    _run(rounds=True, reason="Precision as shown")

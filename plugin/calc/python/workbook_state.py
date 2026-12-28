@@ -177,8 +177,8 @@ class WorkbookState:
             return reg_key in self.pending_spills
 
     def may_have_spill(self, code: str) -> bool:
-        """True when a cell with *code* may have spilled values beside it (or a write is still queued)."""
-        return bool(self.pending_spills) or any(r.code == code and r.rows * r.cols > 1 for r in self.spills.values())
+        """True when a cell with *code* may have spilled values beside it, a write is still queued, or the registry is not loaded yet."""
+        return not self.loaded or bool(self.pending_spills) or any(r.code == code and r.rows * r.cols > 1 for r in self.spills.values())
 
     def has_spill_activity(self) -> bool:
         with _LOCK:

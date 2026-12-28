@@ -210,8 +210,8 @@ def _stub_data_entry(cell: Any) -> Any:
     if cell.getType() == _CELL_VALUE:
         return cell.getValue()
     if cell.getType() == _CELL_FORMULA:
-        # Tests assign _string or _value after setFormula so deferred pairing can read the shown result.
-        shown = getattr(cell, "_shown_override", None)
+        # Tests call show_result after setFormula so deferred pairing can read the shown result.
+        shown = cell._shown_override
         if shown is not None:
             return shown
         if cell._string:
@@ -233,7 +233,12 @@ class CalcCellStub:
         self._value = 0.0
         self._formula = ""
         self._kind = _CELL_EMPTY  # empty | value | text | formula
+        self._shown_override: Any = None
         self._props: dict[str, Any] = {"NumberFormat": 0}
+
+    def show_result(self, value: Any) -> None:
+        """Set the shown formula result that getDataArray returns, without clearing the formula."""
+        self._shown_override = value
 
     def getString(self):
         return self._string

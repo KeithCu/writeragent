@@ -19,6 +19,7 @@ from plugin.tests.testing_utils import with_native_doc
 from tests.harness.uno_profile_config import repo_venv_in_profile
 
 _SPILL_CODE = "result = [[data, data*10]]"
+_CORNER_CODE = 'result = [[""h"", 0.0 if data.values[0][0] is None else float(data.values[0][0]) * 10]]'
 _PLOT_CODE = "plt.figure(); plt.plot([float(data)])"
 
 
@@ -168,3 +169,25 @@ def test_row_insert_and_delete_in_filled_column_uno(ctx, doc):
 
         sheet.getRows().removeByIndex(1, 1)
         _assert_spill_column(sheet, (10.0, 20.0, 30.0))
+
+
+@native_test(nightly=True)
+@with_native_doc("calc")
+def test_same_corner_different_data_uno(ctx, doc):
+    """Filled-down cells that all show the same corner still spill from their own arguments."""
+    with repo_venv_in_profile():
+        sheet = doc.getSheets().getByIndex(0)
+        sheet.getCellByPosition(0, 0).setValue(10)
+        sheet.getCellByPosition(1, 0).setValue(3)
+        sheet.getCellByPosition(0, 1).setValue(20)
+        sheet.getCellByPosition(2, 0).setFormula(f'=PY("{_CORNER_CODE}";A1)')
+        sheet.getCellByPosition(2, 1).setFormula(f'=PY("{_CORNER_CODE}";A2)')
+        sheet.getCellByPosition(2, 2).setFormula(f'=PY("{_CORNER_CODE}";A3)')
+        sheet.getCellByPosition(2, 3).setFormula(f'=PY("{_CORNER_CODE}";A1:B1)')
+        expected = ((0, 100.0), (1, 200.0), (2, 0.0), (3, 100.0))
+        for row, second in expected:
+            cell = sheet.getCellByPosition(2, row)
+            _poll_formula(cell, lambda c: c.getString() == "h")
+            _poll_formula(cell, lambda _c, r=row, v=second: sheet.getCellByPosition(3, r).getValue() == v)
+            assert cell.getString() == "h"
+            assert sheet.getCellByPosition(3, row).getValue() == second

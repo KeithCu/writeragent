@@ -643,7 +643,7 @@ def _remove_image_note(doc: Any, sheet: Any, cell: Any) -> None:
 
 
 def set_image_cell_annotation(doc: Any, origin: FormulaOrigin, error_message: str) -> None:
-    """Set error annotation on the located formula cell after off-main egress failure."""
+    """Set error annotation on the located formula cell after the formula has already returned."""
     sheet, cell = origin.sheet, origin.cell
     try:
         text = f"{_IMAGE_ANNOTATION_PREFIX}{error_message}"

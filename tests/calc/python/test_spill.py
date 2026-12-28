@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import plugin.calc.python.spill as _spill
+from plugin.calc.python.deferred_results import queue_result
 from plugin.calc.python.spill import perform_deferred_spill
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.framework.queue_executor import main
@@ -471,15 +472,11 @@ def test_off_main_spill_timer_registers_cached_workbook_key(monkeypatch: pytest.
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn, *a, **k: None)
     try:
-        from plugin.calc.python.deferred_results import queue_result
-
         queue_result(MagicMock(), doc, "code", None, 1.0, [[1, 2]], [])
         assert calls["n"] == seen
         # The posted store runs on the UI thread.
         monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
-        from plugin.calc.python.deferred_results import queue_result as queue_on_main
-
-        queue_on_main(MagicMock(), doc, "code", None, 1.0, [[1, 2]], [])
+        queue_result(MagicMock(), doc, "code", None, 1.0, [[1, 2]], [])
         state = WorkbookState.known(doc)
         assert state is not None
         assert "code:code" in state.debounce.pending_for_tests()
@@ -503,8 +500,6 @@ def test_off_main_spill_timer_key_follows_each_workbook(monkeypatch: pytest.Monk
     assert WorkbookState.for_doc(doc_b).key == "uid-b"
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     try:
-        from plugin.calc.python.deferred_results import queue_result
-
         queue_result(MagicMock(), doc_a, "a", None, 1.0, [[1]], [])
         queue_result(MagicMock(), doc_b, "b", None, 1.0, [[1]], [])
         queue_result(MagicMock(), None, "none", None, 1.0, [[1]], [])
@@ -540,8 +535,6 @@ def test_off_main_spill_timer_does_not_register_empty_lkey() -> None:
 
     _clear_spill_timer_registry()
     try:
-        from plugin.calc.python.deferred_results import queue_result
-
         queue_result(None, None, "code", None, 1.0, [[1, 2]], [])
         assert WorkbookState.known(None) is None
     finally:
@@ -1127,7 +1120,6 @@ def test_off_main_fitting_spill_cancels_pending_release(monkeypatch: pytest.Monk
 
         # Blocker is removed and an off-main recalculation fits and writes.
         sheet.getCellByPosition(0, 2).clearContents()
-        origin_cell._shown_override = 1.0
         _spill.write_spill_after_recalc(
             MagicMock(),
             doc,
@@ -1636,7 +1628,6 @@ def test_cleared_formula_in_filled_column_clears_only_its_spill(monkeypatch: pyt
     code = "result = [1, 2]"
     for row, neighbour in ((0, 10.0), (1, 20.0), (2, 30.0)):
         sheet.getCellByPosition(0, row).setFormula(f'=PY("{code}")')
-        sheet.getCellByPosition(0, row)  # origin
         sheet.getCellByPosition(1, row).setValue(neighbour)
         st.spills[("Sheet1", row, 0)] = _seen_record(sheet, row, 0, code, 1, 2)
     st.used_ends["Sheet1"] = _spill._used_end(sheet)
@@ -1652,6 +1643,67 @@ def test_cleared_formula_in_filled_column_clears_only_its_spill(monkeypatch: pyt
     assert ("Sheet1", 2, 0) in st.spills
     assert sheet.getCellByPosition(1, 0).getValue() == 10.0
     assert sheet.getCellByPosition(1, 2).getValue() == 30.0
+
+
+def test_filled_column_records_follow_a_row_insert(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three same-code records move with their formulas when a row is inserted above the column."""
+    from plugin.tests.testing_utils import CalcSheetStub
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    sheet = CalcSheetStub("Sheet1")
+    doc = CalcDocStub(sheets=[sheet], url="file:///filled-shift.ods")
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    code = "result = [1, 2]"
+    for row, neighbour in ((0, 10.0), (1, 20.0), (2, 30.0)):
+        sheet.getCellByPosition(0, row).setFormula(f'=PY("{code}")')
+        sheet.getCellByPosition(1, row).setValue(neighbour)
+        st.spills[("Sheet1", row, 0)] = _seen_record(sheet, row, 0, code, 1, 2)
+    st.used_ends["Sheet1"] = _spill._used_end(sheet)
+
+    for row in (2, 1, 0):
+        sheet.getCellByPosition(0, row + 1).setFormula(f'=PY("{code}")')
+        sheet.getCellByPosition(1, row + 1).setValue(sheet.getCellByPosition(1, row).getValue())
+        sheet.getCellByPosition(0, row).setFormula("")
+        sheet.getCellByPosition(1, row).clearContents()
+    _fire_sheet_modify(MagicMock(), doc, sheet)
+
+    assert set(st.spills) == {("Sheet1", 1, 0), ("Sheet1", 2, 0), ("Sheet1", 3, 0)}
+    assert sheet.getCellByPosition(1, 1).getValue() == 10.0
+    assert sheet.getCellByPosition(1, 2).getValue() == 20.0
+    assert sheet.getCellByPosition(1, 3).getValue() == 30.0
+
+
+def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copied formula whose neighbours equal another record of the same code gets that record."""
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.tests.testing_utils import CalcSheetStub
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    sheet1 = CalcSheetStub("Sheet1")
+    sheet2 = CalcSheetStub("Sheet2")
+    doc = CalcDocStub(sheets=[sheet1, sheet2], url="file:///adopt-copy.ods")
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    code = "result = [1, 2]"
+    sheet1.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
+    sheet1.getCellByPosition(1, 0).setValue(10.0)
+    st.spills[("Sheet1", 0, 0)] = _seen_record(sheet1, 0, 0, code, 1, 2)
+
+    sheet2.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
+    sheet2.getCellByPosition(1, 0).setValue(10.0)
+    sheet2.getCellByPosition(0, 1).setFormula(f'=PY("{code}")')
+    sheet2.getCellByPosition(1, 1).setValue(99.0)
+    origins = [
+        FormulaOrigin(sheet1, sheet1.getCellByPosition(0, 0), "Sheet1", 0, 0),
+        FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 0), "Sheet2", 0, 0),
+        FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 1), "Sheet2", 1, 0),
+    ]
+    _spill.adopt_copied_spills(MagicMock(), doc, st, code, origins)
+
+    assert ("Sheet2", 0, 0) in st.spills
+    assert st.spills[("Sheet2", 0, 0)].values == st.spills[("Sheet1", 0, 0)].values
+    assert ("Sheet2", 1, 0) not in st.spills
 
 
 @pytest.mark.parametrize("used_end", [(2, 0), (3, 0), (1, 0)])
