@@ -1917,23 +1917,17 @@ def _drop_leading_block_guard(
 _SPLIT_KEEP_PROPS = ("ParaKeepTogether", "ParaSplit")
 
 
-def _capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
+def _capture_split_start_attrs(cursor: Any) -> dict[str, Any]:
     """Capture target attributes that ``SwHTMLParser::CallParser`` moves off offset 0.
 
     Returns ``{}`` when not at a collapsed start of a non-empty paragraph (an empty target is
-    filled rather than inserted before), or while Track Changes is recording (this path does not
-    alter tracked-change behavior). ``SwHTMLParser::CallParser``
+    filled rather than inserted before). ``SwHTMLParser::CallParser``
     (``sw/source/filter/html/swhtml.cxx:571-574``) splits the target node twice at the insert
     point. ``SwTextNode::SplitContentNode`` and ``SwTextNode::MakeNewTextNode``
     (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3148-3163``, ``:3205-3206``) copy these
     items to the new preceding node and reset or clear them on the original node.
     """
-    if (
-        not cursor.isStartOfParagraph()
-        or not cursor.isCollapsed()
-        or cursor.isEndOfParagraph()
-        or record_changes.is_recording_changes(model)
-    ):
+    if not cursor.isStartOfParagraph() or not cursor.isCollapsed() or cursor.isEndOfParagraph():
         return {}
     para = next(iter_elements(cursor.createEnumeration()), None)
     target = para if para is not None else cursor
@@ -1970,48 +1964,54 @@ def _restore_split_start_attrs(
     keep-lines-together overrides stay on the target paragraph instead of moving to the first
     added block. Each clear checks that the first block still matches the saved value so a
     value the imported content brought itself is left alone.
+
+    Runs untracked (``record_changes(model, False)``) so restoring the untouched target
+    paragraph and clearing split-copied attributes off the new first block while Track Changes
+    is recording leaves only the insertion redline and lets Accept/Reject All keep the target
+    paragraph's numbering and keep flags.
     """
-    if clear_first and text_obj.compareRegionStarts(first, tail.getStart()) != 0:
-        first_para = paragraph_at(text_obj, first)
-        if first_para is not None:
-            for name in _SPLIT_KEEP_PROPS:
+    with record_changes.record_changes(model, False):
+        if clear_first and text_obj.compareRegionStarts(first, tail.getStart()) != 0:
+            first_para = paragraph_at(text_obj, first)
+            if first_para is not None:
+                for name in _SPLIT_KEEP_PROPS:
+                    if (
+                        name in saved
+                        and first_para.getPropertyState(name).value == "DIRECT_VALUE"
+                        and bool(first_para.getPropertyValue(name)) == saved[name]
+                    ):
+                        first_para.setPropertyToDefault(name)
                 if (
-                    name in saved
-                    and first_para.getPropertyState(name).value == "DIRECT_VALUE"
-                    and bool(first_para.getPropertyValue(name)) == saved[name]
+                    "NumberingStartValue" in saved
+                    and int(first_para.getPropertyValue("NumberingStartValue")) == saved["NumberingStartValue"]
                 ):
-                    first_para.setPropertyToDefault(name)
-            if (
-                "NumberingStartValue" in saved
-                and int(first_para.getPropertyValue("NumberingStartValue")) == saved["NumberingStartValue"]
-            ):
-                # lcl_SetNodeNumStart (sw/source/core/unocore/unoobj.cxx:314-339) resets the start
-                # value for -1 and sets ParaIsNumberingRestart=True, so clear the restart afterwards.
-                first_para.setPropertyValue("NumberingStartValue", -1)
-                first_para.setPropertyValue("ParaIsNumberingRestart", False)
-            elif saved.get("ParaIsNumberingRestart") and bool(first_para.getPropertyValue("ParaIsNumberingRestart")):
-                first_para.setPropertyValue("ParaIsNumberingRestart", False)
-            if saved.get("NumberingIsNumber") is False and not bool(first_para.getPropertyValue("NumberingIsNumber")):
-                first_num = str(first_para.getPropertyValue("NumberingStyleName") or "")
-                if first_num == "Outline":
-                    # UNO ignores NumberingIsNumber=True for every paragraph
-                    # (SwUnoCursorHelper::SetCursorPropertyValue, unoobj.cxx:506-513), and
-                    # SwDoc::DelNumRules marks an outline paragraph not counted again; cycling
-                    # through _ROOT_PARA_STYLE resets RES_PARATR_LIST_ISCOUNTED.
-                    first_style = first_para.getPropertyValue("ParaStyleName")
-                    if first_style and first_style != _ROOT_PARA_STYLE:
+                    # lcl_SetNodeNumStart (sw/source/core/unocore/unoobj.cxx:314-339) resets the start
+                    # value for -1 and sets ParaIsNumberingRestart=True, so clear the restart afterwards.
+                    first_para.setPropertyValue("NumberingStartValue", -1)
+                    first_para.setPropertyValue("ParaIsNumberingRestart", False)
+                elif saved.get("ParaIsNumberingRestart") and bool(first_para.getPropertyValue("ParaIsNumberingRestart")):
+                    first_para.setPropertyValue("ParaIsNumberingRestart", False)
+                if saved.get("NumberingIsNumber") is False and not bool(first_para.getPropertyValue("NumberingIsNumber")):
+                    first_num = str(first_para.getPropertyValue("NumberingStyleName") or "")
+                    if first_num == "Outline":
+                        # UNO ignores NumberingIsNumber=True for every paragraph
+                        # (SwUnoCursorHelper::SetCursorPropertyValue, unoobj.cxx:506-513), and
+                        # SwDoc::DelNumRules marks an outline paragraph not counted again; cycling
+                        # through _ROOT_PARA_STYLE resets RES_PARATR_LIST_ISCOUNTED.
+                        first_style = first_para.getPropertyValue("ParaStyleName")
+                        if first_style and first_style != _ROOT_PARA_STYLE:
+                            first_cur = text_obj.createTextCursorByRange(first.getStart())
+                            set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
+                            set_style_keeping_direct(model, first_cur, first_style)
+                    elif is_list_rule(first_num):
                         first_cur = text_obj.createTextCursorByRange(first.getStart())
-                        set_style_keeping_direct(model, first_cur, _ROOT_PARA_STYLE)
-                        set_style_keeping_direct(model, first_cur, first_style)
-                elif is_list_rule(first_num):
-                    first_cur = text_obj.createTextCursorByRange(first.getStart())
-                    html_import_styles.count_in_list(first_cur)
-    tail_para = paragraph_at(text_obj, tail)
-    if tail_para is not None:
-        for name in _SPLIT_KEEP_PROPS:
-            if name in saved:
-                tail_para.setPropertyValue(name, saved[name])
-        restore_numbering(tail_para, saved)
+                        html_import_styles.count_in_list(first_cur)
+        tail_para = paragraph_at(text_obj, tail)
+        if tail_para is not None:
+            for name in _SPLIT_KEEP_PROPS:
+                if name in saved:
+                    tail_para.setPropertyValue(name, saved[name])
+            restore_numbering(tail_para, saved)
 
 
 def import_at_unstyled_target(
@@ -2044,7 +2044,7 @@ def import_at_unstyled_target(
     moves past the import and *imported_end* is None. *missing_pictures* is what
     ``insert_html_fragment_at_cursor`` returned.
     """
-    split_saved = _capture_split_start_attrs(model, cursor)
+    split_saved = _capture_split_start_attrs(cursor)
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
         capture_absorb_style_stamp(model, cursor)
@@ -2672,7 +2672,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     # handled by sw/source/filter/html/swhtml.cxx SwHTMLParser::NextToken case HtmlTokenId::TITLE_ON,
     # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
     # Raising lets the caller's undo group roll back any text a replace already deleted.
-    split_saved = _capture_split_start_attrs(model, cursor)
+    split_saved = _capture_split_start_attrs(cursor)
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
     if split_saved:

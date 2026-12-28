@@ -8667,6 +8667,244 @@ def test_insert_before_inline_and_guarded_keep_list_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_insert_before_recording_keeps_restart_uncounted_and_keep_flags_uno(ctx: Any) -> None:
+    """With Track Changes recording, inserting before a clause keeps numbering and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        # 1. Block <p> before restart=1 stays "1." (not "3.") across live, Undo/Redo, ODT reload + Reject All.
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Inserted note</p>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert [p.getString() for p in after] == ["First item", "Second item", "Inserted note", "Third item"]
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[3].getPropertyValue("ListLabelString") == "1."
+        assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[3].getPropertyValue("NumberingStartValue") == 1
+        doc.getUndoManager().undo()
+        undone = body_paragraphs(doc.getText())
+        assert [p.getString() for p in undone] == ["First item", "Second item", "Third item"]
+        assert undone[2].getPropertyValue("ListLabelString") == "1."
+        assert undone[2].getPropertyValue("ParaIsNumberingRestart") is True
+        doc.getUndoManager().redo()
+        redone = body_paragraphs(doc.getText())
+        assert [p.getString() for p in redone] == ["First item", "Second item", "Inserted note", "Third item"]
+        assert redone[3].getPropertyValue("ListLabelString") == "1."
+        assert redone[3].getPropertyValue("ParaIsNumberingRestart") is True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            odt_url = uno.systemPathToFileUrl(os.path.join(tmpdir, "restarted.odt"))
+            doc.storeToURL(odt_url, (create_property_value("FilterName", "writer8"),))
+            desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            reloaded = desktop.loadComponentFromURL(
+                odt_url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+            try:
+                reject_all_changes(reloaded, ctx)
+                rej_odt = body_paragraphs(reloaded.getText())
+                assert [p.getString() for p in rej_odt] == ["First item", "Second item", "Third item"]
+                assert rej_odt[2].getPropertyValue("ListLabelString") == "1."
+                assert rej_odt[2].getPropertyValue("ParaIsNumberingRestart") is True
+                assert rej_odt[2].getPropertyValue("NumberingStartValue") == 1
+            finally:
+                TestingFactory.close_doc(reloaded)
+
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert [p.getString() for p in rej] == ["First item", "Second item", "Third item"]
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 2. Block <ol><li> with review_mode("record") keeps "1." on live and Accept All.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        with review_mode("record"):
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Third item",
+                position="before",
+                content="<ol><li>Added A</li><li>Added B</li></ol>",
+            )
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True, res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[4].getPropertyValue("ListLabelString") == "1."
+        assert after[4].getPropertyValue("ParaIsNumberingRestart") is True
+        accept_all_changes(doc, ctx)
+        acc = body_paragraphs(doc.getText())
+        assert acc[4].getPropertyValue("ListLabelString") == "1."
+        assert acc[4].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 3. exit_list=False before uncounted clause and target="beginning" before restart=3.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        doc.setPropertyValue("RecordChanges", True)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, "<p>Inserted</p>", exit_list=False)
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("NumberingIsNumber") is True
+        assert after[2].getPropertyValue("ListLabelString") == "3."
+        assert after[3].getPropertyValue("NumberingIsNumber") is False
+        assert after[3].getPropertyValue("ListLabelString") == ""
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+        assert rej[2].getPropertyValue("ListLabelString") == ""
+
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item"))
+        paras[0].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[0].setPropertyValue("NumberingStartValue", 3)
+        doc.setPropertyValue("RecordChanges", True)
+        html_insert.insert_content_at_position(doc, ctx, "<p>Preamble</p>", "beginning")
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[0].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyValue("ListLabelString") == "3."
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is True
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[0].getPropertyValue("ListLabelString") == "3."
+        assert rej[0].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 4. Inline markup before restart=1 + keep/split overrides and before uncounted clause.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        paras[2].setPropertyValue("ParaKeepTogether", True)
+        paras[2].setPropertyValue("ParaSplit", False)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<b>Note:</b> ",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "Note: Third item"
+        assert after[2].getPropertyValue("ListLabelString") == "1."
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("ParaKeepTogether") is True
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[2].getPropertyValue("ParaSplit") is False
+        assert after[2].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getString() == "Third item"
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaKeepTogether") is True
+        assert rej[2].getPropertyValue("ParaSplit") is False
+
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<i>See</i> ",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "See Third item"
+        assert after[2].getPropertyValue("NumberingIsNumber") is False
+        assert after[2].getPropertyValue("ListLabelString") == ""
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getString() == "Third item"
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+
+    # 5. Outline-numbered Heading 1 restart, uncounted, and direct ParaKeepTogether/ParaSplit.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        enable_chapter_numbering(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, "Chapter One", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+        cur.setPropertyValue("ParaKeepTogether", False)
+        cur.setPropertyValue("ParaSplit", False)
+        text.insertString(cur, "Chapter Five", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("NumberingIsNumber", False)
+        text.insertString(cur, "Uncounted Chapter", False)
+        doc.setPropertyValue("RecordChanges", True)
+
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Chapter Five",
+            position="before",
+            content="<h2>Added Heading</h2>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(text)
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+        assert after[1].getPropertyState("ParaSplit").value == "DEFAULT_VALUE"
+        assert after[2].getPropertyValue("ListLabelString") == "5"
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("ParaKeepTogether") is False
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[2].getPropertyValue("ParaSplit") is False
+        assert after[2].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Uncounted Chapter",
+            position="before",
+            content="<h2>Added Before Uncounted</h2>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert", "Insert"]
+        after = body_paragraphs(text)
+        assert after[3].getPropertyValue("NumberingIsNumber") is True
+        assert after[4].getPropertyValue("NumberingIsNumber") is False
+        assert after[4].getPropertyValue("ListLabelString") == ""
+
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(text)
+        assert [p.getString() for p in rej] == ["Chapter One", "Chapter Five", "Uncounted Chapter"]
+        assert rej[1].getPropertyValue("ListLabelString") == "5"
+        assert rej[1].getPropertyValue("ParaIsNumberingRestart") is True
+        assert rej[1].getPropertyValue("ParaKeepTogether") is False
+        assert rej[1].getPropertyValue("ParaSplit") is False
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+        assert rej[2].getPropertyValue("ListLabelString") == ""
+
+
+@native_test
 @with_native_doc("writer")
 def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")

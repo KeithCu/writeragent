@@ -1788,3 +1788,117 @@ def test_mark_link_styles_handles_out_of_range_hex_and_gt_in_href() -> None:
     assert set(by_suffix) == {"foo_facade_bar", "Plain"}
     assert f'<a href="http://e/" class="text-foo_facade_bar" target="{by_suffix["foo_facade_bar"]}">one</a>' in out
     assert f'<a class="text-Plain" href="http://e/?q=a>b" target="{by_suffix["Plain"]}">two</a>' in out
+
+
+def test_split_start_attrs_capture_and_restore_untracked_while_recording() -> None:
+    """Split-start attributes are captured while recording and restored with RecordChanges off."""
+    direct = MagicMock(value="DIRECT_VALUE")
+    default = MagicMock(value="DEFAULT_VALUE")
+
+    class _FakeModel:
+        def __init__(self, recording: bool) -> None:
+            self.recording = recording
+
+        def getPropertyValue(self, name: str) -> Any:
+            assert name == "RecordChanges"
+            return self.recording
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            assert name == "RecordChanges"
+            self.recording = bool(value)
+
+    class _FakePara:
+        def __init__(self, props: dict[str, Any], states: dict[str, Any], model: _FakeModel) -> None:
+            self.props = dict(props)
+            self.states = dict(states)
+            self._model = model
+            self.recording_on_write: list[bool] = []
+
+        def getPropertyValue(self, name: str) -> Any:
+            return self.props[name]
+
+        def getPropertyState(self, name: str) -> Any:
+            return self.states.get(name, default)
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            self.recording_on_write.append(self._model.recording)
+            self.props[name] = value
+            self.states[name] = direct
+
+        def setPropertyToDefault(self, name: str) -> None:
+            self.recording_on_write.append(self._model.recording)
+            self.states[name] = default
+
+    model = _FakeModel(recording=True)
+    target_para = _FakePara(
+        {
+            "ParaKeepTogether": True,
+            "ParaSplit": False,
+            "NumberingStyleName": "Numbering 123",
+            "ListId": "list-1",
+            "NumberingIsNumber": True,
+            "NumberingLevel": 0,
+            "ParaIsNumberingRestart": True,
+            "NumberingStartValue": 1,
+        },
+        {"ParaKeepTogether": direct, "ParaSplit": direct, "NumberingStyleName": direct},
+        model,
+    )
+    cursor = MagicMock()
+    cursor.isStartOfParagraph.return_value = True
+    cursor.isCollapsed.return_value = True
+    cursor.isEndOfParagraph.return_value = False
+    para_enum = MagicMock()
+    para_enum.hasMoreElements.side_effect = [True, False, True, False]
+    para_enum.nextElement.side_effect = [target_para, target_para]
+    cursor.createEnumeration.return_value = para_enum
+
+    saved = html_import._capture_split_start_attrs(cursor)
+    assert saved == {
+        "ParaKeepTogether": True,
+        "ParaSplit": False,
+        "ParaIsNumberingRestart": True,
+        "NumberingStartValue": 1,
+    }
+
+    first_para = _FakePara(
+        {
+            "ParaKeepTogether": True,
+            "ParaSplit": False,
+            "ParaIsNumberingRestart": True,
+            "NumberingStartValue": 1,
+            "NumberingIsNumber": True,
+        },
+        {"ParaKeepTogether": direct, "ParaSplit": direct},
+        model,
+    )
+    tail_para = _FakePara(
+        {
+            "ParaKeepTogether": False,
+            "ParaSplit": True,
+            "ParaIsNumberingRestart": False,
+            "NumberingStartValue": -1,
+            "NumberingIsNumber": True,
+        },
+        {},
+        model,
+    )
+    text_obj = MagicMock()
+    text_obj.compareRegionStarts.return_value = 1
+    first_pos = MagicMock()
+    tail_pos = MagicMock()
+
+    with patch.object(html_import, "paragraph_at", side_effect=[first_para, tail_para]):
+        html_import._restore_split_start_attrs(model, text_obj, first_pos, tail_pos, saved, clear_first=True)
+
+    assert model.recording is True
+    assert first_para.recording_on_write and all(r is False for r in first_para.recording_on_write)
+    assert tail_para.recording_on_write and all(r is False for r in tail_para.recording_on_write)
+    assert first_para.props["NumberingStartValue"] == -1
+    assert first_para.props["ParaIsNumberingRestart"] is False
+    assert first_para.states["ParaKeepTogether"] is default
+    assert first_para.states["ParaSplit"] is default
+    assert tail_para.props["ParaIsNumberingRestart"] is True
+    assert tail_para.props["NumberingStartValue"] == 1
+    assert tail_para.props["ParaKeepTogether"] is True
+    assert tail_para.props["ParaSplit"] is False
