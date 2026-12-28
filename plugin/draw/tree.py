@@ -42,14 +42,13 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     is_writer_layout_copy,
     normalize_linebreaks,
-    writer_copied_masters,
-    writer_copy_anchor_text,
+    raw_children,
+    resolve_writer_shape,
 )
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY
 from plugin.draw.bridge import DrawBridge, shape_text
 from plugin.framework.errors import is_disposal, uno_read
 from plugin.framework.tool import ToolBase, ToolContext
-from plugin.framework.uno_context import uno_same
 
 log = logging.getLogger(__name__)
 
@@ -419,64 +418,6 @@ def _is_writer_draw_page(page: Any) -> bool:
     return uno_read(lambda: page.getImplementationName() == "SwFmDrawPage", False)
 
 
-def _raw_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
-    try:
-        count = xshapes.getCount()
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        return
-    for i in range(count):
-        try:
-            shape = xshapes.getByIndex(i)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            continue
-        yield i, shape
-
-
-def _pos_size_key(shape: Any) -> tuple[int, int, int, int] | None:
-    def _read() -> tuple[int, int, int, int]:
-        pos = shape.getPosition()
-        size = shape.getSize()
-        return int(pos.X), int(pos.Y), int(size.Width), int(size.Height)
-
-    return uno_read(_read, None)
-
-
-def resolve_writer_shape(page: Any, index: int, shape: Any) -> tuple[int, Any]:
-    """Map a Writer header/footer layout copy on *page* to its real (master) ``(index, shape)``.
-
-    A shape in a header or footer appears once per page on ``SwFmDrawPage``; every
-    slot before the master is a ``SwDrawVirtObj`` (``SwDrawVirtObj::AddToDrawingPage``,
-    ``sw/source/core/draw/dcontact.cxx:2374-2438``) where setting ``PolyPolygon``
-    crashes LibreOffice (``SvxShapePolyPolygon::SetPolygon`` casts it to ``SdrPathObj``,
-    ``svx/source/unodraw/unoshap2.cxx:1155-1161``) and ``dispose()``/``setString()``
-    drop edits. A repeated ``FrameShape`` fly returns the same UNO object on every
-    slot and resolves to the last one.
-    """
-    anchor_text = writer_copy_anchor_text(shape)
-    # Body and page-anchored shapes have one slot, so they need no page walk.
-    if anchor_text is None:
-        return index, shape
-
-    masters = writer_copied_masters(shape, anchor_text, [])
-    if not masters:
-        same = [(j, s) for j, s in _raw_children(page) if uno_same(s, shape)]
-        return same[-1] if same else (index, shape)
-
-    if len(masters) > 1:
-        wanted_box = _pos_size_key(shape)
-        if wanted_box is not None:
-            masters = [m for m in masters if _pos_size_key(m) == wanted_box] or masters
-
-    slots = [(j, s) for j, s in _raw_children(page) if any(uno_same(s, m) for m in masters)]
-    if not slots:
-        return index, shape
-    return next((pair for pair in slots if pair[0] > index), slots[-1])
-
-
 def iter_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
     """Direct ``(slot, shape)`` pairs. ``slot`` is the XShapes index, not a compacted count.
 
@@ -488,10 +429,10 @@ def iter_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
     Only disposal escapes; a live-document RuntimeException ends the walk or skips the slot.
     """
     if not _is_writer_draw_page(xshapes):
-        yield from _raw_children(xshapes)
+        yield from raw_children(xshapes)
         return
 
-    raw = list(_raw_children(xshapes))
+    raw = list(raw_children(xshapes))
     # A repeated fly is one UNO object on several slots; PyUNO hashes and compares by that object.
     last_slot = {shape: i for i, shape in raw}
     masters_cache: list[tuple[Any, list[Any]]] = []
