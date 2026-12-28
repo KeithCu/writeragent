@@ -896,7 +896,7 @@ class SortRange(ToolCalcRangeBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. {CALC_RANGE_LIST_NOTE}"},
+            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. Leave total rows out. {CALC_RANGE_LIST_NOTE}"},
             "sort_column": {"type": "integer", "default": 0, "description": ("0-based index of the key column inside the range (0 = leftmost). Use the numeric/metric column, not the label column, when sorting by amount.")},
             "ascending": {"type": "boolean", "default": True, "description": ("true = smallest first; false = largest/highest first.")},
             "then_by": {
@@ -947,12 +947,24 @@ class SortRange(ToolCalcRangeBase):
                 )
             return cell_range
 
+        def _format_sort(results: list[Any]) -> dict[str, Any]:
+            messages: list[str] = []
+            warnings: list[Diagnostic] = []
+            for item in results:
+                if isinstance(item, dict):
+                    messages.append(item["message"])
+                    warnings.extend(item.get("warnings", ()))
+                else:
+                    messages.append(item)
+            message = messages[0] if len(messages) == 1 else " ".join(messages)
+            return make_tool_ok(message=message, warnings=warnings)
+
         return _mutate_ranges(
             ctx.doc,
             rn,
             _("WriterAgent: Sort range"),
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
-            format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
+            format_result=_format_sort,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
             bridge=bridge,
             resolve_range=_sort_target,

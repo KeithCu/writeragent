@@ -27,12 +27,65 @@ from plugin.calc.manipulator import (
     looks_numeric_text,
     parse_then_by,
     refs_to_sheet,
+    sort_merged_message,
 )
 from plugin.tests.testing_utils import DisposedException
 
 
 def _used(end_row: int, end_col: int, sheet: int = 0) -> SimpleNamespace:
     return SimpleNamespace(Sheet=sheet, EndRow=end_row, EndColumn=end_col)
+
+
+def _stub_sort_sheet(
+    mock_range: MagicMock,
+    addr: SimpleNamespace,
+    *,
+    has_header: bool,
+    formulas: tuple[tuple[str, ...], ...] | None = None,
+    after_formulas: tuple[tuple[str, ...], ...] | None = None,
+    merged: tuple[int, int, int, int] | None = None,
+) -> MagicMock:
+    """Give a mocked sort range a sheet whose formula and merge reads stay cheap."""
+    addr.Sheet = getattr(addr, "Sheet", 0)
+    sheet = MagicMock()
+    sheet.getName.return_value = "Sheet1"
+    mock_range.getSpreadsheet.return_value = sheet
+    data_top = int(addr.StartRow) + (1 if has_header else 0)
+    n_rows = int(addr.EndRow) - data_top + 1
+    n_cols = int(addr.EndColumn) - int(addr.StartColumn) + 1
+    empty = tuple(tuple("" for _c in range(n_cols)) for _r in range(max(n_rows, 0)))
+    formula_range = MagicMock()
+    formula_range.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=int(addr.StartColumn),
+        StartRow=data_top,
+        EndColumn=int(addr.EndColumn),
+        EndRow=int(addr.EndRow),
+        Sheet=int(addr.Sheet),
+    )
+    reads = [formulas if formulas is not None else empty]
+    if after_formulas is not None:
+        reads.append(after_formulas)
+        formula_range.getFormulaArray.side_effect = reads
+    else:
+        formula_range.getFormulaArray.return_value = reads[0]
+    sheet.getCellRangeByPosition.return_value = formula_range
+
+    def _cursor_for(_target: Any) -> MagicMock:
+        cursor = MagicMock()
+        if merged is None:
+            cursor.getRangeAddress.return_value = formula_range.getRangeAddress.return_value
+            cursor.getIsMerged.return_value = False
+            return cursor
+        ms, mt, me, mb = merged
+        cursor.getRangeAddress.return_value = SimpleNamespace(
+            StartColumn=ms, StartRow=mt, EndColumn=me, EndRow=mb
+        )
+        cursor.getIsMerged.return_value = True
+        return cursor
+
+    sheet.createCursorByRange.side_effect = _cursor_for
+    sheet.getCellByPosition.return_value = MagicMock()
+    return sheet
 
 
 @pytest.mark.parametrize(
@@ -571,9 +624,10 @@ def test_array_preview_capped():
 def test_sort_range_bounds_and_valid_types():
     bridge = MagicMock()
     mock_range = MagicMock()
-    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=10)
+    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=10, Sheet=0)
     mock_range.getRangeAddress.return_value = mock_addr
     bridge.resolve_range_or_address.return_value = mock_range
+    _stub_sort_sheet(mock_range, mock_addr, has_header=True)
 
     manipulator = CellManipulator(bridge)
     with (
@@ -613,10 +667,11 @@ def test_sort_range_bounds_and_valid_types():
 def test_sort_range_skips_key_read_for_single_data_row():
     bridge = MagicMock()
     mock_range = MagicMock()
-    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=1)
+    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=1, Sheet=0)
     mock_range.getRangeAddress.return_value = mock_addr
     bridge.resolve_range_or_address.return_value = mock_range
     mock_range.createSortDescriptor.return_value = []
+    _stub_sort_sheet(mock_range, mock_addr, has_header=True)
 
     manipulator = CellManipulator(bridge)
     with (
@@ -667,10 +722,11 @@ def test_range_sort_then_by_out_of_width_refused():
 def test_range_sort_tie_reorder_is_not_no_rows_moved():
     bridge = MagicMock()
     mock_range = MagicMock()
-    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=2)
+    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=2, Sheet=0)
     mock_range.getRangeAddress.return_value = mock_addr
     bridge.resolve_range_or_address.return_value = mock_range
     mock_range.createSortDescriptor.return_value = []
+    _stub_sort_sheet(mock_range, mock_addr, has_header=True)
 
     col1_range = MagicMock()
     col1_range.getDataArray.side_effect = [(("10",), ("10",)), (("10",), ("10",))]
@@ -686,6 +742,95 @@ def test_range_sort_tie_reorder_is_not_no_rows_moved():
         res = manipulator.range_sort(manipulator.plan_sort("A1:B3", [(1, False), (0, True)]), has_header=True)
     assert "no rows moved" not in res
     assert "column 1 descending, then column 0 ascending" in res
+
+
+def _sort_plan_mocks(
+    *,
+    end_row: int,
+    formulas: tuple[tuple[str, ...], ...],
+    after_formulas: tuple[tuple[str, ...], ...] | None = None,
+    key_before: tuple[tuple[Any, ...], ...] = (("b",), ("a",)),
+    key_after: tuple[tuple[Any, ...], ...] = (("a",), ("b",)),
+    merged: tuple[int, int, int, int] | None = None,
+) -> tuple[CellManipulator, MagicMock]:
+    bridge = MagicMock()
+    mock_range = MagicMock()
+    mock_addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=0, EndRow=end_row, Sheet=0)
+    mock_range.getRangeAddress.return_value = mock_addr
+    mock_range.createSortDescriptor.return_value = []
+    bridge.resolve_range_or_address.return_value = mock_range
+    _stub_sort_sheet(
+        mock_range,
+        mock_addr,
+        has_header=True,
+        formulas=formulas,
+        after_formulas=after_formulas,
+        merged=merged,
+    )
+    mock_key_range = MagicMock()
+    mock_key_range.getDataArray.side_effect = [key_before, key_after]
+    mock_range.getCellRangeByPosition.return_value = mock_key_range
+    return CellManipulator(bridge), mock_range
+
+
+def test_sort_range_warns_when_total_row_moves():
+    formulas = (("North", "1"), ("South", "2"), ("Total", "=SUM(B2:B3)"))
+    after = (("South", "2"), ("Total", "=SUM(B3:B4)"), ("North", "1"))
+    manipulator, _mock_range = _sort_plan_mocks(end_row=3, formulas=formulas, after_formulas=after)
+    manipulator._dialects = MagicMock()
+    manipulator._dialects.references.side_effect = lambda text, sheet: (
+        [CellRect(1, 1, 1, 2)] if "SUM" in text else []
+    )
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert isinstance(res, dict)
+    assert "sorted ascending by column 0" in res["message"]
+    warning = res["warnings"][0]
+    assert warning["code"] == "SORT_CROSS_ROW_REFS"
+    assert "Sheet1.B3" in warning["message"]
+    assert "without the total row" in warning["message"]
+
+
+def test_sort_range_own_row_formula_gives_no_warning():
+    formulas = (("North", "=A2"), ("South", "=A3"))
+    manipulator, _mock_range = _sort_plan_mocks(
+        end_row=2,
+        formulas=formulas,
+        key_before=(("North",), ("South",)),
+        key_after=(("South",), ("North",)),
+    )
+    manipulator._dialects = MagicMock()
+    manipulator._dialects.references.side_effect = lambda text, sheet: (
+        [CellRect(0, 1, 0, 1)] if text == "=A2" else [CellRect(0, 2, 0, 2)]
+    )
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B3", [(0, False)]), has_header=True)
+    assert isinstance(res, str)
+    assert "sorted descending by column 0" in res
+    manipulator._dialects.references.assert_called()
+
+
+def test_sort_range_merged_cells_names_first_merge():
+    manipulator, _mock_range = _sort_plan_mocks(
+        end_row=3,
+        formulas=(("North", "1"), ("South", "2"), ("East", "3")),
+        key_before=(("North",), ("South",), ("East",)),
+        key_after=(("North",), ("South",), ("East",)),
+        merged=(0, 1, 1, 1),
+    )
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert res == sort_merged_message("A1:B4", "Sheet1.A2:B2")
+    assert "merge_cells unmerge=true" in res
 
 
 def test_quiet_probe_cleanup():
