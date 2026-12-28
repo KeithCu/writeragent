@@ -518,7 +518,7 @@ class TestSendDispose:
             assert _live_bus_callbacks(local_bus, "http:server_stopped")
             assert _live_bus_callbacks(local_bus, "http:server_failed")
             assert _live_bus_callbacks(local_bus, "mcp:tunnel_failed")
-            assert _live_bus_callbacks(local_bus, "mcp:tunnel_recovered")
+            assert _live_bus_callbacks(local_bus, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(other_bus, "mcp:result")
             assert _live_bus_callbacks(other_bus, "grammar:status")
             listener.disposing(None)
@@ -528,7 +528,7 @@ class TestSendDispose:
             assert not _live_bus_callbacks(local_bus, "http:server_stopped")
             assert not _live_bus_callbacks(local_bus, "http:server_failed")
             assert not _live_bus_callbacks(local_bus, "mcp:tunnel_failed")
-            assert not _live_bus_callbacks(local_bus, "mcp:tunnel_recovered")
+            assert not _live_bus_callbacks(local_bus, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(other_bus, "grammar:status")
 
     def test_disposing_unsubscribes_when_mcp_and_grammar_share_a_bus(self) -> None:
@@ -551,7 +551,7 @@ class TestSendDispose:
             assert not _live_bus_callbacks(shared, "http:server_stopped")
             assert not _live_bus_callbacks(shared, "http:server_failed")
             assert not _live_bus_callbacks(shared, "mcp:tunnel_failed")
-            assert not _live_bus_callbacks(shared, "mcp:tunnel_recovered")
+            assert not _live_bus_callbacks(shared, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(shared, "grammar:status")
 
     def test_off_main_thread_before_bootstrap_defers_mcp_subscribe(self) -> None:

@@ -363,14 +363,12 @@ class McpModule(ModuleBase):
         tunnel = self.tunnel
         if tunnel is None:
             return
-        # Captured before stop/start so a sidebar that still shows FAILED can
-        # go back to Ready. on_failed stays "changed to FAILED" only.
-        was_failed = tunnel.status == TunnelStatus.FAILED
         want = bool(get_config("mcp.mcp_enabled") and get_config("mcp.tunnel_enabled") and is_mcp_server_running())
         if not want:
             tunnel.stop()
-            if was_failed:
-                self._services.events.emit("mcp:tunnel_recovered")
+            # The sidebar restores Ready only over its own failure line, so an
+            # extra event after a stop that was not FAILED is harmless.
+            self._services.events.emit("mcp:tunnel_synced")
             return
         port = get_config("mcp.mcp_port")
         if port is None:
@@ -403,8 +401,8 @@ class McpModule(ModuleBase):
             # a new last_error. Only a refused start or probe/spawn failure is worth logging.
             if not ok and tunnel.last_error and tunnel.last_error != before:
                 log.error("Failed to start MCP public tunnel via %s: %s", provider, tunnel.last_error)
-            if was_failed and ok:
-                self._services.events.emit("mcp:tunnel_recovered")
+            if ok:
+                self._services.events.emit("mcp:tunnel_synced")
 
         # config:changed reaches _on_config_changed on the UI thread (config.save posts it there), and get_secret_config() /
         # start()'s binary_available() (subprocess, timeout 10s) can block on

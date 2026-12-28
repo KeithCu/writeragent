@@ -91,7 +91,7 @@ class PanelEventsController:
             self._panel._subscribe(event_bus, "http:server_stopped", self._on_http_server_stopped)
             self._panel._subscribe(event_bus, "http:server_failed", self._on_mcp_trouble)
             self._panel._subscribe(event_bus, "mcp:tunnel_failed", self._on_mcp_trouble)
-            self._panel._subscribe(event_bus, "mcp:tunnel_recovered", self._on_mcp_trouble)
+            self._panel._subscribe(event_bus, "mcp:tunnel_synced", self._on_mcp_trouble)
             # The server and tunnel start with LibreOffice, usually before a sidebar exists.
             self._on_mcp_trouble()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
@@ -217,13 +217,29 @@ class PanelEventsController:
         from plugin.framework.i18n import _
         from plugin.mcp_server import mcp_trouble
 
-        text = mcp_trouble()
-        if text:
-            self._post_server_status(text, trouble=True)
-        else:
-            self._post_server_status(_("Ready"), restore_ready=True)
+        if self._torn_down():
+            return
 
-    def _post_server_status(self, text: str, *, trouble: bool = False, restore_ready: bool = False) -> None:
+        def _write() -> None:
+            if self._torn_down():
+                return
+            # Tip: don't overwrite the status of a running send or approval.
+            if self._panel._send_busy or self._panel._approval_event is not None:
+                return
+            # Read here, not when the event is emitted: the tunnel can change
+            # state on a worker before this runs on the main thread.
+            text = mcp_trouble()
+            if text:
+                self._last_mcp_trouble = text
+                self._panel._set_status(text)
+            elif self._last_mcp_trouble and self._panel.status_control and self._panel.status_control.getText() == self._last_mcp_trouble:
+                # Leave a later write (send, start toast, …) in place.
+                self._last_mcp_trouble = ""
+                self._panel._set_status(_("Ready"))
+
+        self.post_to_main(_write)
+
+    def _post_server_status(self, text: str) -> None:
         """MCP start/stop goes to the status line; a modal box would eat typed prompts."""
         if self._torn_down():
             return
@@ -234,13 +250,6 @@ class PanelEventsController:
             # Tip: don't overwrite the status of a running send or approval.
             if self._panel._send_busy or self._panel._approval_event is not None:
                 return
-            if restore_ready:
-                # Leave a later write (send, start toast, …) in place.
-                if not self._last_mcp_trouble or not self._panel.status_control or self._panel.status_control.getText() != self._last_mcp_trouble:
-                    return
-                self._last_mcp_trouble = ""
-            elif trouble:
-                self._last_mcp_trouble = text
             self._panel._set_status(text)
 
         self.post_to_main(_write)
