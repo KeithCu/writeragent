@@ -151,8 +151,6 @@ class FakeRecording:
         self.take_name = take_name
         self.monitor: Any = None
         self._alive = True
-        self._ready_failed = False
-        self._ended = voice.world.sched.threading_facade(passthrough=True).Event()
         self._stop = voice.world.sched.threading_facade(passthrough=True).Event()
         self._on_auto_stopped: Callable[[str], None] | None = None
         self._on_error: Callable[[str], None] | None = None
@@ -167,18 +165,13 @@ class FakeRecording:
     def is_alive(self) -> bool:
         return self._alive
 
-    def mic_on(self) -> bool:
-        return self._alive
-
     def wait_ready(self, *, timeout_sec: float | None = None) -> None:
         del timeout_sec
         delay = _choose_sec(self.voice.world, _READY_SEC, "rec_ready")
         if delay > 0.0:
             self.voice.world.sched.sleep(delay)
         if self.voice.world.sched.choose(14, "rec_ready_fail") == 0:
-            self._ready_failed = True
             self._alive = False
-            self._ended.set()
             self._drop_mic()
             raise RuntimeError("Recording subprocess failed to start.")
         if not self._alive:
@@ -206,7 +199,6 @@ class FakeRecording:
                     return
                 self._write_wav()
                 self._alive = False
-                self._ended.set()
                 self._drop_mic()
                 if self._on_auto_stopped is not None:
                     self._on_auto_stopped(self.wav_path)
@@ -216,7 +208,6 @@ class FakeRecording:
                 if self._stop.is_set() or not self._alive:
                     return
                 self._alive = False
-                self._ended.set()
                 self._drop_mic()
                 if self._on_error is not None:
                     self._on_error("Recording subprocess exited unexpectedly.")
@@ -237,13 +228,11 @@ class FakeRecording:
         # Real Recording.finish raises when the child already exited without a
         # WAV path (plugin/audio/recorder_service.py:271-298).
         if not self._alive and not self._wrote:
-            self._ended.set()
             self._drop_mic()
             raise RuntimeError("Recording subprocess already exited without a WAV path.")
         if not self._wrote:
             self._write_wav()
         self._alive = False
-        self._ended.set()
         self._drop_mic()
         return self.wav_path
 
@@ -253,13 +242,11 @@ class FakeRecording:
         if delay > 0.0:
             self.voice.world.sched.sleep(delay)
         self._alive = False
-        self._ended.set()
         self._drop_mic()
 
     def kill_tree(self) -> None:
         self._stop.set()
         self._alive = False
-        self._ended.set()
         self._drop_mic()
 
     def _drop_mic(self) -> None:
@@ -288,10 +275,8 @@ class FakePopen:
         self._stdin_text_holder = stdin_text_holder
         self._killed = False
         self._done = voice.world.sched.threading_facade(passthrough=True).Event()
-        self._started_at = voice.world.sched.now
         voice.speech_procs.append(self)
         kind = _speech_kind(cmd)
-        self._kind = kind
         voice.world.record(f"t={voice.world.sched.now:.3f} speech spawn {kind} pid={self.pid}")
 
         def _run() -> None:
@@ -712,29 +697,27 @@ def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
     voice: VoiceWorld = chat_world.voice
     for chat in chat_world.chats.values():
         assert chat.listener is not None
+        assert chat.stop_listener is not None
+        assert chat.clear_listener is not None
         chat.listener.client = VoiceLlmClient(chat_world, chat)
-        orig_stop = chat.stop_listener.on_action_performed if chat.stop_listener is not None else None
-        orig_clear = chat.clear_listener.on_action_performed if chat.clear_listener is not None else None
+        orig_stop = chat.stop_listener.on_action_performed
+        orig_clear = chat.clear_listener.on_action_performed
         orig_close = chat.listener.disposing
 
-        def _wrap_stop(event: Any, chat: Chat = chat, orig: Any = orig_stop) -> None:
-            if orig is not None:
-                orig(event)
+        def _wrap_stop(event: Any, orig: Any = orig_stop) -> None:
+            orig(event)
             _assert_speech_killed(voice)
 
-        def _wrap_clear(event: Any, chat: Chat = chat, orig: Any = orig_clear) -> None:
-            if orig is not None:
-                orig(event)
+        def _wrap_clear(event: Any, orig: Any = orig_clear) -> None:
+            orig(event)
             _assert_speech_killed(voice)
 
-        def _wrap_close(source: Any = None, chat: Chat = chat, orig: Any = orig_close) -> None:
+        def _wrap_close(source: Any = None, orig: Any = orig_close) -> None:
             orig(source)
             _assert_speech_killed(voice)
 
-        if chat.stop_listener is not None:
-            chat.stop_listener.on_action_performed = _wrap_stop  # type: ignore[method-assign]
-        if chat.clear_listener is not None:
-            chat.clear_listener.on_action_performed = _wrap_clear  # type: ignore[method-assign]
+        chat.stop_listener.on_action_performed = _wrap_stop  # type: ignore[method-assign]
+        chat.clear_listener.on_action_performed = _wrap_clear  # type: ignore[method-assign]
         chat.listener.disposing = _wrap_close  # type: ignore[method-assign]
 
         orig_do_send = chat.listener._do_send
@@ -1048,11 +1031,19 @@ def run_voice_order(run: OrderRun, scenario: str, *, line_trace: bool | None = N
         tts_service._speech_active = orig_active
         tts_service._current = orig_current
         voice = _ACTIVE[0]
-        if voice is not None and voice.piper_model and os.path.isfile(voice.piper_model):
-            try:
-                os.remove(voice.piper_model)
-            except OSError:
-                pass
+        if voice is not None:
+            if voice.piper_model and os.path.isfile(voice.piper_model):
+                try:
+                    os.remove(voice.piper_model)
+                except OSError:
+                    pass
+            # The end check has already reported a file the product left behind.
+            for path in voice.temp_wavs | set(voice.takes):
+                if os.path.isfile(path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
         _ACTIVE[0] = None
 
 

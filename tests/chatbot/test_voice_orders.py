@@ -13,13 +13,33 @@ native-audio fallback, and the TTS sentence queue run on
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from plugin.chatbot.audio_recorder import AudioRecorder
 from plugin.chatbot.panel_voice import PanelVoiceController
 from plugin.chatbot import tool_loop
-from tests.harness.order_runs import OrderFailure, OrderRun, planted
-from tests.harness.voice_sim import run_voice_order, run_voice_scenario
+from tests.harness.order_runs import OrderRun, planted
+from tests.harness.voice_sim import run_voice_order
+
+
+def _order_fails(scenario: str, seed: int) -> bool:
+    try:
+        run_voice_order(OrderRun(seed=seed), scenario)
+    except Exception:
+        return True
+    return False
+
+
+def _plant_is_caught(owner: Any, method: str, old: str, new: str, scenario: str, orders: int) -> None:
+    """Some order must fail with the plant and pass without it."""
+    for seed in range(orders):
+        with planted(owner, method, old, new):
+            failed = _order_fails(scenario, seed)
+        if failed and not _order_fails(scenario, seed):
+            return
+    pytest.fail(f"no order of {scenario} in {orders} fails only with the plant")
 
 
 def test_same_seed_gives_identical_trace() -> None:
@@ -37,55 +57,55 @@ def test_same_seed_gives_identical_trace() -> None:
 
 
 def test_planted_exit_hands_free_keeps_sticky() -> None:
-    with planted(
+    _plant_is_caught(
         PanelVoiceController,
         "exit_hands_free_record",
         "    self._panel._record_gesture = exit_sticky(self._panel._record_gesture)",
         "    self._panel._record_gesture = self._panel._record_gesture",
-    ):
-        with pytest.raises(OrderFailure):
-            run_voice_scenario("voice_rec_one", 20)
+        "voice_rec_one",
+        20,
+    )
 
 
 def test_planted_native_fallback_misses_user_row() -> None:
-    with planted(
+    _plant_is_caught(
         tool_loop,
         "finish_native_audio_stt_fallback",
         '    user_row = next(m for m in reversed(turn_session.messages) if m.get("role") == "user")',
         "    user_row = turn_session.messages[-1]",
-    ):
-        with pytest.raises(OrderFailure):
-            run_voice_scenario("voice_rec_refused", 20)
+        "voice_rec_refused",
+        20,
+    )
 
 
 def test_planted_auto_stop_does_not_dispatch() -> None:
-    with planted(
+    _plant_is_caught(
         PanelVoiceController,
         "on_audio_auto_stop",
         "    self._panel.dispatch(SendEvent(SendEventKind.STOP_REC_CLICKED))",
         "    pass",
-    ):
-        with pytest.raises(OrderFailure):
-            run_voice_scenario("voice_rec_one", 100)
+        "voice_rec_one",
+        100,
+    )
 
 
 def test_planted_stt_drops_pre_record_text() -> None:
-    with planted(
+    _plant_is_caught(
         PanelVoiceController,
         "_apply_stt_transcript",
         "        query_text = join_voice_text(query_text, transcript)",
         "        query_text = transcript",
-    ):
-        with pytest.raises(OrderFailure):
-            run_voice_scenario("voice_rec_local", 100)
+        "voice_rec_local",
+        100,
+    )
 
 
 def test_planted_discarded_take_does_not_report() -> None:
-    with planted(
+    _plant_is_caught(
         AudioRecorder,
         "_finish_stop",
         "        if committed:\n            delivered = None if discard else path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
         "        if committed and not discard:\n            delivered = path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
-    ):
-        with pytest.raises(OrderFailure):
-            run_voice_scenario("voice_rec_one", 400)
+        "voice_rec_two",
+        60,
+    )
