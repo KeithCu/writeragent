@@ -196,7 +196,7 @@ def test_reset_calc_doc_detaches_modify_dispatcher_and_clears_state():
         with patch("plugin.framework.queue_executor.main.is_current", return_value=True):
             state = WorkbookState.for_doc(doc)
         assert state is not None
-        listener = SheetModifyDispatcher(MagicMock(), doc, "Sheet1")
+        listener = SheetModifyDispatcher(MagicMock(), doc, "Sheet1", sheet)
         state.listeners["Sheet1"] = listener
         state.spills[("Sheet1", 0, 0)] = MagicMock()
         state.debounce.schedule("sheet:Sheet1", 10.0, lambda: None)
@@ -1589,7 +1589,7 @@ def test_clear_undo_releases_tracked_undo_actions():
         pass
 
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = "test-clear-undo-releases-actions"
+    doc.RuntimeUID = "test-clear-undo-releases-actions"
     um = MagicMock()
     um.isLocked.return_value = False
     um.getParent.return_value = doc

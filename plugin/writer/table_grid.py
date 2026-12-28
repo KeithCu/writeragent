@@ -20,12 +20,16 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, NamedTuple
 
-from plugin.doc.compound_undo import add_undo_action, is_undo_locked
+from com.sun.star.util import NotNumericException
+
+from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.doc.text_helpers import FAILED, iter_elements
 from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework.errors import uno_read
 from plugin.framework.i18n import _
+from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import supports_service
+from plugin.writer.edit_locks import plain_text_blockers
 from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
@@ -395,6 +399,267 @@ class TableFormulaRefresh:
             )
 
 
+def _cell_by_name(doc: Any, table_name: str, cell_name: str) -> Any:
+    table = uno_read(lambda: text_tables(doc).getByName(table_name), None)
+    if table is None:
+        return None
+    return uno_read(lambda: table.getCellByName(cell_name), None)
+
+
+def _cell_location(cell: Any) -> tuple[str, str]:
+    cell_name = str(cell.CellName)
+    table_name = str(cell.createTextCursor().getPropertyValue("TextTable").getName())
+    return table_name, cell_name
+
+
+def parse_cell_number(doc: Any, uno_ctx: Any, fmt_key: int, text: str) -> float | None:
+    """Parse *text* under *fmt_key* when LibreOffice formats that number back to *text* verbatim.
+
+    The round-trip check refuses inputs that the cell format would round, rescale (``15`` in
+    ``0%`` -> ``1500%``), or swap currency symbols on.
+    """
+    if fmt_key < 0 or not text:
+        return None
+    raw_ctx = unwrap_uno(uno_ctx)
+    formatter = raw_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.NumberFormatter", raw_ctx
+    )
+    # attachNumberFormatsSupplier is called on the formatter, so a guarded doc proxy is not unwrapped automatically.
+    formatter.attachNumberFormatsSupplier(unwrap_uno(doc))
+    try:
+        value = float(formatter.convertStringToNumber(fmt_key, text))
+    except NotNumericException:
+        return None
+    if formatter.convertNumberToString(fmt_key, value) != text:
+        return None
+    return value
+
+
+def _apply_cell_state(
+    doc: Any,
+    table_name: str,
+    cell_name: str,
+    *,
+    cell_type: str,
+    fmt_key: int,
+    value: float,
+    formula: str,
+    text: str,
+    cell: Any = None,
+) -> None:
+    """Apply a cell's type, content, and (for VALUE/FORMULA) NumberFormat.
+
+    Pass *cell* for the forward write so a live cell proxy is updated directly; omit it on
+    Undo/Redo to look the cell up by table and cell name. Setting ``NumberFormat`` after the
+    value or formula avoids ``SwTableBoxFormat::BoxAttributeChanged``
+    (``sw/source/core/table/swtable.cxx``, tdf#131025) dropping a built-in format when the
+    cell still holds non-numeric text.
+    """
+    if cell is None:
+        cell = _cell_by_name(doc, table_name, cell_name)
+        if cell is None:
+            return
+    with record_changes(doc, False):
+        if cell_type == "FORMULA":
+            cell.setFormula(formula)
+        elif cell_type == "VALUE":
+            cell.setValue(value)
+        else:
+            cell.setString(text)
+        if cell_type in ("FORMULA", "VALUE") and fmt_key >= 0:
+            cell.setPropertyValue("NumberFormat", fmt_key)
+
+
+class CellValueBackup:
+    """Keep a VALUE cell's NumberFormat when numeric, and restore VALUE/FORMULA state on Undo/Redo.
+
+    An in-place text replace leaves ``RES_BOXATR_VALUE`` and ``RES_BOXATR_FORMULA`` intact, so
+    an ``.odt`` reload would revert to the old number or formula; rewriting the whole cell
+    through this helper updates or clears those box attributes cleanly.
+
+    ``sw_setString`` (``sw/source/core/unocore/unotbl.cxx:680``) clears ``RES_BOXATR_FORMULA``,
+    ``RES_BOXATR_VALUE``, and resets ``RES_BOXATR_FORMAT`` without recording Undo. ``sw_setValue``
+    (``unotbl.cxx:698``) calls ``sw_setString`` before ``SetTableBoxFormulaAttrs``, so its own
+    ``SwUndoTableNumFormat`` duplicates cell text on Undo. Wrapping an exact write in ``UndoLock``
+    and pairing ``record_undo()`` before the write with a redo-only action after it keeps Undo
+    and Redo exact for both ``table_set_cell`` and ``apply_content``.
+
+    When the cell holds paragraph-anchored objects or multiple paragraphs, neither
+    ``sw_setValue`` nor unrecorded ``sw_setString`` can restore it accurately, so ``write`` falls
+    back to a recorded ``cell.setString(text)`` with no ``UndoLock``.
+    """
+
+    _doc: Any
+    _table_name: str
+    _cell_name: str
+    cell_type: str
+    fmt_key: int
+    _value: float
+    _formula: str
+    before_text: str
+    _exact_restore: bool
+    _applied: bool
+    _undo_recorded: bool
+    _new_type: str
+    _new_value: float
+    _new_text: str
+
+    def __init__(
+        self,
+        doc: Any,
+        table_name: str,
+        cell_name: str,
+        *,
+        cell_type: str,
+        fmt_key: int,
+        value: float,
+        formula: str,
+        before_text: str,
+        exact_restore: bool,
+    ) -> None:
+        self._doc = doc
+        self._table_name = table_name
+        self._cell_name = cell_name
+        self.cell_type = cell_type
+        self.fmt_key = fmt_key
+        self._value = value
+        self._formula = formula
+        self.before_text = before_text
+        self._exact_restore = exact_restore
+        self._applied = False
+        self._undo_recorded = False
+        self._new_type = "TEXT"
+        self._new_value = 0.0
+        self._new_text = before_text
+
+    @classmethod
+    def capture(
+        cls,
+        doc: Any,
+        cell: Any,
+        *,
+        table_name: str = "",
+        cell_name: str = "",
+    ) -> CellValueBackup | None:
+        """Snapshot a VALUE or FORMULA cell, or return None if it is not one."""
+        cell_type = uno_read(lambda: cell.getType().value, None)
+        if cell_type not in ("VALUE", "FORMULA"):
+            return None
+        if not table_name or not cell_name:
+            table_name, cell_name = _cell_location(cell)
+        fmt_key = int(cell.getPropertyValue("NumberFormat"))
+        value = float(cell.getValue()) if cell_type == "VALUE" else 0.0
+        formula = str(cell.getFormula()) if cell_type == "FORMULA" else ""
+        before_text = str(cell.getString())
+        exact_restore = not plain_text_blockers(doc, cell, include_paragraph_anchored=True)
+        return cls(
+            doc,
+            table_name,
+            cell_name,
+            cell_type=cell_type,
+            fmt_key=fmt_key,
+            value=value,
+            formula=formula,
+            before_text=before_text,
+            exact_restore=exact_restore,
+        )
+
+    def text_changed(self, cell: Any) -> bool:
+        """True when *cell*'s visible text now differs from the snapshot."""
+        return str(cell.getString()) != self.before_text
+
+    def record_undo(self) -> None:
+        """Register an undo-only restore action before the cell write mutates the cell."""
+        if self._undo_recorded:
+            return
+        self._undo_recorded = True
+        um = uno_read(lambda: self._doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            add_undo_action(
+                um,
+                _("WriterAgent: Restore table cell"),
+                on_undo=self._restore,
+            )
+
+    def _restore(self) -> None:
+        if not self._applied:
+            return
+        _apply_cell_state(
+            self._doc,
+            self._table_name,
+            self._cell_name,
+            cell_type=self.cell_type,
+            fmt_key=self.fmt_key,
+            value=self._value,
+            formula=self._formula,
+            text=self.before_text,
+        )
+
+    def _reapply(self) -> None:
+        _apply_cell_state(
+            self._doc,
+            self._table_name,
+            self._cell_name,
+            cell_type=self._new_type,
+            fmt_key=self.fmt_key,
+            value=self._new_value,
+            formula="",
+            text=self._new_text,
+        )
+
+    def write(self, uno_ctx: Any, cell: Any, text: str) -> bool:
+        """Write *text* as a formatted value when exact and safe, else as plain text.
+
+        Call ``record_undo()`` before the write (and any preceding in-place text replace);
+        this method registers the matching redo-only action. Returns True when the cell kept
+        ``VALUE`` type and its ``NumberFormat``, False when it was reset to ``TEXT``.
+        """
+        if not (
+            self._exact_restore
+            and not plain_text_blockers(self._doc, cell, include_paragraph_anchored=True)
+        ):
+            # Recorded setString keeps Undo able to restore the text plus any paragraph-anchored
+            # objects or extra paragraphs; the cell remains plain text on Undo.
+            cell.setString(text)
+            return False
+        parsed = (
+            parse_cell_number(self._doc, uno_ctx, self.fmt_key, text)
+            if self.cell_type == "VALUE"
+            else None
+        )
+        if parsed is not None:
+            self._new_type = "VALUE"
+            self._new_value = parsed
+            self._new_text = text
+            kept = True
+        else:
+            self._new_type = "TEXT"
+            self._new_value = 0.0
+            self._new_text = text
+            kept = False
+        with UndoLock(self._doc):
+            _apply_cell_state(
+                self._doc,
+                self._table_name,
+                self._cell_name,
+                cell_type=self._new_type,
+                fmt_key=self.fmt_key,
+                value=self._new_value,
+                formula="",
+                text=self._new_text,
+                cell=cell,
+            )
+        self._applied = True
+        um = uno_read(lambda: self._doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            add_undo_action(
+                um,
+                _("WriterAgent: Restore table cell"),
+                on_redo=self._reapply,
+            )
+        return kept
+
+
 def _iter_table_formula_fields(doc: Any) -> Any:
     """Word ``TableFormula`` fields in *doc*, from one ``getTextFields()`` pass."""
     for field in iter_elements(doc.getTextFields().createEnumeration()):
@@ -640,14 +905,24 @@ def rewrite_formula_for_band_delete(
 
 @dataclass
 class BandDeleteFormulaState:
-    """Formulas that referred to the edited table, captured around an untracked band delete.
+    """Formulas captured around an untracked band delete.
 
-    ``deleted`` is set once the band is gone, so Undo runs the field refresh only after a real
-    delete (see ``_recalculate_after_band_change``).
+    ``word_fields`` holds Word ``TableFormula`` fields referring to the edited table;
+    ``unrelated_word_fields`` holds surviving non-zero ``TableFormula`` fields in the
+    document that do not refer to it (``SwDoc::DeleteRowCol`` in
+    ``sw/source/core/docnode/ndtbl.cxx`` and ``SwTableBoxFormat::SwClientNotify`` in
+    ``sw/source/core/table/swtable.cxx`` call ``SetFieldsDirty(true)``, so with
+    ``FieldAutoUpdate`` on LibreOffice recalculates them too and can turn currency
+    totals into ``0``). ``has_referring`` gates Undo/Redo formula actions;
+    ``native_rewrote`` records whether ``setFormula`` ran so a refused delete can still
+    warn when rollback dirtied fields; ``deleted`` is set once the band is gone.
     """
 
     native_broken: list[tuple[Any, str]]
     word_fields: list[tuple[Any, str, bool]]
+    unrelated_word_fields: list[tuple[Any, str]]
+    has_referring: bool
+    native_rewrote: bool
     deleted: bool = False
 
 
@@ -682,8 +957,11 @@ def _recalculate_after_band_change(doc: Any) -> None:
     calls ``getTextFields().refresh()`` with Track Changes off only when the
     document setting ``FieldAutoUpdate`` is enabled. The refresh recalculates every
     field in the document, and LibreOffice reads Word amounts such as
-    ``USD 1,200.00`` as 0, so it must not run when nothing was deleted or when
-    automatic updates are off.
+    ``USD 1,200.00`` as 0, so it runs only after a real delete, or after a
+    refused delete when a native formula was rewritten and put back (because
+    that ``setFormula`` already marked fields dirty in
+    ``SwTableBoxFormat::SwClientNotify``, ``sw/source/core/table/swtable.cxx``),
+    and never when automatic updates are off.
     """
     flush_writer_layout(doc)
     if doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate:
@@ -709,9 +987,11 @@ def restore_table_formulas(
     ``flush_writer_layout`` builds the frames first (Undo holds ``StartAllAction``,
     so ``doc.refresh()`` never lays out restored rows). Afterward,
     ``_recalculate_after_band_change`` refreshes totals only when ``state.deleted``
-    is set and ``FieldAutoUpdate`` is on; a refused delete skips that refresh,
+    is set and ``FieldAutoUpdate`` is on; a refused delete skips that refresh here,
     though putting back a rewritten native formula still calls ``setFormula`` on
-    that table and can trigger LibreOffice's own idle update.
+    that table and marks fields dirty (``SwTableBoxFormat::SwClientNotify``,
+    ``sw/source/core/table/swtable.cxx``), so the tool refreshes afterwards to warn
+    about zeroed Word totals when ``FieldAutoUpdate`` is on.
     """
     tables = text_tables(doc)
     with record_changes(doc, False):
@@ -736,14 +1016,17 @@ def prepare_formulas_for_band_delete(
     axis: str,
     band_names: list[str],
 ) -> BandDeleteFormulaState | None:
-    """Shrink ranges that will lose an end, then record formula restore and recalculation for Undo.
+    """Shrink ranges that will lose an end, snapshot surviving Word totals, and record Undo restore.
 
     Runs inside the delete's undo group, in the current cell names. LibreOffice
     then deletes the band and renames the surviving refs. Word totals keep their
     TableFormula field: only ``Content`` changes, on every field in the cell.
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
-    ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``.
+    ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``. Surviving
+    unrelated Word totals are snapshotted in a second pass over the fields so totals turned into
+    ``0`` by field recalculation are named in a warning, without adding an undo
+    action when nothing referred to *edited_table*.
     """
     band = set(band_names)
     native_rewrites: list[tuple[str, str, str]] = []
@@ -784,16 +1067,38 @@ def prepare_formulas_for_band_delete(
             continue
         native_rewrites.append((table_name, cell_name, new_text))
         native_originals.append((table_name, cell_name, formula))
-    if not found:
+
+    unrelated_word_fields: list[tuple[Any, str]] = []
+    for field in _iter_table_formula_fields(doc):
+        host = _word_field_host(field)
+        if host is None:
+            continue
+        table_name, cell_name, _cell = host
+        if table_name == edited_table and cell_name in band:
+            continue
+        if _formula_refers_to(str(field.Content), table_name, edited_table):
+            continue
+        old_display = str(field.getPresentation(False))
+        if old_display.strip() != "0":
+            unrelated_word_fields.append((field, old_display))
+
+    if not found and not unrelated_word_fields:
         return None
-    state = BandDeleteFormulaState(native_broken, word_fields)
-    um = uno_read(lambda: doc.getUndoManager(), None)
-    if um is not None and not is_undo_locked(um):
-        add_undo_action(
-            um,
-            _("WriterAgent: Update table formulas"),
-            on_undo=partial(restore_table_formulas, doc, native_originals, state),
-        )
+    state = BandDeleteFormulaState(
+        native_broken,
+        word_fields,
+        unrelated_word_fields,
+        has_referring=found,
+        native_rewrote=bool(native_rewrites),
+    )
+    if found:
+        um = uno_read(lambda: doc.getUndoManager(), None)
+        if um is not None and not is_undo_locked(um):
+            add_undo_action(
+                um,
+                _("WriterAgent: Update table formulas"),
+                on_undo=partial(restore_table_formulas, doc, native_originals, state),
+            )
     tables = text_tables(doc)
     for table_name, cell_name, new_text in native_rewrites:
         tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
@@ -803,11 +1108,20 @@ def prepare_formulas_for_band_delete(
 
 
 def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> None:
-    """Mark the band deleted, then recalculate totals referring to the edited table now and on Redo."""
+    """Mark the band deleted, recalculate totals when ``FieldAutoUpdate`` is on, and register Redo when needed.
+
+    ``SwDoc::DeleteRowCol`` (``sw/source/core/docnode/ndtbl.cxx``) marks fields dirty,
+    so LibreOffice's idle job (``DocumentTimerManager::DoIdleJobs``,
+    ``sw/source/core/doc/DocumentTimerManager.cxx``) recalculates these totals shortly
+    after the tool returns; the refresh runs now so the tool result can name the totals
+    that became ``0``.
+    """
     if state is None:
         return
     state.deleted = True
     _recalculate_after_band_change(doc)
+    if not state.has_referring:
+        return
     um = uno_read(lambda: doc.getUndoManager(), None)
     if um is not None and not is_undo_locked(um):
         add_undo_action(
@@ -815,6 +1129,18 @@ def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | 
             _("WriterAgent: Update table formulas"),
             on_redo=partial(_recalculate_after_band_change, doc),
         )
+
+
+def _word_total_zero_warning(field: Any, old_display: str) -> str | None:
+    """Warning when a Word ``TableFormula`` field changed from non-zero to ``0``."""
+    if str(field.getPresentation(False)).strip() != "0" or old_display.strip() == "0":
+        return None
+    loc = _word_field_host(field)
+    cell_name = loc[1] if loc is not None else ""
+    table_name = loc[0] if loc is not None else ""
+    return _(
+        "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+    ) % (cell_name, table_name, old_display, str(field.Content))
 
 
 def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) -> list[str]:
@@ -831,26 +1157,50 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
             % (str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
         )
     for field, old_display, broken in state.word_fields:
-        loc = _word_field_host(field)
-        cell_name = loc[1] if loc is not None else ""
-        table_name = loc[0] if loc is not None else ""
-        leftover = str(field.Content)
-        new_display = str(field.getPresentation(False)).strip()
         # A Word SUM whose only cell was deleted shows 0, so that warning is the true one.
-        if new_display == "0" and old_display.strip() != "0":
-            warnings.append(
-                _(
-                    "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-                )
-                % (cell_name, table_name, old_display, leftover)
-            )
+        zero_warning = _word_total_zero_warning(field, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
         elif broken:
+            loc = _word_field_host(field)
+            cell_name = loc[1] if loc is not None else ""
+            table_name = loc[0] if loc is not None else ""
             warnings.append(
                 _(
                     "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
                 )
-                % (cell_name, table_name, leftover, axis_word)
+                % (cell_name, table_name, str(field.Content), axis_word)
             )
+    for field, old_display in state.unrelated_word_fields:
+        zero_warning = _word_total_zero_warning(field, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
+    return warnings
+
+
+def warnings_after_refused_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> list[str]:
+    """Recalculate and warn when a rolled-back native ``setFormula`` rewrite zeroed Word totals.
+
+    ``SwTableBoxFormat::SwClientNotify`` (``sw/source/core/table/swtable.cxx``) calls
+    ``SetFieldsDirty(true)`` on ``setFormula``, so a refused delete that already rewrote a
+    native formula still lets LibreOffice's idle job recalculate Word totals when
+    ``FieldAutoUpdate`` is on.
+    """
+    if state is None or not state.native_rewrote:
+        return []
+    candidates = [
+        (field, old_display)
+        for field, old_display, _broken in state.word_fields
+        if old_display.strip() != "0"
+    ] + list(state.unrelated_word_fields)
+    if not candidates:
+        return []
+    _recalculate_after_band_change(doc)
+    warnings: list[str] = []
+    for field, old_display in candidates:
+        zero_warning = _word_total_zero_warning(field, old_display)
+        if zero_warning is not None:
+            warnings.append(zero_warning)
     return warnings
 
 

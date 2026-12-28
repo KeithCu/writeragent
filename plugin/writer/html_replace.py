@@ -19,9 +19,8 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping, NamedTuple, Sequence, cast
+from typing import Any, Mapping, NamedTuple, Sequence
 
-import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP  # type: ignore
 
@@ -38,7 +37,7 @@ from plugin.doc.text_helpers import (
     uniform_language,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_any, uno_same
+from plugin.framework.uno_context import supports_service, uno_same
 from . import (
     field_restore,
     host_para_props,
@@ -68,7 +67,7 @@ from .edit_locks import (
 from .math.html_math_segment import html_fragment_contains_mixed_math
 from .math.math_mml_export import read_starmath
 from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
-from .range_copy import is_graphic, region_shapes, shape_name, writer_cell_position
+from .range_copy import is_graphic, region_shapes, set_table_column_separators, shape_name, writer_cell_position
 from .record_changes import deletion_author_or_noop, strike_keeping_comments
 from .table_nesting import TablesKeptApart, raise_if_range_hosts_nested_table
 
@@ -360,6 +359,7 @@ def replace_single_range_with_content(
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
+        text_range, guard = _guard_whole_text_para(model, text_obj, text_range)
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -472,6 +472,8 @@ def replace_single_range_with_content(
                 extend_recorded_bookmarks(
                     model, text_obj, extend_bms, start_anchor, cursor, markers=placed.markers
                 )
+            if guard is not None:
+                _drop_guard_paragraph(model, text_obj, guard)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return write_report.WriteReport(
@@ -500,7 +502,7 @@ def replace_single_range_with_content(
             # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
-            return html_block_replace.import_block_range_replace(
+            rep = html_block_replace.import_block_range_replace(
                 model,
                 ctx,
                 text_range,
@@ -509,6 +511,9 @@ def replace_single_range_with_content(
                 plan,
                 break_error_code=break_error_code,
             )
+            if guard is not None:
+                _drop_guard_paragraph(model, text_obj, guard)
+            return rep
         except Exception as e:
             reraise_if_disposed(e)
             if isinstance(e, ToolExecutionError) and e.code in (
@@ -636,9 +641,41 @@ def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
     return guard
 
 
+def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
+    """Add a trailing guard paragraph when *text_range* spans all of a single-paragraph *text_obj*.
+
+    Deleting from start to end of a section takes its ``AT_PARAGRAPH`` frames and shapes
+    with it (``IsSelectFrameAnchoredAtPara``, ``sw/source/core/undo/undobj.cxx``). Inserting a
+    trailing paragraph shifts ``IsAtEndOfSection2`` off the deleted paragraph until
+    ``_drop_guard_paragraph`` removes the guard after import. Returns ``(text_range, None)``
+    when no guard is needed, or ``(para_range, guard)`` because inserting at
+    ``text_obj.getEnd()`` expands *text_range* past the break.
+    """
+    if (
+        record_changes.is_recording_changes(model)
+        or not html_import.within_one_paragraph(text_range)
+        or text_obj.compareRegionStarts(text_range.getStart(), text_obj.getStart()) != 0
+        or text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0
+        or not any(
+            shape.getPropertyValue("AnchorType").value == "AT_PARAGRAPH"
+            and uno_same(anchor.getText(), text_obj)
+            for shape, anchor in region_shapes(model, text_obj)[0]
+        )
+    ):
+        return text_range, None
+    text_obj.insertControlCharacter(text_obj.getEnd(), PARAGRAPH_BREAK, False)
+    guard = text_obj.createTextCursorByRange(text_obj.getEnd())
+    para = text_obj.createTextCursorByRange(text_obj.getStart())
+    para.gotoEndOfParagraph(True)
+    return para, guard
+
+
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` added."""
+    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` or ``_guard_whole_text_para`` added."""
     paras = list(iter_elements(text_obj.createEnumeration()))
+    # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
+    if len(paras) >= 2 and supports_service(paras[-2], "com.sun.star.text.TextTable"):
+        return
     # Nothing was imported: deleting the break would then cover the whole text and take the
     # shapes. A break at the start leaves them all behind it, so that paragraph can go instead.
     empty = len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras)
@@ -888,53 +925,6 @@ def _table_has_visible_border(tbl: Any, cell_names: Sequence[str]) -> bool:
     return False
 
 
-def _set_table_column_separators(target: Any, seps: Sequence[Any]) -> None:
-    """Write ``TableColumnSeparators`` as a typed UNO sequence.
-
-    ``lcl_SetTableSeparators`` (``sw/source/core/unocore/unotbl.cxx``) uses
-    ``o3tl::tryAccess<uno::Sequence<text::TableColumnSeparator>>`` and silently
-    drops the untyped ``[]any`` that a plain Python tuple produces.
-
-    ``lcl_ProcessBoxSet`` (``sw/source/core/table/swtable.cxx:750-753``) truncates
-    each separator delta toward zero in integer twips, which can leave a separator
-    short on every rewrite at any table width. When a read-back differs from the
-    requested positions, one second pass nudged by 1 relative unit closes that
-    rounding gap.
-    """
-    typed = tuple(seps)
-    uno.invoke(
-        target,
-        "setPropertyValue",
-        cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", typed))),
-    )
-    actual = target.getPropertyValue("TableColumnSeparators")
-    if not actual or len(actual) != len(typed):
-        return
-    adjusted = []
-    changed = False
-    for idx, (want, got) in enumerate(zip(typed, actual)):
-        pos = int(want.Position)
-        got_pos = int(got.Position)
-        if got_pos != pos:
-            step = 1 if got_pos < pos else -1
-            lo = int(typed[idx - 1].Position) + 1 if idx > 0 else 1
-            hi = int(typed[idx + 1].Position) - 1 if idx + 1 < len(typed) else 9999
-            cand = pos + step
-            if lo <= cand <= hi:
-                pos = cand
-                changed = True
-        sep: Any = uno.createUnoStruct("com.sun.star.text.TableColumnSeparator")
-        sep.Position = pos
-        sep.IsVisible = bool(want.IsVisible)
-        adjusted.append(sep)
-    if changed:
-        uno.invoke(
-            target,
-            "setPropertyValue",
-            cast("Any", ("TableColumnSeparators", uno_any("[]com.sun.star.text.TableColumnSeparator", tuple(adjusted)))),
-        )
-
-
 def _pair_cell_paragraph_indices(new_texts: Sequence[str], old_texts: Sequence[str]) -> list[int]:
     """Map each new cell paragraph index to the old paragraph whose style and alignment it inherits.
 
@@ -1064,11 +1054,11 @@ def _apply_table_look(model: Any, tbl: Any, look: _TableLook) -> None:
     if not keep_new_width and look.is_width_relative and look.relative_width:
         tbl.setPropertyValue("RelativeWidth", look.relative_width)
     if look.separators:
-        _set_table_column_separators(tbl, look.separators)
+        set_table_column_separators(tbl, look.separators)
     else:
         for idx, row_look in enumerate(look.row_looks):
             if row_look.separators:
-                _set_table_column_separators(rows_obj.getByIndex(idx), row_look.separators)
+                set_table_column_separators(rows_obj.getByIndex(idx), row_look.separators)
     for idx, row_look in enumerate(look.row_looks):
         row = rows_obj.getByIndex(idx)
         skip_row_bg = keep_new_table_bg or idx in colored_rows
@@ -1320,7 +1310,9 @@ def replace_xtext_with_html(
         if has_table:
             with record_changes.record_changes(model, False):
                 html_import.drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
-        html_import.clear_html_paragraph_space(model, text_obj, text_obj.getStart(), leftover)
+        html_import.clear_html_paragraph_space(
+            model, text_obj, text_obj.getStart(), leftover, extracted.records, frozenset()
+        )
         if stamped:
             html_import.clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
         if extracted.has_block_attrs():

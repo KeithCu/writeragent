@@ -145,7 +145,8 @@ class AudioRecorder:
         self._stop_job: BackgroundHandle | None = None
         # Epoch of the start job that owes on_capture_stopped(None); older jobs cannot consume newer stops.
         self._commit_epoch: int | None = None
-        self._discard_take: bool = False
+        # Per-take cancel mark passed to _finish_stop so a later Record cannot un-discard an older stop job.
+        self._take_discard: threading.Event = threading.Event()
         self.stream: Any = None
         self.wav_file: Any = None
         self._silence_detector: SilenceDetector | None = None
@@ -309,11 +310,14 @@ class AudioRecorder:
         recording: Recording,
         auto_path: str | None,
         temp_path: str | None,
+        take_discard: threading.Event,
+        committed: bool,
     ) -> None:
         """Wait for WAV path and reap child process off the UI thread.
 
         Handoff wait and child reap run off the VCL thread; on_capture_stopped delivers the path.
-        Valid on-disk audio is kept when handshake or reap fails.
+        Valid on-disk audio is kept when handshake or reap fails. A committed take always calls
+        on_capture_stopped, delivering None when discarded before completion.
         """
         path: str | None = None
         try:
@@ -333,15 +337,14 @@ class AudioRecorder:
                 elif temp_path:
                     best_effort(lambda: os.remove(temp_path), "delete failed stop wav")
         finally:
-            with self._lifecycle_lock:
-                discard = self._discard_take
-            if discard:
-                if path:
-                    best_effort(lambda: os.remove(path), "discard captured wav")
-            else:
+            discard = take_discard.is_set()
+            if discard and path:
+                best_effort(lambda: os.remove(path), "discard captured wav")
+            if committed:
+                delivered = None if discard else path
                 callback = self._on_capture_stopped
                 if callback is not None:
-                    best_effort(lambda: callback(path), "on_capture_stopped")
+                    best_effort(lambda: callback(delivered), "on_capture_stopped")
 
     def _handle_stale_start_exit(
         self,
@@ -520,7 +523,7 @@ class AudioRecorder:
                 self._epoch += 1
                 epoch = self._epoch
                 self._commit_epoch = None
-                self._discard_take = False
+                self._take_discard = threading.Event()
 
             self._start_job = run_in_background(
                 self._start_capture,
@@ -569,7 +572,7 @@ class AudioRecorder:
                     self._epoch += 1
                     if recording is not None:
                         self._background_rec_stop(recording.kill_tree)
-                    if not self._discard_take:
+                    if not self._take_discard.is_set():
                         self._commit_epoch = invalidated
                         self.stop_deferred = True
                     else:
@@ -583,7 +586,9 @@ class AudioRecorder:
                             recording.signal_stop()
                         except Exception as exc:
                             log.warning("Recording.signal_stop failed: %s", exc)
-                    if not self._discard_take:
+                    take_discard = self._take_discard
+                    committed = not take_discard.is_set()
+                    if committed:
                         self.stop_deferred = True
                     self.temp_filename = None
                     self._stop_job = self._background_rec_stop(
@@ -591,6 +596,8 @@ class AudioRecorder:
                         recording,
                         auto_path,
                         temp_path,
+                        take_discard,
+                        committed,
                     )
                     return
                 if recording is not None:
@@ -640,9 +647,10 @@ class AudioRecorder:
 
     def cleanup(self) -> None:
         """Terminate an in-flight recording child (panel teardown)."""
+        # Keep _commit_epoch so a Stop Rec already waiting on a start job still
+        # delivers on_capture_stopped(None) and closes its pending send.
         with self._lifecycle_lock:
-            self._discard_take = True
-            self._commit_epoch = None
+            self._take_discard.set()
 
         if self._recording is not None or self.stream is not None or self.state.status in (AudioStatus.INITIALIZING, AudioStatus.RECORDING):
             try:

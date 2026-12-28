@@ -761,9 +761,6 @@ class SandboxExecutor:
     def send_variables(self, variables: dict[str, Any]) -> None:
         self.state.update(variables)
 
-    def send_tools(self, tools: dict[str, Any]) -> None:
-        self.static_tools = {**tools, **_gates.BASE_PYTHON_TOOLS, **self.additional_functions}
-
     def evaluate(self, code: str, state: dict[Any, Any], filename: str) -> Any:
         """Run *code* in *state* with this executor's tools, policy and limits."""
         with applied(self.policy):

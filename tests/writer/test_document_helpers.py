@@ -40,7 +40,8 @@ class _KeyDoc:
         self._uid = uid
         self._url = url
 
-    def getRuntimeUID(self):
+    @property
+    def RuntimeUID(self):
         return self._uid
 
     def getURL(self):
@@ -55,7 +56,8 @@ class _FakeCacheModel:
         self.doc_listeners = []
         self.dead = False
 
-    def getRuntimeUID(self):
+    @property
+    def RuntimeUID(self):
         if self.dead:
             raise RuntimeError("disposed")
         return self._uid
@@ -107,7 +109,8 @@ def test_doc_key_geturl_error_is_unknown_not_id():
     from plugin.doc.document_helpers import UNKNOWN_DOC_KEY, DocumentService
 
     class _Boom:
-        def getRuntimeUID(self):
+        @property
+        def RuntimeUID(self):
             return ""
 
         def getURL(self):

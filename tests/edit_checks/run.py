@@ -48,7 +48,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from plugin.doc.document_file_tools import _AbortPrompts  # noqa: E402
+from plugin.doc.document_file_tools import AbortPrompts  # noqa: E402
 from plugin.framework.errors import is_disposal  # noqa: E402
 from plugin.framework.uno_context import create_property_value, get_desktop  # noqa: E402
 from plugin.tests.testing_utils import TestingFactory  # noqa: E402
@@ -1486,7 +1486,7 @@ class _NoopWatchdog:
 def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
     """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
     desktop = get_desktop(ctx)
-    prompts = _AbortPrompts()
+    prompts = AbortPrompts()
     props = (
         create_property_value("Hidden", True),
         create_property_value("MacroExecutionMode", 0),

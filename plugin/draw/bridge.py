@@ -28,7 +28,7 @@ from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
-from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_call, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, reraise_if_disposed, uno_call, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
@@ -332,13 +332,17 @@ def _shows_slides(controller: Any) -> bool:
 
 
 def show_first_slide_in_sorter(doc: Any) -> Any | None:
-    """Make slide 0 current in Slide Sorter before UNO undo removes the last slide.
+    """Make slide 0 current in Slide Sorter before removing slides via UNO.
 
     UI undo installs ``KeepSlideSorterInSyncWithPageChanges``
     (``sd/source/ui/view/viewshel.cxx:ViewShell::ImpSidUndo``); ``XUndoManager.undo``
-    does not, so removing the sorter's current last slide aborts LibreOffice.
-    Returns the previous current slide so callers can restore it if it remains in
-    the deck after undo, or None when not in Slide Sorter.
+    and ``XDrawPages.remove`` do not, so removing slides while the sorter's current
+    slide is the last slide leaves ``CurrentSlideManager::mpCurrentSlide`` null and
+    aborts LibreOffice in ``SdUnoSlideView::getCurrentPage``
+    (``sd/source/ui/unoidl/SdUnoSlideView.cxx:129-133``).
+    Returns the previous current slide so callers can restore it with
+    ``restore_slide_in_sorter`` if it remains in the deck, or None when not in
+    Slide Sorter.
     """
     controller = uno_read(lambda: doc.getCurrentController(), None)
     if controller is None or not _is_slide_sorter(controller):
@@ -554,7 +558,29 @@ class DrawBridge:
         """Deletes the slide at the specified index."""
         pages = self.get_pages()
         page = pages.getByIndex(index)
-        pages.remove(page)
+        last = int(pages.getCount()) - 1
+        # In Slide Sorter, CurrentSlideManager::HandleModelChange
+        # (sd/source/ui/slidesorter/controller/SlsCurrentSlideManager.cxx:252-260)
+        # leaves mpCurrentSlide null when mnCurrentSlideIndex falls past the new
+        # end of the deck, and SdUnoSlideView::getCurrentPage
+        # (sd/source/ui/unoidl/SdUnoSlideView.cxx:129-133) dereferences it with
+        # no null check. Move off the last slide before removing any slide when
+        # the sorter is parked on the last slide.
+        prev: Any | None = None
+        controller = uno_read(lambda: self.doc.getCurrentController(), None)
+        if controller is not None and _is_slide_sorter(controller) and uno_same(controller.getCurrentPage(), pages.getByIndex(last)):
+            prev = show_first_slide_in_sorter(self.doc)
+        try:
+            pages.remove(page)
+        except Exception as exc:
+            if not is_disposal(exc):
+                best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
+            raise
+        if prev is not None and index == last:
+            # The slide the sorter was on is gone. Select the new last slide; a
+            # 2-slide deck is already on slide 0 from show_first_slide_in_sorter.
+            prev = pages.getByIndex(last - 1) if last > 1 else None
+        best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
 
     def duplicate_slide(self, index: int, switch: bool = True) -> Any:
         """Duplicate the slide via UNO ``XDrawPageDuplicator.duplicate`` (full shape copy)."""

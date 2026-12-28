@@ -14,7 +14,7 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 
 | Path | Reuse? | Open | Close |
 |------|--------|------|-------|
-| Calc `@with_native_doc` | Yes for hidden documents (wipe-and-reuse pool). A visible one (`hidden=False`) is opened fresh and closed (except where Windows reuses the pooled Calc), because a pooled one stops being the current view once another document takes over, and Calc's undo of a filter or a sheet insert or move then silently does nothing (`sc/source/ui/undo/undodat.cxx` `ScUndoQuery::Undo`) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`), and shows all rows and columns, because `clearContents` keeps hidden and filtered flags and a filtered row is skipped by `copyRange` and left out of `getSelection()`. On Windows with leftovers open, `reuse=False` Calc tests get this pooled document too |
+| Calc `@with_native_doc` | Yes for hidden documents (wipe-and-reuse pool). A visible one (`hidden=False`) is opened fresh and closed (except where Windows reuses the pooled Calc), because a pooled one stops being the current view once another document takes over, and Calc's undo of a filter or a sheet insert or move then silently does nothing (`sc/source/ui/undo/undodat.cxx` `ScUndoQuery::Undo`) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`), and shows all rows and columns, because `clearContents` keeps hidden and filtered flags and a filtered row is skipped by `copyRange` and left out of `getSelection()`. The reset detaches `SheetModifyDispatcher` listeners through the sheet object they were added to, because LibreOffice keeps modify listeners per sheet object. On Windows with leftovers open, `reuse=False` Calc tests get this pooled document too |
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
 | Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0 (foreign non-keeper, non-pooled Writers open): skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows skips `setModified`/`gc.collect`, pauses automatic GC, sleeps `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`, then calls `close(True)`). Math OLE Draw still uses `close_doc` so that skip stays |
 
@@ -1122,9 +1122,12 @@ summary still raises `SystemExit(1)` so real test failures stay visible.
 Unit tests: `test_exit_after_summary_*` in
 `tests/framework/test_testing_runner.py`, and
 `test_clean_exit_stops_office_and_removes_every_profile`,
-`test_failed_exit_stops_office_and_keeps_profile`, and
+`test_failed_exit_stops_office_and_keeps_profile`,
+`test_run_main_stops_office_and_keeps_profile_when_main_raises`, and
 `test_exit_leaves_user_profile_office_running` in
-`tests/scripts/test_testing_runner_cli.py`.
+`tests/scripts/test_testing_runner_cli.py`. If `main()` raises or receives
+Ctrl-C, `_run_main` stops the headless office and keeps its throwaway profiles
+before re-raising.
 
 A `*_uno.py` module that raises on import or exec (such as `ImportError`, `SyntaxError`, or any other `Exception`) is recorded as one suite with `failed: 1`, and `main()` returns 1. `SKIP_NATIVE_RUN_ALL` is still not a failure. Unit test: `test_uno_module_import_error_fails_the_run`.
 

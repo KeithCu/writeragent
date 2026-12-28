@@ -1611,6 +1611,30 @@ def test_tts_test_voice_listener_disabled_does_not_speak():
     assert "Speech output is off" in mock_msgbox.call_args[0][2]
 
 
+def test_stale_tts_test_complete_does_not_close_newer_progress_box():
+    from plugin.chatbot.dialog_views import TtsTestVoiceListener
+
+    listener = TtsTestVoiceListener(MagicMock(), MagicMock())
+    completes: list[Any] = []
+
+    def _speak(*_args: Any, **kwargs: Any) -> None:
+        completes.append(kwargs["on_complete"])
+
+    with patch("plugin.chatbot.dialog_views.get_optional", side_effect=_tts_test_controls()), \
+         patch("plugin.chatbot.dialog_views.is_checkbox_control", return_value=True), \
+         patch("plugin.chatbot.dialog_views.get_checkbox_state", return_value=1), \
+         patch("plugin.audio.tts_voices.tts_test_sample", return_value="Hello"), \
+         patch("plugin.audio.tts_service.speak_text_async", side_effect=_speak), \
+         patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs)), \
+         patch.object(listener, "_close_progress") as close:
+        listener.on_action_performed(None)
+        listener.on_action_performed(None)
+        completes[0]()
+        close.assert_not_called()
+        completes[1]()
+        close.assert_called_once()
+
+
 def test_tts_test_voice_listener_speak_error_stays_in_dialog():
     from plugin.chatbot.dialog_views import TtsTestVoiceListener
 

@@ -11,7 +11,7 @@ from plugin.doc.document_file_tools import (
     DocumentExport,
     DocumentOpen,
     DocumentSave,
-    _AbortPrompts,
+    AbortPrompts,
     _save_failure,
     export_filter,
 )
@@ -516,7 +516,7 @@ def test_document_save_own_path_saves_in_place(tmp_path):
 def test_save_failure_explains_refused_prompt(tmp_path):
     from com.sun.star.document import ChangedByOthersRequest, LockedOnSavingRequest, OwnLockOnDocumentRequest
 
-    prompts = _AbortPrompts()
+    prompts = AbortPrompts()
     prompts.request = ChangedByOthersRequest()
     err_changed = _save_failure(prompts, RuntimeError("boom"), "/tmp/a.odt", "SAVE_FAILED")
     assert err_changed.code == "FILE_CHANGED_ON_DISK"
@@ -597,7 +597,7 @@ def test_abort_prompts_keeps_password_request_over_later_error():
         return interaction
 
     pw_req = PasswordRequest("password required")
-    prompts = _AbortPrompts()
+    prompts = AbortPrompts()
     with patch("plugin.doc.document_file_tools.uno.getTypeByName", return_value=object()):
         prompts.handle(_make_interaction_request(pw_req))
         prompts.handle(_make_interaction_request(Exception("damaged")))
@@ -609,7 +609,7 @@ def test_abort_prompts_keeps_password_request_over_later_error():
     # Later non-password requests still overwrite earlier non-password requests.
     first_err = Exception("first")
     second_err = Exception("second")
-    prompts_other = _AbortPrompts()
+    prompts_other = AbortPrompts()
     with patch("plugin.doc.document_file_tools.uno.getTypeByName", return_value=object()):
         prompts_other.handle(_make_interaction_request(first_err))
         prompts_other.handle(_make_interaction_request(second_err))

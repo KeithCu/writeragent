@@ -231,7 +231,7 @@ def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
 
 @native_test
 def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
-    """Refusing a row delete leaves unrelated Word totals intact and keeps pending Redo."""
+    """Refusing a row delete leaves unrelated Word totals intact (when no native formula was rewritten) and keeps pending Redo."""
     five_row = [
         ["Item", "Cost"],
         ["a", "10"],
@@ -290,3 +290,211 @@ def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
                 assert um.isRedoPossible(), (label, "pending Redo was dropped")
         finally:
             TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_column_delete_updates_totals_on_main_thread_uno(ctx):
+    """Reading a Word TableFormula column sum right after delete, Undo, or Redo on the VCL main thread is current."""
+    rows = [
+        ["Item", "a", "b", "c", "Total"],
+        ["Cost", "10", "20", "30", word_field("=SUM(B2:D2)", "60")],
+    ]
+    for idx, expected_deleted in ((1, "50"), (2, "40")):
+        wdoc = load_word_docx(ctx, rows)
+        try:
+            tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+            tbl = wdoc.getTextTables().getByIndex(0)
+            um = wdoc.getUndoManager()
+            um.clear()
+
+            def _delete_and_read(table=tbl, col_idx=idx) -> tuple[dict, str]:
+                out = ManageTableStructure().execute(tool_ctx, action="delete", axis="column", name=table.getName(), index=col_idx)
+                return out, table.getCellByName("D2").getString()
+
+            def _undo_and_read(table=tbl) -> str:
+                um.undo()
+                return table.getCellByName("E2").getString()
+
+            def _redo_and_read(table=tbl) -> str:
+                um.redo()
+                return table.getCellByName("D2").getString()
+
+            res, after_delete = run_on_vcl_main(ctx, _delete_and_read)
+            assert res["status"] == "ok", res
+            assert after_delete == expected_deleted, (idx, after_delete)
+            after_undo = run_on_vcl_main(ctx, _undo_and_read)
+            assert after_undo == "60", (idx, after_undo)
+            after_redo = run_on_vcl_main(ctx, _redo_and_read)
+            assert after_redo == expected_deleted, (idx, after_redo)
+        finally:
+            TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
+    """Formulas in another table update immediately on band delete, Undo, and Redo on the VCL main thread."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    src = insert_named_table(
+        doc,
+        "SrcRows",
+        5,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30", "A5": "Total"},
+    )
+    src.getCellByName("B5").setFormula("sum <B2:B4>")
+    other_rows = insert_named_table(doc, "OtherRows", 1, 1)
+    other_rows.getCellByName("A1").setFormula("sum <SrcRows.B2:B4>")
+
+    cols = insert_named_table(doc, "SrcCols", 2, 5, {"A1": "Item", "B1": "a", "C1": "b", "D1": "c", "E1": "Total"})
+    for cell_name, val in (("B2", 10), ("C2", 20), ("D2", 30)):
+        cols.getCellByName(cell_name).setValue(val)
+    cols.getCellByName("E2").setFormula("sum <B2:D2>")
+    other_cols = insert_named_table(doc, "OtherCols", 1, 1)
+    other_cols.getCellByName("A1").setFormula("sum <SrcCols.B2:D2>")
+    # Naming a newly inserted table leaves other tables' formulas out of date until fields
+    # are recalculated; a row delete would then not shrink them.
+    doc.getTextFields().refresh()
+
+    um = doc.getUndoManager()
+    for axis, name, src_tbl, src_before, src_after, other_tbl in (
+        ("row", "SrcRows", src, "B5", "B4", other_rows),
+        ("column", "SrcCols", cols, "E2", "D2", other_cols),
+    ):
+        um.clear()
+
+        def _del(ax=axis, nm=name, tbl=src_tbl, cell=src_after, ref=other_tbl) -> tuple[dict, str, str]:
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis=ax, name=nm, index=2)
+            return out, tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        def _undo(tbl=src_tbl, cell=src_before, ref=other_tbl) -> tuple[str, str]:
+            um.undo()
+            return tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        def _redo(tbl=src_tbl, cell=src_after, ref=other_tbl) -> tuple[str, str]:
+            um.redo()
+            return tbl.getCellByName(cell).getString(), ref.getCellByName("A1").getString()
+
+        res, after_src, after_other = run_on_vcl_main(ctx, _del)
+        assert res["status"] == "ok", (axis, res)
+        assert (after_src, after_other) == ("40", "40"), (axis, after_src, after_other)
+        after_undo = run_on_vcl_main(ctx, _undo)
+        assert after_undo == ("60", "60"), (axis, after_undo)
+        after_redo = run_on_vcl_main(ctx, _redo)
+        assert after_redo == ("40", "40"), (axis, after_redo)
+
+
+def _insert_table_formula_field(doc, table, cell_name: str, formula: str, presentation: str):
+    cell = table.getCellByName(cell_name)
+    tf = doc.createInstance("com.sun.star.text.TextField.TableFormula")
+    tf.setPropertyValue("Content", formula)
+    tf.setPropertyValue("IsShowFormula", False)
+    tf.setPropertyValue("CurrentPresentation", presentation)
+    cell.insertTextContent(cell.createTextCursor(), tf, False)
+    return tf
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, doc):
+    """On an ODT document with FieldAutoUpdate on, band delete and rolled-back setFormula warn for zeroed unrelated totals."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    def _add_unrelated_tables():
+        currency = insert_named_table(
+            doc,
+            "Totals",
+            4,
+            2,
+            {
+                "A1": "Item", "B1": "Cost",
+                "A2": "a", "B2": "USD 1,200.00",
+                "A3": "b", "B3": "USD 300.50",
+                "A4": "Total",
+            },
+        )
+        _insert_table_formula_field(doc, currency, "B4", "sum (<B2:B3>)", "$1,500.50")
+        numeric = insert_named_table(
+            doc,
+            "NumTotals",
+            4,
+            2,
+            {"A1": "Item", "B1": "Val", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "Total"},
+        )
+        _insert_table_formula_field(doc, numeric, "B4", "sum (<B2:B3>)", "30")
+        return currency, numeric
+
+    # 1. Plain table row delete and column delete with FieldAutoUpdate on: warns on Totals, quiet on NumTotals.
+    for axis in ("row", "column"):
+        doc.getText().setString("Lead\n")
+        doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
+        insert_named_table(
+            doc,
+            "Plain",
+            3,
+            3,
+            {"A1": "a", "B1": "b", "C1": "c", "A2": "1", "B2": "2", "C2": "3", "A3": "4", "B3": "5", "C3": "6"},
+        )
+        def _del_plain(ax=axis):
+            # Add the totals in the same callback as the delete and reads: clearing the previous
+            # pass marks fields dirty, and LibreOffice's DocumentTimerManager::DoIdleJobs
+            # (sw/source/core/doc/DocumentTimerManager.cxx) could otherwise turn the currency
+            # total into 0 before the delete.
+            cur, num = _add_unrelated_tables()
+            um.clear()
+            assert cur.getCellByName("B4").getString() == "$1,500.50"
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis=ax, name="Plain", index=1)
+            return out, cur.getCellByName("B4").getString(), num.getCellByName("B4").getString(), list(um.getAllUndoActionTitles())
+
+        res, cur_after, num_after, titles = run_on_vcl_main(ctx, _del_plain)
+        assert res["status"] == "ok", (axis, res)
+        assert cur_after == "0", (axis, cur_after)
+        assert num_after == "30", (axis, num_after)
+        warnings = res.get("warnings") or []
+        assert len(warnings) == 1, (axis, res)
+        assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0], (axis, res)
+        assert len(titles) == 1, (axis, titles)
+
+    # 2. Refused row delete after a native setFormula rewrite names the zeroed unrelated total in the error.
+    doc.getText().setString("Lead\n")
+    refused_tbl = insert_named_table(
+        doc,
+        "RefusedCalc",
+        4,
+        2,
+        {"A1": "Item", "B1": "Val", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "Sum"},
+    )
+    refused_tbl.getCellByName("B4").setFormula("sum <B2:B3>")
+    refused_tbl.getCellByName("A2").setPropertyValue("IsProtected", True)
+    cur = refused_tbl.createCursorByCellName("A2")
+    cur.gotoCellByName("A3", True)
+    assert cur.mergeRange()
+    doc.getTextFields().refresh()
+    currency_ref, _numeric = _add_unrelated_tables()
+
+    def _del_refused():
+        assert currency_ref.getCellByName("B4").getString() == "$1,500.50"
+        out = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="RefusedCalc", index=2)
+        return out, currency_ref.getCellByName("B4").getString()
+
+    res_ref, cur_ref = run_on_vcl_main(ctx, _del_refused)
+    assert res_ref["status"] == "error" and res_ref["code"] == "TABLE_BAND_NOT_DELETED", res_ref
+    assert cur_ref == "0", cur_ref
+    assert "Totals" in res_ref["message"] and "$1,500.50" in res_ref["message"] and "now 0" in res_ref["message"], res_ref
+
+    # 3. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
+    doc.getText().setString("Lead\n")
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+    insert_named_table(doc, "PlainOff", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2", "A3": "c", "B3": "3"})
+    currency_off, _numeric = _add_unrelated_tables()
+
+    def _del_off():
+        assert currency_off.getCellByName("B4").getString() == "$1,500.50"
+        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="PlainOff", index=1)
+        return out, currency_off.getCellByName("B4").getString()
+
+    res_off, cur_off = run_on_vcl_main(ctx, _del_off)
+    assert res_off["status"] == "ok", res_off
+    assert cur_off == "$1,500.50", cur_off
+    assert "warnings" not in res_off, res_off

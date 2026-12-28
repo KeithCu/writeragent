@@ -363,7 +363,7 @@ def test_install_defers_view_registration_past_scratch_load(monkeypatch: pytest.
     assert listener is not None
 
     scratch_model = mark_calc(MagicMock())
-    scratch_model.getRuntimeUID.return_value = "scratch-calc-1"
+    scratch_model.RuntimeUID = "scratch-calc-1"
     scratch_ctrl = MagicMock()
     scratch_ctrl.getModel.return_value = scratch_model
     interception = MagicMock()
@@ -387,7 +387,7 @@ def test_install_defers_view_registration_past_scratch_load(monkeypatch: pytest.
 
         # Positive control: an ordinary Calc view outside a scratch load is registered once.
         user_model = mark_calc(MagicMock())
-        user_model.getRuntimeUID.return_value = "user-calc-1"
+        user_model.RuntimeUID = "user-calc-1"
         user_ctrl = MagicMock()
         user_ctrl.getModel.return_value = user_model
         user_interception = MagicMock()

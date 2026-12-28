@@ -210,10 +210,12 @@ def replace_text_in_shape(
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
     use_regex: bool = False,
     all_matches: bool = False,
+    occurrence: int = 0,
 ) -> int:
-    """Replace the first (or every, with *all_matches*) occurrence of *old* with *new* inside a
-    drawing shape's own text, preserving surrounding formatting via a text cursor. Returns the
-    number of replacements made (0 on miss or ordinary UNO failure; disposal propagates).
+    """Replace one match (0-based *occurrence*) or every match (with *all_matches*) of *old* with
+    *new* inside a drawing shape's own text, preserving surrounding formatting via a text cursor.
+    Returns the number of replacements made (0 on miss, out-of-range *occurrence*, or ordinary UNO
+    failure; disposal propagates).
 
     Iterates matches from last to first so earlier offsets stay valid when *new* differs in
     length from the match. Character-offset navigation (goRight) counts a text field as one
@@ -231,7 +233,9 @@ def replace_text_in_shape(
     if not spans:
         return 0
     if not all_matches:
-        spans = spans[:1]
+        if occurrence < 0 or occurrence >= len(spans):
+            return 0
+        spans = spans[occurrence : occurrence + 1]
     try:
         # goRight counts a text field as one cursor unit, but getString() expands it to its text, so
         # a field can shift later offsets. Check both ends of every match before writing anything,
@@ -326,20 +330,22 @@ def iter_comment_hits(doc: Any, pattern: str, use_regex: bool, case_sensitive: b
             yield hit, "comment by '%s'" % (author or "unknown"), content.strip()
 
 
-def drawing_shape_object_containing(
+def matching_draw_shapes(
     doc: Any,
     search_string: str,
     *,
     use_regex: bool = False,
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
-) -> Any | None:
-    pattern = search_string.strip()
-    if not pattern:
-        return None
+) -> list[tuple[Any, int]]:
+    """Return ``(shape, match_count)`` for every floating draw shape matching *search_string*."""
+    if not search_string.strip():
+        return []
+    out: list[tuple[Any, int]] = []
     for shape, text in iter_floating_shape_texts(doc):
-        if shape_text_hits(text, pattern, use_regex, case_sensitive):
-            return shape
-    return None
+        count = len(shape_text_hits(text, search_string, use_regex, case_sensitive))
+        if count:
+            out.append((shape, count))
+    return out
 
 
 def drawing_shape_containing(
@@ -349,11 +355,12 @@ def drawing_shape_containing(
     use_regex: bool = False,
     case_sensitive: bool = SEARCH_CASE_SENSITIVE_DEFAULT,
 ) -> str | None:
-    shape = drawing_shape_object_containing(
-        doc, search_string, use_regex=use_regex, case_sensitive=case_sensitive)
-    if shape is None:
+    matches = matching_draw_shapes(
+        doc, search_string.strip(), use_regex=use_regex, case_sensitive=case_sensitive
+    )
+    if not matches:
         return None
-    return shape_display_name(shape)
+    return shape_display_name(matches[0][0])
 
 
 def _preview_matches(hits: Iterator[tuple[str, str, str]], limit: int) -> list[dict[str, Any]]:

@@ -1766,3 +1766,173 @@ def test_host_stream_start_failure_sets_error_state_and_calls_callback(tmp_path)
     # Draining the queued UI error callback later leaves the recorder in ERROR.
     recorder2.apply_recording_error(errors[0])
     assert recorder2.state.status == AudioStatus.ERROR
+
+
+def test_stop_rec_then_cleanup_delivers_none_and_deletes_wav(tmp_path):
+    """Stop Rec followed by cleanup before finish returns delivers None and deletes the WAV."""
+    wav_path = tmp_path / "committed.wav"
+    wav_path.write_bytes(_WAV_WITH_AUDIO)
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdout = io.StringIO("")
+    child = _recording_child(proc)
+
+    finish_entered = threading.Event()
+    finish_gate = threading.Event()
+
+    def gated_finish(*_args: Any, **_kwargs: Any) -> str:
+        finish_entered.set()
+        assert finish_gate.wait(timeout=5.0)
+        return str(wav_path)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", return_value=str(wav_path)),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready"),
+        patch.object(child, "finish", side_effect=gated_finish),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped)
+        try:
+            recorder.start_recording()
+            _settle(recorder)
+            assert recorder.state.status == AudioStatus.RECORDING
+
+            assert recorder.stop_recording() is None
+            assert recorder.stop_deferred is True
+            assert finish_entered.wait(timeout=5.0)
+
+            recorder.cleanup()
+            finish_gate.set()
+            _settle(recorder)
+        finally:
+            finish_gate.set()
+            _settle(recorder)
+
+    on_capture_stopped.assert_called_once_with(None)
+    assert not wav_path.exists()
+
+
+def test_stop_rec_during_init_then_cleanup_delivers_none(tmp_path):
+    """Stop Rec while opening the mic followed by cleanup still delivers None."""
+    wav_path = tmp_path / "init.wav"
+    wav_path.write_bytes(_WAV_WITH_AUDIO)
+    proc = MagicMock()
+    proc.poll.return_value = None
+    child = _recording_child(proc)
+
+    ready_entered = threading.Event()
+    ready_gate = threading.Event()
+
+    def gated_ready(*_args: Any, **_kwargs: Any) -> None:
+        ready_entered.set()
+        assert ready_gate.wait(timeout=5.0)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", return_value=str(wav_path)),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready", side_effect=gated_ready),
+        patch.object(child, "terminate"),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped)
+        try:
+            recorder.start_recording()
+            assert ready_entered.wait(timeout=5.0)
+            assert recorder.state.status == AudioStatus.INITIALIZING
+
+            assert recorder.stop_recording() is None
+            assert recorder.stop_deferred is True
+
+            recorder.cleanup()
+            ready_gate.set()
+            _settle(recorder)
+        finally:
+            ready_gate.set()
+            _settle(recorder)
+
+    on_capture_stopped.assert_called_once_with(None)
+    assert not wav_path.exists()
+
+
+def test_cancel_take_1_start_take_2_then_take_1_stop_finishes(tmp_path):
+    """Starting take 2 does not un-discard take 1's in-flight stop job."""
+    wav1 = tmp_path / "take1.wav"
+    wav2 = tmp_path / "take2.wav"
+    wav1.write_bytes(_WAV_WITH_AUDIO)
+    wav2.write_bytes(_WAV_WITH_AUDIO)
+    paths = [str(wav1), str(wav2)]
+
+    proc1 = MagicMock()
+    proc1.poll.return_value = None
+    proc1.stdin = MagicMock()
+    proc1.stdout = io.StringIO("")
+    child1 = _recording_child(proc1)
+
+    proc2 = MagicMock()
+    proc2.poll.return_value = None
+    proc2.stdin = MagicMock()
+    proc2.stdout = io.StringIO("")
+    child2 = _recording_child(proc2)
+
+    take1_finish_entered = threading.Event()
+    take1_finish_gate = threading.Event()
+
+    def fake_spawn(_exe: Any, temp_path: str, silence_config: Any = None) -> Recording:
+        return child1 if temp_path == str(wav1) else child2
+
+    def gated_finish1(*_args: Any, **_kwargs: Any) -> str:
+        take1_finish_entered.set()
+        assert take1_finish_gate.wait(timeout=5.0)
+        return str(wav1)
+
+    on_capture_stopped = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", side_effect=paths),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", side_effect=fake_spawn),
+        patch.object(child1, "wait_ready"),
+        patch.object(child2, "wait_ready"),
+        patch.object(child1, "finish", side_effect=gated_finish1),
+        patch.object(child2, "finish", return_value=str(wav2)),
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped)
+        stop_job1 = None
+        try:
+            recorder.start_recording()
+            _settle(recorder)
+            assert recorder.state.status == AudioStatus.RECORDING
+
+            recorder.cleanup()
+            stop_job1 = recorder._stop_job
+            assert take1_finish_entered.wait(timeout=5.0)
+
+            recorder.start_recording()
+            start_job2 = recorder._start_job
+            assert start_job2 is not None
+            start_job2.join(timeout=5.0)
+            assert recorder.state.status == AudioStatus.RECORDING
+
+            take1_finish_gate.set()
+            assert stop_job1 is not None
+            stop_job1.join(timeout=5.0)
+
+            assert not wav1.exists()
+            on_capture_stopped.assert_not_called()
+
+            assert recorder.stop_recording() is None
+            _settle(recorder)
+        finally:
+            take1_finish_gate.set()
+            if stop_job1 is not None:
+                stop_job1.join(timeout=5.0)
+            _settle(recorder)
+
+    on_capture_stopped.assert_called_once_with(str(wav2))
+    assert wav2.exists()

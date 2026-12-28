@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import unittest
-
 from com.sun.star.container import NoSuchElementException
 
 from plugin.testing_runner import native_test
@@ -83,8 +81,7 @@ def test_follow_ref_save_empty_data_still_evaluates(ctx, doc):
     formula_cell.setFormula("=PY($A$1)")
     doc.calculateAll()
     before_formula = str(formula_cell.getFormula() or "")
-    before_err = _py_cell_error_code(formula_cell)
-    before_val = formula_cell.getValue()
+    assert formula_cell.getValue() == 42.0, formula_cell.getString()
     parts = PyFormula.parse(before_formula)
     assert parts is not None, before_formula
     assert py_code_arg_is_cell_ref(parts.code), parts.code
@@ -111,13 +108,9 @@ def test_follow_ref_save_empty_data_still_evaluates(ctx, doc):
     after_err = _py_cell_error_code(formula_cell)
     after_val = formula_cell.getValue()
     assert after_err == 0, (
-        f"follow-ref save turned {before_formula!r} (err={before_err}, val={before_val}) "
+        f"follow-ref save turned {before_formula!r} "
         f"into {after!r} (err={after_err}, val={after_val})"
     )
-    # Headless PY($A$1) may not run the worker (val stays 0); GUI does. When
-    # setup evaluated, save must update the result; otherwise skip visibly.
-    if float(before_val) != 42.0:
-        raise unittest.SkipTest("=PY() worker did not evaluate in headless profile (before_val != 42.0)")
     assert float(after_val) == 99.0, f"after {after!r} val={after_val} err={after_err}"
 
 
@@ -302,7 +295,7 @@ def test_follow_ref_save_lifts_xl_and_cell_evaluates(ctx, doc):
     code_cell.setString("result = 42")
     formula_cell.setFormula("=PY($A$1)")
     doc.calculateAll()
-    before_val = formula_cell.getValue()
+    assert formula_cell.getValue() == 42.0, formula_cell.getString()
     parts = PyFormula.parse(str(formula_cell.getFormula() or ""))
     assert parts is not None
     assert py_code_arg_is_cell_ref(parts.code), parts.code
@@ -324,7 +317,5 @@ def test_follow_ref_save_lifts_xl_and_cell_evaluates(ctx, doc):
     assert reparsed is not None
     assert reparsed.data_args() == ["C1"]
     doc.calculateAll()
-    if float(before_val) != 42.0:
-        raise unittest.SkipTest("=PY() worker did not evaluate in headless profile (before_val != 42.0)")
     assert _py_cell_error_code(formula_cell) == 0
     assert float(formula_cell.getValue()) == 7.0

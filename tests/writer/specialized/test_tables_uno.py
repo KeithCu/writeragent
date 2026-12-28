@@ -15,6 +15,7 @@ from com.sun.star.util import XRefreshListener
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
+from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework import config
 from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.testing_runner import native_test
@@ -53,8 +54,10 @@ from tests.writer.doc_builders import (
     word_run,
 )
 from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.lang import Locale
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.util.NumberFormat import PERCENT
 
 
 @native_test
@@ -1819,6 +1822,16 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert a3.getFormula() == ""
     assert write_report.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
+
+    um = doc.getUndoManager()
+    um.undo()
+    assert a3.getType().value == "FORMULA"
+    assert a3.getFormula() == "sum <A1:A2>"
+    assert a3.getString() == "350"
+    um.redo()
+    assert a3.getType().value == "TEXT"
+    assert a3.getFormula() == ""
+    assert a3.getString() == "999"
 
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
@@ -4204,8 +4217,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert "127" in content_after_set
     assert "60" not in content_after_set
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(docx_doc, "B5") == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4222,8 +4234,7 @@ def test_table_formula_recalculates_on_cell_edits_and_undoes_uno(ctx, doc):
     assert "127" in content_after_search
     assert "60" not in content_after_search
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(docx_doc, "B5") == "127"
     assert len(undo_titles(doc) or ()) == 1, undo_titles(doc)
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4539,7 +4550,7 @@ def test_table_formula_selection_number_cell_updates_total_and_odt_uno(ctx, doc)
     with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
         odt_tbl = odt_doc.getTextTables().getByIndex(0)
         assert odt_tbl.getCellByName("B2").getString() == "77"
-        assert odt_tbl.getCellByName("B5").getString() == "127"
+        assert _reloaded_total(odt_doc, "B5") == "127"
 
     um.undo()
     assert tbl.getCellByName("B2").getString() == "10"
@@ -4609,6 +4620,195 @@ def test_table_formula_selection_format_keeps_formula_and_reset_warns_uno(ctx, d
     res_plain = ApplyDocumentContent().execute(tool_ctx, target="selection", content="!")
     assert res_plain["status"] == "ok", res_plain
     assert write_report.CELL_RESET_WARNING not in res_plain["message"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_currency_value_keeps_format_and_formula_html_uno(ctx, doc):
+    """Currency VALUE cells keep their NumberFormat and total across table_set_cell, search, selection, .odt reload, and Undo/Redo; HTML on a formula cell preserves it when text is unchanged and warns + undoes when text changes."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    nf = doc.getNumberFormats()
+    loc = Locale("en", "US", "")
+    fmt = '"USD "#,##0.00'
+    key = nf.queryKey(fmt, loc, False)
+    if key == -1:
+        key = nf.addNew(fmt, loc)
+
+    tbl = insert_named_table(doc, "Budget", 4, 2, {"A1": "Item", "B1": "Amount", "A2": "A", "A3": "B", "A4": "Total"})
+    b2, b3, b4 = tbl.getCellByName("B2"), tbl.getCellByName("B3"), tbl.getCellByName("B4")
+    for cell, val in ((b2, 1200.0), (b3, 300.0)):
+        cell.setPropertyValue("NumberFormat", key)
+        cell.setValue(val)
+    b4.setPropertyValue("NumberFormat", key)
+    b4.setFormula("sum <B2:B3>")
+    assert b4.getString() == "USD 1,500.00"
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    # 1. table_set_cell keeps NumberFormat, updates total, persists in .odt, and Undo/Redo restore cleanly.
+    res_set = TableSetCell().execute_safe(tool_ctx, name="Budget", cell="B2", text="USD 1,300.00")
+    assert res_set["status"] == "ok", res_set
+    assert write_report.CELL_RESET_WARNING.strip() not in res_set.get("warnings", []), res_set
+    assert b2.getType().value == "VALUE"
+    assert b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    with reloaded_as(ctx, doc, ".odt", "writer8") as odt_doc:
+        odt_tbl = odt_doc.getTextTables().getByName("Budget")
+        assert odt_tbl.getCellByName("B2").getType().value == "VALUE"
+        assert odt_tbl.getCellByName("B2").getString() == "USD 1,300.00"
+        assert odt_tbl.getCellByName("B4").getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b2.getPropertyValue("NumberFormat") == key
+    assert b4.getString() == "USD 1,500.00"
+    um.redo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+
+    # 2. apply_content(target='search') partial replace keeps NumberFormat and total.
+    res_search = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1,200.00", content="1,300.00"
+    )
+    assert res_search["status"] == "ok", res_search
+    assert write_report.CELL_RESET_WARNING not in res_search["message"], res_search
+    assert b2.getType().value == "VALUE" and b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b4.getString() == "USD 1,500.00"
+
+    # 3. apply_content(target='selection') keeps NumberFormat and total.
+    vc = doc.getCurrentController().getViewCursor()
+    cur = b2.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    vc.gotoRange(cur.getStart(), False)
+    vc.gotoRange(cur.getEnd(), True)
+    res_sel = ApplyDocumentContent().execute(tool_ctx, target="selection", content="USD 1,300.00")
+    assert res_sel["status"] == "ok", res_sel
+    assert write_report.CELL_RESET_WARNING not in res_sel["message"], res_sel
+    assert b2.getType().value == "VALUE" and b2.getPropertyValue("NumberFormat") == key
+    assert b2.getString() == "USD 1,300.00"
+    assert b4.getString() == "USD 1,600.00"
+    um.undo()
+    assert b2.getType().value == "VALUE" and b2.getString() == "USD 1,200.00"
+    assert b4.getString() == "USD 1,500.00"
+
+    # 4. HTML search edit on a formula cell: same text preserves formula; changed text warns and Undo restores formula.
+    tbl_f = insert_named_table(doc, "HtmlFml", 3, 1)
+    tbl_f.getCellByName("A1").setValue(20)
+    tbl_f.getCellByName("A2").setValue(40)
+    a3 = tbl_f.getCellByName("A3")
+    a3.setFormula("sum <A1:A2>")
+    res_keep = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="60", content="<b>60</b>"
+    )
+    assert res_keep["status"] == "ok", res_keep
+    assert write_report.CELL_RESET_WARNING not in res_keep["message"], res_keep
+    assert a3.getType().value == "FORMULA" and a3.getFormula() == "sum <A1:A2>"
+
+    res_chg = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="60", content="<b>65</b>"
+    )
+    assert res_chg["status"] == "ok", res_chg
+    assert write_report.CELL_RESET_WARNING in res_chg["message"], res_chg
+    assert a3.getType().value == "TEXT" and a3.getFormula() == ""
+    assert a3.getString() == "65"
+    um.undo()
+    assert a3.getType().value == "FORMULA" and a3.getFormula() == "sum <A1:A2>"
+    assert a3.getString() == "60"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_builtin_format_restored_on_undo_uno(ctx, doc):
+    """Undo restores built-in non-General NumberFormats on VALUE and FORMULA cells after non-numeric text writes."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    pct_key = doc.getNumberFormats().getStandardFormat(PERCENT, Locale("en", "US", ""))
+    tbl = insert_named_table(doc, "BuiltinFmt", 3, 1)
+    a1, a2, a3 = tbl.getCellByName("A1"), tbl.getCellByName("A2"), tbl.getCellByName("A3")
+    a1.setValue(0.15)
+    a1.setPropertyValue("NumberFormat", pct_key)
+    a2.setValue(0.25)
+    a2.setPropertyValue("NumberFormat", pct_key)
+    a3.setFormula("sum <A1:A2>")
+    a3.setPropertyValue("NumberFormat", pct_key)
+
+    before_val = (a1.getType().value, a1.getPropertyValue("NumberFormat"), a1.getString())
+    before_fml = (a3.getType().value, a3.getPropertyValue("NumberFormat"), a3.getString())
+
+    um = doc.getUndoManager()
+    um.clear()
+
+    res_val = TableSetCell().execute_safe(tool_ctx, name="BuiltinFmt", cell="A1", text="TBD")
+    assert res_val["status"] == "ok", res_val
+    assert a1.getType().value == "TEXT"
+    um.undo()
+    assert (a1.getType().value, a1.getPropertyValue("NumberFormat"), a1.getString()) == before_val
+
+    res_fml = TableSetCell().execute_safe(tool_ctx, name="BuiltinFmt", cell="A3", text="TBD")
+    assert res_fml["status"] == "ok", res_fml
+    assert a3.getType().value == "TEXT"
+    um.undo()
+    assert (a3.getType().value, a3.getPropertyValue("NumberFormat"), a3.getString()) == before_fml
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_value_cell_inexact_shapes_undo_uno(ctx, doc):
+    """Value cells with an AT_PARAGRAPH graphic or multiple paragraphs use recorded setString so Undo restores them."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    # (i) VALUE cell with an AT_PARAGRAPH graphic cleared with text="" -> Undo restores the graphic and text.
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    tbl1 = insert_named_table(doc, "ParaGphVal", 1, 1)
+    c1 = tbl1.getCellByName("A1")
+    c1.setValue(500.0)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(png)
+        img_path = f.name
+    try:
+        g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        g.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        g.setPropertyValue("Width", 400)
+        g.setPropertyValue("Height", 400)
+        c1.insertTextContent(c1.getStart(), g, False)
+    finally:
+        os.unlink(img_path)
+
+    assert doc.getGraphicObjects().getCount() == 1
+    um.clear()
+    res_empty = TableSetCell().execute_safe(tool_ctx, name="ParaGphVal", cell="A1", text="")
+    assert res_empty["status"] == "ok", res_empty
+    um.undo()
+    assert doc.getGraphicObjects().getCount() == 1
+    assert c1.getString() == "500"
+
+    # (ii) Two-paragraph VALUE cell -> Undo restores both paragraphs' text.
+    tbl2 = insert_named_table(doc, "MultiParaVal", 1, 1)
+    c2 = tbl2.getCellByName("A1")
+    c2.setValue(42.0)
+    cur = c2.createTextCursor()
+    cur.gotoEnd(False)
+    c2.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    c2.insertString(cur, "second line", False)
+    before_paras = [p.getString() for p in iter_elements(c2.createEnumeration())]
+    assert before_paras == ["42", "second line"], before_paras
+
+    um.clear()
+    res_mp = TableSetCell().execute_safe(tool_ctx, name="MultiParaVal", cell="A1", text="TBD")
+    assert res_mp["status"] == "ok", res_mp
+    um.undo()
+    after_paras = [p.getString() for p in iter_elements(c2.createEnumeration())]
+    assert after_paras == before_paras, after_paras
 
 
 @native_test
@@ -4728,6 +4928,18 @@ def test_table_formula_refused_set_cell_keeps_redo_and_skips_refresh_uno(ctx, do
             )
     finally:
         fields.removeRefreshListener(spy)
+
+
+def _reloaded_total(doc, cell: str) -> str:
+    """Read a reloaded table's total after laying out the table and recalculating fields.
+
+    A total saved from a native cell formula reads 0 after reload until fields are
+    recalculated, and ``SwTableFormula::GetBoxes`` (``sw/source/core/fields/cellfml.cxx``)
+    finds the summed cells only once the table is laid out.
+    """
+    flush_writer_layout(doc)
+    doc.getTextFields().refresh()
+    return doc.getTextTables().getByIndex(0).getCellByName(cell).getString()
 
 
 def _items_total_table(doc, name: str):
@@ -4888,8 +5100,7 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert tbl.getCellByName("B4").getString() == "50"
     with reloaded_as_docx(ctx, doc) as docx_doc:
-        docx_tbl = docx_doc.getTextTables().getByIndex(0)
-        assert docx_tbl.getCellByName("B4").getString() == "50"
+        assert _reloaded_total(docx_doc, "B4") == "50"
 
     doc.getText().setString("")
     native = _items_total_table(doc, "WordSrc")
@@ -4910,8 +5121,7 @@ def test_table_row_delete_saved_docx_keeps_repaired_total_uno(ctx, doc):
         word_um.redo()
         assert word_tbl.getCellByName("B4").getString() == "50", word_tbl.getCellByName("B4").getString()
         with reloaded_as_docx(ctx, word_doc) as saved:
-            saved_tbl = saved.getTextTables().getByIndex(0)
-            assert saved_tbl.getCellByName("B4").getString() == "50"
+            assert _reloaded_total(saved, "B4") == "50"
 
 
 @native_test

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
@@ -1403,3 +1404,270 @@ def test_beginning_before_leading_table_with_protected_section_after_uno(ctx: An
         assert res_rec_fld["status"] == "error" and res_rec_fld["code"] == "PROTECTED_SECTION", res_rec_fld
     finally:
         sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_insert_before_bold_leadin_keeps_new_paragraph_plain_uno(ctx: Any, doc: Any) -> None:
+    """Blocks inserted before a bold lead-in stay plain while keeping the host's shared font/size."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    font, size = "Liberation Mono", 9.0
+
+    def _runs(para: Any) -> list[tuple[str, float, str, str, float]]:
+        return [
+            (
+                r.getString(),
+                float(r.getPropertyValue("CharWeight")),
+                str(r.getPropertyValue("CharStyleName") or ""),
+                str(r.getPropertyValue("CharFontName") or ""),
+                float(r.getPropertyValue("CharHeight")),
+            )
+            for r in iter_elements(para.createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text"
+        ]
+
+    def _seed_direct_bold() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        cur.setPropertyToDefault("CharStyleName")
+        text.insertString(cur, "Term.", False)
+        cur.goLeft(5, True)
+        cur.setPropertyValue("CharWeight", BOLD)
+        cur.collapseToEnd()
+        cur.setPropertyValue("CharWeight", NORMAL)
+        text.insertString(cur, " means this", False)
+        whole = text.createTextCursor()
+        whole.gotoStart(False)
+        whole.gotoEnd(True)
+        whole.setPropertyValues(("CharFontName", "CharHeight"), (font, size))
+
+    def _seed_strong() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="full_document", content="<p><strong>Term.</strong> means this</p>"
+        )
+        assert res["status"] == "ok", res
+
+    def _assert_plain_new(para: Any, expected: str, *, expect_font: tuple[str, float] | None = None) -> None:
+        assert para.getString() == expected
+        assert float(para.getPropertyValue("CharWeight")) == NORMAL
+        runs = _runs(para)
+        assert len(runs) == 1
+        assert runs[0][:3] == (expected, NORMAL, "")
+        if expect_font is not None:
+            assert runs[0][3:] == expect_font
+
+    def _direct_bold_runs() -> list[tuple[str, float, str, str, float]]:
+        return [("Term.", BOLD, "", font, size), (" means this", NORMAL, "", font, size)]
+
+    def _strong_runs() -> list[tuple[str, float, str]]:
+        return [(s, w, cs) for s, w, cs, _fn, _sz in _runs(body_paragraphs(text)[-1])]
+
+    # 1. Direct bold lead-in with shared direct font/size: multi-paragraph, mixed bold, empty <p></p>, and content control.
+    _seed_direct_bold()
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="beginning", content="<p>New one</p><p>New two</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 3
+    _assert_plain_new(paras[0], "New one", expect_font=(font, size))
+    _assert_plain_new(paras[1], "New two", expect_font=(font, size))
+    assert _runs(paras[2]) == _direct_bold_runs()
+
+    _seed_direct_bold()
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p><b>New</b> one</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2
+    assert _runs(paras[0]) == [("New", BOLD, "", font, size), (" one", NORMAL, "", font, size)]
+    assert _runs(paras[1]) == _direct_bold_runs()
+
+    _seed_direct_bold()
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p></p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 1
+    assert _runs(paras[0]) == _direct_bold_runs()
+
+    _seed_direct_bold()
+    cc = doc.createInstance("com.sun.star.text.ContentControl")
+    cc_cur = text.createTextCursor()
+    cc_cur.gotoStart(False)
+    cc_cur.goRight(5, True)
+    text.insertTextContent(cc_cur, cc, True)
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="means this", position="before", content="<p>New one</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2
+    _assert_plain_new(paras[0], "New one", expect_font=(font, size))
+    assert paras[1].getString() == "Term. means this"
+    text.setString("")
+
+    # 2. HTML <strong> lead-in (Strong Emphasis character style): beginning, search before, caret at start.
+    _seed_strong()
+    res = ApplyDocumentContent().execute(tool_ctx, target="beginning", content="<p>New one</p>")
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert len(paras) == 2
+    _assert_plain_new(paras[0], "New one")
+    assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+
+    _seed_strong()
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("lead_range")
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(5, True)
+    text.insertTextContent(bm_cur, bm, True)
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    _assert_plain_new(paras[0], "New one")
+    assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    assert doc.getBookmarks().getByName("lead_range").getAnchor().getString() == "Term."
+    doc.getBookmarks().getByName("lead_range").dispose()
+
+    _seed_strong()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    doc.getCurrentController().select(cur)
+    res = ApplyDocumentContent().execute(tool_ctx, target="selection", content="<p>New one</p>")
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    _assert_plain_new(paras[0], "New one")
+    assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+
+    # 3. Undo restores the exact original paragraph in one step.
+    _seed_direct_bold()
+    um = doc.getUndoManager()
+    undo_before = len(um.getAllUndoActionTitles())
+    res = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+    )
+    assert res["status"] == "ok", res
+    assert len(um.getAllUndoActionTitles()) == undo_before + 1
+    um.undo()
+    paras = body_paragraphs(text)
+    assert len(paras) == 1
+    assert _runs(paras[0]) == _direct_bold_runs()
+
+    # 4. Track Changes ON: inserted block is plain, Reject restores original, Accept keeps both.
+    _seed_strong()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+        )
+        assert res["status"] == "ok", res
+        paras = body_paragraphs(text)
+        _assert_plain_new(paras[0], "New one")
+        assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+        reject_all_changes(doc, ctx)
+        paras = body_paragraphs(text)
+        assert len(paras) == 1
+        assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    _seed_strong()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx, target="search", old_content="Term.", position="before", content="<p>New one</p>"
+        )
+        assert res["status"] == "ok", res
+        accept_all_changes(doc, ctx)
+        paras = body_paragraphs(text)
+        assert len(paras) == 2
+        _assert_plain_new(paras[0], "New one")
+        assert _strong_runs() == [("Term.", BOLD, "Strong Emphasis"), (" means this", NORMAL, "")]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+def test_end_insert_paragraph_and_table_matches_two_calls_uno(ctx: Any) -> None:
+    """Appending [paragraph, table] in one call matches the trailing style of two calls and keeps direct formatting."""
+    para = "<p>Uniform words</p>"
+    table = "<table><tr><td>Mike</td><td>November</td></tr></table>"
+
+    def tail_state(doc: Any) -> tuple[str, str]:
+        last = body_paragraphs(doc.getText())[-1]
+        return last.getPropertyValue("ParaStyleName"), last.getPropertyValue("NumberingStyleName")
+
+    for style, numbering in (("Standard", ""), ("Quotations", ""), ("Standard", "List 1")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para + table, "end")
+            one_call = tail_state(doc)
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            insert_content_at_position(doc, ctx, para, "end")
+            insert_content_at_position(doc, ctx, table, "end")
+            two_calls = tail_state(doc)
+        assert one_call == two_calls == ("Text body", ""), (style, numbering, one_call, two_calls)
+
+    # A single table with no preceding imported paragraph keeps the previous paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, table, "end")
+        assert tail_state(doc) == ("Standard", "")
+
+    # An explicit style before the table sets the trailing paragraph's follow style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, '<p data-lo-style="Quotations">Quoted</p>' + table, "end")
+        assert tail_state(doc) == ("Quotations", "")
+
+    # Restyling the kept trailing paragraph preserves inherited direct font formatting.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "Charlie", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValues(("CharFontName", "CharHeight"), ("Arial", 10.0))
+        insert_content_at_position(doc, ctx, para + table, "end")
+        insert_content_at_position(doc, ctx, "<p>Next clause</p>", "end")
+        last = body_paragraphs(text)[-1]
+        assert (last.getPropertyValue("CharFontName"), last.getPropertyValue("CharHeight")) == ("Arial", 10.0)
+
+    # A final spacer paragraph requested by the caller keeps its own style.
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        doc.getText().setString("Charlie")
+        insert_content_at_position(doc, ctx, para + table + '<p data-lo-style="Quotations">&nbsp;</p>', "end")
+        assert tail_state(doc) == ("Quotations", "")
+
+    # Inserting after the last paragraph matches target="end" on the kept trailing paragraph.
+    for style, numbering in (("Standard", ""), ("Standard", "List 1")):
+        with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+            text = doc.getText()
+            cur = text.createTextCursor()
+            text.insertString(cur, "Charlie", False)
+            cur.setPropertyValue("ParaStyleName", style)
+            if numbering:
+                cur.setPropertyValue("NumberingStyleName", numbering)
+            html_insert.insert_html_after_paragraph(doc, ctx, text, cur, para + table, apply_styles=True)
+            assert tail_state(doc) == ("Text body", ""), (style, numbering, tail_state(doc))

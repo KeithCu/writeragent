@@ -99,7 +99,6 @@ def test_executor_refuses_aliased_config_and_llm_client():
 
     # Explicit "writeragent" keeps matches_prefix's exact-only root case covered.
     executor = SandboxExecutor(additional_authorized_imports=[*sorted(PUBLIC_PLUGIN_IMPORTS), "writeragent"])
-    executor.send_tools({})
     for code in (
         "import writeragent.framework.config",
         "from writeragent.framework.client.llm_client import LlmClient",

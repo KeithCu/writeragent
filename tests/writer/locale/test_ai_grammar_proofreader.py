@@ -805,7 +805,7 @@ def test_ensure_persistence_bound_binds_the_background_writer_being_proofread() 
 
     bg_writer = _writer_model()
     focused_writer = _writer_model()
-    focused_writer.getRuntimeUID.return_value = "4"
+    focused_writer.RuntimeUID = "4"
     locale = MagicMock()
     ctx, desktop = _proofread_ctx_and_desktop(
         [bg_writer, focused_writer],
@@ -855,7 +855,7 @@ def test_ensure_persistence_bound_binds_each_of_several_unbound_writers() -> Non
 
     writers = [_writer_model() for _idx in range(3)]
     for idx, writer in enumerate(writers):
-        writer.getRuntimeUID.return_value = f"uid-{idx}"
+        writer.RuntimeUID = f"uid-{idx}"
     ids = [(writer, str(idx + 1)) for idx, writer in enumerate(writers)]
     ctx, desktop = _proofread_ctx_and_desktop(writers, ids=ids)
     gp.grammar_registry.clear_all()
@@ -882,9 +882,9 @@ def test_ensure_persistence_bound_ignores_scratch_writer_model(monkeypatch: pyte
     from plugin.writer.locale import grammar_persistence as gp
 
     scratch = _writer_model()
-    scratch.getRuntimeUID.return_value = "scratch-grammar-1"
+    scratch.RuntimeUID = "scratch-grammar-1"
     writer = _writer_model()
-    writer.getRuntimeUID.return_value = "user-grammar-1"
+    writer.RuntimeUID = "user-grammar-1"
     ctx, desktop = _proofread_ctx_and_desktop([scratch, writer], ids=[(scratch, "9"), (writer, "2")])
     monkeypatch.setattr(scratch_writer, "_scratch_uids", {"scratch-grammar-1"})
     gp.grammar_registry.clear_all()

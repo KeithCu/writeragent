@@ -119,11 +119,11 @@ class StatusRow:
     source: str = ""
 
 
-# Test & Typecheck row indexes in ``suite_specs()`` that also scan release-verify.yml.
-_RELEASE_VERIFY_MATCH: dict[int, tuple[str, ...]] = {
-    2: ("Release Verify", "ubuntu-26.04"),
-    3: ("Release Verify", "macos-latest"),
-    4: ("Release Verify", "windows-latest"),
+# Test & Typecheck row keys in ``suite_specs()`` that also scan release-verify.yml.
+_RELEASE_VERIFY_MATCH: dict[tuple[str, str], tuple[str, ...]] = {
+    ("Test & Typecheck", "ubuntu-26.04"): ("Release Verify", "ubuntu-26.04"),
+    ("Test & Typecheck", "macos-latest"): ("Release Verify", "macos-latest"),
+    ("Test & Typecheck", "windows-latest"): ("Release Verify", "windows-latest"),
 }
 
 
@@ -490,8 +490,8 @@ def collect_status(
     pending_by_workflow: dict[str, list[int]] = {}
     for index, spec in enumerate(specs):
         pending_by_workflow.setdefault(spec.workflow, []).append(index)
-    for index in _RELEASE_VERIFY_MATCH:
-        pending_by_workflow.setdefault("release-verify.yml", []).append(index)
+        if (spec.suite, spec.os) in _RELEASE_VERIFY_MATCH:
+            pending_by_workflow.setdefault("release-verify.yml", []).append(index)
 
     for workflow, indexes in pending_by_workflow.items():
         pending = set(indexes)
@@ -558,7 +558,7 @@ def collect_status(
                 for index in still_pending:
                     spec = specs[index]
                     if workflow == "release-verify.yml":
-                        alt = _RELEASE_VERIFY_MATCH.get(index)
+                        alt = _RELEASE_VERIFY_MATCH.get((spec.suite, spec.os))
                         if alt is None:
                             continue
                         match_spec = SuiteSpec(

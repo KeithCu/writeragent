@@ -1,19 +1,26 @@
 from __future__ import annotations
 
+import io
 import queue
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-
+from plugin.audio.recorder_service import Recording
 from plugin.chatbot.panel_voice import PanelVoiceController, stop_tts
 from plugin.chatbot.record_gesture import RecordGesture
-from plugin.chatbot.send_state import SendButtonState, SendMode
+from plugin.chatbot.send_state import SendButtonState, SendEvent, SendEventKind, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
+from plugin.chatbot.tool_loop_actions import assign_send_outcome
 from plugin.framework.async_stream import DrainOutcome, defer_until_drain_done
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.stream_batch import StreamQueueKind
+from plugin.framework.text_tokens import utf16_units
+from tests.chatbot.test_audio_recorder import _settle
+from tests.chatbot.test_panel import _AskBox, _make_send_listener
 from tests.framework.stream_test_helpers import _RecordingRearm, _clear_event_drain, _start_event_drain
 
 
@@ -700,3 +707,255 @@ def test_async_stt_finish_still_defers_close_onto_own_started_drain(tmp_path):
         assert events == ["b-done", "a-close"]
     finally:
         _clear_event_drain()
+
+
+@pytest.mark.parametrize("during_init", [False, True])
+def test_stop_rec_then_cleanup_leaves_panel_idle(tmp_path, during_init: bool):
+    """Stop Rec followed by release_open_microphone returns the panel to idle."""
+    wav = tmp_path / "take.wav"
+    wav.write_bytes(b"RIFF$\x00\x00\x00WAVEfmt " + b"\x00" * 40)
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdout = io.StringIO("")
+    child = Recording(ManagedSubprocess.wrap_existing(proc, label="audio-recorder"))
+
+    entered = threading.Event()
+    gate = threading.Event()
+
+    def gated_wait(*_args: Any, **_kwargs: Any) -> str:
+        entered.set()
+        assert gate.wait(timeout=5.0)
+        return str(wav)
+
+    listener = _make_send_listener()
+    listener.query_control = None
+    recorder = listener.audio_recorder
+    assert recorder is not None
+
+    seen_paths: list[str | None] = []
+    orig_on_stopped = listener._voice.on_capture_stopped
+
+    def _record_and_forward(path: str | None) -> None:
+        seen_paths.append(path)
+        orig_on_stopped(path)
+
+    listener._voice.on_capture_stopped = _record_and_forward
+
+    ready_patch = (
+        patch.object(child, "wait_ready", side_effect=gated_wait)
+        if during_init
+        else patch.object(child, "wait_ready")
+    )
+    finish_patch = (
+        patch.object(child, "terminate")
+        if during_init
+        else patch.object(child, "finish", side_effect=gated_wait)
+    )
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", return_value=str(wav)),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch("plugin.chatbot.panel.stop_tts"),
+        patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+        ready_patch,
+        finish_patch,
+    ):
+        try:
+            listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
+            if during_init:
+                assert entered.wait(timeout=5.0)
+            else:
+                _settle(recorder)
+            assert listener.sidebar_state.send.is_recording is True
+
+            listener.dispatch(SendEvent(SendEventKind.STOP_REC_CLICKED))
+            listener.queue_executor.process_queue()
+            assert listener._wait_for_take is True
+            assert listener.is_busy() is True
+            if not during_init:
+                assert entered.wait(timeout=5.0)
+
+            listener._voice.release_open_microphone()
+            gate.set()
+            _settle(recorder)
+            listener.queue_executor.process_queue()
+        finally:
+            gate.set()
+            _settle(recorder)
+
+    assert seen_paths == [None]
+    assert not wav.exists()
+    assert listener._wait_for_take is False
+    assert listener._send_cancellation is None
+    assert listener.sidebar_state.send.is_busy is False
+    assert listener.is_busy() is False
+
+
+@pytest.mark.parametrize("path_is_none", [True, False])
+def test_on_capture_stopped_clears_send_cancellation_before_close(tmp_path, path_is_none: bool):
+    """Both early-close branches of on_capture_stopped clear _send_cancellation before closing."""
+    listener = _make_send_listener()
+    listener.query_control = None
+    listener._wait_for_take = True
+    listener.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.BUSY, False, False, True),
+        tool_loop=None,
+    )
+    scope = SendCancellation()
+    listener._send_cancellation = scope
+    assert listener.is_busy() is True
+
+    wav_path: str | None = None
+    if not path_is_none:
+        wav = tmp_path / "stopped.wav"
+        wav.write_bytes(b"RIFF")
+        wav_path = str(wav)
+        scope.cancel()
+
+    seen_scope_on_close: list[Any] = []
+    orig_close = listener._close_turn_ui
+
+    def _spy_close(*, speak: bool) -> None:
+        seen_scope_on_close.append(listener._send_cancellation)
+        orig_close(speak=speak)
+
+    listener._close_turn_ui = _spy_close
+    with (
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value=None),
+    ):
+        listener._voice.on_capture_stopped(wav_path)
+
+    assert seen_scope_on_close == [None]
+    assert listener._send_cancellation is None
+    assert listener.is_busy() is False
+
+
+def test_close_turn_ui_clears_audio_wav_when_stopped(tmp_path):
+    """A native-audio turn ended by Stop deletes audio_wav_path before the next typed send."""
+    wav = tmp_path / "native.wav"
+    wav.write_bytes(b"RIFF")
+
+    listener = _make_send_listener()
+    listener.query_control = None
+    listener.audio_wav_path = str(wav)
+    listener._send_cancellation = SendCancellation()
+    listener._send_cancellation.cancel()
+    listener.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.BUSY, False, False, True),
+        tool_loop=None,
+    )
+    assign_send_outcome(listener, "stopped")
+
+    with patch("plugin.chatbot.panel_voice.get_config", return_value=False):
+        listener._close_turn_ui(speak=True)
+
+    assert listener.audio_wav_path is None
+    assert not wav.exists()
+
+
+def _listener_with_ask(text: str) -> tuple[Any, _AskBox]:
+    listener = _make_send_listener()
+    box = _AskBox(text)
+    listener.query_control = box
+    listener._append_response = MagicMock()
+    return listener, box
+
+
+def test_apply_stt_transcript_sends_before_plus_transcript_and_leaves_ask() -> None:
+    listener, box = _listener_with_ask("after")
+    query, should_exit = listener._voice._apply_stt_transcript("V", "before")
+    assert query == "before\nV"
+    assert should_exit is False
+    assert box.getText() == "after"
+
+    empty_query, empty_exit = listener._voice._apply_stt_transcript("", "before")
+    assert empty_query == "before"
+    assert empty_exit is False
+    assert box.getText() == "after"
+
+
+def test_stop_during_transcription_puts_before_transcript_and_after_in_ask() -> None:
+    listener, box = _listener_with_ask("after")
+    assign_send_outcome(listener, "stopped")
+    listener._voice._apply_stt_transcript("V", "before")
+    assert box.getText() == "before\nV\nafter"
+
+
+def test_transcription_error_keeps_text_typed_during_stt() -> None:
+    listener, box = _listener_with_ask("after")
+    listener._voice._record_stt_error(RuntimeError("stt failed"), "before", append_ui=False)
+    assert box.getText() == "before\nafter"
+
+
+def test_reap_stopped_take_appends_transcript_after_typed_text() -> None:
+    listener, box = _listener_with_ask("before")
+    listener.audio_wav_path = "/tmp/take.wav"
+    with (
+        patch.object(listener._voice, "transcribe_audio", return_value="V"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value=""),
+    ):
+        listener._voice._reap_stopped_take_into_ask()
+    assert box.getText() == "before\nV"
+
+
+def test_nothing_to_restore_leaves_typed_draft_untouched() -> None:
+    listener, box = _listener_with_ask("typing now ")
+    box.writes = 0
+    listener._voice._record_stt_error(RuntimeError("x"), "", append_ui=False)
+    assert box.getText() == "typing now "
+    assert box.writes == 0
+
+
+def test_restore_merge_puts_caret_at_end() -> None:
+    from types import SimpleNamespace
+
+    listener, box = _listener_with_ask("next 😀😀 ok")
+
+    def _selection(_name: str, *args: Any, **kwargs: Any) -> Any:
+        if args:
+            return SimpleNamespace(Min=args[0], Max=args[1])
+        return SimpleNamespace(**kwargs)
+
+    with patch("plugin.chatbot.panel.uno.createUnoStruct", side_effect=_selection):
+        listener._restore_query_text("before")
+    merged = "before\nnext 😀😀 ok"
+    utf16_len = utf16_units(merged)
+    assert box.getText() == merged
+    assert utf16_len > len(merged)
+    assert box.selection.Min == utf16_len
+    assert box.selection.Max == utf16_len
+
+
+def test_async_stt_send_raise_restores_before_transcript_and_after(tmp_path: Any) -> None:
+    wav = tmp_path / "take.wav"
+    wav.write_bytes(b"RIFF")
+    listener = _make_send_listener()
+    box = _AskBox("after")
+    listener.query_control = box
+    listener.audio_wav_path = str(wav)
+    listener._append_response = MagicMock()
+    posted: list[Any] = []
+    listener.queue_executor.post = lambda fn, **_kw: posted.append(fn)
+    listener.queue_executor.is_marshal_ready = lambda: True
+
+    def _boom(_query: str) -> None:
+        raise RuntimeError("x")
+
+    with (
+        patch("plugin.chatbot.panel_voice.run_in_background", side_effect=lambda fn, **_kw: fn()),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=True),
+        patch("plugin.audio.stt_service.transcribe", return_value="V"),
+        patch("plugin.audio.stt_service.status_for_transcription", return_value="Transcribing audio..."),
+        patch("plugin.framework.client.model_fetcher.get_text_model", return_value="chat"),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value="whisper-1"),
+        patch("plugin.framework.config.get_current_endpoint", return_value="https://example"),
+        patch("plugin.chatbot.panel_voice.get_current_endpoint", return_value="https://example"),
+    ):
+        assert listener._voice.try_start_async_stt("before", on_resolved=_boom) is True
+        assert len(posted) == 1
+        posted[0]()
+
+    assert box.getText() == "before\nV\nafter"

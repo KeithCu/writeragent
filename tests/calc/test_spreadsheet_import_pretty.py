@@ -331,11 +331,9 @@ def test_if_block_gives_the_taken_branch(formula, names, data, expected):
     assert block is not None and expr is not None
 
     block_exec = SandboxExecutor(additional_authorized_imports=[])
-    block_exec.send_tools({})
     block_exec.state["data"] = data
 
     expr_exec = SandboxExecutor(additional_authorized_imports=[])
-    expr_exec.send_tools({})
     expr_exec.state["data"] = data
 
     block_out = block_exec(block).output

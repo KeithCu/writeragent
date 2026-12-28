@@ -10,7 +10,7 @@ import pytest
 from plugin.calc.python.editor import apply_cell_save, data_binding_display, _maybe_apply_xl_static_rewrite
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.xl_static_rewrite import apply_xl_static_rewrite
-from plugin.tests.testing_utils import CalcCellStub, CalcDocStub
+from plugin.tests.testing_utils import CalcDocStub
 
 
 @pytest.mark.parametrize(
@@ -279,7 +279,7 @@ def test_maybe_apply_errors_on_dynamic_when_flag_on():
 
 def test_apply_cell_save_lifts_xl_when_flag_on():
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     with patch("plugin.calc.python.editor.get_config", return_value=True):
         result = apply_cell_save(
             doc,
@@ -298,7 +298,7 @@ def test_apply_cell_save_lifts_xl_when_flag_on():
 
 def test_apply_cell_save_merges_with_parsed_data_suffix():
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     parts = PyFormula.parse('=PY("x"; A1:A5)')
     assert parts is not None
     with patch("plugin.calc.python.editor.get_config", return_value=True):
@@ -318,12 +318,13 @@ def test_apply_cell_save_merges_with_parsed_data_suffix():
 
 
 def test_apply_cell_save_keeps_xl_when_formula_has_empty_argument():
-    cell = CalcCellStub()
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     parts = PyFormula.parse('=PY("x";;A1)')
     assert parts is not None
     with patch("plugin.calc.python.editor.get_config", return_value=True):
         apply_cell_save(
-            CalcDocStub(),
+            doc,
             cell,
             parsed_parts=parts,
             new_code='xl("A1").sum()',

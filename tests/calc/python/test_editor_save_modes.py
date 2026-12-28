@@ -125,7 +125,7 @@ def test_follow_save_untouched_data_box_leaves_formula_with_empty_argument():
 
 def test_apply_cell_save_with_data_binding():
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
 
     result = apply_cell_save(
         doc,
@@ -168,7 +168,7 @@ def test_build_editor_formula_save_preserves_data_suffix():
 
 def test_apply_cell_save_formula_mode():
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     parts = PyFormula.parse('=PYTHON("old"; C1:C5)')
     assert parts is not None
 
@@ -194,7 +194,7 @@ def test_apply_cell_save_formula_mode():
 
 def test_apply_cell_save_plain_text_mode():
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     parts = PyFormula.parse('=PYTHON("old"; C1:C5)')
     assert parts is not None
     code = "np.mean(data)\n"
@@ -717,7 +717,7 @@ def test_plain_save_reconciles_geometric_registry():
     from unittest.mock import patch
 
     doc = CalcDocStub()
-    cell = CalcCellStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
     with patch("plugin.calc.python.editor.after_py_cell_save") as mock_after:
         result = apply_cell_save(
             doc,

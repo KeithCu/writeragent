@@ -44,14 +44,30 @@ def test_lo_kill_when_cwd_has_no_makefile(tmp_path: Path) -> None:
     combined = proc.stdout + proc.stderr
     assert proc.returncode == 0, combined
     assert "No rule to make target" not in combined
-    assert "kill-libreoffice" in combined
+    assert "lo_kill.py" in combined
+    assert "--all" in combined
 
 
-def _make_dry_run(target: str, **env_overrides: str) -> str:
-    env = {k: v for k, v in os.environ.items() if k not in {"GITHUB_ACTIONS", "WRITERAGENT_CI_DEBUG"}}
+def _make_dry_run(target: str, *make_args: str, **env_overrides: str) -> str:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "GITHUB_ACTIONS",
+            "WRITERAGENT_CI_DEBUG",
+            "PYTEST_TIER",
+            "WRITERAGENT_UNO_TIER",
+            # Strip parent make flags so dry-runs inside `make pytest PYTEST_TIER=pr`
+            # do not inherit command-line overrides from the outer invocation.
+            "MAKEFLAGS",
+            "MFLAGS",
+            "GNUMAKEFLAGS",
+        }
+    }
     env.update(env_overrides)
     proc = subprocess.run(
-        ["make", "-n", "-C", str(PROJECT_ROOT), target],
+        ["make", "-n", "-C", str(PROJECT_ROOT), target, *make_args],
         check=False,
         capture_output=True,
         text=True,
@@ -158,3 +174,26 @@ def test_check_lo_python_rejects_interpreter_without_officehelper(tmp_path: Path
     assert "cannot import officehelper" in combined
     assert "project .venv" in combined
     assert "-m plugin.testing_runner" not in combined
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_make_test_bot_defaults_to_pr_tier_and_keeps_roundtrip_full() -> None:
+    """make test-bot defaults pytest and UNO to pr tier while keeping WRITERAGENT_ROUNDTRIP_FULL=1."""
+    # Pass PYTHON=true because GNU make still executes recipe lines containing
+    # $(MAKE) under -n, which would otherwise recurse into pytest.
+    out = _make_dry_run("test-bot", "PYTHON=true")
+    assert "not slow and not integration and not nightly" in out
+    assert 'PYTEST_TIER="pr"' in out
+    assert "WRITERAGENT_ROUNDTRIP_FULL=1" in out
+
+    out_all = _make_dry_run("test-bot", "PYTHON=true", "PYTEST_TIER=all")
+    assert "not nightly" not in out_all
+    assert 'PYTEST_TIER="all"' in out_all
+
+    out_nightly = _make_dry_run("test-bot", "PYTHON=true", "PYTEST_TIER=nightly")
+    assert "not slow and not integration and nightly" in out_nightly
+    assert 'PYTEST_TIER="nightly"' in out_nightly
+
+    out_pytest = _make_dry_run("pytest")
+    assert "not nightly" not in out_pytest
+    assert "and nightly" not in out_pytest

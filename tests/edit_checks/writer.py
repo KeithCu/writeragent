@@ -933,7 +933,8 @@ def writer_snapshot(doc: Any, drop: _Drop | None = None, *, styles: bool = True)
     """
     # Inside soffice no layout runs between two calls, so an added or deleted picture, formula or
     # table is not yet on (or off) the draw page. Reading the view's PageCount runs CalcLayout
-    # first (SwXTextView::getPropertyValue, sw/source/uibase/uno/unotxvw.cxx).
+    # first (SwXTextView::getPropertyValue, sw/source/uibase/uno/unotxvw.cxx). object_snapshot
+    # relies on the same read for shape positions.
     doc.getCurrentController().getPropertyValue("PageCount")
     parts = SnapshotParts()
     # ``visible`` drops each cell's plain content, so it is not read.
