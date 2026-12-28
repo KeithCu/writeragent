@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import html as html_lib
+import http.client
 import logging
 import os
 import re
@@ -1325,6 +1326,10 @@ def _fetch_remote_image(url: str, *, timeout: float) -> bytes | None:
                 total_bytes += len(chunk)
                 if total_bytes > _MAX_IMAGE_DECODE_BYTES:
                     return None
+            # http.client returns b"" on early EOF for bounded read(amt) instead of
+            # raising IncompleteRead, leaving the unread byte count in resp.length.
+            if resp.length:
+                raise http.client.IncompleteRead(b"".join(chunks), resp.length)
         if not chunks:
             return None
         return b"".join(chunks)
