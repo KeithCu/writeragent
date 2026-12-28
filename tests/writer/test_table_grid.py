@@ -725,8 +725,7 @@ def test_bind_other_table_formulas_rewrites_only_referring_native_cells() -> Non
         [],
         field_auto_update=False,
     )
-    rewritten = bind_other_table_formulas(doc, "Src")
-    assert rewritten == [("Other", "A1", "sum <Src.B2:B4>")]
+    bind_other_table_formulas(doc, "Src")
     assert other_set_calls == ["sum <Src.B2:B4>"]
     assert src_set_calls == []
     assert unrelated_set_calls == []
@@ -734,19 +733,33 @@ def test_bind_other_table_formulas_rewrites_only_referring_native_cells() -> Non
 
 
 def test_protected_merge_covers_band_detects_covered_protected_row() -> None:
-    """A protected vertical merge that starts above the deleted row is detected before formula repair."""
+    """A deleted row is refused only when one of its own boxes is protected, including a covered box."""
+    # Protect then merge: PrepareMerge copies the merged format onto the covered box.
     table = FakeTable(
         3,
         2,
         name="Covered",
         cell_names=["A1", "B1", "A2", "B2", "B3"],
         row_spans={"A2": 2},
-        protected={"A2"},
+        protected={"A2", "A3"},
+        covered={"A3"},
     )
-    assert protected_merge_covers_band(table, "row", 2) is True
-    assert protected_merge_covers_band(table, "row", 1) is False
+    assert protected_merge_covers_band(table, 2) is True
+    assert protected_merge_covers_band(table, 1) is True
+    # Merge then protect: the origin gets a private format and the covered box stays unprotected.
+    table_after = FakeTable(
+        3,
+        2,
+        name="After",
+        cell_names=["A1", "B1", "A2", "B2", "B3"],
+        row_spans={"A2": 2},
+        protected={"A2"},
+        covered={"A3"},
+    )
+    assert protected_merge_covers_band(table_after, 2) is False
+    assert protected_merge_covers_band(table_after, 1) is True
     table_open = FakeTable(3, 2, name="Open")
-    assert protected_merge_covers_band(table_open, "row", 1) is False
+    assert protected_merge_covers_band(table_open, 1) is False
 
 
 def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> None:

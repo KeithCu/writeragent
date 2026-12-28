@@ -1073,10 +1073,12 @@ class ManageTableStructure(ToolWriterTableBase):
                 zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
 
                 def _insert() -> None:
-                    # Untracked InsertRow/InsertCol convert only this table's formulas
-                    # (SwDoc::InsertRow / InsertCol, sw/source/core/docnode/ndtbl.cxx).
-                    if not uno_read(lambda: is_recording_changes(ctx.doc), False):
-                        bind_other_table_formulas(ctx.doc, name)
+                    # InsertRow/InsertCol convert only this table's formulas
+                    # (SwDoc::InsertRow / InsertCol, sw/source/core/docnode/ndtbl.cxx),
+                    # including a tracked insert, which still inserts the row.
+                    # Validate first: a bind then rollback would drop pending Redo.
+                    check_table_band(band, action, idx, axis_arg)
+                    bind_other_table_formulas(ctx.doc, name)
                     edit_table_band(band, action, idx, axis_arg)
 
                 _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
@@ -1100,18 +1102,18 @@ class ManageTableStructure(ToolWriterTableBase):
                     # adds an undo action, so a refusal after it has to be rolled back, which drops
                     # the user's pending Redo.
                     check_table_band(band, "delete", idx, axis_arg)
-                    # A protected merged cell that starts above this row is not in
-                    # band_names, so edit_lock misses it. Refuse before formula
-                    # rewrites: prepare would setFormula, and the refused delete
-                    # would then refresh fields and zero unrelated Word amounts.
-                    if protected_merge_covers_band(table, axis_arg, idx):
-                        raise ToolExecutionError(
-                            "LibreOffice left this %s in place. A protected merged cell may reach into it "
-                            "(the user can clear that with Table > Unprotect Cells), or the table may be a DDE link. "
-                            "Leave it and tell the user; other rows and columns can still be deleted."
-                            % axis_arg,
-                            code="TABLE_BAND_NOT_DELETED",
-                        )
+                    not_deleted = (
+                        "LibreOffice left this %s in place. A protected merged cell may reach into it "
+                        "(the user can clear that with Table > Unprotect Cells), or the table may be a DDE link. "
+                        "Leave it and tell the user; other rows and columns can still be deleted."
+                        % axis_arg
+                    )
+                    # A covered box of this row is not in band_names, so edit_lock
+                    # misses it. Refuse before formula rewrites: prepare would
+                    # setFormula, and the refused delete would then refresh fields
+                    # and zero unrelated Word amounts.
+                    if axis_arg == "row" and protected_merge_covers_band(table, idx):
+                        raise ToolExecutionError(not_deleted, code="TABLE_BAND_NOT_DELETED")
                     formula_state = prepare_formulas_for_band_delete(
                         ctx.doc, table, name, axis_arg, band_names
                     )
@@ -1119,13 +1121,7 @@ class ManageTableStructure(ToolWriterTableBase):
                     # removeByIndex ignores the outcome of SwDoc::DeleteRow/DeleteCol, and a
                     # protected cell merged from above is not in the band's names but may still block.
                     if band.getCount() == count:
-                        raise ToolExecutionError(
-                            "LibreOffice left this %s in place. A protected merged cell may reach into it "
-                            "(the user can clear that with Table > Unprotect Cells), or the table may be a DDE link. "
-                            "Leave it and tell the user; other rows and columns can still be deleted."
-                            % axis_arg,
-                            code="TABLE_BAND_NOT_DELETED",
-                        )
+                        raise ToolExecutionError(not_deleted, code="TABLE_BAND_NOT_DELETED")
                     finish_formulas_after_band_delete(ctx.doc, formula_state)
                     formula_warnings.extend(warnings_after_band_delete(formula_state, axis_arg))
                     return False
@@ -1234,19 +1230,18 @@ class TableMergeCells(ToolWriterTableBase):
         # SwDoc::MergeTable sets RedlineFlags::Ignore (sw/source/core/docnode/ndtbl.cxx), so merges
         # are never recorded as tracked changes; this is not wrapped in record_write.
         # mergeRange returns False on a DDE table or an old-model table whose block LibreOffice rejects.
-        def _merge() -> bool:
-            bind_other_table_formulas(ctx.doc, name)
-            return bool(cursor.gotoCellByName(last, True) and cursor.mergeRange())
-
         # Bind writes other tables' formulas, so group that with the merge as one Ctrl+Z step.
-        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Merge cells")):
-            merged = _merge()
-        if not merged:
-            return self._tool_error(
-                "LibreOffice could not merge %s:%s in table '%s'. "
-                "Leave the cells as they are and edit their text with table_set_cell."
-                % (first, last, name)
-            )
+        try:
+            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Merge cells")):
+                bind_other_table_formulas(ctx.doc, name)
+                if not (cursor.gotoCellByName(last, True) and cursor.mergeRange()):
+                    raise ToolExecutionError(
+                        "LibreOffice could not merge %s:%s in table '%s'. "
+                        "Leave the cells as they are and edit their text with table_set_cell."
+                        % (first, last, name)
+                    )
+        except ToolExecutionError as exc:
+            return format_error_payload(exc)
         # After mergeRange the cursor sits on the merged box, so getRangeName() is its name.
         result = _writer_grid_ok(table, name, merged_cell=str(cursor.getRangeName()))
         flag_untracked(
@@ -1317,18 +1312,19 @@ class TableSplitCell(ToolWriterTableBase):
         # records the new rows and Reject All removes them; SwTable::SplitCol (tblrwcl.cxx) records
         # nothing. A legacy old-model table splits rows through OldSplitRow (tblrwcl.cxx), which also
         # records nothing, but UNO does not expose the table model, so such a split is reported tracked.
-        def _split() -> bool:
-            if not uno_read(lambda: is_recording_changes(ctx.doc), False):
-                bind_other_table_formulas(ctx.doc, name)
-            return bool(cursor.splitRange(parts - 1, direction == "rows"))
+        def _split() -> None:
+            bind_other_table_formulas(ctx.doc, name)
+            if not cursor.splitRange(parts - 1, direction == "rows"):
+                raise ToolExecutionError(
+                    "LibreOffice could not split cell %s in table '%s'. "
+                    "Leave the cells as they are and edit their text with table_set_cell."
+                    % (cell_name, name)
+                )
 
-        split, recorded = record_write(ctx.doc, resolve_uno_context(ctx), _split)
-        if not split:
-            return self._tool_error(
-                "LibreOffice could not split cell %s in table '%s'. "
-                "Leave the cells as they are and edit their text with table_set_cell."
-                % (cell_name, name)
-            )
+        try:
+            _split_unused, recorded = record_write(ctx.doc, resolve_uno_context(ctx), _split)
+        except ToolExecutionError as exc:
+            return format_error_payload(exc)
         result = _writer_grid_ok(table, name, cell=cell_name, direction=direction, parts=parts)
         if recorded and direction == "rows":
             flag_tracked(result)

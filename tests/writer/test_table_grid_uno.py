@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO tests for Writer table grid and parent-nesting helpers."""
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import held_redlines, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.tables import (
@@ -514,36 +514,7 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
         assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0], (axis, res)
         assert len(titles) == 1, (axis, titles)
 
-    # 2. A refused middle-row delete is detected before formula rewrites, so unrelated Word totals stay intact.
-    doc.getText().setString("Lead\n")
-    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
-    refused_tbl = insert_named_table(
-        doc,
-        "RefusedCalc",
-        4,
-        2,
-        {"A1": "Item", "B1": "Val", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "Sum"},
-    )
-    refused_tbl.getCellByName("B4").setFormula("sum <B2:B3>")
-    refused_tbl.getCellByName("A2").setPropertyValue("IsProtected", True)
-    cur = refused_tbl.createCursorByCellName("A2")
-    cur.gotoCellByName("A3", True)
-    assert cur.mergeRange()
-    other_ref = insert_named_table(doc, "OtherRef", 1, 1)
-    other_ref.getCellByName("A1").setFormula("sum <RefusedCalc.B2:B3>")
-    currency_ref, _numeric = _add_unrelated_tables()
-
-    def _del_refused():
-        assert currency_ref.getCellByName("B4").getString() == "$1,500.50"
-        out = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="RefusedCalc", index=2)
-        return out, currency_ref.getCellByName("B4").getString()
-
-    res_ref, cur_ref = run_on_vcl_main(ctx, _del_refused)
-    assert res_ref["status"] == "error" and res_ref["code"] == "TABLE_BAND_NOT_DELETED", res_ref
-    assert cur_ref == "$1,500.50", cur_ref
-    assert "now 0" not in res_ref["message"], res_ref
-
-    # 3. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
+    # 2. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
     doc.getText().setString("Lead\n")
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
     insert_named_table(doc, "PlainOff", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2", "A3": "c", "B3": "3"})
@@ -559,7 +530,7 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     assert cur_off == "$1,500.50", cur_off
     assert "warnings" not in res_off, res_off
 
-    # 4. A refused delete no longer rewrites the mixed table's native formula, so its Word total stays intact.
+    # 3. A refused delete does not rewrite the mixed table's native formula, so its Word total stays intact.
     doc.getText().setString("Lead\n")
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
     src_mix = insert_named_table(
@@ -699,6 +670,17 @@ def _src_other_after_rename(doc, src_name: str, other_name: str):
     return src, other
 
 
+def _redline_table_names(doc):
+    """Table names of tracked changes, holding every redline until the last is read."""
+    held = held_redlines(doc.getRedlines())
+    names = []
+    for redline in held:
+        start = redline.getPropertyValue("RedlineStart")
+        table = start.getPropertyValue("TextTable")
+        names.append(None if table is None else str(table.getName()))
+    return names
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
@@ -728,17 +710,36 @@ def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
     assert undo_value == "60", (undo_formula, undo_value)
 
     doc.getText().setString("Lead\n")
-    _src_m, other_m = _src_other_after_rename(doc, "SrcMrg", "OtherMrg")
+    insert_named_table(
+        doc,
+        "SrcMrg",
+        5,
+        3,
+        {
+            "A1": "Item", "B1": "Note", "C1": "Cost",
+            "A2": "a", "B2": "x", "C2": "1",
+            "A3": "b", "B3": "y", "C3": "2",
+            "A4": "c", "B4": "z", "C4": "3",
+            "A5": "Total",
+        },
+    )
+    other_m = insert_named_table(doc, "OtherMrg", 1, 1)
+    other_m.getCellByName("A1").setFormula("sum <SrcMrg.C2:C4>")
+    unrel_m = insert_named_table(doc, "UnrelatedSrcMrg", 2, 2, {"A1": "x"})
+    doc.getTextFields().refresh()
+    unrel_m.setName("TmpSrcMrg")
+    unrel_m.setName("UnrelatedSrcMrg")
     um.clear()
 
     def _merge():
         out = TableMergeCells().execute(tool_ctx, name="SrcMrg", cell_range="A2:B2")
+        doc.getTextFields().refresh()
         return out, other_m.getCellByName("A1").getFormula(), other_m.getCellByName("A1").getString()
 
     res_m, formula_m, value_m = run_on_vcl_main(ctx, _merge)
     assert res_m["status"] == "ok", res_m
-    assert value_m == "60", (formula_m, value_m)
-    assert "B2:B4" not in formula_m, formula_m
+    assert value_m == "6", (formula_m, value_m)
+    assert "?" not in formula_m, formula_m
 
     doc.getText().setString("Lead\n")
     _src_s, other_s = _src_other_after_rename(doc, "SrcSpl", "OtherSpl")
@@ -753,11 +754,51 @@ def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
     assert res_s["status"] == "ok", res_s
     assert value_s == "60", (formula_s, value_s)
 
+    doc.getText().setString("Lead\n")
+    _src_tr, other_tr = _src_other_after_rename(doc, "SrcTrk", "OtherTrk")
+    um.clear()
+
+    def _tracked_insert():
+        doc.RecordChanges = True
+        try:
+            out = ManageTableStructure().execute(tool_ctx, action="insert", axis="row", name="SrcTrk", index=2)
+            doc.getTextFields().refresh()
+            return (
+                out,
+                other_tr.getCellByName("A1").getFormula(),
+                other_tr.getCellByName("A1").getString(),
+                _redline_table_names(doc),
+            )
+        finally:
+            doc.RecordChanges = False
+
+    res_tr, formula_tr, value_tr, tables_tr = run_on_vcl_main(ctx, _tracked_insert)
+    assert res_tr["status"] == "ok", res_tr
+    assert value_tr == "60", (formula_tr, value_tr)
+    assert "OtherTrk" not in tables_tr, tables_tr
+
+    doc.getText().setString("Lead\n")
+    src_stale, _other_stale = _src_other_after_rename(doc, "SrcStale", "OtherStale")
+    um.clear()
+
+    def _merge_stale_total():
+        src_stale.getCellByName("B2").setString("20")
+        doc.RecordChanges = True
+        try:
+            out = TableMergeCells().execute(tool_ctx, name="SrcStale", cell_range="A2:B2")
+            return out, doc.getRedlines().getCount()
+        finally:
+            doc.RecordChanges = False
+
+    res_stale, n_redlines = run_on_vcl_main(ctx, _merge_stale_total)
+    assert res_stale["status"] == "ok", res_stale
+    assert n_redlines == 0, n_redlines
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
-    """With FieldAutoUpdate on, a refused middle-row delete leaves unrelated Word amounts intact."""
+    """Protect-then-merge refuses a covered-row delete and keeps Word amounts; merge-then-protect lets LibreOffice delete that row."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
     src, other = _src_other_after_rename(doc, "SrcRef", "OtherRef")
@@ -786,3 +827,19 @@ def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
     assert rows == 5
     assert "now 0" not in res["message"], res
     assert other.getCellByName("A1").getString() == "60"
+
+    src_mp, _other_mp = _src_other_after_rename(doc, "SrcMP", "OtherMP")
+
+    def _merge_then_protect():
+        cur = src_mp.createCursorByCellName("A2")
+        cur.gotoCellByName("A3", True)
+        assert cur.mergeRange()
+        src_mp.getCellByName("A2").setPropertyValue("IsProtected", True)
+        covered_protected = src_mp.getCellByName("A3").getPropertyValue("IsProtected")
+        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="SrcMP", index=2)
+        return covered_protected, out, src_mp.getRows().getCount()
+
+    covered_protected, res_mp, rows_mp = run_on_vcl_main(ctx, _merge_then_protect)
+    assert covered_protected is False, covered_protected
+    assert res_mp["status"] == "ok", res_mp
+    assert rows_mp == 4, rows_mp
