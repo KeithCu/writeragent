@@ -1195,3 +1195,103 @@ def test_band_delete_propagates_rollback_failed_and_undo_leak_without_refresh():
     assert _run("rollback_failed") == 0
     # On undo leak, the delete already succeeded and refreshed once; the error handler must not refresh again.
     assert _run("undo_leak") == 1
+
+
+def test_table_structure_tools_warn_on_zeroed_word_totals():
+    """Every table-structure tool warns via WordTotalsZeroGuard when FieldAutoUpdate is on, and stays quiet when off or tracked-deleted."""
+
+    class _StructTable(FakeTable):
+        def __init__(self, *args, merge_ok=True, split_ok=True, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._merge_ok = merge_ok
+            self._split_ok = split_ok
+
+        def createCursorByCellName(self, cell_name):
+            return SimpleNamespace(
+                gotoCellByName=lambda _last, _expand: True,
+                mergeRange=lambda: self._merge_ok,
+                splitRange=lambda _cnt, _horiz: self._split_ok,
+                getRangeName=lambda: cell_name,
+            )
+
+    def _make_doc(*, auto_update: bool, merge_ok: bool = True, split_ok: bool = True):
+        body = FakeBodyText()
+        table = _StructTable(3, 3, name="Plain", anchor_text=body, merge_ok=merge_ok, split_ok=split_ok)
+        pres = ["$1,500.50"]
+        word_cell = SimpleNamespace(CellName="B4")
+        word_table = SimpleNamespace(getName=lambda: "Totals")
+        word_field = SimpleNamespace(
+            Content="sum (<B2:B3>)",
+            supportsService=lambda svc: svc == "com.sun.star.text.TextField.TableFormula",
+            getAnchor=lambda: SimpleNamespace(
+                getPropertyValue=lambda prop: word_cell if prop == "Cell" else (word_table if prop == "TextTable" else None)
+            ),
+            getPresentation=lambda _show: pres[0],
+        )
+        fields = MagicMock()
+        fields.createEnumeration.side_effect = lambda: FakeUnoEnum([word_field])
+        fields.refresh.side_effect = lambda: pres.__setitem__(0, "0")
+        settings = SimpleNamespace(FieldAutoUpdate=auto_update)
+        doc = FakeWriterDoc({"Plain": table}, body=body)
+        orig_create = doc.createInstance
+        doc.createInstance = lambda svc: settings if svc == "com.sun.star.document.Settings" else orig_create(svc)
+        doc.getTextFields = lambda: fields
+        doc.getCurrentController = lambda: SimpleNamespace(
+            getViewCursor=lambda: None,
+            getPropertyValue=lambda _p: 1,
+        )
+        return doc, fields
+
+    ops = [
+        ("insert_row", lambda ctx: ManageTableStructure().execute(ctx, action="insert", axis="row", name="Plain", index=1)),
+        ("insert_col", lambda ctx: ManageTableStructure().execute(ctx, action="insert", axis="column", name="Plain", index=1)),
+        ("merge", lambda ctx: TableMergeCells().execute(ctx, name="Plain", cell_range="A1:B1")),
+        ("split_rows", lambda ctx: TableSplitCell().execute(ctx, name="Plain", cell="A1", direction="rows", parts=2)),
+        ("split_cols", lambda ctx: TableSplitCell().execute(ctx, name="Plain", cell="A1", direction="columns", parts=2)),
+        ("table_insert", lambda ctx: TableInsert().execute(ctx, rows=2, columns=2)),
+        ("table_delete", lambda ctx: TableDelete().execute(ctx, name="Plain")),
+    ]
+
+    for label, run_op in ops:
+        doc_on, fields_on = _make_doc(auto_update=True)
+        res_on = run_op(SimpleNamespace(doc=doc_on, selection_pin=None))
+        assert res_on["status"] == "ok", (label, res_on)
+        fields_on.refresh.assert_called_once_with()
+        warns = res_on.get("warnings") or []
+        assert any("Totals" in w and "$1,500.50" in w and "now 0" in w for w in warns), (label, res_on)
+
+        doc_off, fields_off = _make_doc(auto_update=False)
+        res_off = run_op(SimpleNamespace(doc=doc_off, selection_pin=None))
+        assert res_off["status"] == "ok", (label, res_off)
+        fields_off.refresh.assert_not_called()
+        assert not any("now 0" in w for w in (res_off.get("warnings") or [])), (label, res_off)
+
+    # Failed merge/split do not refresh fields.
+    doc_m, fields_m = _make_doc(auto_update=True, merge_ok=False)
+    assert TableMergeCells().execute(SimpleNamespace(doc=doc_m), name="Plain", cell_range="A1:B1")["status"] == "error"
+    fields_m.refresh.assert_not_called()
+
+    doc_s, fields_s = _make_doc(auto_update=True, split_ok=False)
+    assert TableSplitCell().execute(SimpleNamespace(doc=doc_s), name="Plain", cell="A1", direction="rows", parts=2)["status"] == "error"
+    fields_s.refresh.assert_not_called()
+
+    # Tracked table_delete does not call DelTable or dirty fields, so it must not refresh.
+    table_tr = _TrackingTable(2, 1, cells={"A1": "Item"}, name="T")
+    doc_tr = _TrackingDoc({"T": table_tr})
+    word_cell = SimpleNamespace(CellName="B4")
+    word_table = SimpleNamespace(getName=lambda: "Totals")
+    word_field = SimpleNamespace(
+        Content="sum (<B2:B3>)",
+        supportsService=lambda svc: svc == "com.sun.star.text.TextField.TableFormula",
+        getAnchor=lambda: SimpleNamespace(
+            getPropertyValue=lambda prop: word_cell if prop == "Cell" else (word_table if prop == "TextTable" else None)
+        ),
+        getPresentation=lambda _show: "$1,500.50",
+    )
+    fields_tr = MagicMock()
+    fields_tr.createEnumeration.side_effect = lambda: FakeUnoEnum([word_field])
+    doc_tr.getTextFields = lambda: fields_tr
+    doc_tr.createInstance = lambda svc: SimpleNamespace(FieldAutoUpdate=True)
+    res_tr = TableDelete().execute(SimpleNamespace(doc=doc_tr, ctx=_uno_ctx_for(doc_tr)), name="T")
+    assert res_tr["status"] == "ok" and res_tr["tracked"] is True
+    fields_tr.refresh.assert_not_called()
