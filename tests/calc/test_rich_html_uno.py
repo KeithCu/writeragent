@@ -938,6 +938,46 @@ def test_insert_html_nested_table_refuses_array_below_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_insert_html_nested_table_array_footprint_uno(ctx, doc):
+    """Nested-table pastes refuse arrays the expanded rows reach and allow arrays just below a flattened paste."""
+    sheet = doc.getSheets().getByIndex(0)
+    nested = "<table><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>"
+    inner = "<table><tr><td>m1</td></tr><tr><td>m2</td></tr></table>"
+    bullets = (
+        "<table><tr><td>"
+        "<table><tr><td><ul><li>a</li><li>b</li><li>c</li></ul></td></tr>"
+        "<tr><td>d</td></tr></table>"
+        "</td></tr></table>"
+    )
+    cases = (
+        (bullets, "A5:A6", True),
+        ("<table><tr><td>" + nested + "<p>mid</p>" + inner + "</td></tr></table>", "A6:A7", True),
+        ("<table><tr><td><br>" + nested + "</td></tr></table>", "A4:A5", False),
+        (
+            "<table><tr><td>f</td></tr></table>"
+            "<table><tr><td>" + nested + "</td></tr></table>",
+            "A5:A6",
+            False,
+        ),
+    )
+    for html, array_range, refused in cases:
+        sheet.getCellRangeByName("A1:A20").clearContents(1023)
+        sheet.getCellRangeByName("A1").setString("keep")
+        sheet.getCellRangeByName(array_range).setArrayFormula("=1+1")
+        doc.calculateAll()
+        before = sheet.getCellRangeByName(array_range).getFormulaArray()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        if refused:
+            assert res.get("status") == "error", res
+            assert "is part of array" in (res.get("message") or ""), res
+            assert sheet.getCellRangeByName("A1").getString() == "keep"
+        else:
+            assert res.get("status") == "ok", res
+        assert sheet.getCellRangeByName(array_range).getFormulaArray() == before, array_range
+
+
+@native_test
+@with_native_doc("calc")
 def test_insert_cell_html_keeps_validation_comment_and_conditional_format_uno(ctx, doc):
     """Paragraph HTML keeps a cell's dropdown, comment, and conditional format, including across Undo."""
     sheet = doc.getSheets().getByIndex(0)

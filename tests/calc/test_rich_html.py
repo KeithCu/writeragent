@@ -577,6 +577,16 @@ def test_paste_footprint_counts_rows_under_nested_table():
         assert _paste_footprint([nested_then_row]) == (1, 6)
         # A paragraph after the table sits below that empty nested-table row.
         assert _paste_footprint([leading, para]) == (1, 6)
+        # A nested table whose first cell holds three list paragraphs occupies
+        # those extra rows, so the leading outer table covers six Calc rows.
+        bullets = _FakeTable(
+            [
+                [_FakeCell([_FakePara("a"), _FakePara("b"), _FakePara("c")])],
+                [_FakeCell([_FakePara("d")])],
+            ]
+        )
+        listed = _FakeTable([[_FakeCell([bullets, _FakePara("")])]])
+        assert _paste_footprint([listed]) == (1, 6)
 
 
 def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor():

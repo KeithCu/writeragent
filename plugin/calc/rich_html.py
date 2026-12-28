@@ -277,78 +277,33 @@ def _top_level_elements(temp_doc: Any) -> list[Any]:
     return elements
 
 
-def _row_cell_names(table: Any, row_index: int) -> list[str]:
-    """Cell names of *table* on *row_index* (0-based). Names end with the 1-based row."""
-    suffix = str(row_index + 1)
-    names: list[str] = []
-    for name in table.getCellNames():
-        split = len(name)
-        while split and name[split - 1].isdigit():
-            split -= 1
-        if name[split:] == suffix:
-            names.append(name)
-    return names
+def _cell_row_breaks(cell: Any) -> int:
+    """Extra Calc rows that *cell* content occupies beyond its host table row.
 
-
-def _table_paste_rows(table: Any) -> int:
-    """Rows that pasting *table* into Calc occupies.
-
-    A nested table with host text before it flattens into that cell. With no
-    preceding text it pastes as its own rows, and cells in that outer row stack
-    instead of sitting side by side. Writer leaves an empty paragraph after a
-    nested table; that paragraph occupies a Calc row unless a later cell in the
-    same outer row still has content to stack below it.
+    Every element except the last ends a row; a nested table adds its own rows.
+    ``ScRTFParser::ProcToken`` (`sc/source/filter/rtf/rtfparse.cxx`), ``RTF_PAR``
+    case, starts a new row only while ``pActDefault`` is null. ``RTF_INTBL``
+    calls ``NewCellRow``, which sets ``pActDefault``, unless the last token was
+    ``\\intbl``, ``\\cell`` or ``\\par``.
     """
-    row_count = int(table.getRows().getCount())
-    rows = 0
-    for r_idx in range(row_count):
-        spans = [_cell_paste_span(table.getCellByName(name)) for name in _row_cell_names(table, r_idx)]
-        if any(flag for _span, flag, _content, _empty in spans):
-            height = sum(span if (flag or content) else 0 for span, flag, content, _empty in spans)
-            last_expanded = max(i for i, (_span, flag, _content, _empty) in enumerate(spans) if flag)
-            later_content = any(content for _span, _flag, content, _empty in spans[last_expanded + 1 :])
-            if spans[last_expanded][3] and not later_content:
-                height += 1
-            rows += max(1, height)
-        else:
-            rows += 1
-    return max(1, rows)
-
-
-def _cell_paste_span(cell: Any) -> tuple[int, bool, bool, bool]:
-    """``(rows, expanded, has_content, trailing_empty)`` for one Writer table cell."""
     elements = list(iter_elements(cell.createEnumeration()))
-    saw_text = False
-    expanded = False
-    rows = 0
-    has_content = False
-    trailing_empty = False
-    for el in elements:
-        if is_text_table(el):
-            has_content = True
-            if saw_text:
-                return 1, False, True, False
-            rows += _table_paste_rows(el)
-            expanded = True
-            trailing_empty = False
-        elif el.getString():
-            has_content = True
-            saw_text = True
-            trailing_empty = False
-            if expanded:
-                rows += 1
-        elif expanded:
-            trailing_empty = True
-    if not expanded:
-        return 1, False, has_content, False
-    return max(rows, 1), True, True, trailing_empty
+    return sum(_nested_table_rows(el) if is_text_table(el) else 1 for el in elements[:-1])
+
+
+def _nested_table_rows(table: Any) -> int:
+    """Calc rows a nested *table* occupies, including extra rows inside its cells."""
+    return int(table.getRows().getCount()) + sum(
+        _cell_row_breaks(table.getCellByName(name)) for name in table.getCellNames()
+    )
 
 
 def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
     """Estimate ``(cols, rows)`` that pasting *elements* into Calc touches.
 
-    Nested-table rows are counted so the array-formula check covers the paste.
-    A merge the paste reaches outside this estimate ends unmerged.
+    The estimate drives the array-formula check, the locked-cell check and the
+    unmerge range. A nested table expands into extra rows when it is the first
+    content of the outer table's first cell and the previous top-level element
+    is not a table.
     """
     cols = 1
     rows = 0
@@ -357,7 +312,14 @@ def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
             # Writer RTF starts a leading table one row below the anchor.
             if index == 0:
                 rows += 1
-            rows += _table_paste_rows(el)
+            rows += int(el.getRows().getCount())
+            first_cell = el.getCellByName(el.getCellNames()[0])
+            first_els = list(iter_elements(first_cell.createEnumeration()))
+            prev_is_table = index > 0 and is_text_table(elements[index - 1])
+            # Nested rows expand only from the first cell, and only when that
+            # cell starts with a table and this table does not follow another.
+            if first_els and is_text_table(first_els[0]) and not prev_is_table:
+                rows += _cell_row_breaks(first_cell)
             row_set = el.getRows()
             row_count = int(row_set.getCount())
             # SwXTableColumns::getCount returns only the first row's box count
