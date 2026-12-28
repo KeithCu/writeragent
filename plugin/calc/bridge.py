@@ -23,14 +23,16 @@ sheets, cells, and ranges.
 
 from typing import Any, NamedTuple
 
-from plugin.framework.errors import CalcError, UnoObjectError, name_miss_details, uno_read
+from plugin.framework.errors import CalcError, UnoObjectError, is_disposal, name_miss_details, uno_read
 from plugin.calc.address_utils import (
     format_range_address,
+    match_known_sheet_prefix,
     parse_address,
     parse_range_string,
     qualify_a1,
     split_sheet_and_name,
     split_sheet_prefix,
+    unreadable_range_message,
 )
 from plugin.framework.doc_type import is_calc
 
@@ -127,6 +129,23 @@ class CalcBridge:
         """
         return self.get_sheet(name) if name else self.get_active_sheet()
 
+    def _sheet_names(self) -> tuple[str, ...]:
+        return tuple(self.doc.getSheets().getElementNames())
+
+    def _ref_with_known_sheet(self, ref: str) -> str:
+        """Rewrite *ref* to Calc's quoted prefix when it names a document sheet.
+
+        ``split_sheet_prefix`` needs a doubled apostrophe (``'Bob''s list'.B1``).
+        Models write ``Bob's list.B1`` and ``'Bob's list'.B1``; matching the
+        document's sheet names recovers those spellings.
+        """
+        if split_sheet_prefix(ref)[0] is not None:
+            return ref
+        hit = match_known_sheet_prefix(ref, self._sheet_names())
+        if hit is None:
+            return ref
+        return qualify_a1(hit[0], hit[1])
+
     def resolve(self, ref: str, sheet_name: str | None = None) -> tuple[Any, str]:
         """Resolve a possibly sheet-qualified reference.
 
@@ -134,7 +153,7 @@ class CalcBridge:
         prefix on the reference wins over *sheet_name*; disagreeing is an
         error rather than a silent choice.
         """
-        address, name = split_sheet_and_name(ref, sheet_name)
+        address, name = split_sheet_and_name(self._ref_with_known_sheet(ref), sheet_name)
         sheet = self.sheet_or_active(name)
         return sheet, address
 
@@ -227,7 +246,7 @@ class CalcBridge:
         caller that has already resolved the active sheet still honours an
         explicit ``Sheet1.A1:C5``.
         """
-        prefix, range_str = split_sheet_prefix(range_str)
+        prefix, range_str = split_sheet_prefix(self._ref_with_known_sheet(range_str))
         if prefix is not None:
             sheet = self.get_sheet(prefix)
         start, end = parse_range_string(range_str)
@@ -255,11 +274,18 @@ class CalcBridge:
             if cells is not None:
                 return cells
 
-        prefix, _unused_bare = split_sheet_prefix(range_or_address)
-        sheet, address = self.resolve(range_or_address, None if prefix else sheet_name)
+        readable = self._ref_with_known_sheet(range_or_address)
+        prefix, _unused_bare = split_sheet_prefix(readable)
+        sheet, address = self.resolve(readable, None if prefix else sheet_name)
 
         if ":" in address:
-            return self.get_cell_range(sheet, address)
+            try:
+                return self.get_cell_range(sheet, address)
+            except ValueError as exc:
+                raise CalcError(
+                    unreadable_range_message(range_or_address, self._sheet_names()),
+                    code="INVALID_PARAM",
+                ) from exc
 
         try:
             col, row = parse_address(address)
@@ -270,7 +296,15 @@ class CalcBridge:
             # (ScCellRangeObj::getScCellRangeByName, cellsuno.cxx) then accepts a
             # database range name and raises RuntimeException for anything else,
             # including a named expression.
-            return sheet.getCellRangeByName(address)
+            try:
+                return sheet.getCellRangeByName(address)
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+                raise CalcError(
+                    unreadable_range_message(range_or_address, self._sheet_names()),
+                    code="INVALID_PARAM",
+                ) from exc
 
 
 def calc_selection_to_a1(doc: Any) -> str | None:

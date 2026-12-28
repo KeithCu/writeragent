@@ -2773,3 +2773,81 @@ def test_mutate_ranges_leaked_undo_context_propagates():
     assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
     assert "Failed on range" not in str(exc_info.value)
     assert "Ctrl+Z" not in str(exc_info.value)
+
+
+def _bobs_list_doc() -> tuple[MagicMock, MagicMock]:
+    """Calc doc whose second sheet is named Bob's list, with B1 holding ``hello``."""
+    from plugin.calc.calc_utils import TEXT
+
+    doc = mark_calc(MagicMock())
+    doc.isReadonly.return_value = False
+    doc.NamedRanges.hasByName.return_value = False
+    doc.getUndoManager.return_value = FakeUndoManager()
+
+    bobs = MagicMock()
+    bobs.getName.return_value = "Bob's list"
+    bobs.NamedRanges.hasByName.return_value = False
+    bobs.isProtected.return_value = False
+    cell = MagicMock()
+    addr = SimpleNamespace(Sheet=1, StartColumn=1, StartRow=0, EndColumn=1, EndRow=0)
+    cell.getRangeAddress.return_value = addr
+    cell.getCellByPosition.return_value = cell
+    cell.getSpreadsheet.return_value = bobs
+    cell.getDataArray.return_value = (("hello",),)
+    cell.getFormulaArray.return_value = (("hello",),)
+    cell.getType.return_value = TEXT
+    bobs.getCellByPosition.return_value = cell
+    bobs.getCellRangeByName.side_effect = RuntimeError("no such range")
+
+    active = MagicMock()
+    active.getName.return_value = "Sheet1"
+    active.NamedRanges.hasByName.return_value = False
+    active.isProtected.return_value = False
+    active.getCellRangeByName.side_effect = RuntimeError("com.sun.star.uno.RuntimeException")
+    doc.getCurrentController.return_value.getActiveSheet.return_value = active
+
+    sheets = MagicMock()
+    sheets.hasByName.side_effect = lambda n: n in ("Sheet1", "Bob's list")
+    sheets.getByName.side_effect = lambda n: bobs if n == "Bob's list" else active
+    sheets.getElementNames.return_value = ("Sheet1", "Bob's list")
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = lambda i: active if i == 0 else bobs
+    doc.getSheets.return_value = sheets
+    return doc, bobs
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["Bob's list.B1", "'Bob's list'.B1", "Bob's list!B1"],
+)
+def test_read_range_reaches_apostrophe_sheet(spelling: str) -> None:
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    res = calc_tool("read_range").execute_safe(ctx, range=[spelling])
+    assert res["status"] == "ok"
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["Bob's list.B1", "'Bob's list'.B1", "Bob's list!B1"],
+)
+def test_write_range_reaches_apostrophe_sheet(spelling: str) -> None:
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    with patch("plugin.calc.cells.CellManipulator") as manip_cls:
+        manip = manip_cls.return_value
+        manip.plan_write.return_value = WritePlan("cells", spelling)
+        manip.commit_write.return_value = {"message": "wrote"}
+        res = calc_tool("write_range").execute_safe(ctx, range=[spelling], values="hello")
+    assert res["status"] == "ok"
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+def test_unreadable_range_message_shows_quoted_sheet_spelling() -> None:
+    doc, _bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    res = calc_tool("read_range").execute_safe(ctx, range=["???"])
+    assert res["status"] == "error"
+    assert "Could not read range" in res["message"]
+    assert "'Bob''s list'.B1" in res["message"]
