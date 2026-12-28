@@ -14,7 +14,7 @@ import uno  # noqa: F401
 from com.sun.star.awt import Size
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
@@ -22,6 +22,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.html_replace import (
     replace_full_document,
     replace_single_range_with_content,
@@ -922,3 +923,202 @@ def test_whole_text_search_replace_keeps_header_text_boxes_uno(ctx: Any, doc: An
     assert tuple(doc.getTextFrames().getElementNames()) == ("HeaderBox",)
     assert _dp_names() == ["BoxPic", "HeaderBox"]
     assert len(list(iter_elements(header.createEnumeration()))) == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc: Any) -> None:
+    """Whole multi-paragraph header replaces and plain-text empty whole-text replaces keep AT_PARAGRAPH frames."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    body = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+    undo_mgr = doc.getUndoManager()
+
+    def _dp_names() -> list[str]:
+        dp = doc.getDrawPage()
+        return sorted(shape_name(dp.getByIndex(i)) for i in range(dp.getCount()))
+
+    def _clear() -> None:
+        header.setString("")
+        body.setString("")
+        for _pass in range(5):
+            dp = doc.getDrawPage()
+            if dp.getCount() == 0:
+                break
+            for idx in range(dp.getCount() - 1, -1, -1):
+                dp.getByIndex(idx).dispose()
+
+    def _seed(text_obj: Any, paras: tuple[str, ...], kind: str, anchor_para: int = 0) -> None:
+        _clear()
+        cur = text_obj.createTextCursor()
+        for idx, line in enumerate(paras):
+            if idx:
+                text_obj.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+            text_obj.insertString(cur, line, False)
+        anchor = text_obj.createTextCursor()
+        anchor.gotoStart(False)
+        for _step in range(anchor_para):
+            anchor.gotoNextParagraph(False)
+        if kind == "frame":
+            frame = doc.createInstance("com.sun.star.text.TextFrame")
+            frame.AnchorType = AT_PARAGRAPH
+            frame.Width, frame.Height = 4000, 2000
+            text_obj.insertTextContent(anchor, frame, False)
+            frame.setName("KeepBox")
+            frame.getText().setString("Box text")
+        elif kind == "textbox":
+            shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+            shape.AnchorType = AT_PARAGRAPH
+            shape.setSize(Size(4000, 2000))
+            text_obj.insertTextContent(anchor, shape, False)
+            shape.setName("KeepTB")
+            shape.setPropertyValue("TextBox", True)
+            shape.getPropertyValue("TextBoxContent").getText().setString("TB text")
+        else:
+            pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+            pic.GraphicURL = uno.systemPathToFileUrl(logo_32_path())
+            pic.AnchorType = AT_PARAGRAPH
+            text_obj.insertTextContent(anchor, pic, False)
+            pic.setName("KeepLogo")
+
+    # 1. Whole multi-paragraph header: HTML block (reports SHAPES_MOVED when box moves),
+    # HTML inline, plain shrinking, and plain empty.
+    for kind, anchor_para, content, expected, expect_moved in (
+        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", True),
+        ("textbox", 0, "<b>Inline</b>", "Inline", False),
+        ("frame", 1, "New1", "New1", False),
+        ("logo", 0, "", "", False),
+    ):
+        _seed(header, ("Hdr1", "Hdr2"), kind, anchor_para)
+        before_dp = _dp_names()
+        res = apply_tool.execute(tctx, target="search", old_content="Hdr1\nHdr2", content=content)
+        assert res.get("status") == "ok", (kind, anchor_para, content, res)
+        assert header.getString() == expected, (kind, anchor_para, content, repr(header.getString()))
+        assert _dp_names() == before_dp, (kind, anchor_para, content, before_dp, _dp_names())
+        warn_codes = [w.get("code") for w in res.get("warnings", [])]
+        assert ("SHAPES_MOVED" in warn_codes) == expect_moved, (kind, content, warn_codes)
+        undo_mgr.undo()
+        assert header.getString() == "Hdr1\nHdr2", (kind, anchor_para, content, "undo")
+        assert _dp_names() == before_dp, (kind, anchor_para, content, "undo dp")
+        undo_mgr.redo()
+        assert header.getString() == expected, (kind, anchor_para, content, "redo")
+        assert _dp_names() == before_dp, (kind, anchor_para, content, "redo dp")
+
+    # 1b. Whole multi-paragraph header HTML: dropped picture wrapper deletes the picture, kept wrapper leaves one.
+    _seed(header, ("Hdr1", "Hdr2"), "logo", 0)
+    res = apply_tool.execute(tctx, target="search", old_content="Hdr1\nHdr2", content="<p>New1</p><p>New2</p>")
+    assert res.get("status") == "ok" and _dp_names() == [], (res, _dp_names())
+    undo_mgr.undo()
+    assert _dp_names() == ["KeepLogo"], _dp_names()
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Hdr1\nHdr2",
+        content='<div><div id="KeepLogo"><img alt="" src=""/></div>New1</div><p>New2</p>',
+    )
+    assert res.get("status") == "ok" and _dp_names() == ["KeepLogo"], (res, _dp_names())
+
+    # 2. Whole one-paragraph text: plain-text empty replacement in header and body keeps frame, style, and PageDescName.
+    for where, text_obj, kind in (
+        ("header", header, "frame"),
+        ("header", header, "textbox"),
+        ("body", body, "frame"),
+        ("body", body, "logo"),
+    ):
+        _seed(text_obj, ("SoloTok",), kind)
+        if where == "body" and kind == "frame":
+            cur = body.createTextCursor()
+            cur.gotoStart(False)
+            cur.setPropertyValue("ParaStyleName", "Heading 1")
+            cur.setPropertyValue("PageDescName", "First Page")
+        before_dp = _dp_names()
+        res = apply_tool.execute(tctx, target="search", old_content="SoloTok", content="")
+        assert res.get("status") == "ok", (where, kind, res)
+        assert text_obj.getString() == "", (where, kind, repr(text_obj.getString()))
+        assert _dp_names() == before_dp, (where, kind, before_dp, _dp_names())
+        if where == "body" and kind == "frame":
+            cur = body.createTextCursor()
+            cur.gotoStart(False)
+            assert cur.getPropertyValue("ParaStyleName") == "Heading 1"
+            assert cur.getPropertyValue("PageDescName") == "First Page"
+        undo_mgr.undo()
+        assert text_obj.getString() == "SoloTok", (where, kind, "undo")
+        assert _dp_names() == before_dp, (where, kind, "undo dp")
+        undo_mgr.redo()
+        assert text_obj.getString() == "", (where, kind, "redo")
+        assert _dp_names() == before_dp, (where, kind, "redo dp")
+
+    # 3. Whole one-paragraph body ending in a footnote keeps the frame on plain empty replace.
+    _seed(body, ("Solo",), "frame")
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    body.insertTextContent(body.getEnd(), fn, False)
+    fn.getText().setString("note")
+    res = apply_tool.execute(tctx, target="search", old_content="Solo1", content="")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "" and _dp_names() == ["KeepBox"], (repr(body.getString()), _dp_names())
+    assert doc.getFootnotes().getCount() == 0
+    undo_mgr.undo()
+    assert body.getString() == "Solo1" and _dp_names() == ["KeepBox"] and doc.getFootnotes().getCount() == 1
+
+    # 4. Partial body multi-paragraph range deletes the anchored object with its paragraph, as on master.
+    _seed(body, ("Intro", "Mid1", "Mid2", "Mid3", "Tail"), "logo", anchor_para=2)
+    res = apply_tool.execute(tctx, target="search", old_content="Mid1\nMid2\nMid3", content="Mid1\nMid3")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "Intro\nMid1\nMid3\nTail"
+    assert _dp_names() == [], _dp_names()
+
+    # 5. Body with AT_PARAGRAPH + AT_CHARACTER frames: HTML read-edit-write keeps both once without crashing.
+    get_tool = GetDocumentContent()
+    _seed(body, ("Alpha one", "Beta two"), "frame", anchor_para=0)
+    char_anchor = body.createTextCursor()
+    char_anchor.gotoStart(False)
+    char_anchor.gotoNextParagraph(False)
+    char_anchor.goRight(4, False)
+    char_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    char_frame.AnchorType = AT_CHARACTER
+    char_frame.Width, char_frame.Height = 3000, 1500
+    body.insertTextContent(char_anchor, char_frame, False)
+    char_frame.setName("CharBox")
+    char_frame.getText().setString("Char text")
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_html = read["content"].replace("Alpha", "Gamma")
+    res = apply_tool.execute(tctx, target="search", old_content="Alpha one\nBeta two", content=edited_html)
+    assert res.get("status") == "ok", res
+    assert body.getString() == "Gamma one\nBeta two", repr(body.getString())
+    assert sorted(doc.getTextFrames().getElementNames()) == ["CharBox", "KeepBox"]
+    assert _dp_names() == ["CharBox", "KeepBox"], _dp_names()
+    undo_mgr.undo()
+    assert body.getString() == "Alpha one\nBeta two"
+    assert _dp_names() == ["CharBox", "KeepBox"], _dp_names()
+
+    # 6. Two-paragraph body with AT_PARAGRAPH frame whose own text changes in HTML leaves one updated frame.
+    _seed(body, ("Alpha one", "Beta two"), "frame", anchor_para=0)
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_box_html = read["content"].replace("Box text", "Box CHANGED")
+    res = apply_tool.execute(tctx, target="search", old_content="Alpha one\nBeta two", content=edited_box_html)
+    assert res.get("status") == "ok", res
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",), doc.getTextFrames().getElementNames()
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
+    undo_mgr.undo()
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
+
+    # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
+    _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
+    sec_cur = body.createTextCursor()
+    sec_cur.gotoStart(False)
+    sec_cur.gotoNextParagraph(False)
+    sec_cur.gotoEndOfParagraph(True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("MidSec")
+    body.insertTextContent(sec_cur, sec, True)
+    res = apply_tool.execute(tctx, target="search", old_content="Aa\nBb\nCc", content="<p>New</p>")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "New", repr(body.getString())
+    undo_mgr.undo()
+    assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]

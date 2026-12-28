@@ -1028,6 +1028,117 @@ def anchors_paragraph_objects(para: Any) -> bool:
     return enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent"))
 
 
+_PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK (offapi/com/sun/star/text/ControlCharacter.idl)
+
+
+def range_covers_whole_text(text_obj: Any, text_range: Any) -> bool:
+    """True when *text_range* spans from the start of *text_obj*'s first paragraph to *text_obj*'s end."""
+    if text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0:
+        return False
+    first = next(iter_elements(text_obj.createEnumeration()), None)
+    return (
+        first is not None
+        and supports_service(first, PARAGRAPH_SERVICE)
+        and text_obj.compareRegionStarts(text_range.getStart(), first.getStart()) == 0
+    )
+
+
+def guard_whole_text(text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
+    """Add a trailing guard paragraph when *text_range* spans all of *text_obj* and holds an ``AT_PARAGRAPH`` object.
+
+    Deleting from start to end of a section takes its ``AT_PARAGRAPH`` frames and shapes with it
+    (``IsSelectFrameAnchoredAtPara``, ``sw/source/core/undo/undobj.cxx:1763,1770``). Inserting a
+    trailing paragraph shifts ``IsAtEndOfSection2`` off the replaced text until
+    ``drop_guard_paragraph`` removes the guard. Returns ``(text_range, None)`` when no guard is
+    needed, or ``(clamped_range, guard)`` because inserting at ``text_obj.getEnd()`` expands
+    *text_range* past the break. Call only when Track Changes is off. A whole text containing a
+    ``TextSection`` still loses its ``AT_PARAGRAPH`` objects.
+    """
+    if not range_covers_whole_text(text_obj, text_range) or not any(
+        supports_service(el, PARAGRAPH_SERVICE) and anchors_paragraph_objects(el)
+        for el in iter_elements(text_obj.createEnumeration())
+    ):
+        return text_range, None
+    text_obj.insertControlCharacter(text_obj.getEnd(), _PARAGRAPH_BREAK, False)
+    guard = text_obj.createTextCursorByRange(text_obj.getEnd())
+    end = text_obj.createTextCursorByRange(guard)
+    end.goLeft(1, False)
+    clamped = text_obj.createTextCursorByRange(text_obj.getStart())
+    clamped.gotoRange(end, True)
+    return clamped, guard
+
+
+def drop_guard_paragraph(text_obj: Any, guard: Any) -> None:
+    """Remove the empty last paragraph, holding *guard*, added by ``guard_whole_text`` or ``_clear_around_shapes``."""
+    paras = list(iter_elements(text_obj.createEnumeration()))
+    # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
+    if len(paras) >= 2 and supports_service(paras[-2], TEXT_TABLE_SERVICE):
+        return
+    # Nothing was imported (or the whole text was emptied): deleting the break directly would cover
+    # the whole text and take every anchored shape. When the guard paragraph itself carries no
+    # anchored object, SwXParagraph::dispose calls DelFullPara
+    # (sw/source/core/unocore/unoparagraph.cxx:1184), removing only the guard node without joining
+    # so the first paragraph keeps its anchored objects, page style, and direct properties. When an
+    # AT_CHARACTER shape (such as a header watermark) landed on the guard paragraph when the break
+    # was inserted, disposing the guard would delete it; open an empty break at the start, join the
+    # guard onto the middle paragraph so all shapes meet there, and dispose the empty leading node.
+    if len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras):
+        guard_has_obj = anchors_paragraph_objects(paras[1]) or any(
+            kind == "Frame" for _portion, kind in iter_portions(paras[1].createEnumeration())
+        )
+        if not guard_has_obj:
+            paras[1].dispose()
+            return
+        text_obj.insertControlCharacter(text_obj.getStart(), _PARAGRAPH_BREAK, False)
+        guard.goLeft(1, True)
+        guard.setString("")
+        next(iter_elements(text_obj.createEnumeration())).dispose()
+        return
+    guard.goLeft(1, True)
+    guard.setString("")
+
+
+def clear_range_keeping_para_objects(text_obj: Any, doomed: Any) -> None:
+    """Delete *doomed* untracked while keeping ``AT_PARAGRAPH`` objects anchored in its paragraphs.
+
+    A multi-paragraph ``setString("")`` satisfies ``IsSelectFrameAnchoredAtPara``
+    (``sw/source/core/undo/undobj.cxx:1760-1774``) for objects on any interior paragraph or fully
+    covered edge paragraph. Emptying each paragraph's clipped text first and then deleting each
+    paragraph break one step at a time makes ``IsNotBackspaceHeuristic`` false so ``sw_JoinText``
+    moves surviving ``AT_PARAGRAPH`` objects onto the joined paragraph instead of deleting them.
+    Callers whose *doomed* covers all of *text_obj* must add a guard paragraph first via
+    ``guard_whole_text`` so the final break or lone-paragraph delete does not hit
+    ``IsAtStartOfSection2 && IsAtEndOfSection2``. A whole text containing a ``TextSection`` still
+    loses its ``AT_PARAGRAPH`` objects.
+    """
+    elems = list(iter_elements(enumerable_range(doomed).createEnumeration()))
+    if len(elems) < 2 or not any(
+        supports_service(el, PARAGRAPH_SERVICE) and anchors_paragraph_objects(el)
+        for el in elems
+    ):
+        doomed.setString("")
+        return
+    paras: list[Any] = []
+    for el in elems:
+        if supports_service(el, TEXT_TABLE_SERVICE):
+            text_obj.removeTextContent(el)
+        elif supports_service(el, PARAGRAPH_SERVICE):
+            paras.append(el)
+    if len(paras) < 2:
+        doomed.setString("")
+        return
+    join = text_obj.createTextCursorByRange(doomed.getStart())
+    end_pos = doomed.getEnd()
+    for idx in range(len(paras) - 1, -1, -1):
+        span = text_obj.createTextCursorByRange(join if idx == 0 else paras[idx].getStart())
+        span.gotoRange(end_pos if idx == len(paras) - 1 else paras[idx].getEnd(), True)
+        if not span.isCollapsed():
+            span.setString("")
+    for _idx in range(len(paras) - 1):
+        if join.goRight(1, True):
+            join.setString("")
+
+
 @dataclass
 class DeletionState:
     """Tracked-deletion state across consecutive paragraphs of one ``XText``.
