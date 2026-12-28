@@ -2765,7 +2765,9 @@ def test_lint_exception_none_broadcasts_after_delay(monkeypatch: pytest.MonkeyPa
     ):
         last = time.monotonic()
         assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
-        _restart_ready_scripted(_bare_harper_client())
+        # A lock timeout leaves Harper ready, so the timer alone brings the broadcast.
+        if not isinstance(exc, HarperLockTimeoutError):
+            _restart_ready_scripted(_bare_harper_client())
         assert broadcasted.wait(timeout=2.0)
         time.sleep(_RESTART_DELAY_SEC * 0.5)
         assert len(broadcasts) == 1
