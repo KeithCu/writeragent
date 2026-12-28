@@ -1952,6 +1952,45 @@ def test_roundtrip_include_direct_detects_restatement_uno(ctx: Any, doc: Any) ->
     assert snapshot(doc, include_direct=True) != after_para_direct
 
 
+def _wrap_content_control(doc: Any, para: Any, start: int, length: int) -> None:
+    cur = _at(para, start, length)
+    para.getText().insertTextContent(cur, doc.createInstance("com.sun.star.text.ContentControl"), True)
+
+
+def _text_runs(para: dict[str, Any]) -> list[str]:
+    return [run[2] for run in para["runs"] if run[0] == "text"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_roundtrip_snapshot_records_content_control_runs_uno(ctx: Any, doc: Any) -> None:
+    """A formatting change inside a content control reaches the wide and visible snapshots."""
+    del ctx
+    paras = _seed(doc, [("Standard", "Lead INNER tail"), ("Standard", "Block inner words")])
+    _wrap_content_control(doc, paras[0], 5, 5)
+    _wrap_content_control(doc, body_paragraphs(doc.getText())[1], 0, len("Block inner words"))
+
+    snap = snapshot(doc)
+    inline, block = snap["body"]
+    assert any(run[0] == "ContentControl" for run in inline["runs"]), inline["runs"]
+    assert _text_runs(inline) == ["Lead ", "INNER", " tail"], inline["runs"]
+    assert any(run[0] == "ContentControl" for run in block["runs"]), block["runs"]
+    assert _text_runs(block) == ["Block inner words"], block["runs"]
+    shown = visible(snap)
+    assert "INNER" in "".join(_text_runs(shown["body"][0])), shown["body"][0]["runs"]
+    assert "".join(_text_runs(shown["body"][1])) == "Block inner words", shown["body"][1]["runs"]
+
+    before, before_shown = snapshot(doc), visible(snapshot(doc))
+    _format(doc, body_paragraphs(doc.getText())[0], 5, 5, "CharWeight", 150.0)
+    assert snapshot(doc) != before
+    assert visible(snapshot(doc)) != before_shown
+    before, before_shown = snapshot(doc), visible(snapshot(doc))
+    block_para = body_paragraphs(doc.getText())[1]
+    _format(doc, block_para, 0, len(block_para.getString()), "CharWeight", 150.0)
+    assert snapshot(doc) != before
+    assert visible(snapshot(doc)) != before_shown
+
+
 @native_test
 @with_native_doc("writer")
 def test_roundtrip_visible_ignores_what_a_reader_cannot_see_uno(ctx: Any, doc: Any) -> None:
