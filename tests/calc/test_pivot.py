@@ -545,6 +545,29 @@ def test_pivot_create_unresolvable_ref_names_argument():
     assert res["message"] == "Cannot resolve source_range 'NotAName': bad ref"
 
 
+def test_resolve_qualified_ref_accepts_sheet_name_case_mismatch():
+    from plugin.calc.bridge import CalcBridge
+    from plugin.calc.pivot import _resolve_qualified_ref
+    from plugin.tests.testing_utils import CalcDocStub
+    from tests.doc_stubs import CalcSheetStub
+
+    doc = CalcDocStub(sheets=[CalcSheetStub("Sheet1")])
+    sheets = doc.getSheets()
+    by_fold = {name.casefold(): sheets.getByName(name) for name in sheets.getElementNames()}
+    sheets.hasByName = lambda n: n.casefold() in by_fold
+    sheets.getByName = lambda n: by_fold[n.casefold()]
+
+    resolved = _resolve_qualified_ref(
+        CalcBridge(doc), "sheet1.A1:B5", "sheet1", "source_range", "source_sheet",
+    )
+    sheet = doc.getSheets().getByName("Sheet1")
+    assert resolved.getRangeAddress().StartColumn == 0
+    assert resolved.getRangeAddress().StartRow == 0
+    assert resolved.getRangeAddress().EndColumn == 1
+    assert resolved.getRangeAddress().EndRow == 4
+    assert resolved.getSpreadsheet() is sheet
+
+
 def test_resolve_qualified_ref_rewrites_undoubled_apostrophe_with_source_sheet():
     from plugin.calc.bridge import CalcBridge
     from plugin.calc.pivot import _resolve_qualified_ref

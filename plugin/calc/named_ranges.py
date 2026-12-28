@@ -212,9 +212,11 @@ def _parse_base_address(doc: Any, base_cell: str | None, sheet_obj: Any = None) 
     col_idx = 0
     row_idx = 0
     if base_cell and base_cell.strip():
-        prefix, address = split_sheet_prefix(base_cell.strip())
+        text = base_cell.strip()
+        bridge = CalcBridge(doc)
+        prefix, address = bridge.split_prefix(text)
         if prefix:
-            sheet_idx = CalcBridge(doc).get_sheet(prefix).getRangeAddress().Sheet
+            sheet_idx = bridge.get_sheet(prefix).getRangeAddress().Sheet
         col_idx, row_idx = parse_address(address)
 
     return make_cell_address(sheet_idx, col_idx, row_idx)

@@ -44,7 +44,7 @@ else:
     except ImportError:
         pass
 
-from plugin.calc.address_utils import parse_address, split_sheet_prefix
+from plugin.calc.address_utils import parse_address
 from plugin.calc.array_formula import nests_py_call, returns_array
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import cell_value_and_type, restore_copied_formulas, restore_copied_named_ranges
@@ -195,17 +195,17 @@ class EvaluateFormula(ToolCalcErrorBase):
             formula_string = "=" + formula_string
         formula_string = repair_py_code_newlines(formula_string)
 
-        # Reject a defined name before copying a sheet. A sheet prefix is
-        # dropped here; only the bare coordinate is used below.
-        try:
-            _prefix, local = split_sheet_prefix(cell_address)
-            col, row = parse_address(local.replace("$", ""))
-        except ValueError as e:
-            return self._tool_error(f"Invalid cell context address '{cell_address}': {e}", code="INVALID_PARAM")
-
         doc = ctx.doc
         if not doc:
             raise ToolExecutionError("Document model not available.")
+
+        # Reject a defined name before copying a sheet. A sheet prefix is
+        # dropped here; only the bare coordinate is used below.
+        try:
+            _prefix, local = CalcBridge(doc).split_prefix(cell_address)
+            col, row = parse_address(local.replace("$", ""))
+        except ValueError as e:
+            return self._tool_error(f"Invalid cell context address '{cell_address}': {e}", code="INVALID_PARAM")
 
         sheets = doc.getSheets()
 
