@@ -2100,6 +2100,7 @@ def test_cell_unchanged_rules() -> None:
     assert _cell_unchanged(42.0, num) is True
     assert _cell_unchanged("42", num) is True
     assert _cell_unchanged("'42", num) is False
+    assert _cell_unchanged(True, {"type": "value", "value": 1.0, "formula": None}) is False
 
     date_cell = {"type": "date", "value": "2025-01-31", "formula": None}
     assert _cell_unchanged("2025-01-31", date_cell) is True

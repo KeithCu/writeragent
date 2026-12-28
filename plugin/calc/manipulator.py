@@ -59,7 +59,6 @@ from plugin.calc.calc_utils import (
     CELL_CONTENT_FLAGS,
     CELL_FLAG_FORMULA,
     REF_SHEET_DELETED,
-    VALUE,
     NumberFormatCategories,
     PreserveCalcView,
     elapsed_format_key,
@@ -1089,8 +1088,10 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
         return sent is None or sent == ""
 
     if cell_type == "value":
+        # Reads report TRUE as 1.0, so a number equal to the stored one stays
+        # unchanged, while a bool can only be a request for TRUE/FALSE.
         if isinstance(sent, bool):
-            return (1.0 if sent else 0.0) == current_value
+            return False
         if isinstance(sent, (int, float)):
             return float(sent) == current_value
         if isinstance(sent, str) and not sent.startswith(("=", "'")):
@@ -1313,7 +1314,7 @@ def _cached_number_format_type(formats: Any, key: int, cache: dict[int, int]) ->
     return cached
 
 
-def _format_is_logical(formats: Any, key: int, cache: dict[int, int] | None = None) -> bool:
+def format_is_logical(formats: Any, key: int, cache: dict[int, int] | None = None) -> bool:
     """True when *key* is a LOGICAL / BOOLEAN number format."""
     types = cache if cache is not None else {}
     return bool(_cached_number_format_type(formats, int(key), types) & _NUMBER_FORMAT_LOGICAL)
@@ -1333,37 +1334,6 @@ def _format_is_general(formats: Any, key: int, cache: dict[int, int] | None = No
     types = cache if cache is not None else {}
     fmt_type = _cached_number_format_type(formats, key, types)
     return (fmt_type & ~_NUMBER_FORMAT_DEFINED) == _NUMBER_FORMAT_NUMBER
-
-
-def _is_plain_number_text(text: str) -> bool:
-    """True when *text* is a number Calc stores as a value, not TRUE/FALSE."""
-    stripped = text.strip()
-    if not stripped or stripped.upper() in ("TRUE", "FALSE"):
-        return False
-    try:
-        float(stripped)
-    except ValueError:
-        return False
-    return True
-
-
-def reset_logical_format_for_plain_number(doc: Any, cell: Any, text: str) -> None:
-    """Set General when a plain number sits in a LOGICAL-formatted cell.
-
-    BOOLEAN shows every non-zero number as TRUE. Typing a number resets that
-    cell to General (``ScViewFunc::EnterData``,
-    ``sc/source/ui/view/viewfunc.cxx:587-603``). ``insert_html`` restores the
-    prior NumberFormat after the paste, so the same reset runs after that
-    restore. TRUE/FALSE keep the LOGICAL format Calc assigns them.
-    """
-    if cell.getType() != VALUE or not _is_plain_number_text(text):
-        return
-    formats = doc.getNumberFormats()
-    key = int(cell.getPropertyValue("NumberFormat"))
-    if not _format_is_logical(formats, key):
-        return
-    locale = resolve_document_locale(doc)
-    cell.setPropertyValue("NumberFormat", int(formats.getStandardFormat(_NUMBER_FORMAT_NUMBER, locale)))
 
 
 def _occupied_cells(
@@ -2301,20 +2271,14 @@ class CellManipulator:
         Used to record the ``@`` text format in the write's undo group before writing
         ordinary text or numeric/``=`` forced-text cells, to put snapshot keys back after
         a text commit (S29), and to switch General and BOOLEAN around number, formula,
-        and boolean writes. Cells are grouped by target key and by current key into one
-        SheetCellRanges each so a 3000-cell write is a few UNO calls, not two per cell.
-        Mixed current keys make ``CreateSelectionPattern`` mark NumberFormat DontCare;
-        ``SetOnePropertyValue`` then treats a General write as a language-only change
-        and leaves BOOLEAN in place (``sc/source/ui/unoobj/cellsuno.cxx:1986-2010``).
+        and boolean writes. Cells are grouped by key into one SheetCellRanges each so a
+        3000-cell write is a few UNO calls, not two per cell.
         """
         if not cells:
             return
 
-        cols = [col for col, _row, _key in cells]
-        rows = [row for _col, row, _key in cells]
-        current_keys = _number_format_keys(sheet, (min(cols), min(rows)), (max(cols), max(rows)))
         sheet_index = sheet.getRangeAddress().Sheet
-        by_key: dict[tuple[int, int], list[Any]] = {}
+        by_key: dict[int, list[Any]] = {}
         for col, row, key in cells:
             addr = uno.createUnoStruct(
                 "com.sun.star.table.CellRangeAddress",
@@ -2324,9 +2288,8 @@ class CellManipulator:
                 StartRow=row,
                 EndRow=row,
             )
-            current = current_keys.get((col, row), -1)
-            by_key.setdefault((key, current), []).append(addr)
-        for (key, _current), addrs in by_key.items():
+            by_key.setdefault(key, []).append(addr)
+        for key, addrs in by_key.items():
             ranges = self.bridge.doc.createInstance("com.sun.star.sheet.SheetCellRanges")
             ranges.addRangeAddresses(tuple(addrs), False)
             ranges.setPropertyValue("NumberFormat", key)
@@ -2535,7 +2498,7 @@ class CellManipulator:
         needs_keys = any(m.kind in ("text", "temporal", "forced_text", "number", "formula") for m in cell_metas)
         prior_keys: dict[tuple[int, int], int] = uno_read(lambda: _number_format_keys(sheet, start, end), {}) if needs_keys else {}
         format_types: dict[int, int] = {}
-        boolean_marks: list[tuple[int, int, int, _CellWrite]] = []
+        value_cells: list[tuple[int, int, int, _CellWrite]] = []
 
         changed_cells: list[tuple[int, int, int, int]] = []  # (r_idx, c_idx, col, row)
         for r_idx in range(num_rows):
@@ -2577,7 +2540,7 @@ class CellManipulator:
                 elif cell_write.kind in ("number", "formula"):
                     key = prior_keys.get((col, row))
                     if key is not None:
-                        boolean_marks.append((col, row, key, cell_write))
+                        value_cells.append((col, row, key, cell_write))
             data_array.append(data_row)
 
         if not changed_cells:
@@ -2588,25 +2551,30 @@ class CellManipulator:
         formula_array = cell_range.getFormulaArray()
         self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
 
-        if boolean_marks:
+        if value_cells:
             # BOOLEAN shows every non-zero number as TRUE, and a 1/0 on General
-            # shows 1/0 rather than TRUE/FALSE. Typing a number over TRUE resets
-            # General, and typing TRUE applies LOGICAL (viewfunc.cxx:587-603;
-            # column3.cxx:2256-2276). A formula that returns TRUE/FALSE gets
-            # BOOLEAN again from ScFormulaCell::InterpretTail
+            # shows 1/0 rather than TRUE/FALSE. A formula over LOGICAL resets
+            # General of the same language (viewfunc.cxx:587-603). A typed
+            # number or TRUE overwrites only the default format of NUMBER, DATE,
+            # TIME, or LOGICAL (column3.cxx:2256-2276). A formula that returns
+            # TRUE/FALSE gets BOOLEAN again from ScFormulaCell::InterpretTail
             # (formulacell.cxx:2060-2079). Dates, percent, currency, and other
             # NUMBER formats such as ``0`` stay as they are.
-            resolved_locale = locale if locale is not None else resolve_document_locale(self.bridge.doc)
-            general_key = int(formats.getStandardFormat(_NUMBER_FORMAT_NUMBER, resolved_locale))
-            logical_key = int(formats.getStandardFormat(_NUMBER_FORMAT_LOGICAL, resolved_locale))
-            to_boolean: list[tuple[int, int, int]] = []
-            for col, row, prior_key, cell_write in boolean_marks:
+            logical_keys: dict[int, int] = {}
+            format_changes: list[tuple[int, int, int]] = []
+            for col, row, prior_key, cell_write in value_cells:
                 if cell_write.input_category == "boolean":
-                    if _format_is_general(formats, prior_key, format_types) and prior_key != logical_key:
-                        to_boolean.append((col, row, logical_key))
-                elif _format_is_logical(formats, prior_key, format_types) and prior_key != general_key:
-                    to_boolean.append((col, row, general_key))
-            self._set_number_formats(sheet, to_boolean)
+                    if _format_is_general(formats, prior_key, format_types):
+                        logical_key = logical_keys.get(prior_key)
+                        if logical_key is None:
+                            format_locale = formats.getByKey(prior_key).getPropertyValue("Locale")
+                            logical_key = int(formats.getStandardFormat(_NUMBER_FORMAT_LOGICAL, format_locale))
+                            logical_keys[prior_key] = logical_key
+                        format_changes.append((col, row, logical_key))
+                elif format_is_logical(formats, prior_key, format_types):
+                    general_key = prior_key - prior_key % _SV_COUNTRY_LANGUAGE_OFFSET
+                    format_changes.append((col, row, general_key))
+            self._set_number_formats(sheet, format_changes)
 
         if forced_text_candidates or s29_snapshots:
             # ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx:992) and

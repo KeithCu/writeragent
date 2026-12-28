@@ -1147,6 +1147,22 @@ def test_write_range_number_over_boolean_shows_the_number_uno(ctx, doc):
         assert cell.getFormula() == "=1=1", cell.getFormula()
         assert cell.getString() == "TRUE", cell.getString()
 
+    prior_locale = doc.getPropertyValue("CharLocale")
+    doc.setPropertyValue(
+        "CharLocale",
+        uno.createUnoStruct("com.sun.star.lang.Locale", Language="de", Country="DE", Variant=""),
+    )
+    try:
+        seed_de = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert seed_de.get("status") == "ok", seed_de
+        written = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": 3.5})
+        assert written.get("status") == "ok", written
+        neighbour = sheet.getCellByPosition(1, 0)
+        neighbour.setValue(3.5)
+        assert cell.getString() == neighbour.getString(), (cell.getString(), neighbour.getString())
+    finally:
+        doc.setPropertyValue("CharLocale", prior_locale)
+
 
 @native_test
 @with_native_doc("calc")
@@ -1185,7 +1201,7 @@ def test_write_range_boolean_block_undo_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_write_range_true_uses_boolean_format_only_on_general_uno(ctx, doc):
-    """true into an empty General cell shows TRUE; format 0 keeps showing 1."""
+    """true into an empty General cell shows TRUE; format 0 keeps showing 1; true over General 1 shows TRUE."""
     sheet = doc.getCurrentController().getActiveSheet()
     empty = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": True})
     assert empty.get("status") == "ok", empty
@@ -1198,3 +1214,9 @@ def test_write_range_true_uses_boolean_format_only_on_general_uno(ctx, doc):
     assert kept.get("status") == "ok", kept
     assert zero.getString() == "1", zero.getString()
     assert _cell_key(sheet, 1, 0) == zero_key
+
+    one = sheet.getCellByPosition(2, 0)
+    one.setValue(1)
+    over_one = _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": True})
+    assert over_one.get("status") == "ok", over_one
+    assert one.getString() == "TRUE", one.getString()
