@@ -585,9 +585,11 @@ def run_server_order(run: OrderRun) -> None:
         assert not _gates_held(), f"mutation gates still held: {_gates_held()}"
         assert mcp_protocol._tool_semaphore.acquire(blocking=False), "tool permit was not given back"
         mcp_protocol._tool_semaphore.release()
+        assert _requests_running(servers) == 0, f"requests still running: {_requests_running(servers)}"
         assert _sse_open(servers) == 0, f"event streams still open: {_sse_open(servers)}"
         assert executor.pending_work_count() == 0, "main-thread queue still has work"
 
+        # Checked last, so a wrong answer id is reported against the client request that got it.
         assert status == 200, f"ping failed: {status} {body!r}"
         assert isinstance(body, dict) and body.get("id") == 1
 
