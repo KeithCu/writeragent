@@ -643,3 +643,12 @@ def test_column_past_xfd_is_unreadable_range():
         assert exc_info.value.code == "INVALID_PARAM"
         assert "Could not read range" in str(exc_info.value)
         assert "IndexOutOfBounds" not in str(exc_info.value)
+
+
+def test_unreadable_range_on_internal_only_sheet_is_invalid_param():
+    doc, _by_name = _named_sheets_doc("_data", active="_data")
+    bridge = CalcBridge(doc)
+    for ref in ("NoSuch", "B5:A1"):
+        with pytest.raises(CalcError) as exc_info:
+            bridge.resolve_range_or_address(ref)
+        assert exc_info.value.code == "INVALID_PARAM"

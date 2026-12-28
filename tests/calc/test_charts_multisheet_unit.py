@@ -1193,6 +1193,7 @@ def test_calc_create_calc_error_names_data_range():
     assert res["code"] == "INVALID_PARAM"
     assert "data_range" in res["message"]
     assert "B5:A1" in res["message"]
+    assert "CalcError:" not in res["message"]
     charts.addNewByName.assert_not_called()
 
 

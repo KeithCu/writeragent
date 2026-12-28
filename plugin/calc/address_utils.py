@@ -165,8 +165,7 @@ def match_known_sheet_prefix(ref: str, sheet_names: Sequence[str]) -> tuple[str,
             if len(s) < n or s[:n].casefold() != spelling.casefold():
                 continue
             rest = s[n:].lstrip()
-            # Empty rest is a bare name that equals the sheet; require '.' or '!'
-            # and a cell or range after it. ``"" in ".!"`` is true in Python.
+            # A bare name that equals the sheet is not a prefix, so a separator and some text after it are required.
             if not rest or rest[0] not in ".!" or not rest[1:].strip():
                 continue
             return name, rest[1:].lstrip()
@@ -181,7 +180,8 @@ def unreadable_range_message(ref: str, sheet_names: Sequence[str], reason: str |
     """
     example_sheet = next((n for n in sheet_names if quote_sheet_name(n) != n), None)
     if example_sheet is None:
-        example_sheet = sheet_names[0]
+        # Every sheet can be an internal one, so the agent-visible list can be empty.
+        example_sheet = sheet_names[0] if sheet_names else "Sheet1"
     example = qualify_a1(example_sheet, "B1")
     if reason:
         return "Could not read range %s: %s. A sheet name is written like %s." % (ref, reason, example)

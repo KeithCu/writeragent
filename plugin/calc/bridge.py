@@ -252,7 +252,7 @@ class CalcBridge:
         caller that has already resolved the active sheet still honours an
         explicit ``Sheet1.A1:C5``.
         """
-        prefix, range_str = split_sheet_prefix(self.ref_with_known_sheet(range_str))
+        prefix, range_str = split_sheet_prefix(range_str)
         if prefix is not None:
             sheet = self.get_sheet(prefix)
         start, end = parse_range_string(range_str)
@@ -288,16 +288,12 @@ class CalcBridge:
 
         prefix, _unused_bare = split_sheet_prefix(range_or_address)
         sheet, address = self.resolve(range_or_address, None if prefix else sheet_name)
-        visible = filter_agent_sheet_names(self._sheet_names())
 
         if ":" in address:
             try:
                 return self.get_cell_range(sheet, address)
             except ValueError as exc:
-                raise CalcError(
-                    unreadable_range_message(original, visible, str(exc)),
-                    code="INVALID_PARAM",
-                ) from exc
+                raise self._unreadable_range(original, str(exc)) from exc
 
         # is_cell_token rejects columns past XFD; parse_address accepts any letter
         # count, and getCellByPosition then throws IndexOutOfBoundsException
@@ -315,10 +311,16 @@ class CalcBridge:
         except Exception as exc:
             if is_disposal(exc):
                 raise
-            raise CalcError(
-                unreadable_range_message(original, visible),
-                code="INVALID_PARAM",
-            ) from exc
+            raise self._unreadable_range(original) from exc
+
+    def _unreadable_range(self, original: str, reason: str | None = None) -> CalcError:
+        """Build the INVALID_PARAM error for a range string that could not be read.
+
+        Sheet names are listed only here, so a successful A1 or A1:B2 lookup
+        does not enumerate the workbook.
+        """
+        visible = filter_agent_sheet_names(self._sheet_names())
+        return CalcError(unreadable_range_message(original, visible, reason), code="INVALID_PARAM")
 
 
 def calc_selection_to_a1(doc: Any) -> str | None:

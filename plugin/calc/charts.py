@@ -953,8 +953,9 @@ def _resolve_chart_data_range(bridge: CalcBridge, data_range: str, sheet_name: s
     except Exception as exc:
         if is_disposal(exc) or (isinstance(exc, WriterAgentException) and not isinstance(exc, CalcError)):
             raise
+        detail = str(exc) if isinstance(exc, CalcError) else _format_chart_exception_msg(exc)
         raise ToolExecutionError(
-            f"Invalid data_range '{data_range}': {_format_chart_exception_msg(exc)}",
+            f"Invalid data_range '{data_range}': {detail}",
             code="INVALID_PARAM",
         ) from exc
     return cell_range.getRangeAddress()
