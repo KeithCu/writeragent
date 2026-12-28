@@ -847,12 +847,15 @@ def sort_array_message(range_str: str, array_range: str) -> str:
     (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
     The matrix check runs before trailing blank rows are clipped, so an array
     in those rows can still stop the sort. The text therefore reports that no
-    rows moved and makes clearing the array conditional.
+    rows moved. Sorting a range without the array is only right when the
+    array's values need not move with the rows, because those cells stay
+    where they are.
     """
     return (
         f"Range {range_str}: no rows moved. The range has an array formula ({array_range}), "
         "which can stop LibreOffice from sorting; if the rows are not already in order, "
-        "clear or move the array formula, then sort again."
+        "sort a range without the array formula (its cells stay where they are, so only if "
+        "its values need not move with the rows), or clear or move it, then sort again."
     )
 
 
@@ -979,7 +982,13 @@ def _pivot_structure_message(
 
 
 def _pivot_write_warning(sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int) -> Diagnostic | None:
-    """Warn when a write landed in a pivot output; a later refresh overwrites those cells."""
+    """Warn when a write, merge or unmerge landed in a pivot output.
+
+    A later refresh clears the output with ``InsertDeleteFlags::ALL``, which
+    also removes merges (``ScDPObject::Output``, ``sc/source/core/data/dpobject.cxx:897``;
+    ``ScDPOutput::Output``, ``sc/source/core/data/dpoutput.cxx:1202``), then
+    overwrites those cells.
+    """
     hit = _pivot_overlapping_range(sheet, start_col, start_row, end_col, end_row)
     if hit is None:
         return None
@@ -2363,12 +2372,13 @@ class CellManipulator:
         addr = cell_range.getRangeAddress()
         sc, sr, ec, er = int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow)
         sheet = cell_range.getSpreadsheet()
+        warning = _pivot_write_warning(sheet, sc, sr, ec, er)
+        warnings = (warning,) if warning is not None else ()
         if unmerge:
             # merge(False) splits the range, so unmerge=True passes False.
             cell_range.merge(False)
             log.info("Range %s unmerged.", range_str.upper())
-            warning = _pivot_write_warning(sheet, sc, sr, ec, er)
-            return MergeOutcome(True, 0, [], (warning,) if warning is not None else ())
+            return MergeOutcome(True, 0, [], warnings)
 
         if sc == ec and sr == er:
             raise CalcError(
@@ -2404,8 +2414,7 @@ class CellManipulator:
 
         sheet_name = str(sheet.getName())
         hidden_cells = [qualify_a1(sheet_name, format_address(c, r)) for c, r in occupied[:_MAX_REPORTED_CELLS]]
-        warning = _pivot_write_warning(sheet, sc, sr, ec, er)
-        return MergeOutcome(True, len(occupied), hidden_cells, (warning,) if warning is not None else ())
+        return MergeOutcome(True, len(occupied), hidden_cells, warnings)
 
     def _sort_blocking_array(
         self,
@@ -2420,7 +2429,6 @@ class CellManipulator:
         skips the header. A 1x1 array does not stop LibreOffice from sorting
         (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
         """
-        seen: set[tuple[int, int, int, int]] = set()
         for r_off, row in enumerate(formulas):
             for c_off, text in enumerate(row):
                 if not text.startswith("{="):
@@ -2434,9 +2442,6 @@ class CellManipulator:
                     int(block.EndColumn),
                     int(block.EndRow),
                 )
-                if box in seen:
-                    continue
-                seen.add(box)
                 if box[0] == box[2] and box[1] == box[3]:
                     continue
                 return format_range(*box)

@@ -860,18 +860,13 @@ class MergeCells(ToolBase):
 
         def _apply_merge(r: Any) -> dict[str, Any]:
             outcome = manipulator.merge_cells(r, center=center, unmerge=unmerge)
-            if unmerge:
-                res_unmerge: dict[str, Any] = {"message": f"Unmerged cells {r}"}
-                if outcome.warnings:
-                    res_unmerge["warnings"] = list(outcome.warnings)
-                return res_unmerge
             if not outcome.merged:
                 raise CalcError(
                     f"Calc did not merge {r}: it overlaps an existing merged area. "
                     "Unmerge the existing area first (merge_cells unmerge=true) or choose a range that does not overlap it.",
                     code="INVALID_PARAM",
                 )
-            res: dict[str, Any] = {"message": f"Merged cells {r}"}
+            res: dict[str, Any] = {"message": f"{'Unmerged' if unmerge else 'Merged'} cells {r}"}
             if outcome.hidden_count:
                 res["hidden_count"] = outcome.hidden_count
                 res["hidden_cells"] = outcome.hidden_cells
