@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from types import SimpleNamespace
 from typing import Any, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -6,6 +7,41 @@ import pytest
 
 from plugin.doc import text_helpers
 from plugin.writer import host_para_props, record_changes
+
+
+class _FakePara:
+    def __init__(self, style: str, text: str, direct: dict[str, Any] | None = None):
+        self.style = style
+        self.text = text
+        self.direct: dict[str, Any] = dict(direct or {})
+        self.written: dict[str, Any] = {}
+
+    def supportsService(self, svc: str) -> bool:
+        return svc == "com.sun.star.text.Paragraph"
+
+    def getString(self) -> str:
+        return self.text
+
+    def getPropertyStates(self, names):
+        return tuple(
+            SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
+            for n in names
+        )
+
+    def getPropertyValues(self, names):
+        return tuple(self.direct[n] for n in names)
+
+    def getPropertyValue(self, name: str):
+        if name == "ParaStyleName":
+            return self.style
+        if name == "FillStyle":
+            return SimpleNamespace(value="NONE")
+        return self.direct.get(name)
+
+    def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+        for name, value in zip(names, values):
+            self.direct[name] = value
+            self.written[name] = value
 
 
 def _run_restore(paras, hosts, content, *, stamped, first_host_kept, recording=False):
@@ -49,7 +85,9 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
         host_para_props.HostPara("Standard", {"BreakType": page_before}),
         host_para_props.HostPara("Standard", {"BreakType": none_break}),
     )
-    host_para_props.raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
+    host_para_props.raise_if_direct_breaks_lost(
+        hosts_exempt, [_para_with({})], first_host_kept=True
+    )
 
     # 2. Restored BreakType + PageDescName + PageNumberOffset on paragraph 2 passes.
     hosts_with_breaks = (
@@ -60,18 +98,24 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
         ),
     )
     restored = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5})
-    host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), restored])
+    host_para_props.raise_if_direct_breaks_lost(
+        hosts_with_breaks, [_para_with({}), restored], first_host_kept=True
+    )
 
     # 3. Missing PageNumberOffset on restored PageDescName raises.
     lost_offset = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 0})
     with pytest.raises(ToolExecutionError) as exc_off:
-        host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), lost_offset])
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_with_breaks, [_para_with({}), lost_offset], first_host_kept=True
+        )
     assert exc_off.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "Wide" in str(exc_off.value)
 
     # 4. Shrunk or grown element count without partial_last still raises when later hosts stay unmapped.
     with pytest.raises(ToolExecutionError) as exc_full:
-        host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_with_breaks, [_para_with({})], first_host_kept=True, full_document=True
+        )
     assert exc_full.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "target='search'" in str(exc_full.value)
 
@@ -79,6 +123,7 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
         host_para_props.raise_if_direct_breaks_lost(
             hosts_with_breaks,
             [_para_with({}), restored, _para_with({})],
+            first_host_kept=True,
             code="OBJECT_IN_ANCHOR_RANGE",
         )
     assert exc_anc.value.code == "OBJECT_IN_ANCHOR_RANGE"
@@ -87,55 +132,28 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     tbl = MagicMock()
     tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
     with pytest.raises(ToolExecutionError) as exc_tbl:
-        host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), tbl])
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_with_breaks, [_para_with({}), tbl], first_host_kept=True
+        )
     assert exc_tbl.value.code == "OBJECT_IN_REPLACE_RANGE"
 
     # 6. partial_last=True maps hosts[-1] to new_elems[-1] when >= 2 elements remain, and raises when collapsed to 1.
     host_para_props.raise_if_direct_breaks_lost(
         hosts_with_breaks,
         [_para_with({}), _para_with({}), restored],
+        first_host_kept=True,
         partial_last=True,
     )
     with pytest.raises(ToolExecutionError) as exc_collapse:
-        host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_with_breaks, [restored], first_host_kept=True, partial_last=True
+        )
     assert exc_collapse.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
 def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
     """A full-region rewrite that adds a line still finds a later paragraph's restored break."""
-    from types import SimpleNamespace
     from plugin.framework.errors import ToolExecutionError
-
-    class _FakePara:
-        def __init__(self, text: str, direct: dict[str, Any] | None = None):
-            self.text = text
-            self.direct: dict[str, Any] = dict(direct or {})
-
-        def supportsService(self, svc: str) -> bool:
-            return svc == "com.sun.star.text.Paragraph"
-
-        def getString(self) -> str:
-            return self.text
-
-        def getPropertyStates(self, names):
-            return tuple(
-                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
-                for n in names
-            )
-
-        def getPropertyValues(self, names):
-            return tuple(self.direct[n] for n in names)
-
-        def getPropertyValue(self, name: str):
-            if name == "ParaStyleName":
-                return "Standard"
-            if name == "FillStyle":
-                return SimpleNamespace(value="NONE")
-            return self.direct.get(name)
-
-        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
-            for name, value in zip(names, values):
-                self.direct[name] = value
 
     page_before = SimpleNamespace(value="PAGE_BEFORE")
     hosts = (
@@ -144,9 +162,9 @@ def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
     )
 
     # Add a line at the end: restore pairs Bravo and puts the break back, so the check passes.
-    end0 = _FakePara("Alpha")
-    end1 = _FakePara("Bravo")
-    end2 = _FakePara("Added")
+    end0 = _FakePara("Standard", "Alpha")
+    end1 = _FakePara("Standard", "Bravo")
+    end2 = _FakePara("Standard", "Added")
     _run_restore(
         [end0, end1, end2],
         hosts,
@@ -160,9 +178,9 @@ def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
     )
 
     # Add a line at the start: Bravo is no longer index 1, and pairing still finds it.
-    start0 = _FakePara("Added")
-    start1 = _FakePara("Alpha")
-    start2 = _FakePara("Bravo")
+    start0 = _FakePara("Standard", "Added")
+    start1 = _FakePara("Standard", "Alpha")
+    start2 = _FakePara("Standard", "Bravo")
     _run_restore(
         [start0, start1, start2],
         hosts,
@@ -176,11 +194,11 @@ def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
     )
 
     # The paired paragraph lost the break: still refuse.
-    lost = _FakePara("Bravo")
+    lost = _FakePara("Standard", "Bravo")
     with pytest.raises(ToolExecutionError) as exc_lost:
         host_para_props.raise_if_direct_breaks_lost(
             hosts,
-            [_FakePara("Alpha"), lost, _FakePara("Added")],
+            [_FakePara("Standard", "Alpha"), lost, _FakePara("Standard", "Added")],
             first_host_kept=False,
             full_document=True,
         )
@@ -190,7 +208,7 @@ def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
     with pytest.raises(ToolExecutionError) as exc_drop:
         host_para_props.raise_if_direct_breaks_lost(
             hosts,
-            [_FakePara("Alpha"), _FakePara("Added")],
+            [_FakePara("Standard", "Alpha"), _FakePara("Standard", "Added")],
             first_host_kept=False,
             full_document=True,
         )
@@ -198,11 +216,11 @@ def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
 
     # A range replace that keeps the first host does not pair later lines, so a count
     # change still refuses even when Bravo's text survives.
-    kept1 = _FakePara("Bravo", {"BreakType": page_before})
+    kept1 = _FakePara("Standard", "Bravo", {"BreakType": page_before})
     with pytest.raises(ToolExecutionError) as exc_kept:
         host_para_props.raise_if_direct_breaks_lost(
             hosts,
-            [_FakePara("Alpha"), kept1, _FakePara("Added")],
+            [_FakePara("Standard", "Alpha"), kept1, _FakePara("Standard", "Added")],
             first_host_kept=True,
         )
     assert exc_kept.value.code == "OBJECT_IN_REPLACE_RANGE"
@@ -520,7 +538,9 @@ def test_restore_host_para_props_clears_stamped_values():
         )
         assert b1.direct["PageDescName"] == "Landscape", css_break
         assert b1.direct["BreakType"] == page_before, css_break
-        host_para_props.raise_if_direct_breaks_lost(hosts_landscape, [b0, b1])
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_landscape, [b0, b1], first_host_kept=True
+        )
 
     for css_avoid, imported_b1 in (
         ("page-break-after:avoid", {"ParaKeepTogether": True}),
@@ -540,7 +560,9 @@ def test_restore_host_para_props_clears_stamped_values():
             first_host_kept=True,
         )
         assert a1.direct["BreakType"] == page_before, css_avoid
-        host_para_props.raise_if_direct_breaks_lost(hosts_break, [a0, a1])
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts_break, [a0, a1], first_host_kept=True
+        )
 
     k0 = _FakePara("Standard", {})
     k1 = _FakePara("Standard", {})
@@ -598,42 +620,6 @@ def test_imported_para_props_excludes_break_and_page_desc():
 
 def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
     """When counts differ, surviving lines keep their host props and a new line gets none."""
-    from types import SimpleNamespace
-
-    class _FakePara:
-        def __init__(self, style: str, text: str, direct: dict[str, Any] | None = None):
-            self.style = style
-            self.text = text
-            self.direct: dict[str, Any] = dict(direct or {})
-            self.written: dict[str, Any] = {}
-
-        def supportsService(self, svc: str) -> bool:
-            return svc == "com.sun.star.text.Paragraph"
-
-        def getString(self) -> str:
-            return self.text
-
-        def getPropertyStates(self, names):
-            return tuple(
-                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
-                for n in names
-            )
-
-        def getPropertyValues(self, names):
-            return tuple(self.direct[n] for n in names)
-
-        def getPropertyValue(self, name: str):
-            if name == "ParaStyleName":
-                return self.style
-            if name == "FillStyle":
-                return SimpleNamespace(value="NONE")
-            return self.direct.get(name)
-
-        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
-            for name, value in zip(names, values):
-                self.direct[name] = value
-                self.written[name] = value
-
     hosts = (
         host_para_props.HostPara("Footer", {"ParaLeftMargin": 400}, "Contract 12\tPage 1"),
         host_para_props.HostPara("Footer", {"ParaLeftMargin": 800}, "Confidential"),

@@ -546,8 +546,8 @@ def raise_if_direct_breaks_lost(
     hosts: Sequence[HostPara | None],
     new_elems: Sequence[Any] | Callable[[], Sequence[Any]],
     *,
+    first_host_kept: bool,
     partial_last: bool = False,
-    first_host_kept: bool = True,
     code: str = "OBJECT_IN_REPLACE_RANGE",
     full_document: bool = False,
 ) -> None:
@@ -570,22 +570,17 @@ def raise_if_direct_breaks_lost(
     if not expected:
         return
     elems = list(new_elems) if isinstance(new_elems, Sequence) else list(new_elems())
-    paired: dict[int, Any] = {}
     if partial_last and len(elems) != len(hosts):
-        if len(elems) >= 2:
-            paired[len(hosts) - 1] = elems[-1]
+        pairs = [(elems[-1], hosts[-1])] if len(elems) >= 2 else []
     else:
-        host_index = {id(host): idx for idx, host in enumerate(hosts) if host is not None}
-        for elem, host in _host_pairs(elems, hosts, first_host_kept=first_host_kept):
-            if host is None:
-                continue
-            host_idx = host_index.get(id(host))
-            if host_idx is not None:
-                paired[host_idx] = elem
+        pairs = _host_pairs(elems, hosts, first_host_kept=first_host_kept)
+    # Keyed by identity because equal hosts are common. A first host that moved off slot 0
+    # is paired as a copy without its break, so it is not found here; index 0 is never checked.
+    paired = {id(host): elem for elem, host in pairs}
     lost_labels: list[str] = []
     dropped_break = False
     for idx, wanted in expected:
-        target = paired.get(idx)
+        target = paired.get(id(hosts[idx]))
         if target is not None and supports_service(target, "com.sun.star.text.Paragraph"):
             actual = set(_direct_para_breaks(direct_para_values(target, BREAK_CHECK_PROPS)))
         else:

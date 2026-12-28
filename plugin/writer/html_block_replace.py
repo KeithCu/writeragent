@@ -717,6 +717,7 @@ def _replace_whole_paragraphs(
         host_para_props.raise_if_direct_breaks_lost(
             hosts,
             (lambda: elements_in_span(text_obj, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+            first_host_kept=True,
             code=break_error_code,
         )
     if recording and extend_bms and report.added_content:
@@ -1058,6 +1059,7 @@ def import_block_range_replace(
                 host_para_props.raise_if_direct_breaks_lost(
                     plan.hosts,
                     (lambda: elements_in_span(text_obj, first_anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+                    first_host_kept=True,
                     partial_last=plan.skip_last_style,
                     code=break_error_code,
                 )

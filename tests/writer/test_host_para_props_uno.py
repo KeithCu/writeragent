@@ -42,6 +42,24 @@ def test_full_document_add_line_keeps_second_paragraph_break_uno(ctx: Any, doc: 
 
     seed_styled_body(doc, [("Standard", "Alpha"), ("Standard", "Bravo")])
     body_paragraphs(doc.getText())[1].setPropertyValue("BreakType", PAGE_BEFORE)
+    prepended = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">Added</p>'
+            '<p data-lo-style="Standard">Alpha</p>'
+            '<p data-lo-style="Standard">Bravo</p>'
+        ),
+    )
+    assert prepended.get("status") == "ok", prepended
+    assert _break_state(doc) == [
+        ("Added", "NONE"),
+        ("Alpha", "NONE"),
+        ("Bravo", "PAGE_BEFORE"),
+    ]
+
+    seed_styled_body(doc, [("Standard", "Alpha"), ("Standard", "Bravo")])
+    body_paragraphs(doc.getText())[1].setPropertyValue("BreakType", PAGE_BEFORE)
     dropped = tool.execute(
         tctx,
         target="full_document",
