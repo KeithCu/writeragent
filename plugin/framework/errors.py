@@ -26,7 +26,7 @@ import contextlib
 import difflib
 import errno
 import logging
-from typing import TYPE_CHECKING, Any, Callable, NoReturn, NotRequired, TypeVar, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Callable, NoReturn, TypeVar, TypedDict, overload
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -88,7 +88,14 @@ class SuggestedCall(TypedDict):
     arguments: dict[str, Any]
 
 
-class Diagnostic(TypedDict):
+class _DiagnosticOptional(TypedDict, total=False):
+    suggested_call: SuggestedCall
+    matches_skipped: int
+    matches_total: int
+    link_target: str
+
+
+class Diagnostic(_DiagnosticOptional):
     """Structured diagnostic reported on edit failures or partial applications.
 
     Carries a machine-readable code, a human-readable message, an optional
@@ -98,10 +105,6 @@ class Diagnostic(TypedDict):
 
     code: str
     message: str
-    suggested_call: NotRequired[SuggestedCall]
-    matches_skipped: NotRequired[int]
-    matches_total: NotRequired[int]
-    link_target: NotRequired[str]
 
 
 def suggest_call(tool: str, **arguments: Any) -> SuggestedCall:

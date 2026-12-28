@@ -6,10 +6,10 @@
 """Verify runtime modules under plugin/ compile and import on the oldest supported Python.
 
 The dev venv and the other CI steps run 3.13, where code such as ``Generator[Any]``
-is fine; on 3.11, the ``requires-python`` floor, it raises at import and stops the
-module loading in LibreOffice.
+is fine; on 3.10, the LibreOffice 25.2 runtime, a 3.11-only stdlib name raises at
+import and stops the module loading in LibreOffice.
 
-Run with Python 3.11 after ``make manifest`` (and optionally ``make vendor``).
+Run with Python 3.10 (and 3.11) after ``make manifest`` (and optionally ``make vendor``).
 Uses lightweight stubs for PyUNO (``uno``, ``unohelper``, ``com.sun.star.*``) so
 the check runs without LibreOffice and still executes module bodies past UNO imports.
 Skips ``plugin/lib``, ``plugin/scripting/samples`` and ``plugin/tests`` entirely;

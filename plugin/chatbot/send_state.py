@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Any, Protocol, assert_never
+from typing import TYPE_CHECKING, Any, Protocol
 
 from plugin.framework.service import BaseState, FsmTransition
 from plugin.framework.deal_shim import deal
@@ -345,7 +345,7 @@ def next_state(state: SendButtonState, event: SendEvent) -> FsmTransition[SendBu
             return _return_idle(state, "Error", release_capture=state.is_recording)
 
         case _:
-            assert_never(event.kind)
+            raise AssertionError(f"Unhandled SendEventKind: {event.kind!r}")
 
 
 def spawn_scope(host: HasSendCancellation) -> "SendCancellation | None":

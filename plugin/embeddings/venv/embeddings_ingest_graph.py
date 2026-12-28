@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from plugin.embeddings.embeddings_cache import CorpusMeta
 from plugin.framework.constants import EMBEDDINGS_INGEST_BATCH_SIZE, EMBEDDINGS_SCHEMA_VERSION as SCHEMA_VERSION
@@ -34,18 +34,21 @@ log = logging.getLogger(__name__)
 _MODEL_EXPIRY_SECONDS = 7 * 24 * 3600
 
 
-class IngestState(TypedDict):
+class _IngestStateOptional(TypedDict, total=False):
+    build_fts: bool
+    build_vectors: bool
+    rows: list[dict[str, Any]]
+    delete_keys: list[dict[str, Any]]
+    chunks: list[dict[str, Any]]
+    upserted: int
+    dim: int
+    heartbeat_fn: Any
+
+
+class IngestState(_IngestStateOptional):
     db_path: str
     meta_path: str
     model: str
-    build_fts: NotRequired[bool]
-    build_vectors: NotRequired[bool]
-    rows: NotRequired[list[dict[str, Any]]]
-    delete_keys: NotRequired[list[dict[str, Any]]]
-    chunks: NotRequired[list[dict[str, Any]]]
-    upserted: NotRequired[int]
-    dim: NotRequired[int]
-    heartbeat_fn: NotRequired[Any]
 
 
 def _prepare_schema(

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, assert_never
+from typing import Optional
 
 from plugin.framework.service import BaseState, FsmTransition
 
@@ -117,4 +117,4 @@ def next_state(state: AudioRecorderState, event: AudioRecorderEvent) -> FsmTrans
                 return FsmTransition(AudioRecorderState(status=AudioStatus.IDLE), [StopRecordingEffect()])
             return FsmTransition(state, [])
 
-    assert_never(event)
+    raise AssertionError(f"Unhandled audio recorder event: {event!r}")

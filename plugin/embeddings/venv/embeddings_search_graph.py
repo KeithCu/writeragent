@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from plugin.embeddings.embeddings_split import CHUNK_SIZE
 from plugin.embeddings.venv.embeddings_index import embed_texts
@@ -51,15 +51,18 @@ def public_hit_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class SearchState(TypedDict):
+class _SearchStateOptional(TypedDict, total=False):
+    doc_url_filter: str | None
+    query_vec: list[float]
+    candidates: list[dict[str, Any]]
+    hits: list[dict[str, Any]]
+
+
+class SearchState(_SearchStateOptional):
     db_path: str
     model: str
     query: str
     k: int
-    doc_url_filter: NotRequired[str | None]
-    query_vec: NotRequired[list[float]]
-    candidates: NotRequired[list[dict[str, Any]]]
-    hits: NotRequired[list[dict[str, Any]]]
 
 
 def embed_query(state: SearchState) -> dict[str, Any]:

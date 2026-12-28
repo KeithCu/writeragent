@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from enum import Enum, StrEnum, auto
-from typing import Any, Dict, List, Literal, Optional, NamedTuple, TypeVar, assert_never, cast
+from enum import Enum, auto
+from typing import Any, Dict, List, Literal, Optional, NamedTuple, TypeVar, cast
 
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.deal_shim import deal
@@ -163,7 +163,7 @@ class ToolLoopEvent(NamedTuple):
 # Control-flow and UI effects use frozen dataclasses (interpreted in tool_loop_actions.ToolLoopEffectInterpreter).
 
 
-class UIEffectKind(StrEnum):
+class UIEffectKind(str, Enum):
     APPEND = "append"
     STATUS = "status"
     DEBUG = "debug"
@@ -171,10 +171,18 @@ class UIEffectKind(StrEnum):
     TOOL_RESULT = "tool_result"
     EMPTY_MODEL_DEBUG = "empty_model_debug"
 
+    def __str__(self) -> str:
+        # Python 3.11+ Enum.__str__ is Class.MEMBER; print and format must stay the value.
+        return str.__str__(self)
 
-class MessageRole(StrEnum):
+
+class MessageRole(str, Enum):
     ASSISTANT = "assistant"
     TOOL = "tool"
+
+    def __str__(self) -> str:
+        # Python 3.11+ Enum.__str__ is Class.MEMBER; print and format must stay the value.
+        return str.__str__(self)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -668,4 +676,4 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
             return FsmTransition(dataclasses.replace(state, in_flight=in_flight), effects)
 
     # Closed enum. A new EventKind must fail here instead of a no-op transition.
-    assert_never(event.kind)
+    raise AssertionError(f"Unhandled EventKind: {event.kind!r}")

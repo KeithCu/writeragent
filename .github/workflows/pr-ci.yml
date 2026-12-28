@@ -150,12 +150,14 @@ jobs:
         run: |
           make vendor manifest compile-translations
 
-      - name: Check plugin/ imports on Python 3.11
+      - name: Check plugin/ imports on Python 3.10 and 3.11
         if: ${{ inputs.test_mock_sidebar != true }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
-          uv python install 3.11
+          uv python install 3.10 3.11
+          py310="$(uv python find 3.10)"
           py311="$(uv python find 3.11)"
+          "$py310" scripts/check_plugin_imports.py
           "$py311" scripts/check_plugin_imports.py
 
       - name: Build & install WriterAgent extension

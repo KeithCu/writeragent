@@ -1,5 +1,6 @@
 
 import json
+from enum import StrEnum
 
 from plugin.chatbot.tool_loop_actions import (
     _describe_empty_response_tool_calls,
@@ -21,6 +22,7 @@ from plugin.chatbot.tool_loop_state import (
     ToolLoopState,
     ToolLoopUIEffect,
     TriggerNextToolEffect,
+    MessageRole,
     UIEffectKind,
     UpdateActivityStateEffect,
     UpdateDocumentContextEffect,
@@ -1291,3 +1293,17 @@ def test_stream_done_tool_calls_broken_json_still_runs() -> None:
     tr_next = next_state(tr.state, create_event(EventKind.NEXT_TOOL))
     spawn = next(e for e in tr_next.effects if isinstance(e, SpawnToolWorkerEffect))
     assert spawn.cut_off is False
+
+
+def test_ui_effect_kind_and_message_role_stringify_as_values() -> None:
+    """LibreOffice 25.2 Python 3.10 has no enum.StrEnum; members stay plain strings."""
+    assert not issubclass(UIEffectKind, StrEnum)
+    assert not issubclass(MessageRole, StrEnum)
+    assert isinstance(UIEffectKind.APPEND, str)
+    assert isinstance(MessageRole.ASSISTANT, str)
+    assert UIEffectKind.APPEND == "append"
+    assert MessageRole.TOOL == "tool"
+    assert str(UIEffectKind.APPEND) == "append"
+    assert str(MessageRole.ASSISTANT) == "assistant"
+    assert f"{UIEffectKind.STATUS}" == "status"
+    assert f"{MessageRole.TOOL}" == "tool"
