@@ -1515,11 +1515,74 @@ def _expected_before(before: CalcSnap, allowed: Allowed) -> CalcSnap:
         expected["sheets"] = list(expected["sheets"]) + [{"name": allowed.sheet_created, "visible": True, "protected": False}]
     if allowed.sheet_copied is not None:
         src, dst = allowed.sheet_copied
-        expected = copy.deepcopy(expected)
-        src_info = next(item for item in expected["sheets"] if item["name"] == src)
-        expected["sheets"] = list(expected["sheets"]) + [{**src_info, "name": dst}]
-        expected["by_sheet"][dst] = copy.deepcopy(expected["by_sheet"][src])
+        expected = _copy_sheet_in_snap(expected, src, dst)
     return expected
+
+
+def _increment_db_name(existing: set[str], old: str) -> str:
+    """Next database-range name LibreOffice uses when a sheet is copied.
+
+    ``lcl_IncrementNumberInNamedRange`` (``sc/source/core/tool/dbdata.cxx:1763-1801``)
+    turns ``OrderTable`` into ``OrderTable_2`` and ``OrderTable_2`` into ``OrderTable_3``.
+    """
+    prefix = old
+    number = 1
+    cut = old.rfind("_")
+    if cut != -1:
+        tail = old[cut + 1 :]
+        if tail.isdigit() and str(int(tail)) == tail:
+            prefix = old[: cut + 1]
+            number = int(tail)
+        else:
+            prefix = old + "_"
+    else:
+        prefix = old + "_"
+    while True:
+        number += 1
+        candidate = f"{prefix}{number}"
+        if candidate not in existing:
+            return candidate
+
+
+def _copy_sheet_in_snap(snap: CalcSnap, src: str, dst: str) -> CalcSnap:
+    """Snapshot after ``sheet_copy``: the new sheet, its local names, and copied database ranges.
+
+    ``ScDocument::CopyTab`` copies used names with ``bGlobalNamesToLocal``
+    (``sc/source/core/data/documen2.cxx:918-923``, ``CopyAdjustRangeName`` in
+    ``document10.cxx:889-893``) and copies database ranges onto the new sheet
+    (``ScDBCollection::CopyToTable``, ``sc/source/core/tool/dbdata.cxx:2394-2412``).
+    """
+    out = copy.deepcopy(snap)
+    src_info = next(item for item in out["sheets"] if item["name"] == src)
+    out["sheets"] = list(out["sheets"]) + [{**src_info, "name": dst}]
+    out["by_sheet"][dst] = copy.deepcopy(out["by_sheet"][src])
+    new_names = []
+    for item in out["names"]:
+        new_names.append(item)
+        local_on_src = item["scope"] == src
+        global_refs_src = item["scope"] == "global" and _rename_token(str(item["content"]), src, dst) != item["content"]
+        if local_on_src or global_refs_src:
+            # CopyUsedNames keeps the name's column and row and moves the tab to the new sheet
+            # (sc/source/core/tool/rangenam.cxx:793-796).
+            new_names.append({
+                **item,
+                "scope": dst,
+                "content": _rename_token(str(item["content"]), src, dst),
+                "base": (dst, item["base"][1], item["base"][2]),
+            })
+    new_names.sort(key=lambda item: (item["scope"], item["name"]))
+    out["names"] = new_names
+    existing_db = {str(item["name"]) for item in out["databases"]}
+    new_dbs = list(out["databases"])
+    for item in out["databases"]:
+        if item["area"][0] != src:
+            continue
+        new_name = _increment_db_name(existing_db, str(item["name"]))
+        existing_db.add(new_name)
+        new_dbs.append({**item, "name": new_name, "area": (dst, *item["area"][1:])})
+    new_dbs.sort(key=lambda item: item["name"])
+    out["databases"] = new_dbs
+    return out
 
 
 def _cf_rule_relative(rule: dict[str, Any], sheet: str, origin_col: int, origin_row: int) -> dict[str, Any]:

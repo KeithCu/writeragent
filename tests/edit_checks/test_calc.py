@@ -13,6 +13,7 @@ from typing import Any
 from tests.edit_checks.calc import (
     SORT_RANGE,
     Allowed,
+    _copy_sheet_in_snap,
     calc_differences,
     calc_save_differences,
     stale_formula_results,
@@ -987,3 +988,23 @@ def test_stale_formula_results_reports_changed_values_and_skips_volatile_and_tin
 
     rounding = stale_formula_results(_StaleDoc(_StaleCell("=B2", 0.5 - 1e-12, "0"), (0.5, "1")))
     assert rounding == []
+
+
+def test_copy_sheet_moves_a_global_name_base_onto_the_new_sheet() -> None:
+    snap = {
+        "sheets": [
+            {"name": "Budget", "visible": True, "protected": False},
+            {"name": "Rates", "visible": True, "protected": False},
+        ],
+        "names": [{"scope": "global", "name": "TaxRate", "content": "$Rates.$B$2", "base": ("Budget", 0, 0), "flags": 0}],
+        "databases": [],
+        "by_sheet": {
+            "Budget": {"cells": {}, "used": "A1:A1"},
+            "Rates": {"cells": {}, "used": "A1:B2"},
+        },
+    }
+    copied = _copy_sheet_in_snap(snap, "Rates", "RatesCopy")
+    local = next(item for item in copied["names"] if item["scope"] == "RatesCopy")
+    assert local["name"] == "TaxRate"
+    assert local["content"] == "$RatesCopy.$B$2"
+    assert local["base"] == ("RatesCopy", 0, 0)

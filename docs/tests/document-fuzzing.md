@@ -44,6 +44,8 @@ A plain unit test ([`test_guard.py`](../../tests/edit_checks/test_guard.py)) fai
 | Pairs, or a sequence of your own | `--pairs`, or `--actions "write_value,sort_range"` |
 | [Random chains](#random-chains), each failure cut down | `--chains 100 --length 10-10 --shrink` |
 | Your own Writer files | `--files /path/to/docs --each` |
+| Everyday Calc workbooks, random targets | `--app calc-random` (budget), or `--workbook ledger` or `--workbook mixed` |
+| Your own Calc files | `--files /path/to/books --app calc-random --each` |
 | [Built documents](#built-documents) | `--each --recipes all` |
 | The [combination map](#combination-map) | `--map pairs` (or `triples`, `all`) |
 | The same change [in two ways](#two-ways-to-make-the-same-change) | `--two-ways` |
@@ -83,7 +85,7 @@ Most failures in the long chains were false alarms: page and list numbers that r
 ## What isn't covered
 
 - **Track Changes.** Every run has it off, and the tracking tools have no edits.
-- **Calc, Impress and Draw beyond their basic document.** Built documents, the combination map, two ways and `--files` are for Writer only.
+- **Impress and Draw beyond their basic document.** Built documents, the combination map and two ways are for Writer only. Calc has everyday workbooks (`--app calc-random`) and `--files` for `.xlsx`.
 - **All pairs**, and the whole combination map (`--map all`), have not been run.
 - **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason.
 - **Microsoft Office.** Nothing opens a saved file in Word, Excel or PowerPoint.
@@ -105,14 +107,14 @@ Most failures in the long chains were false alarms: page and list numbers that r
 
 They find bugs that need several edits, and damage that builds up.
 
-- Each chain picks a random half of the edits and draws only from those, so common ones don't hide rare ones. In Writer it also builds its own random document; the other apps use the basic one, and `--files` uses each file.
+- Each chain picks a random half of the edits and draws only from those, so common ones don't hide rare ones. In Writer it also builds its own random document; Calc, Impress and Draw use the basic one, `--app calc-random` uses the chosen everyday workbook, and `--files` uses each file.
 - A chain's seed comes from `--seed` and its number, so chain 57 is the same in a run of 60 as in a run of 1,000. Each edit draws from its own generator, so taking one out leaves the choices of the others as they are.
 - A failing chain runs once more on a new document. If it doesn't fail again it is marked `flaky` and doesn't fail the run. Crashes and timeouts always count. The timeout is for the whole chain (120 seconds), so raise it for long ones.
 - `--shrink` takes the shortest chain of each kind of failure and drops edits, then parts of the document, as long as the same failure stays, for at most 40 tries. Other failures it meets on the way are listed, not followed.
 
 ### Your own files
 
-`--files` takes one `.docx`, `.doc`, `.odt` or `.rtf` file or a folder of them. Each is copied first, and the original is never opened. Files that can't be opened are listed as `unusable`, and the run goes on. Every file gets tags for what it holds, such as `tables`, `lists` or `footnotes`; `--tag lists` runs only those, and `--summary` shows for each failure how many files it hit, the smallest one and the command to replay it. Keep real documents outside the repository.
+`--files` takes one `.docx`, `.doc`, `.odt` or `.rtf` file or a folder of them, or with `--app calc` or `--app calc-random` one `.xlsx` or a folder of them. Each is copied first, and the original is never opened. Files that can't be opened are listed as `unusable`, and the run goes on. Every Writer file gets tags for what it holds, such as `tables`, `lists` or `footnotes`; `--tag lists` runs only those, and `--summary` shows for each failure how many files it hit, the smallest one and the command to replay it. Keep real documents outside the repository.
 
 ### Built documents
 
@@ -156,6 +158,7 @@ When a failure is LibreOffice's doing, allow exactly that in the comparison, and
 | [`saved_files.py`](../../tests/edit_checks/saved_files.py) | a second reader for saved Office files, without LibreOffice |
 | [`generic_faults.py`](../../tests/edit_checks/generic_faults.py), `faults.py`, `calc_faults.py`, `impress_faults.py` | planted faults |
 | `writer.py`, `calc.py`, `impress.py` | each app's snapshot, comparison and basic document |
+| [`calc_workbooks.py`](../../tests/edit_checks/calc_workbooks.py), [`calc_random.py`](../../tests/edit_checks/calc_random.py) | everyday Calc workbooks, and edits whose target is drawn from the snapshot |
 | `writer_actions.py`, `text.py`, `tables.py`, `styles.py`, `pages.py`, `notes.py`, `sections.py`, `comments.py`; `calc_actions.py`; `impress_actions.py` | the edits; [`writer_catalog.py`](../../tests/edit_checks/writer_catalog.py) says which Writer ones run nightly |
 
 Each has its unit tests beside it as `test_<module>.py`, which need no LibreOffice, and its native ones as `test_…_uno.py`. One native suite alone: `make test-uno-full FILTER=tests/edit_checks/test_calc_edit_checks_uno.py`.
