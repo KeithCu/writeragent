@@ -717,20 +717,25 @@ class _DirtyingSessionDoc:
     def setModified(self, modified: bool) -> None:
         self._modified = bool(modified)
 
+    def get_prop(self, _doc: Any, name: str, default: Any = None) -> Any:
+        return self.props.get(name, default)
+
+    def set_prop(self, _doc: Any, name: str, value: Any) -> None:
+        self.props[name] = str(value)
+        self.setModified(True)
+
+    def remove_prop(self, _doc: Any, name: str) -> bool:
+        self.props.pop(name, None)
+        self.setModified(True)
+        return True
+
 
 def test_mint_document_key_leaves_a_clean_unsaved_document_unmodified() -> None:
     doc = _DirtyingSessionDoc()
 
-    def _get(_doc: Any, name: str, default: Any = None) -> Any:
-        return doc.props.get(name, default)
-
-    def _set(_doc: Any, name: str, value: Any) -> None:
-        doc.props[name] = str(value)
-        doc.setModified(True)
-
     with (
-        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
-        patch("plugin.scripting.session_manager.set_document_property", side_effect=_set),
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=doc.get_prop),
+        patch("plugin.scripting.session_manager.set_document_property", side_effect=doc.set_prop),
     ):
         session_manager.mint_document_key(doc)
 
@@ -741,16 +746,9 @@ def test_mint_document_key_leaves_a_clean_unsaved_document_unmodified() -> None:
 def test_mint_document_key_keeps_an_already_modified_document_modified() -> None:
     doc = _DirtyingSessionDoc(modified=True)
 
-    def _get(_doc: Any, name: str, default: Any = None) -> Any:
-        return doc.props.get(name, default)
-
-    def _set(_doc: Any, name: str, value: Any) -> None:
-        doc.props[name] = str(value)
-        doc.setModified(True)
-
     with (
-        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
-        patch("plugin.scripting.session_manager.set_document_property", side_effect=_set),
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=doc.get_prop),
+        patch("plugin.scripting.session_manager.set_document_property", side_effect=doc.set_prop),
     ):
         session_manager.mint_document_key(doc)
 
@@ -761,17 +759,9 @@ def test_retire_orphaned_session_leaves_a_clean_saved_document_unmodified() -> N
     doc = _DirtyingSessionDoc(url="file:///saved.ods")
     doc.props[session_manager.PYTHON_WORKBOOK_SESSION_PROP] = "unsaved:1234-uuid"
 
-    def _get(_doc: Any, name: str, default: Any = None) -> Any:
-        return doc.props.get(name, default)
-
-    def _remove(_doc: Any, name: str) -> bool:
-        doc.props.pop(name, None)
-        doc.setModified(True)
-        return True
-
     with (
-        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
-        patch("plugin.scripting.session_manager.remove_document_property", side_effect=_remove),
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=doc.get_prop),
+        patch("plugin.scripting.session_manager.remove_document_property", side_effect=doc.remove_prop),
         patch("plugin.scripting.venv_worker.reset_python_session"),
     ):
         key = session_manager.mint_document_key(doc)
@@ -785,17 +775,9 @@ def test_retire_orphaned_session_keeps_an_already_modified_document_modified() -
     doc = _DirtyingSessionDoc(url="file:///saved.ods", modified=True)
     doc.props[session_manager.PYTHON_WORKBOOK_SESSION_PROP] = "unsaved:1234-uuid"
 
-    def _get(_doc: Any, name: str, default: Any = None) -> Any:
-        return doc.props.get(name, default)
-
-    def _remove(_doc: Any, name: str) -> bool:
-        doc.props.pop(name, None)
-        doc.setModified(True)
-        return True
-
     with (
-        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
-        patch("plugin.scripting.session_manager.remove_document_property", side_effect=_remove),
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=doc.get_prop),
+        patch("plugin.scripting.session_manager.remove_document_property", side_effect=doc.remove_prop),
         patch("plugin.scripting.venv_worker.reset_python_session"),
     ):
         session_manager.mint_document_key(doc)

@@ -19,9 +19,8 @@ listener, installed once from ``menu_handlers.register_common_handlers``:
 
 * On open events (``OnNew`` / ``OnLoad`` / ``OnCreate`` / ``OnLoadFinished``):
   geometric-recalc open, spill registry load and sheet dispatcher arm, and the ``WorkbookState`` unload-listener install.
-  These run inline on the event thread: a URP open holds SolarMutex, so waiting for the main thread times out.
-  Off the UI thread ``WorkbookState.for_doc`` is None; the first UI-thread ``=PY()`` or sheet modify finishes that setup.
-* On ``OnLoadFinished``: Excel-PY convert and the Collabora ``GETPY`` prefix rewrite.
+  On the UI thread these run inline. Off the UI thread they are posted: a URP open holds SolarMutex, so waiting for the main thread times out.
+* On ``OnLoadFinished``: Excel-PY convert and the Collabora ``GETPY`` prefix rewrite run inline on the event thread.
 * On ``OnSave*Done``: Excel-PY export.
 """
 
@@ -42,6 +41,7 @@ from plugin.calc.python.spill import arm_spill_registry
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc
 from plugin.framework.errors import best_effort, uno_read
+from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import is_scratch_uid
 from plugin.framework.uno_context import get_runtime_uid
 from plugin.framework.uno_listeners import HAVE_UNO, BaseDocumentEventListener
@@ -323,8 +323,7 @@ def _geometric_open_job(ctx: Any, doc: Any) -> None:
 
 
 def _open_jobs(ctx: Any, doc: Any, read_settings: bool) -> None:
-    # Runs on the open-event thread. Off the UI thread, WorkbookState.for_doc is None
-    # and the first =PY() or sheet modify installs the listener and reads settings.
+    # UI-thread setup: geometric open, unload listener, spill arm, and the settings read.
     best_effort(lambda: _geometric_open_job(ctx, doc), "python_workbook_lifecycle: geometric open")
     # Read the =PY() settings block now, outside any recalculation, so the cells' calls send the
     # cached copy. Only the events after which the document's settings are loaded ask for it.
@@ -385,12 +384,15 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
                 # LibreOffice sends open events on the caller's thread with SolarMutex
                 # held (SfxBaseModel::load, sfx2/source/doc/sfxbasemodel.cxx). A URP
                 # loadComponentFromURL in a release build is not main.is_current(), so
-                # posting with main.run would wait 30 s for a main thread that cannot
-                # take SolarMutex. Run inline, like maybe_convert_excel_py_document.
-                # WorkbookState.for_doc returns None off the main thread, so geometric
-                # load, the unload listener, spill arm, and the settings read wait for
-                # the first UI-thread =PY() (build_cell_context) or sheet modify.
-                _open_jobs(self._ctx, doc, name in _SETTINGS_EVENTS)
+                # waiting with main.run or main.call would block 30 s for a main thread
+                # that cannot take SolarMutex. Run the open jobs inline on the UI thread
+                # and post them otherwise, so WorkbookState, the unload listener, and
+                # the spill dispatcher still get installed after a scripted open.
+                read_settings = name in _SETTINGS_EVENTS
+                if main.is_current():
+                    _open_jobs(self._ctx, doc, read_settings)
+                else:
+                    main.post(_open_jobs, self._ctx, doc, read_settings)
             except Exception:
                 log.warning("geometric recalc or settings read on open failed", exc_info=True)
         if name == "OnLoadFinished" or name in _SAVE_DONE_EVENTS:
@@ -401,14 +403,11 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
             )
 
             if name == "OnLoadFinished":
-                # Runs inline because LibreOffice sends OnLoadFinished from inside
-                # SfxBaseModel::load, which holds SolarMutex (sfx2/source/doc/sfxbasemodel.cxx
-                # load, SfxModelGuard in sfx2/source/inc/docundomanager.hxx). Posting with
-                # main.run from a release-build URP thread would wait 30 s for a main thread
-                # that cannot take SolarMutex, and then skip the conversion.
+                # Same SolarMutex / URP constraint as the open jobs above; conversions stay
+                # inline so a script that reads cells right after opening sees results.
                 maybe_convert_excel_py_document(doc)
                 try:
-                    # Same SolarMutex / URP constraint as the convert and open jobs above.
+                    # Same constraint as the convert above.
                     maybe_rewrite_collabora_py_formulas(doc)
                 except Exception:
                     # FIXME: failures are logged and the open continues. This also hides a

@@ -61,6 +61,7 @@ def test_saved_ods_with_py_cell_is_unmodified_after_open(ctx):
                 (create_property_value("Hidden", True),),
             )
             assert reloaded.isModified() is False
+            assert not get_document_property(reloaded, PYTHON_WORKBOOK_SESSION_PROP)
     finally:
         if doc is not None:
             TestingFactory.close_doc(doc)

@@ -1758,6 +1758,55 @@ def test_save_geometric_registry_skips_when_unchanged(monkeypatch):
     assert set_calls == []  # Skipped because payload matches!
 
 
+def test_save_geometric_registry_skips_empty_when_nothing_stored():
+    """An absent registry and no records must not write WriterAgentGeometricRegistry."""
+    from plugin.tests.testing_utils import CalcDocStub
+
+    reset_geometric_runtime_for_tests()
+    doc = CalcDocStub(url="file:///geo-empty.ods")
+    wk = "uid-geo-empty"
+    load_geometric_registry_for_doc(doc, wk)
+    save_geometric_registry_for_doc(doc, wk)
+    assert GEOMETRIC_REGISTRY_PROP not in doc._user_defined_properties.values
+
+
+def test_save_geometric_registry_skips_same_content_in_another_sheet_order():
+    """Sheet-map key order is not a content change, so save must not rewrite the property."""
+    import json
+
+    from plugin.calc.python.geometric_recalc import replace_records_for_sheet
+    from plugin.tests.testing_utils import CalcDocStub
+
+    reset_geometric_runtime_for_tests()
+    doc = CalcDocStub(url="file:///geo-order.ods")
+    wk = "uid-geo-order"
+    stored = json.dumps({"sheets": {"S2": {"A2": "A1"}, "S1": {"A2": "A1"}}})
+    doc._user_defined_properties.values[GEOMETRIC_REGISTRY_PROP] = stored
+    load_geometric_registry_for_doc(doc, wk)
+    for sheet in ("S1", "S2"):
+        replace_records_for_sheet(wk, sheet, {"A2": GeometricRecord(predecessor="A1")})
+    save_geometric_registry_for_doc(doc, wk)
+    assert doc._user_defined_properties.values[GEOMETRIC_REGISTRY_PROP] == stored
+
+
+def test_save_geometric_registry_overwrites_stored_records_when_none_remain():
+    """A stored non-empty registry is still replaced when this workbook has no records left."""
+    import json
+
+    from plugin.calc.python.geometric_recalc import replace_records_for_sheet
+    from plugin.tests.testing_utils import CalcDocStub
+
+    reset_geometric_runtime_for_tests()
+    doc = CalcDocStub(url="file:///geo-clear.ods")
+    wk = "uid-geo-clear"
+    stored = json.dumps({"sheets": {"Sheet1": {"A2": "A1"}}})
+    doc._user_defined_properties.values[GEOMETRIC_REGISTRY_PROP] = stored
+    load_geometric_registry_for_doc(doc, wk)
+    replace_records_for_sheet(wk, "Sheet1", {})
+    save_geometric_registry_for_doc(doc, wk)
+    assert json.loads(doc._user_defined_properties.values[GEOMETRIC_REGISTRY_PROP]) == {"sheets": {}}
+
+
 def test_two_documents_with_one_url_keep_separate_strip_state(monkeypatch: pytest.MonkeyPatch):
     """Two open documents with the same URL use separate RuntimeUID geometric keys."""
     from plugin.calc.python.geometric_recalc import clear_in_memory_geometric_state
