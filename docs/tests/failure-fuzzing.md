@@ -76,7 +76,6 @@ The Python child, the MCP server, the retries, the recorder and the port handlin
 - One sentence that crashed harper-ls came back forever, and the ones behind it were never checked.
 - A download that broke off counted as whole, so a picture lost its lower part.
 - A history that couldn't be written broke the chat in the middle of a turn.
-
 - After Clear, an outside agent still knew the cleared chat.
 - A permission box left open for ten minutes ended the turn, and the Yes did nothing.
 - An agent that failed halfway took the text it had already written with it.
