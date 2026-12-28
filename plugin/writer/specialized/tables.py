@@ -516,30 +516,36 @@ class TableGetCells(ToolWriterTableBase):
 
 
 def _cell_paragraph_write_texts(
-    paras: list[Any],
+    texts: list[str],
     new_text: str,
     *,
     attach_following_blank_lines: bool = False,
 ) -> list[str]:
-    """Map *new_text* onto *paras* by each paragraph's current line count.
+    """Map *new_text* onto *texts* by each paragraph's current line count.
 
-    ``getString()`` reports a manual line break as ``\\n``, the same character a
-    paragraph break uses in *new_text*. Each paragraph keeps as many of those lines
-    as it currently shows (line breaks plus one). Leftover lines become extra
-    paragraphs. When *attach_following_blank_lines* is true, blank lines immediately
-    after a paragraph's share stay with that paragraph so a host cell does not grow
-    empty paragraphs that a later read would drop.
+    Each string in *texts* is one paragraph's visible text, with a manual line
+    break as ``\\n``, the same character a paragraph break uses in *new_text*.
+    A paragraph whose lines are unchanged keeps them. Any other paragraph takes
+    its current line count, but leaves enough lines for the paragraphs after it.
+    Leftover lines become extra paragraphs. When *attach_following_blank_lines*
+    is true, blank lines immediately after a paragraph's share stay with that
+    paragraph so a host cell does not grow empty paragraphs that a later read
+    would drop.
     """
     chunks: list[str] = []
     rest = new_text.split("\n")
-    for para in paras:
-        count = normalize_linebreaks(para.getString()).count("\n") + 1
+    counts = [text.count("\n") + 1 for text in texts]
+    for i, text in enumerate(texts):
+        if not rest:
+            break
+        count = counts[i]
+        if rest[:count] != text.split("\n"):
+            count = max(1, min(count, len(rest) - sum(counts[i + 1 :])))
         if attach_following_blank_lines:
             while count < len(rest) and not rest[count]:
                 count += 1
-        if rest:
-            chunks.append("\n".join(rest[:count]))
-            rest = rest[count:]
+        chunks.append("\n".join(rest[:count]))
+        rest = rest[count:]
     chunks += rest
     return chunks
 
@@ -571,49 +577,49 @@ def _set_plain_cell_paragraphs(
     paragraphs a trim deletes); the append branch inserts at the cell end, which
     cannot fall inside a redline.
     """
-    lines = _cell_paragraph_write_texts(paras, new_text)
-    common = min(len(paras), len(lines))
-
-    def _line(i: int) -> Any:
+    def _para_range(i: int) -> Any:
         cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
         cur.gotoRange(paras[i].getEnd(), True)
         return cur
 
+    # Read every paragraph before the first write: *deletions* holds the redlines from before this edit.
+    shown = [deletions.text_of(_para_range(i)) for i in range(len(paras))]
+    texts = _cell_paragraph_write_texts(shown, new_text)
+    common = min(len(paras), len(texts))
+
     def _doomed_tail() -> Any:
-        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur = cell.createTextCursorByRange(paras[len(texts) - 1].getEnd())
         cur.gotoEnd(True)
         return cur
 
-    # Read every line before the first write: *deletions* holds the redlines from before this edit.
-    shown = [deletions.text_of(_line(i)) for i in range(common)]
-    # A differing line whose raw text already matches holds the requested text only as another
-    # author's pending deletion; writing the other lines would report ok while Accept All drops it.
+    # A differing paragraph whose raw text already matches holds the requested text only as another
+    # author's pending deletion; writing the other paragraphs would report ok while Accept All drops it.
     if any(
-        shown[i] != lines[i] and normalize_linebreaks(_line(i).getString()) == lines[i]
+        shown[i] != texts[i] and normalize_linebreaks(_para_range(i).getString()) == texts[i]
         for i in range(common)
     ):
         return write_report.FORMATTING_UNCHANGED
-    # Recorded append after a line whose checkbox or drop-down is pending deletion makes
+    # Recorded append after a paragraph whose checkbox or drop-down is pending deletion makes
     # LibreOffice's Accept All and Reject All throw std::out_of_range after any ODF export,
     # because SwXMLWriter::Write_ (sw/source/filter/xml/wrtxml.cxx) hides and re-shows redlines.
     # Probed safe with Track Changes off (untracked paragraph breaks survive export + Accept/Reject).
     # *deletions* holds the redlines from before this edit; _write_check stops this edit from
     # striking a field itself.
-    if recording and len(lines) > len(paras) and any(
+    if recording and len(texts) > len(paras) and any(
         deletions.overlaps(field)
-        for field in range_portions(_line(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
+        for field in range_portions(_para_range(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
     ):
         raise ToolExecutionError(_STRUCK_FORM_FIELD_APPEND_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
     # setString("") on trimmed paragraphs would delete any checkbox or drop-down with no trace
     # when Track Changes is off; the shared engine refuses to erase a paragraph holding an object
     # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for the
     # same reason as _write_check below. Checked up front so nothing is written before refusing.
-    if len(lines) < len(paras):
+    if len(texts) < len(paras):
         refuse_form_field_in_ranges([_doomed_tail()], _CELL_FORM_FIELD_REFUSAL)
 
     def _write_check(ranges: list[Any]) -> None:
         # While recording, a strike over a checkbox or drop-down is refused (as in footnote_edit),
-        # so no line this write strikes can leave the shape guarded above. Echoed fields reach this
+        # so no paragraph this write strikes can leave the shape guarded above. Echoed fields reach this
         # check only as field-free gaps (form_field_gaps). With Track Changes off the engine keeps
         # fields itself and refuses writes at them, and _whole() legitimately passes a range
         # holding a kept field, so this check is recording-only.
@@ -623,24 +629,24 @@ def _set_plain_cell_paragraphs(
 
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for i in range(common):
-        if shown[i] != lines[i]:
-            line_outcome = record_preserve_replace(
-                session, doc, _line(i), lines[i], session.enabled, before_write=_write_check
+        if shown[i] != texts[i]:
+            para_outcome = record_preserve_replace(
+                session, doc, _para_range(i), texts[i], session.enabled, before_write=_write_check
             )
-            report.note_formatting(line_outcome)
-    if len(lines) > len(paras):
-        def _append_lines() -> None:
+            report.note_formatting(para_outcome)
+    if len(texts) > len(paras):
+        def _append_paragraphs() -> None:
             cur = cell.createTextCursor()
             cur.gotoEnd(False)
-            for line in lines[len(paras):]:
+            for para_text in texts[len(paras):]:
                 cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
                 cur.gotoEnd(False)
-                cell.insertString(cur, line, False)
+                cell.insertString(cur, para_text, False)
                 cur.gotoEnd(False)
 
-        session.record_mutation(_append_lines)
+        session.record_mutation(_append_paragraphs)
         report.note_formatting(write_report.FORMATTING_KEPT)
-    elif len(lines) < len(paras):
+    elif len(texts) < len(paras):
         doomed = _doomed_tail()
         before_write([doomed])
         session.record_mutation(lambda: doomed.setString(""))
@@ -659,8 +665,9 @@ def _set_host_cell_paragraphs(
 
     Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
     so a trailing blank paragraph after a nested table stays untouched. ``_cell_paragraph_write_texts``
-    gives each target as many lines from *new_text* as it currently holds (soft line breaks plus
-    one) plus any blank lines immediately following them, joined with ``\\n``. Each chunk goes
+    maps *new_text* onto each target's current lines (soft line breaks plus one), keeping a
+    paragraph whose lines are unchanged and leaving enough lines for later paragraphs, plus any
+    blank lines immediately following them, joined with ``\\n``. Each chunk goes
     through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
     paragraph so soft breaks stay soft breaks, blank lines stay attached instead of becoming
     empty paragraphs dropped on read, and later paragraphs stay aligned. Extra lines append at
@@ -672,7 +679,9 @@ def _set_host_cell_paragraphs(
         return write_report.FORMATTING_KEPT
     targets = [para for para in hosts if para.getString()] or [hosts[0]]
     chunks = _cell_paragraph_write_texts(
-        targets, new_text, attach_following_blank_lines=True
+        [normalize_linebreaks(para.getString()) for para in targets],
+        new_text,
+        attach_following_blank_lines=True,
     )
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for idx, para in enumerate(targets):

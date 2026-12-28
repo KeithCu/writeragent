@@ -58,7 +58,6 @@ from .edit_locks import (
     raise_if_breaks_dropped,
 )
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
-from .range_copy import COPIED_CHAR_PROPERTIES
 from .record_changes import (
     comment_portions,
     deletion_author_or_noop,
@@ -68,7 +67,50 @@ from .record_changes import (
 from .search_normalize import is_word_char
 from .table_nesting import raise_if_range_hosts_nested_table
 
+# Look copied onto text appended at a paragraph end. Range reads keep
+# COPIED_CHAR_PROPERTIES; this list is only for that append. Underline colour
+# and theme colour share a LibreOffice attribute with CharUnderline and
+# CharColor (sw/source/core/unocore/unomap1.cxx:185-202), so those names follow
+# the base property.
+_APPENDED_LOOK_PROPERTIES = (
+    "CharStyleName",
+    "CharFontName",
+    "CharFontNameAsian",
+    "CharFontNameComplex",
+    "CharHeight",
+    "CharHeightAsian",
+    "CharHeightComplex",
+    "CharWeight",
+    "CharWeightAsian",
+    "CharWeightComplex",
+    "CharPosture",
+    "CharPostureAsian",
+    "CharPostureComplex",
+    "CharUnderline",
+    "CharUnderlineColor",
+    "CharUnderlineHasColor",
+    "CharStrikeout",
+    "CharColor",
+    "CharComplexColor",
+    "CharBackColor",
+    "CharHighlight",
+    "CharCaseMap",
+    "CharEscapement",
+    "CharEscapementHeight",
+    "CharHidden",
+    "CharKerning",
+    "CharShadowed",
+    "CharContoured",
+    "CharRelief",
+    "CharScaleWidth",
+    "HyperLinkURL",
+    "HyperLinkName",
+    "HyperLinkTarget",
+)
+
 log = logging.getLogger("writeragent.writer")
+
+
 def _text_runs(
     target_range: Any,
     *,
@@ -1839,27 +1881,34 @@ def _replace_untracked(
         # (DomainMapper_Impl::finishParagraph,
         # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
         # the empty hint is commented out). insertString at that point takes the hint.
-        # Give the new text the last character's direct look instead. Text added after a
+        # Give the new text the last character's look instead. Text added after a
         # link stays outside the link, as a bare insertString already does.
+        # Equal values are left alone: formatting stored on the whole paragraph
+        # reads as default on its text, and a reset would remove it.
         if (
             cursor.isEndOfParagraph()
             and not cursor.isStartOfParagraph()
             and last.goLeft(1, True)
             and not last.getPropertyValue("HyperLinkURL")
         ):
-            own = [
-                n
-                for n, st in zip(
-                    COPIED_CHAR_PROPERTIES, last.getPropertyStates(COPIED_CHAR_PROPERTIES)
-                )
-                if st.value == "DIRECT_VALUE"
-            ]
-            values = last.getPropertyValues(tuple(own)) if own else ()
+            states = last.getPropertyStates(_APPENDED_LOOK_PROPERTIES)
+            values = last.getPropertyValues(_APPENDED_LOOK_PROPERTIES)
             added = text.createTextCursorByRange(cursor)
             text.insertString(added, new_text, True)
-            added.setPropertiesToDefault(COPIED_CHAR_PROPERTIES)
-            for n, v in zip(own, values):
-                added.setPropertyValue(n, v)
+
+            def _look_matches(name: str, wanted: Any) -> bool:
+                got = added.getPropertyValue(name)
+                if name == "CharComplexColor":
+                    return got.getThemeColorType() == wanted.getThemeColorType()
+                return got == wanted
+
+            for name, state, wanted in zip(_APPENDED_LOOK_PROPERTIES, states, values):
+                if _look_matches(name, wanted):
+                    continue
+                if state.value != "DIRECT_VALUE":
+                    added.setPropertyToDefault(name)
+                if not _look_matches(name, wanted):
+                    added.setPropertyValue(name, wanted)
             return
         text.insertString(cursor, new_text, False)
         return
