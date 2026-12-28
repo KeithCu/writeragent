@@ -595,11 +595,26 @@ def test_parse_cli_default_is_headless_suite(monkeypatch) -> None:
     monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
     monkeypatch.setattr(tr.current_office().options, "show_window", False)
     monkeypatch.delenv("WRITERAGENT_UNO_USER_PROFILE", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TIER", raising=False)
     rest = tr._parse_cli_args(["--visible", "test_charts_uno"])
     assert tr.current_office().options.use_user_profile is False
     assert tr.current_office().options.show_window is True
     assert tr.current_office().options.tier == "all"
     assert rest == ["test_charts_uno"]
+
+
+def test_parse_cli_tier_reads_env_and_cli_overrides_env(monkeypatch) -> None:
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "pr")
+    tr._parse_cli_args(["test_charts_uno"])
+    assert tr.current_office().options.tier == "pr"
+
+    tr._parse_cli_args(["--tier", "nightly", "test_charts_uno"])
+    assert tr.current_office().options.tier == "nightly"
+
+    monkeypatch.setenv("WRITERAGENT_UNO_TIER", "invalid")
+    with pytest.raises(SystemExit) as exc:
+        tr._parse_cli_args(["test_charts_uno"])
+    assert exc.value.code == 2
 
 
 def test_user_profile_soffice_argv_skips_nodefault_and_restore() -> None:
