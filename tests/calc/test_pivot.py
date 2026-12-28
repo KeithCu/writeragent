@@ -157,6 +157,7 @@ def test_pivot_table_create_function_mapping_and_page_filters():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:C6" in ref else dest_cell
 
         res = _run(
@@ -212,6 +213,7 @@ def test_pivot_table_create_unknown_function_error():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
 
         res = _run(
@@ -241,6 +243,7 @@ def test_pivot_table_create_header_and_row_validation():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range_1row if "A1:B1" in ref else dest_cell
 
         res = _run(
@@ -263,6 +266,7 @@ def test_pivot_table_create_header_and_row_validation():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range_empty_hdr if "A1:B4" in ref else dest_cell
 
         res = _run(
@@ -308,6 +312,7 @@ def test_pivot_table_create_undoes_insert_on_rename_or_refresh_failure():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
 
         res = _run(
@@ -345,6 +350,7 @@ def test_pivot_table_create_undoes_insert_on_rename_or_refresh_failure():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
 
         res2 = _run(
@@ -407,6 +413,7 @@ def test_pivot_table_create_page_filter_not_in_page_fields():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
 
         res = _run(
@@ -428,10 +435,12 @@ def test_resolve_qualified_ref_quotes_apostrophe_sheet():
     from plugin.calc.pivot import _resolve_qualified_ref
 
     bridge = MagicMock()
+    bridge.ref_with_known_sheet.side_effect = lambda ref: ref
     _resolve_qualified_ref(bridge, "A1:B3", "O'Brien", "source_range", "source_sheet")
     bridge.resolve_range_or_address.assert_called_with("'O''Brien'.A1:B3")
 
     bridge.reset_mock()
+    bridge.ref_with_known_sheet.side_effect = lambda ref: ref
     _resolve_qualified_ref(bridge, "A1:B3", "Q1-2026", "source_range", "source_sheet")
     bridge.resolve_range_or_address.assert_called_with("'Q1-2026'.A1:B3")
 
@@ -496,6 +505,7 @@ def test_pivot_sheet_lookup_disposal_is_document_disposed():
 def test_pivot_create_missing_sheet_is_bridge_error():
     doc = _doc(_sheet("Sheet1"))
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge_cls.return_value.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge_cls.return_value.resolve_range_or_address.side_effect = UnoObjectError(
             "No sheet named 'Nope'. Available: Sheet1",
             details=name_miss_details("Nope", ["Sheet1"], "sheet_list"),
@@ -519,6 +529,7 @@ def test_pivot_create_missing_sheet_is_bridge_error():
 def test_pivot_create_unresolvable_ref_names_argument():
     doc = _doc(_sheet("Sheet1"))
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge_cls.return_value.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge_cls.return_value.resolve_range_or_address.side_effect = RuntimeError("bad ref")
         res = _run(
             doc,
@@ -534,9 +545,58 @@ def test_pivot_create_unresolvable_ref_names_argument():
     assert res["message"] == "Cannot resolve source_range 'NotAName': bad ref"
 
 
+def test_resolve_qualified_ref_rewrites_undoubled_apostrophe_with_source_sheet():
+    from plugin.calc.bridge import CalcBridge
+    from plugin.calc.pivot import _resolve_qualified_ref
+    from plugin.tests.testing_utils import mark_calc
+
+    doc = mark_calc(MagicMock())
+    doc.NamedRanges.hasByName.return_value = False
+    bobs = MagicMock()
+    bobs.getName.return_value = "Bob's list"
+    bobs.NamedRanges.hasByName.return_value = False
+    cell = object()
+    bobs.getCellByPosition.return_value = cell
+    active = MagicMock()
+    active.getName.return_value = "Sheet1"
+    active.NamedRanges.hasByName.return_value = False
+    doc.getCurrentController.return_value.getActiveSheet.return_value = active
+    sheets = MagicMock()
+    sheets.hasByName.side_effect = lambda n: n in ("Sheet1", "Bob's list")
+    sheets.getByName.side_effect = lambda n: bobs if n == "Bob's list" else active
+    sheets.getElementNames.return_value = ("Sheet1", "Bob's list")
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = lambda i: active if i == 0 else bobs
+    doc.getSheets.return_value = sheets
+
+    resolved = _resolve_qualified_ref(
+        CalcBridge(doc), "Bob's list.B1", "Bob's list", "source_range", "source_sheet",
+    )
+    assert resolved is cell
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+def test_resolve_qualified_ref_calc_error_names_argument():
+    from plugin.calc.pivot import _resolve_qualified_ref
+    from plugin.framework.errors import CalcError, ToolExecutionError
+
+    bridge = MagicMock()
+    bridge.ref_with_known_sheet.side_effect = lambda ref: ref
+    bridge.resolve_range_or_address.side_effect = CalcError(
+        "Could not read range NoSuch. A sheet name is written like Sheet1.B1.",
+        code="INVALID_PARAM",
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _resolve_qualified_ref(bridge, "NoSuch", None, "destination_cell", "destination_sheet")
+    assert exc_info.value.code == "INVALID_PARAM"
+    assert "destination_cell" in str(exc_info.value)
+    assert "NoSuch" in str(exc_info.value)
+
+
 def test_pivot_create_resolve_disposal_is_document_disposed():
     doc = _doc(_sheet("Sheet1"))
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge_cls.return_value.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge_cls.return_value.resolve_range_or_address.side_effect = DisposedException("gone")
         res = _run(
             doc,
@@ -558,6 +618,7 @@ def test_pivot_create_header_read_disposal_is_document_disposed():
     doc = _doc(_sheet("Sheet1"))
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
+        bridge_cls.return_value.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge_cls.return_value.resolve_range_or_address.return_value = src_range
         res = _run(
             doc,
@@ -608,6 +669,7 @@ def test_pivot_create_range_destination_anchors_top_left():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_obj
 
         res = _run(
@@ -641,6 +703,7 @@ def test_pivot_create_rejects_name_used_on_internal_sheet():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
 
         res = _run(
@@ -674,6 +737,7 @@ def test_pivot_table_create_duplicate_field_is_invalid_param():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res = _run(
             doc,
@@ -754,6 +818,7 @@ def test_pivot_create_refuses_when_neighbor_blocks_output():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res = _run(
             doc,
@@ -820,6 +885,7 @@ def test_pivot_measure_propagates_rollback_failed_and_insert_overflow_cleans_up(
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res = _run(
             doc_overflow,
@@ -872,6 +938,7 @@ def test_pivot_create_keeps_pivot_on_undo_context_leak():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res = _run(
             doc,
@@ -921,6 +988,7 @@ def test_pivot_create_skips_clean_refresh_and_retries_first_cell_error():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res_clean = _run(
             doc,
@@ -948,6 +1016,7 @@ def test_pivot_create_skips_clean_refresh_and_retries_first_cell_error():
 
     with patch("plugin.calc.pivot.CalcBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.ref_with_known_sheet.side_effect = lambda ref: ref
         bridge.resolve_range_or_address.side_effect = lambda ref: src_range if "A1:B4" in ref else dest_cell
         res_err = _run(
             doc,

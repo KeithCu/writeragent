@@ -196,6 +196,11 @@ def _is_digit(ch: str) -> bool:
     return "0" <= ch <= "9"
 
 
+def _in_name(s: str, i: int) -> bool:
+    """True when *s[i]* can continue a Calc name (letter, digit, or ``_``)."""
+    return i < len(s) and (s[i].isalnum() or s[i] == "_")
+
+
 def _skip_ws(s: str, i: int) -> int:
     n = len(s)
     while i < n and s[i].isspace():
@@ -233,7 +238,9 @@ def _read_row(s: str, i: int) -> tuple[int, int] | None:
     if i == start:
         return None
     row_num = int(s[start:i])
-    if row_num < 1:
+    # Digits past the last row are a name, not a cell
+    # (sc/source/core/tool/address.cxx:lcl_ScAddress_Parse_OOo).
+    if row_num < 1 or row_num > MAX_ROW + 1:
         return None
     return i, row_num - 1
 
@@ -275,10 +282,16 @@ def _try_part(s: str, i: int) -> tuple[_Part, int] | None:
         k, row_abs = _read_dollar(s, j)
         row = _read_row(s, k)
         if row is not None:
+            # Q1_Sales and H1Total are names: a letter, digit, or _ after the row
+            # means this is not a cell or whole-row token.
+            if _in_name(s, row[0]):
+                return None
             return _Part(col_idx, row[1], col_abs, row_abs), row[0]
         return _Part(col_idx, None, col_abs, False), j
     row = _read_row(s, j)
     if row is not None:
+        if _in_name(s, row[0]):
+            return None
         return _Part(None, row[1], False, col_abs), row[0]
     return None
 
@@ -290,7 +303,9 @@ def _next_is_open_paren(s: str, i: int) -> bool:
 
 def _try_match_ref(s: str, i: int) -> tuple[int, _Ref] | None:
     """Match a cell / range / whole-col / whole-row (optional sheet) at *i*."""
-    if i > 0 and (is_ascii_letter(s[i - 1]) or _is_digit(s[i - 1]) or s[i - 1] == "_"):
+    # A letter, digit, _, or . before this index means the token is inside a
+    # name (Größe1, tax_A1) or already consumed as Sheet.A1 from the sheet start.
+    if i > 0 and (s[i - 1].isalnum() or s[i - 1] == "_" or s[i - 1] == "."):
         return None
     sheet1 = ""
     j = i

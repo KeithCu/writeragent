@@ -162,6 +162,29 @@ def test_quoted_doubled_apostrophe_prefix_fill_down() -> None:
 
 
 @pytest.mark.parametrize(
+    "formula, filled",
+    [
+        pytest.param("=SUM(Q1_Sales)+B3", "=SUM(Q1_Sales)+B4", id="q1_sales_name"),
+        pytest.param("=SUM(FY24_rev)+B3", "=SUM(FY24_rev)+B4", id="fy24_rev_name"),
+        pytest.param("=SUM(H1Total)+B3", "=SUM(H1Total)+B4", id="h1total_name"),
+        pytest.param("=SUM(Größe1)+B3", "=SUM(Größe1)+B4", id="groesse1_name"),
+        pytest.param("=SUM(Año2)+B3", "=SUM(Año2)+B4", id="ano2_name"),
+        pytest.param("=FY20240101+B3", "=FY20240101+B4", id="fy20240101_name"),
+    ],
+)
+def test_fill_down_leaves_names_that_look_like_cells(formula: str, filled: str) -> None:
+    assert adjust_a1_formula(formula, 0, 1) == filled
+
+
+def test_fill_down_accent_sheet_and_whole_column_and_row() -> None:
+    assert adjust_a1_formula("=$Übersicht.B2:C3", 0, 1) == "=$Übersicht.B3:C4"
+    assert adjust_a1_formula("=SUM(A:C)", 0, 1) == "=SUM(A:C)"
+    assert adjust_a1_formula("=SUM(2:3)", 0, 1) == "=SUM(3:4)"
+    assert adjust_a1_formula("=LOG10(A1)", 0, 1) == "=LOG10(A2)"
+    assert adjust_a1_formula("=2E3+A1", 0, 1) == "=2E3+A2"
+
+
+@pytest.mark.parametrize(
     "values, first_row, num_rows, num_cols, expected",
     [
         pytest.param(
