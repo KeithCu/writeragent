@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import html as html_mod
 import itertools
 import logging
 import re
@@ -68,7 +67,12 @@ from plugin.writer.table_grid import CellValueBackup, TableFormulaRefresh, is_ta
 from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
-from plugin.writer.paragraph_edges import fills_paragraphs, grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
+from plugin.writer.paragraph_edges import (
+    fills_paragraphs,
+    grow_to_paragraph_over_edge_space,
+    paragraph_boundary_cursor,
+    trim_form_field_search_edge_blanks,
+)
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
 from plugin.framework.errors import (
     Diagnostic,
@@ -85,7 +89,6 @@ from plugin.doc.text_helpers import (
     KeepViewSelection,
     TrackedDeletions,
     iter_elements,
-    iter_portions,
     range_contains_table,
 )
 from plugin.framework.uno_context import supports_service, uno_same
@@ -865,151 +868,6 @@ def _edit_selection(
         suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
 
 
-_HTML_TAG_SPLIT_RE = re.compile(r"(<[^>]+>)")
-
-
-def _html_visible_text(html: str) -> str:
-    """Visible text of *html*, with tags removed and character references decoded."""
-    parts: list[str] = []
-    for tok in _HTML_TAG_SPLIT_RE.split(html):
-        if tok and not tok.startswith("<"):
-            parts.append(html_mod.unescape(tok))
-    return "".join(parts).strip("\n")
-
-
-def _edge_blank_count(text: str, *, leading: bool) -> int:
-    n = 0
-    for ch in text if leading else reversed(text):
-        if not search_normalize.is_horizontal_space(ch):
-            break
-        n += 1
-    return n
-
-
-def _blank_entity_len(token: str, idx: int) -> int:
-    """Length of a horizontal-space character reference at *idx*, or 0."""
-    if idx >= len(token) or token[idx] != "&":
-        return 0
-    semi = token.find(";", idx + 1)
-    if semi < 0:
-        return 0
-    decoded = html_mod.unescape(token[idx : semi + 1])
-    if len(decoded) == 1 and search_normalize.is_horizontal_space(decoded):
-        return semi + 1 - idx
-    return 0
-
-
-def _cut_leading_blanks(token: str, n: int) -> tuple[str, int]:
-    idx = 0
-    taken = 0
-    while taken < n and idx < len(token):
-        if search_normalize.is_horizontal_space(token[idx]):
-            idx += 1
-            taken += 1
-            continue
-        ent = _blank_entity_len(token, idx)
-        if ent:
-            idx += ent
-            taken += 1
-            continue
-        break
-    return token[idx:], taken
-
-
-def _cut_trailing_blanks(token: str, n: int) -> tuple[str, int]:
-    idx = len(token)
-    taken = 0
-    while taken < n and idx > 0:
-        if search_normalize.is_horizontal_space(token[idx - 1]):
-            idx -= 1
-            taken += 1
-            continue
-        if token[idx - 1] == ";":
-            amp = token.rfind("&", 0, idx - 1)
-            ent = _blank_entity_len(token, amp) if amp >= 0 else 0
-            if ent and amp + ent == idx:
-                idx = amp
-                taken += 1
-                continue
-        break
-    return token[:idx], taken
-
-
-def _trim_html_edge_blanks(html: str, lead: int, trail: int) -> str:
-    """Remove up to *lead* / *trail* visible blanks from *html*, skipping inline tags."""
-    if not lead and not trail:
-        return html
-    tokens = _HTML_TAG_SPLIT_RE.split(html)
-    if lead:
-        for idx, tok in enumerate(tokens):
-            if not tok or tok.startswith("<") or not tok.strip("\n"):
-                continue
-            tokens[idx], taken = _cut_leading_blanks(tok, lead)
-            lead -= taken
-            if tokens[idx] or not lead:
-                break
-    if trail:
-        for idx in range(len(tokens) - 1, -1, -1):
-            tok = tokens[idx]
-            if not tok or tok.startswith("<") or not tok.strip("\n"):
-                continue
-            tokens[idx], taken = _cut_trailing_blanks(tok, trail)
-            trail -= taken
-            if tokens[idx] or not trail:
-                break
-    return "".join(tokens)
-
-
-def _gap_stopped_by_form_field(found: Any, *, at_start: bool) -> bool:
-    """True when *found* stops short of a paragraph edge because a form field sits in the gap.
-
-    Other partial matches keep their edge blanks. The gap may also hold the blanks
-    search left beside the field; any other visible text means this is an ordinary
-    partial match.
-    """
-    text = found.getText()
-    edge = text.createTextCursorByRange(found.getStart() if at_start else found.getEnd())
-    if at_start:
-        if edge.isStartOfParagraph():
-            return False
-        gap = text.createTextCursorByRange(found.getStart())
-        gap.gotoStartOfParagraph(True)
-    else:
-        if edge.isEndOfParagraph():
-            return False
-        gap = text.createTextCursorByRange(found.getEnd())
-        gap.gotoEndOfParagraph(True)
-    visible = gap.getString() or ""
-    if visible and not search_normalize.is_horizontal_space(visible):
-        return False
-    gap_start, gap_end = gap.getStart(), gap.getEnd()
-    for para in iter_elements(gap.createEnumeration()):
-        for portion, kind in iter_portions(para.createEnumeration()):
-            if kind not in edit_locks.FORM_FIELD_PORTIONS:
-                continue
-            if text.compareRegionEnds(portion, gap_start) != -1:
-                continue
-            if text.compareRegionStarts(portion, gap_end) != 1:
-                continue
-            return True
-    return False
-
-
-def trim_form_field_search_edge_blanks(found: Any, old_html: str, content: str) -> str:
-    """Drop edge blanks that a form-field search match already left in the document.
-
-    ``html_to_plain_text`` strips those blanks from the needle, so the match starts
-    after them. Writing the same blanks from *content* would double them. Only as
-    many blanks as *old_html* has on that edge are removed, and only when the match
-    stops short of the paragraph edge because of a checkbox, drop-down, or text
-    form field.
-    """
-    old_vis = _html_visible_text(old_html)
-    lead = _edge_blank_count(old_vis, leading=True) if _gap_stopped_by_form_field(found, at_start=True) else 0
-    trail = _edge_blank_count(old_vis, leading=False) if _gap_stopped_by_form_field(found, at_start=False) else 0
-    return _trim_html_edge_blanks(content, lead, trail)
-
-
 def _capture_writer_shape_ref(doc: Any, shape: Any) -> ShapeRef | None:
     page = doc.getDrawPage()
     for addr, candidate, _parent in iter_shape_addresses(page):
@@ -1457,14 +1315,12 @@ class ApplyDocumentContent(ToolBase):
                         )
 
             def replace_html() -> None:
-                # While recording, struck notes stay pending review (Reject restores them), so
-                # deleted_notes reports only unrecorded deletions — matching _edit_selection and
-                # record_preserve_replace.
-                # html_to_plain_text strips edge blanks from the needle, so a match beside a
-                # form field leaves those blanks in the document; writing them again doubles them.
                 write_content = (
                     trim_form_field_search_edge_blanks(found, old_html, content) if old_html else content
                 )
+                # While recording, struck notes stay pending review (Reject restores them), so
+                # deleted_notes reports only unrecorded deletions — matching _edit_selection and
+                # record_preserve_replace.
                 gone = [] if is_recording_changes(doc) else edit_locks.note_labels_in(doc, found)
                 rep = html_replace.replace_single_range_with_content(
                     doc,

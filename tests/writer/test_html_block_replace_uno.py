@@ -902,7 +902,7 @@ def _one_with_subitems_html(html: str) -> str:
 @native_test
 @with_native_doc("writer")
 def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> None:
-    """Writing a table-cell list, or One with its sub-items, keeps levels and numbers."""
+    """Writing a table-cell list, One with its sub-items, or that list nested one level deeper, keeps levels and numbers."""
     expected = [("xZero", 0, "1."), ("One", 1, "1."), ("Two", 2, "1."), ("Three", 2, "2."), ("Four", 1, "2.")]
     tool_ctx = _seed_cell_clause_list(ctx, doc)
     assert _cell_list_rows(doc) == expected
@@ -910,6 +910,13 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     assert "data-lo-list-level" not in html, html
     one_html = _one_with_subitems_html(html)
     wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=one_html, content=one_html)
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == expected, _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+    nested = "<ol>" + one_html + "</ol>"
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=one_html, content=nested)
     assert wrote.get("status") == "ok", wrote
     assert _cell_list_rows(doc) == expected, _cell_list_rows(doc)
     doc.getUndoManager().undo()
@@ -960,7 +967,7 @@ def _write_checkbox_block(tool_ctx: Any, doc: Any, *, replace_yes: str | None = 
 @native_test
 @with_native_doc("writer")
 def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> None:
-    """Writing a checkbox paragraph back keeps the field, one blank, and inline bold."""
+    """Writing a checkbox paragraph back keeps the field and one blank."""
     tool_ctx = native_writer_tool_context(doc, ctx)
     for new_word, expected in (("Yes", " Yes"), ("Yes, please", " Yes, please")):
         _seed_checkbox_paragraph(ctx, doc, " Yes", 0)
@@ -1011,8 +1018,50 @@ def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> No
         if kind == "Text"
     ]
     assert text_portions, after_portions
-    yes_portion = next(p for p in text_portions if "Yes" in str(p.getString() or ""))
-    assert float(yes_portion.getPropertyValue("CharWeight")) == 150.0, after_portions
+    # A bold blank left before the match spreads its weight over the written text.
     blanks = [text for kind, text in after_portions if kind == "Text" and text[:1] in (" ", "\xa0")]
     assert len(blanks) == 1 and blanks[0].startswith((" ", "\xa0")), after_portions
     assert "\xa0Yes" not in after_text and "  Yes" not in after_text, after_text
+
+    _seed_checkbox_paragraph(ctx, doc, " Yes and bold end", 0)
+    para = next(iter_elements(doc.getText().createEnumeration()))
+    text_portion = next(
+        portion
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text" and "bold" in str(portion.getString() or "")
+    )
+    chunk = str(text_portion.getString() or "")
+    bold_at = chunk.find("bold")
+    bold = doc.getText().createTextCursorByRange(text_portion.getStart())
+    bold.goRight(bold_at, False)
+    bold.goRight(4, True)
+    bold.setPropertyValue("CharWeight", 150.0)
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    block = html[html.find("<p") : html.find("</p>") + 4]
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=block, content=block)
+    assert wrote.get("status") == "ok", wrote
+    after_text, after_portions = _checkbox_para_text(doc)
+    assert after_text == " Yes and bold end", (after_text, after_portions)
+    para = next(iter_elements(doc.getText().createEnumeration()))
+    text_portions = [
+        portion
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text"
+    ]
+    bold_portion = next(p for p in text_portions if "bold" in str(p.getString() or ""))
+    assert float(bold_portion.getPropertyValue("CharWeight")) == 150.0, after_portions
+    for portion in text_portions:
+        chunk = str(portion.getString() or "")
+        if "bold" in chunk:
+            continue
+        assert float(portion.getPropertyValue("CharWeight")) != 150.0, (chunk, after_portions)
+
+    _seed_checkbox_paragraph(ctx, doc, "Approved: ", len("Approved: "))
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="Approved: ", content="<b>Approved:</b> "
+    )
+    assert wrote.get("status") == "ok", wrote
+    after_text, after_portions = _checkbox_para_text(doc)
+    assert after_text == "Approved: ", (after_text, after_portions)
+    assert any(kind == "TextFieldStartEnd" for kind, _text in after_portions), after_portions
+    assert after_text.endswith(" "), after_text
