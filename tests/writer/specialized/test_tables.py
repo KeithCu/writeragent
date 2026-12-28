@@ -5,9 +5,11 @@
 """The 'tables' specialized domain: list/get/set cells + insert/delete + table_manage_structure.
 Fakes implement the minimal XTextTable protocol; no LibreOffice required."""
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError
 from plugin.framework.errors import ToolExecutionError
 from tests.testing_utils import DisposedException, FakeUndoManager, FakeUnoEnum
 
@@ -1118,3 +1120,78 @@ def test_insert_allows_row_at_0_when_only_b2_is_protected():
     )
     assert res["status"] == "ok"
     assert table.getRows().inserts == [(0, 1)]
+
+
+def test_band_delete_propagates_rollback_failed_and_undo_leak_without_refresh():
+    """RollbackFailedError and UndoContextLeakError propagate out of band delete without running refused-delete refresh."""
+
+    class _ActionUndoManager(FakeUndoManager):
+        leave_error: Exception | None = None
+
+        def addUndoAction(self, _action):
+            pass
+
+        def getParent(self):
+            return None
+
+        def leaveUndoContext(self):
+            if self.leave_error is not None:
+                raise self.leave_error
+            super().leaveUndoContext()
+
+    def _run(case: str) -> int:
+        calc = FakeTable(4, 2, name="Calc")
+        formula_text = ["sum <B2:B3>"]
+        formula_cell = SimpleNamespace(
+            CellName="B4",
+            getType=lambda: SimpleNamespace(value="FORMULA"),
+            getFormula=lambda: formula_text[0],
+            setFormula=lambda v: formula_text.__setitem__(0, v),
+            getString=lambda: "30",
+            getPropertyValue=lambda prop: 1 if prop == "RowSpan" else (False if prop == "IsProtected" else None),
+        )
+        orig_get_cell = calc.getCellByName
+        calc.getCellByName = lambda name: formula_cell if name == "B4" else orig_get_cell(name)
+
+        word_cell = SimpleNamespace(CellName="B4")
+        word_table = SimpleNamespace(getName=lambda: "Totals")
+        word_field = SimpleNamespace(
+            Content="sum (<B2:B3>)",
+            supportsService=lambda svc: svc == "com.sun.star.text.TextField.TableFormula",
+            getAnchor=lambda: SimpleNamespace(
+                getPropertyValue=lambda prop: word_cell if prop == "Cell" else (word_table if prop == "TextTable" else None)
+            ),
+            getPresentation=lambda _show: "$1,500.50",
+        )
+        fields = MagicMock()
+        fields.createEnumeration.side_effect = lambda: FakeUnoEnum([word_field])
+
+        um = _ActionUndoManager()
+        if case == "rollback_failed":
+            calc._rows.removeByIndex = lambda _idx, _n: None  # LibreOffice leaves the band in place.
+            um.undo_error = RuntimeError("undo raised")
+        else:
+            um.leave_error = RuntimeError("leaveUndoContext raised")
+
+        settings = SimpleNamespace(FieldAutoUpdate=True)
+        rec_state = [False]
+        doc = SimpleNamespace(
+            getTextTables=lambda: FakeTables({"Calc": calc}),
+            getTextFields=lambda: fields,
+            getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
+            getUndoManager=lambda: um,
+            getCurrentController=lambda: SimpleNamespace(getPropertyValue=lambda _p: 1),
+            createInstance=lambda svc: settings if svc == "com.sun.star.document.Settings" else None,
+            getPropertyValue=lambda name: rec_state[0] if name == "RecordChanges" else None,
+            setPropertyValue=lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None,
+        )
+        expected = RollbackFailedError if case == "rollback_failed" else UndoContextLeakError
+        with pytest.raises(expected):
+            ManageTableStructure().execute(
+                SimpleNamespace(doc=doc), action="delete", axis="row", name="Calc", index=2
+            )
+        return fields.refresh.call_count
+
+    assert _run("rollback_failed") == 0
+    # On undo leak, the delete already succeeded and refreshed once; the error handler must not refresh again.
+    assert _run("undo_leak") == 1

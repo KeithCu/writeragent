@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for Writer table grid, column-band, and cell-name helpers."""
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,12 +18,16 @@ from plugin.writer.table_grid import (
     _range_excludes_inserted_band,
     band_cell_names,
     band_insert_formula_notes,
+    finish_formulas_after_band_delete,
     has_refreshable_table_formula,
     is_table_cell,
     parse_cell_number,
+    prepare_formulas_for_band_delete,
     refresh_table_formulas,
     _table_geom,
     rewrite_formula_for_band_delete,
+    warnings_after_band_delete,
+    warnings_after_refused_band_delete,
     wide_box,
     writer_named_cells,
 )
@@ -511,3 +516,130 @@ def test_cell_value_backup_uses_recorded_set_string_when_inexact() -> None:
     assert um.addUndoAction.call_count == 1
     um.addUndoAction.call_args.args[0].undo()
     cell.setValue.assert_not_called()
+
+
+class _FakeWordFormulaField:
+    def __init__(self, table_name: str, cell_name: str, content: str, presentation: str, *, zero_on_refresh: bool = False):
+        self.Content = content
+        self._presentation = presentation
+        self._zero_on_refresh = zero_on_refresh
+        self._cell = SimpleNamespace(CellName=cell_name)
+        self._table = SimpleNamespace(getName=lambda: table_name)
+
+    def supportsService(self, service: str) -> bool:
+        return service == "com.sun.star.text.TextField.TableFormula"
+
+    def getAnchor(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            getPropertyValue=lambda prop: self._cell if prop == "Cell" else (self._table if prop == "TextTable" else None)
+        )
+
+    def getPresentation(self, _show_command: bool) -> str:
+        return self._presentation
+
+    def on_refresh(self) -> None:
+        if self._zero_on_refresh:
+            self._presentation = "0"
+
+
+def _make_band_delete_doc(
+    tables: dict[str, FakeTable],
+    word_fields: list[_FakeWordFormulaField],
+    *,
+    field_auto_update: bool = True,
+) -> tuple[SimpleNamespace, MagicMock, list[Any]]:
+    fields = MagicMock()
+    fields.createEnumeration.side_effect = lambda: FakeUnoEnum(list(word_fields))
+
+    def _refresh() -> None:
+        for tf in word_fields:
+            tf.on_refresh()
+
+    fields.refresh.side_effect = _refresh
+    undo_actions: list[Any] = []
+    um = SimpleNamespace(
+        isLocked=lambda: False,
+        addUndoAction=undo_actions.append,
+        getParent=lambda: None,
+    )
+    rec_state = [False]
+    settings = SimpleNamespace(FieldAutoUpdate=field_auto_update)
+    doc = SimpleNamespace(
+        getTextTables=lambda: FakeTables(tables),
+        getTextFields=lambda: fields,
+        getUndoManager=lambda: um,
+        getCurrentController=lambda: SimpleNamespace(getPropertyValue=lambda _p: 1),
+        createInstance=lambda svc: settings if svc == "com.sun.star.document.Settings" else None,
+        getPropertyValue=lambda name: rec_state[0] if name == "RecordChanges" else None,
+        setPropertyValue=lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None,
+    )
+    return doc, fields, undo_actions
+
+
+def test_unrelated_word_totals_warn_when_zeroed_by_band_delete() -> None:
+    """Deleting a band from a plain table warns when refresh zeroes unrelated Word totals, with no undo action added."""
+    plain = FakeTable(4, 2, name="Plain")
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    numeric = _FakeWordFormulaField("Numbers", "B4", "sum (<B2:B3>)", "30", zero_on_refresh=False)
+    already_zero = _FakeWordFormulaField("Empty", "B4", "sum (<B2:B3>)", "0", zero_on_refresh=True)
+    doc, fields, undo_actions = _make_band_delete_doc(
+        {"Plain": plain},
+        [currency, numeric, already_zero],
+        field_auto_update=True,
+    )
+
+    state = prepare_formulas_for_band_delete(doc, plain, "Plain", "row", ["A2", "B2"])
+    assert state is not None
+    assert state.has_referring is False
+    assert undo_actions == []
+    finish_formulas_after_band_delete(doc, state)
+    fields.refresh.assert_called_once_with()
+    assert undo_actions == []
+    warnings = warnings_after_band_delete(state, "row")
+    assert len(warnings) == 1
+    assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0]
+
+
+def test_unrelated_word_totals_quiet_when_field_auto_update_off() -> None:
+    """With FieldAutoUpdate off, unrelated Word totals are not refreshed and no warning fires."""
+    plain = FakeTable(4, 2, name="Plain")
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, undo_actions = _make_band_delete_doc({"Plain": plain}, [currency], field_auto_update=False)
+
+    state = prepare_formulas_for_band_delete(doc, plain, "Plain", "row", ["A2", "B2"])
+    finish_formulas_after_band_delete(doc, state)
+    fields.refresh.assert_not_called()
+    assert undo_actions == []
+    assert warnings_after_band_delete(state, "row") == []
+    assert currency.getPresentation(False) == "$1,500.50"
+
+
+def test_refused_band_delete_warns_only_when_native_setformula_ran() -> None:
+    """A refused delete refreshes and warns only when prepare_formulas_for_band_delete called setFormula."""
+    calc = FakeTable(4, 2, name="Calc")
+    formula_text = ["sum <B2:B3>"]
+    formula_cell = SimpleNamespace(
+        CellName="B4",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: formula_text[0],
+        setFormula=lambda v: formula_text.__setitem__(0, v),
+    )
+    orig_get_cell = calc.getCellByName
+    calc.getCellByName = lambda name: formula_cell if name == "B4" else orig_get_cell(name)
+
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, _undo_actions = _make_band_delete_doc({"Calc": calc}, [currency], field_auto_update=True)
+
+    # Deleting row 0 does not touch B2:B3, so no setFormula runs and a refusal does not refresh.
+    no_rewrite = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A1", "B1"])
+    assert no_rewrite is not None and no_rewrite.native_rewrote is False
+    assert warnings_after_refused_band_delete(doc, no_rewrite) == []
+    fields.refresh.assert_not_called()
+
+    # Deleting row 2 shrinks B2:B3 -> B2:B2 via setFormula, so a refusal warns after refresh.
+    rewrote = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A3", "B3"])
+    assert rewrote is not None and rewrote.native_rewrote is True
+    warnings = warnings_after_refused_band_delete(doc, rewrote)
+    fields.refresh.assert_called_once_with()
+    assert len(warnings) == 1
+    assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0]

@@ -17,7 +17,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import CellValueBackup, TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -1038,7 +1038,10 @@ class ManageTableStructure(ToolWriterTableBase):
                 # sw/source/core/fields/cellfml.cxx). Tracked deletes leave the band
                 # in place, so formulas stay valid until Accept.
 
+                formula_state: BandDeleteFormulaState | None = None
+
                 def _apply() -> bool:
+                    nonlocal formula_state
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
@@ -1065,7 +1068,19 @@ class ManageTableStructure(ToolWriterTableBase):
                     return False
 
                 undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
-                tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                try:
+                    tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                except (RollbackFailedError, UndoContextLeakError):
+                    raise
+                except ToolExecutionError as exc:
+                    zeroed = warnings_after_refused_band_delete(ctx.doc, formula_state)
+                    if zeroed:
+                        raise ToolExecutionError(
+                            "%s %s" % (exc.message, " ".join(zeroed)),
+                            code=exc.code,
+                            details=exc.details,
+                        ) from exc
+                    raise
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
