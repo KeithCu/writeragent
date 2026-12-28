@@ -921,6 +921,52 @@ def test_check_edits_live_check_runs_before_snapshot() -> None:
     assert CALC_APP.live_check is stale_formula_results
 
 
+def test_accepted_refusal_is_skipped_when_the_document_is_unchanged() -> None:
+    app = _make_fake_app()
+    action = Action(
+        name="maybe_refuse",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=1,
+            landed=lambda _b, _a: False,
+            ok_refusal_codes=frozenset({"INVALID_PARAM"}),
+        ),
+    )
+    skipped: list[str] = []
+    with patch(
+        "tests.edit_checks.core.TestingFactory.execute_tool",
+        return_value={"status": "error", "code": "INVALID_PARAM", "message": "no"},
+    ):
+        failures = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False, skipped=skipped)
+    assert failures == []
+    assert skipped == ["maybe_refuse"]
+
+
+def test_accepted_refusal_that_changed_the_document_is_one_refused_failure() -> None:
+    app = _make_fake_app()
+    action = Action(
+        name="maybe_refuse",
+        tool="set_line",
+        area="lines",
+        make=lambda _v, _r: Call(
+            args={"index": 0, "value": "A"},
+            allowed=1,
+            landed=lambda _b, _a: False,
+            ok_refusal_codes=frozenset({"INVALID_PARAM"}),
+        ),
+    )
+
+    def dirty(d: _FakeDoc, *_a: Any, **_k: Any) -> dict[str, Any]:
+        d.lines[0] = "DIRTY"
+        return {"status": "error", "code": "INVALID_PARAM", "message": "no"}
+
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=dirty):
+        failures = check_edits(None, _FakeDoc(["a", "b"]), app, [action], check_save=False)
+    assert [f.check for f in failures] == ["refused"]
+
+
 def test_check_edits_undo_redo_keeps_the_edit_name_on_a_broken_closing_undo() -> None:
     """After undo and redo, a broken closing Undo is named after the edit, not document_redo."""
     redo: list[list[str]] = []

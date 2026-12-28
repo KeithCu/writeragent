@@ -53,7 +53,10 @@ from plugin.framework.errors import is_disposal  # noqa: E402
 from plugin.framework.uno_context import create_property_value, get_desktop  # noqa: E402
 from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
+from tests.edit_checks.calc import calc_snapshot  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
+from tests.edit_checks.calc_random import CALC_RANDOM_TARGET, set_active_workbook  # noqa: E402
+from tests.edit_checks.calc_workbooks import DEFAULT_WORKBOOK, WORKBOOK_NAMES  # noqa: E402
 from tests.edit_checks.chains import Chain, plan_chains  # noqa: E402
 from tests.edit_checks.core import (  # noqa: E402
     Action,
@@ -96,8 +99,9 @@ _T = TypeVar("_T")
 
 TARGETS: dict[str, AppTarget[Any, Any]] = {
     target.name: target
-    for target in (WRITER_TARGET, CALC_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
+    for target in (WRITER_TARGET, CALC_TARGET, CALC_RANDOM_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
 }
+
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
 _DEFAULT_BY_NAME: dict[str, Action[Any, Any]] = {act.name: act for act in _DEFAULT_CATALOG}
@@ -105,6 +109,8 @@ _CHECK_NAMES: frozenset[str] = frozenset(get_args(CheckName))
 
 DEFAULT_SEQUENCE_TIMEOUT_SEC = 120
 WRITER_FILE_SUFFIXES: frozenset[str] = frozenset({".docx", ".doc", ".odt", ".rtf"})
+CALC_FILE_SUFFIXES: frozenset[str] = frozenset({".xlsx"})
+_CALC_FILE_APPS: frozenset[str] = frozenset({"calc", "calc-random"})
 _PLAIN_TEXT_FILTERS: frozenset[str] = frozenset({"Text", "Text (encoded)"})
 _FIELD_RUN_KINDS: frozenset[str] = frozenset({"TextField", "TextFieldStart", "TextFieldEnd", "TextFieldStartEnd"})
 VALID_TAGS: tuple[str, ...] = (
@@ -159,6 +165,7 @@ class SequenceRecord:
     tags: tuple[str, ...] = ()
     unusable: str = ""
     recipe: str | None = None
+    workbook: str = ""
     # A --chains failure that did not happen again on a fresh document.
     flaky: bool = False
     # One entry per failure group that --shrink shortened this chain for (see shrink_in_session).
@@ -193,6 +200,8 @@ class SequenceRecord:
             payload["flaky"] = True
         if self.recipe is not None:
             payload["recipe"] = json.loads(self.recipe)
+        if self.workbook:
+            payload["workbook"] = self.workbook
         if self.shrunk:
             payload["shrunk"] = self.shrunk
         # A file name that is not UTF-8 reaches Python with surrogates; default ASCII
@@ -231,6 +240,7 @@ class SequenceRecord:
             tags=tuple(str(t) for t in raw.get("tags", ())),
             unusable=str(raw.get("unusable", "")),
             recipe=recipe_str,
+            workbook=str(raw.get("workbook", "")),
             flaky=bool(raw.get("flaky", False)),
             shrunk=list(raw.get("shrunk", [])),
         )
@@ -247,6 +257,7 @@ class FailureGroup:
     shortest_seed: int
     app: str = DEFAULT_APP
     shortest_recipe: str | None = None
+    shortest_workbook: str = ""
 
 
 @dataclass(frozen=True)
@@ -265,8 +276,16 @@ class FileFailureGroup:
     app: str = DEFAULT_APP
 
 
-def discover_files(path: Path) -> list[Path]:
-    """Return *path* (when a file) or all ``.docx``, ``.doc``, ``.odt``, and ``.rtf`` files under *path*."""
+def file_suffixes_for_app(app: str) -> frozenset[str]:
+    """File suffixes ``--files`` accepts for *app*."""
+    if app in _CALC_FILE_APPS:
+        return CALC_FILE_SUFFIXES
+    return WRITER_FILE_SUFFIXES
+
+
+def discover_files(path: Path, *, app: str = DEFAULT_APP) -> list[Path]:
+    """Return *path* (when a file) or matching documents under *path* for *app*."""
+    suffixes = file_suffixes_for_app(app)
     if not path.exists():
         raise ValueError(f"--files path does not exist: {path}")
     resolved = path.resolve()
@@ -280,7 +299,7 @@ def discover_files(path: Path) -> list[Path]:
         if entry.is_file()
         and not entry.name.startswith("~$")
         and not entry.name.startswith(".~lock.")
-        and entry.suffix.lower() in WRITER_FILE_SUFFIXES
+        and entry.suffix.lower() in suffixes
     ]
     found.sort(key=lambda p: str(p.relative_to(resolved)))
     return found
@@ -523,6 +542,18 @@ def filter_known_failures(
     return filtered, omitted
 
 
+def known_table_for_each(
+    app_name: str,
+    known: Mapping[tuple[str, CheckName], str],
+    observed: Sequence[Failure],
+) -> Mapping[tuple[str, CheckName], str]:
+    """For calc-random ``--each``, keep only known keys that this draw actually hit."""
+    if app_name != "calc-random":
+        return known
+    observed_keys = {(fail.action, fail.check) for fail in observed}
+    return {key: why for key, why in known.items() if key in observed_keys}
+
+
 def resolve_recipes(
     recipe_arg: str | None = None,
     recipes_arg: str | None = None,
@@ -550,8 +581,9 @@ def replay_command(
     app: str = DEFAULT_APP,
     files: str | Path | None = None,
     recipe: str | None = None,
+    workbook: str | None = None,
 ) -> str:
-    """Format the CLI command that replays *names* with *seed* (and *files* or *recipe* JSON when given).
+    """Format the CLI command that replays *names* with *seed* (and *files*, *workbook*, or *recipe* JSON when given).
 
     A ``--two-ways`` record holds its case id in place of action names.
     """
@@ -565,6 +597,8 @@ def replay_command(
         cmd += f" --seed {seed}"
     if recipe:
         cmd += f" --recipe {shlex.quote(recipe)}"
+    if workbook:
+        cmd += f" --workbook {shlex.quote(workbook)}"
     return cmd
 
 
@@ -605,7 +639,12 @@ def format_record_line(record: SequenceRecord) -> str:
             detail_head = details.splitlines()[0] if details else ""
             lines.append(f"  [{fail['check']}] {fail['action']}: {detail_head}")
         replay = replay_command(
-            record.names, record.seed, app=record.app, files=record.file or None, recipe=record.recipe
+            record.names,
+            record.seed,
+            app=record.app,
+            files=record.file or None,
+            recipe=record.recipe,
+            workbook=record.workbook or None,
         )
         lines.append(f"  replay: {replay}")
         return "\n".join(lines)
@@ -695,9 +734,9 @@ def property_kind(check: str, details: str) -> str:
 def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
     """Group failures by ``(app, check, action)`` and keep the shortest reproducing sequence for each group."""
     counts: dict[tuple[str, str, str], int] = {}
-    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int, str]] = {}
+    shortest: dict[tuple[str, str, str], tuple[int, tuple[str, ...], int, str, str]] = {}
     for rec in records:
-        cand = (len(rec.names), tuple(rec.names), rec.seed, rec.recipe or "")
+        cand = (len(rec.names), tuple(rec.names), rec.seed, rec.recipe or "", rec.workbook)
         for fail in rec.failures:
             key = (rec.app, str(fail["check"]), str(fail["action"]))
             counts[key] = counts.get(key, 0) + 1
@@ -713,6 +752,7 @@ def group_failures(records: Sequence[SequenceRecord]) -> list[FailureGroup]:
             shortest_seed=shortest[(app, check, action)][2],
             app=app,
             shortest_recipe=shortest[(app, check, action)][3] or None,
+            shortest_workbook=shortest[(app, check, action)][4],
         )
         for app, check, action in counts
     ]
@@ -840,7 +880,7 @@ def format_summary(records: Sequence[SequenceRecord]) -> str:
             clean = f"No failures ({len(records)} sequence(s), {skipped} skipped by rule{extra})."
             return f"{clean}\n{flaky_line}" if flaky else clean
         lines = [
-            f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app, recipe=g.shortest_recipe)}"
+            f"{g.check} | {g.action} | {g.count}x | {replay_command(g.shortest_names, g.shortest_seed, app=g.app, recipe=g.shortest_recipe, workbook=g.shortest_workbook or None)}"
             for g in groups
         ]
     if not_run:
@@ -939,6 +979,7 @@ def shrink_in_session(
     arm_watchdog: Callable[[str, float], Any] | None = None,
     inproc: bool = False,
     plants: str = "",
+    workbook: str = "",
 ) -> list[dict[str, Any]]:
     """Shrink each of *targets* (see :func:`shrink_targets`), trying every candidate under the ``--chains`` rules."""
 
@@ -965,6 +1006,7 @@ def shrink_in_session(
                     is_office_dead=is_office_dead,
                     arm_watchdog=arm_watchdog,
                     inproc=inproc,
+                    app=app,
                 )
             else:
                 [rec] = run_chains_in_session(
@@ -977,6 +1019,7 @@ def shrink_in_session(
                     arm_watchdog=arm_watchdog,
                     inproc=inproc,
                     plants=plants,
+                    workbook=workbook,
                 )
             if known:
                 [rec], _omitted = filter_known_failures([rec])
@@ -1032,7 +1075,9 @@ def shrink_in_session(
 
 def _shrunk_replay(record: SequenceRecord, entry: Mapping[str, Any]) -> str:
     recipe = None if entry["recipe"] is None else Recipe.from_dict(entry["recipe"]).to_json()
-    return replay_command(entry["names"], record.seed, app=record.app, files=record.file or None, recipe=recipe)
+    return replay_command(
+        entry["names"], record.seed, app=record.app, files=record.file or None, recipe=recipe, workbook=record.workbook or None
+    )
 
 
 def _shrunk_note(entry: Mapping[str, Any]) -> str:
@@ -1077,7 +1122,9 @@ def format_group_screen(records: Sequence[SequenceRecord]) -> str:
         if found is None:
             rec = records[group.hits[0]]
             note = "not shrunk"
-            replay = replay_command(rec.names, rec.seed, app=rec.app, files=rec.file or None, recipe=rec.recipe)
+            replay = replay_command(
+                rec.names, rec.seed, app=rec.app, files=rec.file or None, recipe=rec.recipe, workbook=rec.workbook or None
+            )
         else:
             note = _shrunk_note(found[1])
             replay = _shrunk_replay(*found)
@@ -1123,6 +1170,7 @@ def reconcile_worker_results(
     *,
     app: str = DEFAULT_APP,
     interrupted: bool = False,
+    workbook: str = "",
 ) -> list[SequenceRecord]:
     """Assemble one record per planned ``(names, recipe, seed)`` job, marking dead-worker failures and unrun tails."""
     by_key: dict[tuple[tuple[str, ...], str | None, int], list[SequenceRecord]] = {}
@@ -1153,6 +1201,7 @@ def reconcile_worker_results(
                 seed=crashed_seed,
                 app=app,
                 recipe=crashed_recipe,
+                workbook=workbook,
             )
             by_key.setdefault((tuple(crashed_names), crashed_recipe, crashed_seed), []).append(crash_rec)
             remaining = remaining[1:]
@@ -1166,6 +1215,7 @@ def reconcile_worker_results(
                 not_run=True,
                 app=app,
                 recipe=seq_recipe,
+                workbook=workbook,
             )
             by_key.setdefault((tuple(seq_names), seq_recipe, seq_seed), []).append(unrun)
 
@@ -1485,12 +1535,19 @@ class _NoopWatchdog:
         return False
 
 
-def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
-    """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
+def _open_office_file(
+    ctx: Any,
+    path: Path,
+    *,
+    hidden: bool,
+    service: str,
+    wrong_type: str,
+) -> tuple[Any | None, str]:
+    """Open *path* without macros or link updates, returning ``(doc, unusable_reason)``."""
     desktop = get_desktop(ctx)
     prompts = AbortPrompts()
     props = (
-        create_property_value("Hidden", True),
+        create_property_value("Hidden", hidden),
         create_property_value("MacroExecutionMode", 0),
         create_property_value("UpdateDocMode", 0),
         create_property_value("InteractionHandler", prompts),
@@ -1515,22 +1572,52 @@ def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
             return None, "cannot open (interactive prompt aborted)"
         return None, "cannot open (LibreOffice returned no document)"
 
-    if not doc.supportsService("com.sun.star.text.TextDocument"):
+    if not doc.supportsService(service):
         filt = next((str(p.Value) for p in doc.getArgs() if p.Name == "FilterName"), "")
         TestingFactory.close_doc(doc)
         detail = f" (filter: {filt})" if filt else ""
-        return None, f"not a Writer document{detail}"
+        return None, f"{wrong_type}{detail}"
+
+    if doc.isReadonly():
+        TestingFactory.close_doc(doc)
+        return None, "document opened read-only"
+    return doc, ""
+
+
+def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
+    """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
+    doc, reason = _open_office_file(
+        ctx, path, hidden=True, service="com.sun.star.text.TextDocument", wrong_type="not a Writer document"
+    )
+    if doc is None:
+        return None, reason
 
     filt = next((str(p.Value) for p in doc.getArgs() if p.Name == "FilterName"), "")
     if path.suffix.lower() in WRITER_FILE_SUFFIXES and filt in _PLAIN_TEXT_FILTERS:
         TestingFactory.close_doc(doc)
         return None, f"not a valid {path.suffix.lower()} document (opened as {filt})"
 
-    if doc.isReadonly():
-        TestingFactory.close_doc(doc)
-        return None, "document opened read-only"
-
     doc.setPropertyValue("RecordChanges", False)
+    doc.getUndoManager().clear()
+    return doc, ""
+
+
+def _open_calc_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
+    """Open *path* as a visible Calc workbook without macros or link updates."""
+    # Visible: Calc undo for sheet insert/move and filter returns at once with no view
+    # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
+    # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
+    doc, reason = _open_office_file(
+        ctx,
+        path,
+        hidden=False,
+        service="com.sun.star.sheet.SpreadsheetDocument",
+        wrong_type="not a Calc document",
+    )
+    if doc is None:
+        return None, reason
+    # A comment's text reads as empty until its caption exists; the first save creates it.
+    calc_snapshot(doc, materialize_comments=True)
     doc.getUndoManager().clear()
     return doc, ""
 
@@ -1574,6 +1661,7 @@ class DocSession:
         lo_ver: Sequence[int] = (),
         first_snapshots: bool = True,
         plants: str = "",
+        workbook: str = "",
     ) -> None:
         self.ctx = ctx
         self.app_name = app
@@ -1581,6 +1669,9 @@ class DocSession:
         self.seed = seed
         self.lo_ver = tuple(lo_ver)
         self.first_snapshots = first_snapshots
+        self.workbook = workbook
+        if app == "calc-random":
+            set_active_workbook(workbook or DEFAULT_WORKBOOK)
         # Unedited saves keyed by Writer fixture, reused across sequences that share that fixture.
         self.saved_by_fixture: dict[str, Any] = {}
         self.by_name = {act.name: act for act in self.target.actions}
@@ -1748,16 +1839,20 @@ class DocSession:
 
 
 class FileSession:
-    """One open copy of a real Writer file and the first snapshots taken from it."""
+    """One open copy of a real Writer or Calc file and the first snapshots taken from it."""
 
     def __init__(
         self,
         ctx: Any,
         *,
-        open_file: Callable[[Any, Path], tuple[Any | None, str]] = _open_writer_file,
+        open_file: Callable[[Any, Path], tuple[Any | None, str]] | None = None,
         close_fn: Callable[[Any], None] | None = None,
+        app: str = "writer",
     ) -> None:
         self.ctx = ctx
+        self.app_name = app
+        if open_file is None:
+            open_file = _open_calc_file if app in _CALC_FILE_APPS else _open_writer_file
         self.open_file = open_file
         self.close_fn = TestingFactory.close_doc if close_fn is None else close_fn
         self.doc: Any = None
@@ -1780,9 +1875,10 @@ class FileSession:
         out: dict[str, Any] = {"tags": [], "skip": False}
 
         def _snapshot() -> None:
-            app = TARGETS["writer"].app
+            app = TARGETS[self.app_name].app
             self.base_open = app.snapshot(self.doc)
-            out["tags"] = list(snapshot_tags(self.base_open))
+            if self.app_name == "writer":
+                out["tags"] = list(snapshot_tags(self.base_open))
             if tag is not None and tag not in out["tags"]:
                 out["skip"] = True
             else:
@@ -1797,7 +1893,7 @@ class FileSession:
         def _chain() -> None:
             # An earlier chain may have left steps on a reused copy's undo stack.
             self.doc.getUndoManager().clear()
-            target = TARGETS["writer"]
+            target = TARGETS[self.app_name]
             by_name = {act.name: act for act in target.actions}
             orig_undo_cleared = target.app.undo_cleared
 
@@ -1932,10 +2028,11 @@ def run_files_in_session(
     restart_office: Callable[[], Any] | None = None,
     is_office_dead: Callable[[], bool] | None = None,
     arm_watchdog: Callable[[str, float], Any] | None = None,
-    open_file: Callable[[Any, Path], tuple[Any | None, str]] = _open_writer_file,
+    open_file: Callable[[Any, Path], tuple[Any | None, str]] | None = None,
     close_doc: Callable[[Any], None] | None = None,
     new_session: Callable[[Any], Any] | None = None,
     inproc: bool = False,
+    app: str = "writer",
 ) -> tuple[list[SequenceRecord], Any]:
     """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles.
 
@@ -1956,8 +2053,8 @@ def run_files_in_session(
         if new_session is not None:
             return new_session(ctx)
         if inproc:
-            return _RemoteSession(ctx, "file")
-        return FileSession(ctx, open_file=open_file, close_fn=close_doc)
+            return _RemoteSession(ctx, "file", app=app)
+        return FileSession(ctx, open_file=open_file, close_fn=close_doc, app=app)
 
     def _emit(rec: SequenceRecord) -> None:
         records.append(rec)
@@ -2013,7 +2110,7 @@ def run_files_in_session(
                     seed=record_seed,
                     flaky=flaky,
                     not_run=not_run,
-                    app="writer",
+                    app=app,
                     lo_version=lo_ver,
                     file=file_str,
                     file_size=file_size,
@@ -2304,6 +2401,7 @@ def _run_files_worker(plan: dict[str, Any], out_path: Path) -> int:
                 is_office_dead=office.is_dead,
                 arm_watchdog=tr._NativeTestWatchdog,
                 inproc=bool(plan.get("inproc")),
+                app=str(plan.get("app", "writer")),
             )
     finally:
         office.stop()
@@ -2351,6 +2449,7 @@ def run_chains_in_session(
     arm_watchdog: Callable[[str, float], Any] | None = None,
     inproc: bool = False,
     plants: str = "",
+    workbook: str = "",
 ) -> list[SequenceRecord]:
     """Run each chain of *jobs* on its own document, going on to the next chain after a crash or timeout.
 
@@ -2361,7 +2460,7 @@ def run_chains_in_session(
     records: list[SequenceRecord] = []
 
     def _new_session() -> DocSession | _RemoteSession:
-        init: dict[str, Any] = {"app": app, "first_snapshots": False, "plants": plants}
+        init: dict[str, Any] = {"app": app, "first_snapshots": False, "plants": plants, "workbook": workbook}
         if inproc:
             return _RemoteSession(ctx, "doc", **init)
         return DocSession(ctx, **init)
@@ -2384,6 +2483,7 @@ def run_chains_in_session(
             app=app,
             lo_version=lo_ver,
             recipe=recipe_json,
+            workbook=workbook,
             flaky=flaky,
         )
         records.append(rec)
@@ -2419,6 +2519,7 @@ def _run_chains_worker(plan: dict[str, Any], out_path: Path) -> int:
                 arm_watchdog=tr._NativeTestWatchdog,
                 inproc=bool(plan.get("inproc")),
                 plants=str(plan.get("plants", "")),
+                workbook=str(plan.get("workbook", "")),
             )
     finally:
         office.stop()
@@ -2453,6 +2554,7 @@ def _run_shrink_worker(plan: dict[str, Any], out_path: Path) -> int:
                 arm_watchdog=tr._NativeTestWatchdog,
                 inproc=bool(plan.get("inproc")),
                 plants=str(plan.get("plants", "")),
+                workbook=str(plan.get("workbook", "")),
             )
     finally:
         office.stop()
@@ -2534,6 +2636,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                 # Recipe jobs and map squares build their own document and snapshot it then.
                 "first_snapshots": not (is_map_plan or is_two_ways) and bool(jobs) and jobs[0][1] is None,
                 "plants": str(plan.get("plants", "")),
+                "workbook": str(plan.get("workbook", "")),
             }
             if inproc:
                 return _RemoteSession(office.ctx, "doc", **init)
@@ -2581,6 +2684,7 @@ def _run_worker(plan_path: Path, out_path: Path) -> int:
                             app=app_name,
                             lo_version=lo_ver,
                             recipe=recipe_json,
+                            workbook=str(plan.get("workbook", "")),
                         )
                     elif fired or reply["error"]:
                         rec = SquareRecord(
@@ -2741,6 +2845,7 @@ def run_sequences(
     recipes: Sequence[Recipe] | None = None,
     urp: bool = False,
     plants: str = "",
+    workbook: str = "",
 ) -> tuple[list[SequenceRecord], int]:
     """Run *sequences* across *workers* isolated LibreOffice processes and return ``(records, worker_rc)``."""
     if not sequences or (recipes is not None and not recipes):
@@ -2758,7 +2863,7 @@ def run_sequences(
     return _run_jobs(
         jobs,
         job_buckets,
-        {"app": app, "timeout": timeout, "inproc": not urp, "plants": plants},
+        {"app": app, "timeout": timeout, "inproc": not urp, "plants": plants, "workbook": workbook},
         app=app,
         out_file=out_file,
         lo_python=lo_python,
@@ -2775,6 +2880,7 @@ def run_chains(
     lo_python: str | None = None,
     urp: bool = False,
     plants: str = "",
+    workbook: str = "",
 ) -> tuple[list[SequenceRecord], int]:
     """Run planned *chains* across *workers* isolated LibreOffice processes; only Writer builds their recipes."""
     jobs: list[_Job] = [
@@ -2783,7 +2889,7 @@ def run_chains(
     return _run_jobs(
         jobs,
         _partition_contiguous(jobs, workers),
-        {"app": app, "chains": True, "timeout": timeout, "inproc": not urp, "plants": plants},
+        {"app": app, "chains": True, "timeout": timeout, "inproc": not urp, "plants": plants, "workbook": workbook},
         app=app,
         out_file=out_file,
         lo_python=lo_python,
@@ -2835,7 +2941,7 @@ def _run_jobs(
         load_fn=load_jsonl,
         write_fn=write_jsonl,
         assemble=lambda recs, rcs, interrupted: reconcile_worker_results(
-            jobs, job_buckets, recs, rcs, app=app, interrupted=interrupted
+            jobs, job_buckets, recs, rcs, app=app, interrupted=interrupted, workbook=str(plan.get("workbook", ""))
         ),
     )
 
@@ -2876,6 +2982,7 @@ def reconcile_file_worker_results(
     chain_seeds: Sequence[int] | None = None,
     bucket_seeds: Sequence[Sequence[int]] | None = None,
     interrupted: bool = False,
+    app: str = "writer",
 ) -> list[SequenceRecord]:
     """Assemble file-mode records per worker bucket, marking dead-worker failures and ``not_run`` tails.
 
@@ -2942,7 +3049,7 @@ def reconcile_file_worker_results(
                     seconds=0.0,
                     skipped=[],
                     seed=c_seed,
-                    app="writer",
+                    app=app,
                     file=str(c_path),
                     file_size=c_size,
                     tags=c_tags,
@@ -2958,7 +3065,7 @@ def reconcile_file_worker_results(
                     skipped=[],
                     seed=m_seed,
                     not_run=True,
-                    app="writer",
+                    app=app,
                     file=str(m_path),
                     file_size=m_size,
                     tags=m_tags,
@@ -2979,7 +3086,7 @@ def reconcile_file_worker_results(
                             skipped=[],
                             seed=seq_seed,
                             not_run=True,
-                            app="writer",
+                            app=app,
                             file=file_str,
                             file_size=u_rec.file_size,
                             tags=(),
@@ -3000,6 +3107,7 @@ def run_file_sequences(
     out_file: Path | None = None,
     lo_python: str | None = None,
     urp: bool = False,
+    app: str = "writer",
 ) -> tuple[list[SequenceRecord], int]:
     """Run *sequences* on *files* across *workers* isolated LibreOffice processes."""
     if not files or not sequences:
@@ -3025,7 +3133,7 @@ def run_file_sequences(
     plans = [
         (
             {
-                "app": "writer",
+                "app": app,
                 "files": [str(p) for p in bucket_files],
                 "sequences": bucket_seqs,
                 "seed": seed,
@@ -3054,6 +3162,7 @@ def run_file_sequences(
             chain_seeds=chain_seeds,
             bucket_seeds=bucket_seeds,
             interrupted=interrupted,
+            app=app,
         ),
     )
 
@@ -3113,6 +3222,7 @@ def run_shrink(
     lo_python: str | None = None,
     urp: bool = False,
     plants: str = "",
+    workbook: str = "",
 ) -> list[dict[str, Any]]:
     """Shrink *targets* across *workers* isolated LibreOffice processes; a dead worker's groups stay unshrunk.
 
@@ -3127,7 +3237,15 @@ def run_shrink(
     plans = []
     for same_records in _partition_round_robin(list(by_record.values()), workers):
         bucket = [target for same in same_records for target in same]
-        plan = {"app": app, "shrink": bucket, "timeout": timeout, "known": known, "inproc": not urp, "plants": plants}
+        plan = {
+            "app": app,
+            "shrink": bucket,
+            "timeout": timeout,
+            "known": known,
+            "inproc": not urp,
+            "plants": plants,
+            "workbook": workbook,
+        }
         plans.append((plan, f"{len(bucket)} group(s)"))
     results, _worker_rc = _execute_worker_plans(
         plans,
@@ -3200,7 +3318,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--files",
         type=Path,
-        help="Writer only: file or folder searched recursively for .docx, .doc, .odt, and .rtf files.",
+        help="File or folder searched recursively: Writer .docx/.doc/.odt/.rtf, or Calc .xlsx.",
+    )
+    parser.add_argument(
+        "--workbook",
+        choices=WORKBOOK_NAMES,
+        default=None,
+        help=f"With --app calc-random: everyday workbook to open ({', '.join(WORKBOOK_NAMES)}; default: {DEFAULT_WORKBOOK}).",
     )
     parser.add_argument(
         "--tag",
@@ -3411,12 +3535,18 @@ def main(argv: list[str] | None = None) -> int:
             if args.files is None:
                 raise ValueError("--tag requires --files")
             validate_tag(args.tag)
+        if args.workbook is not None and app_name != "calc-random":
+            raise ValueError("--workbook requires --app calc-random")
+        if args.files is not None and args.workbook is not None:
+            raise ValueError("--workbook cannot be combined with --files")
         if args.files is not None:
-            if app_name != "writer":
-                raise ValueError("--files is only supported for --app writer")
-            files_list = discover_files(args.files)
+            if app_name not in ("writer", "calc", "calc-random"):
+                raise ValueError("--files is only supported for --app writer, calc, or calc-random")
+            if args.tag is not None and app_name != "writer":
+                raise ValueError("--tag is only supported for --app writer")
+            files_list = discover_files(args.files, app=app_name)
             if not files_list:
-                exts = ", ".join(sorted(WRITER_FILE_SUFFIXES))
+                exts = ", ".join(sorted(file_suffixes_for_app(app_name)))
                 raise ValueError(f"no matching files ({exts}) found in {args.files}")
             if args.out is not None and args.out.exists() and any(args.out.samefile(p) for p in files_list):
                 raise ValueError(f"--out {args.out} is one of the --files inputs")
@@ -3452,6 +3582,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
+    workbook = (args.workbook or DEFAULT_WORKBOOK) if app_name == "calc-random" else ""
     if files_list is not None:
         records, worker_rc = run_file_sequences(
             files_list,
@@ -3463,10 +3594,17 @@ def main(argv: list[str] | None = None) -> int:
             tag=args.tag,
             out_file=args.out,
             urp=args.urp,
+            app=app_name,
         )
     elif chains is not None:
         records, worker_rc = run_chains(
-            chains, app=app_name, workers=args.workers, timeout=args.timeout, out_file=args.out, urp=args.urp
+            chains,
+            app=app_name,
+            workers=args.workers,
+            timeout=args.timeout,
+            out_file=args.out,
+            urp=args.urp,
+            workbook=workbook,
         )
     else:
         records, worker_rc = run_sequences(
@@ -3478,6 +3616,7 @@ def main(argv: list[str] | None = None) -> int:
             out_file=args.out,
             recipes=recipes,
             urp=args.urp,
+            workbook=workbook,
         )
 
     omitted = 0
@@ -3524,6 +3663,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             out_file=args.out,
             urp=args.urp,
+            workbook=workbook,
         )
         records = attach_shrunk(records, results)
         for rec in records:
@@ -3543,7 +3683,7 @@ def main(argv: list[str] | None = None) -> int:
             for fail in rec.failures
         ]
         lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
-        known_table = target.known_for_version(lo_ver)
+        known_table = known_table_for_each(app_name, target.known_for_version(lo_ver), observed)
         classify_problems = classify_known_failures(ran_names, observed, known_table)
         known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
         if classify_problems:
