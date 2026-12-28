@@ -300,13 +300,12 @@ function createPage(options) {
     const container = el("script-manager-container");
     return {
       text,
-      unsaved: !!(ui && ui.isDirty && ui.isDirty()),
-      locked: !!readOnly,
+      dirty: !!(ui && ui.isDirty && ui.isDirty()),
+      readOnly,
       script: (win.waShownScript && win.waShownScript()) || "",
       list: select.options.map((o) => o.value).filter(Boolean),
       selectValue: select.value,
       buttons: {
-        run: runBtn.textContent,
         save: saveBtn.textContent,
         close: closeBtn.textContent,
         neu: newBtn.textContent,
@@ -321,8 +320,6 @@ function createPage(options) {
         delete: !deleteBtn.classList.contains("toolbar-hidden"),
       },
       session: ui && ui.sessionId ? ui.sessionId() : "",
-      readOnly,
-      dirty: !!(ui && ui.isDirty && ui.isDirty()),
       dataDisabled: !!el("data-binding-input").disabled,
       plainDisabled: !!el("chk-plain-text").disabled,
       dataBinding: el("data-binding-input").value,
@@ -335,7 +332,7 @@ function createPage(options) {
     const calls = pendingCalls.splice(0);
     const replaced = replacementsOut.splice(0);
     const pageErrors = errors.splice(0);
-    dirtyHint = snapshot().unsaved;
+    dirtyHint = snapshot().dirty;
     return { calls, replaced, errors: pageErrors, ...snapshot() };
   }
 

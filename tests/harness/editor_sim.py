@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+import concurrent.futures  # noqa: F401  — child load swaps stdlib modules; import before that
 import copy
 import importlib.util
 import io
@@ -41,8 +42,10 @@ from plugin.scripting import document_scripts, editor_host, python_runner, sampl
 from plugin.scripting.editor_host import PersistentEditor
 from plugin.scripting.editor_ipc import pack_message, read_message
 from plugin.scripting.sample_scripts import SAMPLES_DISPLAY_PREFIX, get_sample_script_templates
+from plugin.scripting.venv import venv_sandbox  # noqa: F401  — child load swaps stdlib modules; import before that
 from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
+from tests.harness.vcl_sim import FakeContext, FakeVclLoop, _FakeCallback
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _PAGE_JS = os.path.join(_REPO, "tests", "harness", "editor_page.js")
@@ -60,20 +63,32 @@ _QUIET_SEC = 0.4
 _SWITCH_SEC = 0.15
 _NO_TYPE_SEC = 0.2
 _ACTIONS_PER_ORDER = 12
+# Short bursts the planted mistakes need: a keystroke right after Save/Run,
+# a keystroke then an open from LibreOffice, and choose-then-type-then-open.
+_BURST_PAUSE_SEC = (0.0, 0.02, 0.04)
 _PAGE_PROC: subprocess.Popen[str] | None = None
 _CHILD_SEQ = 0
+_SESSION_WAIT_SEC = 3.0
+_EXPECTED_LOG_EXC = (RuntimeError, TimeoutError, AssertionError)
 
 EDITOR_SEED_ENV = "WRITERAGENT_EDITOR_SEED"
 EDITOR_ORDERS_ENV = "WRITERAGENT_EDITOR_ORDERS"
 
 
-class _FakeCallback:
-    def __init__(self, fn: Callable[[], None]) -> None:
-        self._fn = fn
+class _LoggedExceptionHandler(logging.Handler):
+    """Record a logged exception whose type is not an expected kill or timeout."""
 
-    def notify(self, aData: Any = None) -> None:
-        del aData
-        self._fn()
+    def __init__(self, world: EditorWorld) -> None:
+        super().__init__(level=logging.ERROR)
+        self.world = world
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.exc_info is None or record.exc_info[0] is None:
+            return
+        exc_type = record.exc_info[0]
+        if issubclass(exc_type, _EXPECTED_LOG_EXC):
+            return
+        self.world.logged_errors.append(f"logged {exc_type.__name__}")
 
 
 class MessagePipe:
@@ -168,11 +183,15 @@ class FakeProc:
         global _CHILD_SEQ
         _CHILD_SEQ += 1
         self.world = world
-        self.pid = 10_000 + _CHILD_SEQ
+        # pid 0 is refused by both kill_process_tree branches (pid <= 1 on POSIX,
+        # ``not pid`` on Windows; plugin/framework/managed_subprocess.py:639, :683),
+        # which then call proc.kill() instead of looking up a real process group.
+        self.pid = 0
         self.stdin = stdin
         self.stdout = stdout
         self.stderr = io.BytesIO()
         self._code: int | None = None
+        self.window: FakeWindow | None = None
 
     def poll(self) -> int | None:
         return self._code
@@ -181,21 +200,25 @@ class FakeProc:
         del timeout
         return 0 if self._code is None else self._code
 
+    def kill(self) -> None:
+        self.kill_now()
+
     def kill_now(self) -> None:
         if self._code is None:
             self._code = -9
         self.stdin.close()
         self.stdout.close()
-        window = self.world.window
-        if window is not None:
-            window.destroy()
+        # Destroy this process's window, not whichever window a later spawn published.
+        if self.window is not None:
+            self.window.destroy()
 
 
 class FakeWindow:
     """pywebview window stand-in: shown or hidden, with loaded/shown/closing/closed hooks."""
 
-    def __init__(self, world: EditorWorld) -> None:
+    def __init__(self, world: EditorWorld, gui_done: Any) -> None:
         self.world = world
+        self.gui_done = gui_done
         self.title = " "
         self.visible = False
         self.on_top = False
@@ -204,11 +227,14 @@ class FakeWindow:
 
     def show(self) -> None:
         self.visible = True
-        self.world.page_visible = True
+        if self.world.window is self:
+            self.world.page_visible = True
 
     def hide(self) -> None:
         self.visible = False
-        self.world.page_visible = False
+        # A killed window can hide after the next spawn has already shown its own.
+        if self.world.window is self:
+            self.world.page_visible = False
 
     def restore(self) -> None:
         return None
@@ -222,7 +248,7 @@ class FakeWindow:
         self._destroyed = True
         self.hide()
         self.events.closed.fire()
-        self.world.gui_done.set()
+        self.gui_done.set()
 
 
 class _HookList:
@@ -279,127 +305,6 @@ class FakeDoc:
         raise AttributeError(name)
 
 
-class FakeVclLoop:
-    """LibreOffice event loop: marshal callbacks, with optional busy sleeps."""
-
-    def __init__(self, world: EditorWorld) -> None:
-        self.world = world
-        tf = world.sched.threading_facade(passthrough=True)
-        self._cond = tf.Condition(tf.Lock())
-        self.callbacks: deque[tuple[Any, Any]] = deque()
-        self.jobs: deque[Callable[[], None]] = deque()
-        self._closed = False
-        self.errors: list[BaseException] = []
-
-    def addCallback(self, callback: Any, data: Any) -> None:
-        with self._cond:
-            self.callbacks.append((callback, data))
-            self._cond.notify()
-
-    def post_job(self, fn: Callable[[], None]) -> None:
-        with self._cond:
-            self.jobs.append(fn)
-            self._cond.notify()
-
-    def close(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._cond.notify_all()
-
-    def _take_work(self, *, wait: bool) -> tuple[Callable[[], None] | None, Any, Any] | None:
-        with self._cond:
-            if wait:
-                while not self.callbacks and not self.jobs and not self._closed:
-                    self._cond.wait()
-            if not self.callbacks and not self.jobs:
-                return None
-            if self.jobs and (not self.callbacks or self.world.sched.choose(2, "vcl_kind") == 1):
-                return self.jobs.popleft(), None, None
-            callback, data = self.callbacks.popleft()
-            return None, callback, data
-
-    def _run_work(self, job: Callable[[], None] | None, callback: Any, data: Any) -> None:
-        if self.world.busy and self.world.rng.random() < 0.30:
-            time.sleep(self.world.rng.choice(_BUSY_SLEEP_SEC))
-        try:
-            if job is not None:
-                job()
-            else:
-                callback.notify(data)
-        except BaseException as exc:
-            self.errors.append(exc)
-            self.world.fail(f"LibreOffice callback raised {type(exc).__name__}: {exc}")
-            raise
-
-    def pump(self) -> None:
-        MainThread.designated = threading.current_thread()
-        while True:
-            item = self._take_work(wait=True)
-            if item is None:
-                return
-            self._run_work(*item)
-
-    def pump_to_idle(self) -> None:
-        """Drain queued callbacks on the caller's stack, like processEventsToIdle."""
-        MainThread.designated = threading.current_thread()
-        while True:
-            item = self._take_work(wait=False)
-            if item is None:
-                return
-            self._run_work(*item)
-
-    def call_on_main(self, fn: Callable[[], Any]) -> Any:
-        done = self.world.sched.threading_facade(passthrough=True).Event()
-        box: dict[str, Any] = {}
-
-        def _run() -> None:
-            try:
-                box["value"] = fn()
-            except BaseException as exc:
-                box["exc"] = exc
-            finally:
-                done.set()
-
-        self.post_job(_run)
-        done.wait()
-        if "exc" in box:
-            raise box["exc"]
-        return box.get("value")
-
-
-class _FakeServiceManager:
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def createInstanceWithContext(self, name: str, ctx: Any) -> Any:
-        del ctx
-        if name == "com.sun.star.awt.AsyncCallback":
-            return self._vcl
-        if name == "com.sun.star.awt.Toolkit":
-            return _FakeToolkit(self._vcl)
-        raise RuntimeError(f"unexpected service {name!r}")
-
-
-class _FakeToolkit:
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def processEventsToIdle(self) -> None:
-        self._vcl.pump_to_idle()
-
-
-class FakeContext:
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self.ServiceManager = _FakeServiceManager(vcl)
-
-    def getServiceManager(self) -> _FakeServiceManager:
-        return self.ServiceManager
-
-    def getValueByName(self, name: str) -> None:
-        del name
-        return None
-
-
 class PageClient:
     """One node process that serves every order."""
 
@@ -427,21 +332,16 @@ def _ensure_page_proc() -> subprocess.Popen[str]:
         ["node", _PAGE_JS],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
     )
     return _PAGE_PROC
 
 
-def _load_editor_main(sched: Scheduler) -> Any:
-    global _CHILD_SEQ
-    # Import child dependencies before swapping stdlib modules: concurrent.futures
-    # needs the real threading module, and editor_main keeps Lock/Queue in globals.
-    import concurrent.futures  # noqa: F401
-    import plugin.scripting.venv.venv_sandbox  # noqa: F401
-
+def _load_editor_main(sched: Scheduler, world: EditorWorld) -> Any:
     name = f"_editor_orders_main_{_CHILD_SEQ}_{id(sched)}"
+    world.child_modules.append(name)
     spec = importlib.util.spec_from_file_location(name, _EDITOR_MAIN)
     if spec is None or spec.loader is None:
         raise RuntimeError("cannot load editor_main.py")
@@ -475,7 +375,9 @@ class EditorWorld:
         self.kill_windows = scenario == "busy_kill"
         self.replacements = replacements or {"shell": [], "manager": []}
         self.page = PageClient()
-        self.vcl = FakeVclLoop(self)
+        # Chat worlds wrap some events in a fresh contextvars.Context; editor worlds do not.
+        self.fresh_context = False
+        self.vcl = FakeVclLoop(self, before_event=self._busy_sleep, on_error=self._vcl_error)
         self.ctx = FakeContext(self.vcl)
         self.docs = [
             FakeDoc("uid-a", "file:///tmp/editor-a.ods", calc=True),
@@ -502,7 +404,6 @@ class EditorWorld:
         self.api: Any = None
         self.proc: FakeProc | None = None
         self.window: FakeWindow | None = None
-        self.gui_done = sched.threading_facade(passthrough=True).Event()
         self.page_visible = False
         self.page_state: dict[str, Any] = {}
         self.shown_pairs: set[tuple[str, str, str]] = set()
@@ -522,6 +423,8 @@ class EditorWorld:
         self.pending_new_or_delete = False
         self.save_as_from = ""
         self.child_errors: list[str] = []
+        self.logged_errors: list[str] = []
+        self.child_modules: list[str] = []
         self.alive = True
         self.step = 0
         self.host_to_child: MessagePipe | None = None
@@ -533,6 +436,14 @@ class EditorWorld:
     def fail(self, message: str) -> None:
         self.failures.append(message)
         raise AssertionError(message)
+
+    def _busy_sleep(self) -> None:
+        if self.busy and self.rng.random() < 0.30:
+            time.sleep(self.rng.choice(_BUSY_SLEEP_SEC))
+
+    def _vcl_error(self, exc: BaseException) -> None:
+        # Record without raising: FakeVclLoop re-raises the original callback error.
+        self.failures.append(f"LibreOffice callback raised {type(exc).__name__}: {exc}")
 
     def page_cmd(self, payload: dict[str, Any]) -> dict[str, Any]:
         reply = self.page.cmd(payload)
@@ -588,6 +499,9 @@ class EditorWorld:
             for call, result, error in results:
                 payload: dict[str, Any] = {"cmd": "answer", "id": call["id"]}
                 if error is not None:
+                    # A kill can close the pipe after the poller has already seen a live process.
+                    if self.proc is None or self.proc.poll() is not None:
+                        return
                     payload["error"] = str(error)
                     self.fail(f"page call {call['name']} failed: {error}")
                 else:
@@ -624,6 +538,9 @@ class EditorWorld:
             result = method(*args)
             return call, result, None
         except BaseException as exc:
+            # A kill closes the pipe under an in-flight page call; that is not a child bug.
+            if self.proc is None or self.proc.poll() is not None:
+                return call, None, exc
             self.child_errors.append(f"{name}: {exc}")
             return call, None, exc
 
@@ -678,8 +595,7 @@ class EditorWorld:
             if code == _NEW_TEMPLATE or initial.get((doc_uid, name)) == code:
                 continue
             shown = any(pair[1] == name and pair[2] == code for pair in self.shown_pairs if (not doc_uid or pair[0] in ("", doc_uid)))
-            user_shown = any(pair[1] == name and pair[2] == code for pair in self.shown_pairs)
-            if not shown and not user_shown:
+            if not shown:
                 self.fail(f"stored {name!r} with text the window never showed")
         if self.checking_ask and self.ask_names and not self.pending_new_or_delete:
             shown = str(self.page_state.get("script") or "")
@@ -698,6 +614,8 @@ class EditorWorld:
             self.fail(f"LibreOffice saw {self.vcl.errors[0]!r}")
         if self.child_errors:
             self.fail(self.child_errors[0])
+        if self.logged_errors:
+            self.fail(self.logged_errors[0])
         # A later keystroke can dirty the buffer again; catch a false clean as soon as the window reports it.
         self._check_clean_matches_store()
 
@@ -706,7 +624,7 @@ class EditorWorld:
         if not self.page_visible:
             return
         focused = editor_host._PERSISTENT_EDITOR.focused()
-        if focused is None or bool(self.page_state.get("unsaved")):
+        if focused is None or bool(self.page_state.get("dirty")):
             return
         # Host mode changes before the page applies the load; wait until both sides show the same session.
         if str(self.page_state.get("session") or "") != focused.session_id:
@@ -736,7 +654,7 @@ class EditorWorld:
         focused = editor_host._PERSISTENT_EDITOR.focused()
         running = editor_host._PERSISTENT_EDITOR.is_running
         page_session = str(self.page_state.get("session") or "")
-        page_dirty = bool(self.page_state.get("unsaved"))
+        page_dirty = bool(self.page_state.get("dirty"))
         if running and focused is not None and self.page_visible:
             if page_session and page_session != focused.session_id:
                 self.fail(f"window session {page_session!r} != host {focused.session_id!r}")
@@ -744,30 +662,34 @@ class EditorWorld:
                 self.fail(f"unsaved mismatch window={page_dirty} host={focused.dirty}")
         self._check_clean_matches_store()
         status = str(self.page_state.get("status") or "")
-        run_label = str((self.page_state.get("buttons") or {}).get("run") or self.page_state.get("runLabel") or "")
+        run_label = str(self.page_state.get("runLabel") or "")
         stop_shown = run_label == "Stop"
         run_live = focused is not None and focused.stop_run is not None
-        if self.page_state.get("locked"):
-            self.fail("window still locked after quiet")
-        if stop_shown and not run_live:
-            self.fail("Stop button with no run")
-        if "Saving" in status:
-            self.fail(f"status still {status!r}")
+        # Nobody sees a hidden window, and every load sets the button from run_in_flight
+        # (editor_shell.js:236, stamped on each load at plugin/scripting/editor_host.py:1349).
+        if self.page_visible:
+            if self.page_state.get("readOnly"):
+                self.fail("window still locked after quiet")
+            if stop_shown and not run_live:
+                self.fail("Stop button with no run")
+            if "Saving" in status:
+                self.fail(f"status still {status!r}")
         if focused is not None and focused.pending_load is not None:
             self.fail("waiting load still queued")
         if editor_host._PERSISTENT_EDITOR._save_tokens:
             self.fail("save token still held")
         if (not running or not self.page_visible) and editor_host._PERSISTENT_EDITOR.sessions:
             self.fail("closed or killed window left a session")
-        if self.docs[0].RuntimeUID in python_runner._monaco_run_in_flight or self.docs[1].RuntimeUID in python_runner._monaco_run_in_flight:
+        if any(doc.RuntimeUID in python_runner._monaco_run_in_flight for doc in self.docs):
             if not run_live:
                 self.fail("document cannot run a script again")
         if self.last_open_ok and self.page_visible and not self.cancel_or_save_fail and self.last_open is not None:
             kind, ident = self.last_open
             manager = bool((self.page_state.get("visible") or {}).get("manager"))
-            if kind == "scripts" and ((focused is not None and focused.mode != "run_script") or not manager):
+            shown_uid = "" if focused is None else str(focused.target.get("doc_uid") or "")
+            if kind == "scripts" and ((focused is not None and focused.mode != "run_script") or not manager or shown_uid != ident):
                 self.fail("window does not show the scripts that were opened last")
-            if kind == "cell" and ((focused is not None and focused.mode != "calc_cell") or manager):
+            if kind == "cell" and ((focused is not None and focused.mode != "calc_cell") or manager or shown_uid != ident):
                 self.fail("window does not show the cell that was opened last")
 
 
@@ -779,20 +701,72 @@ def _person(world: EditorWorld) -> None:
             return
         time.sleep(world.rng.choice(_PAUSE_SEC))
         world.step += 1
-        if world.kill_windows and world.rng.randrange(100) == 0:
+        if world.kill_windows and world.rng.randrange(15) == 0:
             _kill_window(world)
         action = world.rng.randrange(14)
+        before = len(world.run.events)
         try:
             _do_action(world, action)
         except Exception as exc:
             world.fail(f"person action raised {type(exc).__name__}: {exc}")
         world.check_step()
+        if len(world.run.events) > before:
+            _run_burst(world, world.run.events[-1])
     _settle(world)
     world.check_quiet()
-    world.alive = False
-    world.vcl.close()
     if world.proc is not None:
         world.proc.kill_now()
+    deadline = world.sched.now + _SESSION_WAIT_SEC
+    while editor_host._PERSISTENT_EDITOR.sessions and world.sched.now < deadline:
+        time.sleep(0.05)
+    if editor_host._PERSISTENT_EDITOR.sessions:
+        world.fail("killed window left a session")
+    world.alive = False
+    world.vcl.close()
+
+
+def _burst_pause(world: EditorWorld) -> None:
+    time.sleep(world.rng.choice(_BURST_PAUSE_SEC))
+
+
+def _burst_type(world: EditorWorld) -> None:
+    if not world.page_visible or world.proc is None or world.proc.poll() is not None:
+        return
+    state = world.snapshot_page()
+    if state.get("readOnly"):
+        return
+    if world.sched.now - world.last_open_at < _NO_TYPE_SEC:
+        return
+    text = str(state.get("text") or "") + world.rng.choice(("x", "y", "z", "\n"))
+    world.deleted = False
+    world.discarded = False
+    world.closed_window = False
+    world.typed_since_load = True
+    world.page_cmd({"cmd": "type", "text": text})
+    world.record(f"burst type {text!r}")
+
+
+def _burst_open(world: EditorWorld) -> None:
+    world.vcl.call_on_main(lambda: _open_scripts(world, world.current_doc))
+    world.record("burst open")
+
+
+def _run_burst(world: EditorWorld, last: str) -> None:
+    if last.endswith(" save") or last.endswith(" run") or last.endswith(" stop-or-run"):
+        _burst_pause(world)
+        _burst_type(world)
+        world.check_step()
+    elif " type " in last:
+        _burst_pause(world)
+        _burst_open(world)
+        world.check_step()
+    elif " choose " in last:
+        _burst_pause(world)
+        _burst_type(world)
+        world.check_step()
+        _burst_pause(world)
+        _burst_open(world)
+        world.check_step()
 
 
 def _switch_focus(world: EditorWorld, target: str) -> None:
@@ -813,7 +787,7 @@ def _do_action(world: EditorWorld, action: int) -> None:
         if action == 0:
             if world.sched.now - world.last_open_at < _NO_TYPE_SEC:
                 return
-            if state.get("locked"):
+            if state.get("readOnly"):
                 return
             text = str(state.get("text") or "") + world.rng.choice(("x", "y", "z", "\n"))
             world.deleted = False
@@ -831,6 +805,7 @@ def _do_action(world: EditorWorld, action: int) -> None:
             world.page_cmd({"cmd": "click", "id": "btn-run"})
             world.record("run")
         elif action == 3:
+            # Same click as action 2: the doubled weight on Run/Stop is on purpose.
             if not visible.get("run"):
                 return
             world.page_cmd({"cmd": "click", "id": "btn-run"})
@@ -926,7 +901,7 @@ def _open_scripts(world: EditorWorld, doc: FakeDoc) -> None:
 
 def _open_cell(world: EditorWorld, doc: FakeDoc) -> None:
     world.current_doc = doc
-    world.last_open = ("cell", "A1")
+    world.last_open = ("cell", doc.RuntimeUID)
     world.cancel_or_save_fail = False
 
     def on_save(code: str, _plain: bool, data_binding: str | None = None, _action: str = "cell_save", **_kwargs: Any) -> dict[str, Any]:
@@ -960,17 +935,17 @@ def _settle(world: EditorWorld) -> None:
     quiet_since: float | None = None
     while world.sched.now < deadline:
         focused = editor_host._PERSISTENT_EDITOR.focused()
-        busy = bool(world.vcl.callbacks or world.vcl.jobs)
+        busy = bool(world.vcl.callbacks or world.vcl.clicks)
         if focused is not None and (focused.stop_run is not None or focused.pending_load is not None):
             busy = True
         if editor_host._PERSISTENT_EDITOR._save_tokens:
             busy = True
-        if world.docs[0].RuntimeUID in python_runner._monaco_run_in_flight or world.docs[1].RuntimeUID in python_runner._monaco_run_in_flight or world.docs[2].RuntimeUID in python_runner._monaco_run_in_flight:
+        if any(doc.RuntimeUID in python_runner._monaco_run_in_flight for doc in world.docs):
             busy = True
         if world.proc is not None and world.proc.poll() is None:
             state = world.snapshot_page()
             status = str(state.get("status") or "")
-            run_label = str((state.get("buttons") or {}).get("run") or state.get("runLabel") or "")
+            run_label = str(state.get("runLabel") or "")
             if "Saving" in status or run_label == "Stop":
                 busy = True
             if not world.page_visible and editor_host._PERSISTENT_EDITOR.sessions:
@@ -978,7 +953,7 @@ def _settle(world: EditorWorld) -> None:
             page_session = str(state.get("session") or "")
             if focused is not None and page_session and page_session != focused.session_id:
                 busy = True
-            if focused is not None and world.page_visible and bool(focused.dirty) != bool(state.get("unsaved")):
+            if focused is not None and world.page_visible and bool(focused.dirty) != bool(state.get("dirty")):
                 busy = True
             manager = bool((state.get("visible") or {}).get("manager"))
             if focused is not None and focused.mode == "run_script" and world.page_visible and not manager:
@@ -1012,6 +987,8 @@ def _page_poller(world: EditorWorld) -> None:
             continue
         try:
             world.page_cmd({"cmd": "poll"})
+        except AssertionError:
+            raise
         except Exception as exc:
             if world.alive:
                 world.fail(f"poll failed: {exc}")
@@ -1082,42 +1059,52 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
     orig_main_dict = dict(main.__dict__)
     orig_vcl_lock = vcl_pumping._vcl_pump_lock
     orig_sec_lock = vcl_pumping._secondary_idle_lock
-    log_disable = logging.root.manager.disable
-    logging.disable(logging.ERROR)
+    orig_editor = editor_host._PERSISTENT_EDITOR
     patches: list[Any] = []
+    created: EditorWorld | None = None
+    handler: _LoggedExceptionHandler | None = None
     try:
         with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed, early_jump=early_jump) as sched:
             run.scheduler = sched
             world = EditorWorld(run, sched, scenario=scenario, replacements=replacements)
+            created = world
+            handler = _LoggedExceptionHandler(world)
+            logging.getLogger().addHandler(handler)
             run.record(f"config: scenario={scenario}")
 
             def spawn_editor_process(exe: str) -> FakeProc:
                 del exe
-                world.gui_done = sched.threading_facade(passthrough=True).Event()
-                world.host_to_child = MessagePipe(world)
-                world.child_to_host = MessagePipe(world)
-                stdin = WriteEnd(world.host_to_child)
-                proc = FakeProc(world, stdin, world.child_to_host)
-                world.proc = proc
-                child = _load_editor_main(sched)
-                world.child_mod = child
-                child._ipc_stream = WriteEnd(world.child_to_host)
+                gui_done = sched.threading_facade(passthrough=True).Event()
+                host_to_child = MessagePipe(world)
+                child_to_host = MessagePipe(world)
+                stdin = WriteEnd(host_to_child)
+                proc = FakeProc(world, stdin, child_to_host)
+                child = _load_editor_main(sched, world)
+                child._ipc_stream = WriteEnd(child_to_host)
                 api = child.EditorApi()
-                world.api = api
-                window = FakeWindow(world)
-                world.window = window
+                window = FakeWindow(world, gui_done)
+                proc.window = window
                 child.session.window = window
                 child._bind_window_events(window)
+                # Publish only after the new child is wired. Loading the child can
+                # yield, and a page poll that sees a live proc would otherwise call
+                # the killed child's api on a closed pipe.
+                world.host_to_child = host_to_child
+                world.child_to_host = child_to_host
+                world.proc = proc
+                world.child_mod = child
+                world.api = api
+                world.window = window
 
                 def child_main() -> None:
                     # passthrough Thread is a real OS thread; the pipe reader must
                     # stay on the scheduler so MessagePipe waits can yield.
-                    sched.spawn(lambda: child._pipe_reader_loop(world.host_to_child), "editor-stdin-reader")
+                    sched.spawn(lambda: child._pipe_reader_loop(host_to_child), "editor-stdin-reader")
                     window.events.loaded.fire()
                     window.events.shown.fire()
                     if not child.session.claim_gui_loop():
                         return
-                    world.gui_done.wait()
+                    gui_done.wait()
                     child._send_closed_once()
 
                 sched.spawn(child_main, "editor-child")
@@ -1221,23 +1208,35 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
                         poll_handle.join(timeout=1.0)
 
                     sched.spawn(driver, "driver")
-                    sched.run()
+                    try:
+                        sched.run()
+                    except Exception:
+                        if world.failures:
+                            raise AssertionError(world.failures[0])
+                        raise
                     yield world
                 finally:
-                    for item in reversed(patches):
-                        item.stop()
+                    # Stop the pretend process while kill_process_tree is still patched,
+                    # so teardown cannot look up FakeProc's pid on the real OS.
                     try:
                         editor_host.terminate_persistent_editor()
                     except Exception:
                         pass
+                    for item in reversed(patches):
+                        item.stop()
                     python_runner._monaco_run_in_flight.clear()
     finally:
+        if handler is not None:
+            logging.getLogger().removeHandler(handler)
+        if created is not None:
+            for name in created.child_modules:
+                sys.modules.pop(name, None)
+        editor_host._PERSISTENT_EDITOR = orig_editor
         main.__dict__.clear()
         main.__dict__.update(orig_main_dict)
         MainThread.install(orig_policy, designated=orig_designated, poke=orig_poke)
         vcl_pumping._vcl_pump_lock = orig_vcl_lock
         vcl_pumping._secondary_idle_lock = orig_sec_lock
-        logging.disable(log_disable)
 
 
 def run_editor_order(run: OrderRun, scenario: str, *, replacements: dict[str, list[list[str]]] | None = None) -> list[tuple[float, str, str]]:
@@ -1245,4 +1244,6 @@ def run_editor_order(run: OrderRun, scenario: str, *, replacements: dict[str, li
     with world_cm(run.seed, run, scenario=scenario, replacements=replacements) as world:
         if world.failures:
             raise AssertionError(world.failures[0])
+        if world.logged_errors:
+            raise AssertionError(world.logged_errors[0])
         return list(world.sched.trace)
