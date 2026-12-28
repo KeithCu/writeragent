@@ -430,3 +430,14 @@ def test_attach_names_missing_pictures_merged_across_matches() -> None:
     [diag] = res["warnings"]
     assert diag["code"] == "IMAGE_FILE_MISSING"
     assert "'/tmp/a.png', '/tmp/b.png'" in diag["message"]
+
+
+def test_attach_warns_on_dropped_datetimes_merged_across_matches() -> None:
+    report = write_report.WriteReport(dropped_datetimes=["2024-03-24T10:00"])
+    report.extend(write_report.WriteReport(dropped_datetimes=["2024-03-24T10:00", "20240324"]))
+
+    res = write_report.attach_write_report({"status": "ok"}, report)
+
+    [diag] = res["warnings"]
+    assert diag["code"] == "FIELD_DATETIME_INVALID"
+    assert "'2024-03-24T10:00', '20240324'" in diag["message"]
