@@ -1226,6 +1226,66 @@ class TestConfigSyncFileIO:
         assert data.get("chat_max_tokens") == 1234
         assert data.get("libreharper_update_check_epoch") == 1700000000.0
 
+    def _fail_first_config_open(self):
+        """Patch open() so the first read of the config file fails and later reads work."""
+        real_open = open
+        failed = []
+
+        def _open(file, *args, **kwargs):
+            if file == self.config_path and not failed:
+                failed.append(True)
+                raise PermissionError("sharing violation")
+            return real_open(file, *args, **kwargs)
+
+        return patch("builtins.open", side_effect=_open)
+
+    def test_refused_save_keeps_last_good_snapshot(self):
+        """A save refused over a broken file must not turn later reads into schema defaults."""
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "my-snapshot-model"}, f)
+        reset_config_for_tests()
+        assert get_config("text_model") == "my-snapshot-model"
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            f.write("{ invalid json body")
+        with pytest.raises(ConfigError):
+            save({"image_model": "x"})
+        assert get_config("text_model") == "my-snapshot-model"
+
+    def test_update_config_mapping_refuses_when_read_fails(self):
+        """A failed read must not hand mutate() an empty map that then replaces the stored one."""
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"audio_support_map": {"a": True}}, f)
+        reset_config_for_tests()
+        with self._fail_first_config_open(), pytest.raises(ConfigError):
+            update_config_mapping("audio_support_map", lambda d: {**d, "b": True})
+        assert self._load_written()["audio_support_map"] == {"a": True}
+
+    def test_save_retries_file_after_transient_read_failure(self):
+        """One failed read must not block saves once the unchanged file is readable again."""
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "keep"}, f)
+        reset_config_for_tests()
+        with self._fail_first_config_open():
+            assert get_config("text_model") == ""
+        save({"image_model": "x"})
+        data = self._load_written()
+        assert data["text_model"] == "keep"
+        assert data["image_model"] == "x"
+
+    def test_save_rereads_file_with_same_mtime_and_size(self):
+        """A save must read the file even when another copy's write left mtime and size equal."""
+        stamp = 1_700_000_000_000_000_000
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "aaaa"}, f)
+        os.utime(self.config_path, ns=(stamp, stamp))
+        reset_config_for_tests()
+        assert get_config("text_model") == "aaaa"
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"text_model": "bbbb"}, f)
+        os.utime(self.config_path, ns=(stamp, stamp))
+        save({"image_model": "x"})
+        assert self._load_written()["text_model"] == "bbbb"
+
     def test_set_config_non_json_value_raises_config_error(self):
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump({"text_model": "keep"}, f)

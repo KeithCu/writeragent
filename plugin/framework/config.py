@@ -705,7 +705,11 @@ def _load_for_write(path: str) -> dict[str, Any]:
     The other copy's save does not invalidate this copy, so a write that trusted
     the snapshot would drop keys the other product just stored.
     """
-    _invalidate_config_cache()
+    # Force a re-read but keep _cache.data: when the read fails the save is
+    # refused, and get_config goes on returning the last good values.
+    _cache.mtime_last_checked = 0.0
+    _cache.stat_id = None
+    _cache.unreadable = None
     return _load(path, fail_on_unrepairable=True)
 
 
@@ -979,13 +983,14 @@ def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: 
     if is_secret_patch_key(key):
         raise ConfigError(f"update_config_mapping does not support secret key {key!r}", code="CONFIG_ERROR")
     with _config_write_lock:
-        _invalidate_config_cache()
+        path = get_config_file_path()
+        _load_for_write(path)
         current = get_config(key)
         data = dict(current) if isinstance(current, dict) else {}
         result = mutate(data)
         if isinstance(result, dict):
             data = result
-        effective = _commit_patch(get_config_file_path(), {key: data})
+        effective = _commit_patch(path, {key: data})
     _deliver_config_changed(effective, event_key=event_key)
 
 
