@@ -319,3 +319,112 @@ def test_follow_ref_save_lifts_xl_and_cell_evaluates(ctx, doc):
     doc.calculateAll()
     assert _py_cell_error_code(formula_cell) == 0
     assert float(formula_cell.getValue()) == 7.0
+
+
+def _parsed_formula(cell):
+    from plugin.calc.python.formula_edit import PyFormula
+
+    stored = str(cell.getFormula() or "")
+    parts = PyFormula.parse(stored)
+    assert parts is not None, stored
+    return stored, parts
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_keeps_moved_ranges(ctx, doc):
+    """Inserting a row moves the formula; Save with unchanged Data keeps the new ranges."""
+    from plugin.calc.python.editor import cell_editor_save_handler
+
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellByPosition(0, 0).setValue(1)
+    sheet.getCellByPosition(0, 1).setValue(2)
+    cell = sheet.getCellByPosition(3, 4)
+    cell.setFormula('=PY("result=1";A1:A2)')
+    save, _code, data = cell_editor_save_handler(doc, cell)
+    sheet.getRows().insertByIndex(0, 1)
+    outcome = save("result=2", False, data)
+    assert outcome.get("ok") is True, outcome
+    stored, parts = _parsed_formula(cell)
+    assert parts.code == "result=2", stored
+    assert parts.data_args() == ["A2:A3"], stored
+    assert int(cell.getCellAddress().Row) == 5
+    assert outcome.get("data_binding") == "A2:A3"
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_refuses_deleted_row_until_second_save(ctx, doc):
+    """Deleting the open cell leaves the UNO object on the neighbour; first Save refuses."""
+    from plugin.calc.python.editor import cell_editor_save_handler
+
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(5, 5)
+    cell.setFormula('=PY("result=1")')
+    sheet.getCellByPosition(5, 6).setString("neighbour-F7")
+    save, _code, data = cell_editor_save_handler(doc, cell)
+    sheet.getRows().removeByIndex(5, 1)
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    assert refused.get("message") == "This cell was moved or changed since you opened it"
+    assert sheet.getCellByPosition(5, 5).getString() == "neighbour-F7"
+    saved = save("result=2", False, data)
+    assert saved.get("ok") is True, saved
+    stored, parts = _parsed_formula(sheet.getCellByPosition(5, 5))
+    assert parts.code == "result=2", stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_refuses_deleted_sheet_until_second_save(ctx, doc):
+    """Deleting the open sheet leaves the UNO object on the same address of the remaining sheet."""
+    from plugin.calc.python.editor import cell_editor_save_handler
+
+    sheets = doc.getSheets()
+    if not sheets.hasByName("Sheet2"):
+        sheets.insertNewByName("Sheet2", sheets.getCount())
+    sheet1 = sheets.getByIndex(0)
+    sheet1.getCellByPosition(0, 0).setString("sheet1-A1")
+    cell = sheets.getByName("Sheet2").getCellByPosition(0, 0)
+    cell.setFormula('=PY("result=1")')
+    save, _code, data = cell_editor_save_handler(doc, cell)
+    sheets.removeByName("Sheet2")
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    assert refused.get("message") == "This cell was moved or changed since you opened it"
+    assert sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "sheet1-A1"
+    saved = save("result=2", False, data)
+    assert saved.get("ok") is True, saved
+    stored, parts = _parsed_formula(sheets.getByIndex(0).getCellByPosition(0, 0))
+    assert parts.code == "result=2", stored
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_cell_editor_save_closed_document(ctx, doc):
+    """Save after close reports that the document was closed and does not write."""
+    from plugin.calc.python.editor import cell_editor_save_handler
+
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setFormula('=PY("result=1")')
+    save, _code, data = cell_editor_save_handler(doc, cell)
+    doc.close(True)
+    outcome = save("result=2", False, data)
+    assert outcome == {"type": "error", "message": "The document was closed."}
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_writes_changed_data_binding(ctx, doc):
+    """A Data field the user edited is what Save writes."""
+    from plugin.calc.python.editor import cell_editor_save_handler
+
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setFormula('=PY("result=1";A1:A2)')
+    save, _code, _data = cell_editor_save_handler(doc, cell)
+    outcome = save("result=1", False, "B1:B2")
+    assert outcome.get("ok") is True, outcome
+    stored, parts = _parsed_formula(cell)
+    assert parts.data_args() == ["B1:B2"], stored
