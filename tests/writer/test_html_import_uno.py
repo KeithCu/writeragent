@@ -8842,6 +8842,97 @@ def test_insert_before_recording_keeps_list_numbering_and_keep_flags_uno(ctx: An
 
 
 @native_test
+def test_insert_before_styled_start_keeps_list_numbering_and_keep_flags_uno(ctx: Any) -> None:
+    """Inserting a block before a clause starting in bold or a character style keeps restart and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+
+        def seed(*, char_style: str | None = None) -> None:
+            reset_body(doc, ctx)
+            paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+            paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+            paras[2].setPropertyValue("NumberingStartValue", 1)
+            paras[2].setPropertyValue("ParaKeepTogether", True)
+            paras[2].setPropertyValue("ParaSplit", False)
+            first_word = doc.getText().createTextCursorByRange(paras[2].getStart())
+            first_word.goRight(len("Third"), True)
+            if char_style is not None:
+                first_word.setPropertyValue("CharStyleName", char_style)
+            else:
+                first_word.setPropertyValue("CharWeight", BOLD)
+
+        for recording in (False, True):
+            seed()
+            doc.setPropertyValue("RecordChanges", recording)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Third item",
+                position="before",
+                content="<p>Ins</p>",
+            )
+            assert res["status"] == "ok", (recording, res)
+            after = body_paragraphs(doc.getText())
+            assert [p.getString() for p in after] == ["First item", "Second item", "Ins", "Third item"]
+            assert after[2].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+            assert after[2].getPropertyState("ParaSplit").value == "DEFAULT_VALUE"
+            assert after[3].getPropertyValue("ListLabelString") == "1."
+            assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+            assert after[3].getPropertyValue("NumberingStartValue") == 1
+            assert after[3].getPropertyValue("ParaKeepTogether") is True
+            assert after[3].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+            assert after[3].getPropertyValue("ParaSplit") is False
+            assert after[3].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+            doc.getUndoManager().undo()
+            undone = body_paragraphs(doc.getText())
+            assert [p.getString() for p in undone] == ["First item", "Second item", "Third item"]
+            assert undone[2].getPropertyValue("ListLabelString") == "1."
+            assert undone[2].getPropertyValue("ParaIsNumberingRestart") is True
+            assert undone[2].getPropertyValue("ParaKeepTogether") is True
+            doc.getUndoManager().redo()
+            redone = body_paragraphs(doc.getText())
+            assert [p.getString() for p in redone] == ["First item", "Second item", "Ins", "Third item"]
+            assert redone[3].getPropertyValue("ListLabelString") == "1."
+            assert redone[3].getPropertyValue("ParaIsNumberingRestart") is True
+            assert redone[3].getPropertyValue("ParaKeepTogether") is True
+
+        # Recording only: fresh insert has one Insert redline and Reject All keeps restart and keep.
+        seed()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Ins</p>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert [p.getString() for p in rej] == ["First item", "Second item", "Third item"]
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert rej[2].getPropertyValue("ParaKeepTogether") is True
+
+        # Recording with a character-style start keeps the restarted label.
+        seed(char_style="Emphasis")
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Ins</p>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(doc.getText())
+        assert [p.getString() for p in after] == ["First item", "Second item", "Ins", "Third item"]
+        assert after[3].getPropertyValue("ListLabelString") == "1."
+
+
+@native_test
 def test_insert_before_recording_keeps_outline_heading_numbering_and_keep_flags_uno(ctx: Any) -> None:
     """With Track Changes recording, inserting before an outline heading keeps numbering and keep flags."""
     tool = ApplyDocumentContent()
