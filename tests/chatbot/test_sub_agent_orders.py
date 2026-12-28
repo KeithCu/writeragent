@@ -59,6 +59,10 @@ class _OrderState:
         self.last_kind: str | None = None
         self.last_reply: str | None = None
         self.last_reply_status = "ok"
+        self.dup_id_windows: list[tuple[int, bool]] = []
+        self._dup_open = False
+        self._dup_runs = 0
+        self._dup_first_failed = False
 
     def begin_call(self) -> None:
         self.call_n += 1
@@ -69,6 +73,24 @@ class _OrderState:
     def note_tool(self) -> None:
         if self.stopped_at is not None and self.call_n > self.stopped_at:
             self.tool_runs_after_stop += 1
+
+    def start_dup_id(self) -> None:
+        self.close_dup_window()
+        self._dup_open = True
+        self._dup_runs = 0
+        self._dup_first_failed = False
+
+    def note_dup_result(self, failed: bool) -> None:
+        if not self._dup_open:
+            return
+        self._dup_runs += 1
+        if self._dup_runs == 1:
+            self._dup_first_failed = failed
+
+    def close_dup_window(self) -> None:
+        if self._dup_open:
+            self.dup_id_windows.append((self._dup_runs, self._dup_first_failed))
+            self._dup_open = False
 
 
 class _LookTool(ToolBase):
@@ -120,18 +142,23 @@ class _FetchTool(ToolBase):
 def _tool_outcome(state: _OrderState, name: str, detail: Any) -> Any:
     state.begin_call()
     state.note_tool()
-    if state.rng.random() < 0.5:
-        return {"status": "ok", "result": f"{name}:{detail}"}
-    kind = state.rng.choice(_TOOL_FAILS)
-    if kind == "raise":
-        raise RuntimeError(f"{name} failed")
-    if kind == "error_dict":
-        return {"status": "error", "message": f"{name} refused"}
-    if kind == "none":
-        return None
-    if kind == "string":
-        return f"{name} as text"
-    return {"status": "ok", "blob": b"bytes", "tags": {"a", "b"}}
+    failed = False
+    try:
+        if state.rng.random() < 0.5:
+            return {"status": "ok", "result": f"{name}:{detail}"}
+        kind = state.rng.choice(_TOOL_FAILS)
+        if kind == "raise":
+            failed = True
+            raise RuntimeError(f"{name} failed")
+        if kind == "error_dict":
+            return {"status": "error", "message": f"{name} refused"}
+        if kind == "none":
+            return None
+        if kind == "string":
+            return f"{name} as text"
+        return {"status": "ok", "blob": b"bytes", "tags": {"a", "b"}}
+    finally:
+        state.note_dup_result(failed)
 
 
 def _tool_call(call_id: str, name: str | None, arguments: Any) -> dict[str, Any]:
@@ -162,6 +189,7 @@ class _FakeLlmClient:
         del messages, max_tokens
         state = self.state
         assert state is not None
+        state.close_dup_window()
         state.begin_call()
         state.model_asks += 1
         if state.stopped_at is not None and state.call_n > state.stopped_at:
@@ -230,6 +258,7 @@ def _model_turn(state: _OrderState, mode: SidebarMode | None) -> dict[str, Any]:
     # two calls with one id
     first = rng.choice(_TOOL_NAMES)
     second = rng.choice(_TOOL_NAMES)
+    state.start_dup_id()
     return {"content": "", "tool_calls": [_tool_call(call_id, first, json.dumps(_args_for(first, rng))), _tool_call(call_id, second, json.dumps(_args_for(second, rng)))], "finish_reason": "tool_calls", "usage": {}}
 
 
@@ -262,7 +291,8 @@ def run_sub_agent_order(run: OrderRun) -> dict[str, Any]:
         logging.disable(log_disable)
 
     run.record(f"status={out.get('status') if isinstance(out, dict) else type(out).__name__} asks={state.model_asks} last={state.last_kind} edits={doc.edits}")
-    _check_order(out, state)
+    state.close_dup_window()
+    _check_order(out, state, doc)
     return out
 
 
@@ -304,7 +334,7 @@ def _run_turn(ctx: ToolContext, tools: list[ToolBase], mode: SidebarMode | None,
     return out
 
 
-def _check_order(out: Any, state: _OrderState) -> None:
+def _check_order(out: Any, state: _OrderState, doc: _Doc) -> None:
     # 1. The turn comes back, never raises, and gives a dict with a status. A hang is left to the pytest timeout.
     assert isinstance(out, dict), f"turn returned {type(out).__name__}"
     assert "status" in out, f"turn dict has no status: {out!r}"
@@ -329,6 +359,16 @@ def _check_order(out: Any, state: _OrderState) -> None:
     # 5. The model is asked at most 8 times.
     assert state.model_asks <= 8, f"model asked {state.model_asks} times"
 
+    # 6. A cut-off JSON argument is refused instead of being written as the edit text.
+    for edit in doc.edits:
+        assert not str(edit).startswith('{"'), f"edit starts with JSON: {edit!r}"
+
+    # 7. Two calls that share an id both run unless the first one fails.
+    if state.stopped_at is None:
+        for runs, first_failed in state.dup_id_windows:
+            if runs >= 1 and not first_failed:
+                assert runs >= 2, "dup_id second call did not run"
+
 
 def _run_orders(orders: int | tuple[int, ...] | list[int], *, respect_env: bool = False) -> None:
     run_orders(run_sub_agent_order, orders, respect_env=respect_env, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV)
@@ -347,5 +387,5 @@ def test_planted_abort_if_stopped_never_stops() -> None:
 def test_planted_empty_last_answer_passed_as_ok() -> None:
     with planted(smol_agent, "run_smol_side_turn", "        return make_tool_error(no_answer)", '        return {"status": "ok", "result": "" if res is None else str(res)}'):
         with pytest.raises(OrderFailure, match="no text"):
-            # Empty last answers first fail at seed 249.
-            _run_orders((249,))
+            # Empty last answers next fail at seed 603.
+            _run_orders((603,))

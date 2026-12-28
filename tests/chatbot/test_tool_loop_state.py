@@ -1183,6 +1183,16 @@ def test_stream_done_deduplicates_tool_call_ids() -> None:
     assert [tc["id"] for tc in tr.state.pending_tools] == ids
 
 
+def test_with_ids_and_names_avoids_used_ids() -> None:
+    from plugin.chatbot.tool_loop_state import with_ids_and_names
+
+    calls = [{"id": "call_0", "function": {"name": "doc_edit", "arguments": "{}"}}]
+    out = with_ids_and_names(calls, used_ids=frozenset({"call_0"}))
+    assert out[0]["id"] != "call_0"
+    assert out[0]["id"].startswith("call_")
+    assert calls[0]["id"] == "call_0"
+
+
 def test_stream_done_length_marks_only_cut_last_tool_call() -> None:
     tool_calls = [
         {"id": "c1", "function": {"name": "apply_content", "arguments": '{"content": "ok"}'}},

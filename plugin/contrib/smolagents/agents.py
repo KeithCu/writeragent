@@ -847,9 +847,10 @@ You have been provided with these additional arguments, that you can access dire
             chat_message: ChatMessage = self.model.generate(messages)
             return chat_message
         except Exception as e:
+            # A list of content parts would be shown as a Python list in the sidebar.
             return ChatMessage(
                 role=MessageRole.ASSISTANT,
-                content=[{"type": "text", "text": f"Error in generating final LLM output: {e}"}],
+                content=f"Error in generating final LLM output: {e}",
             )
 
     def __call__(self, task: str, **kwargs):
@@ -1084,8 +1085,12 @@ class ToolCallingAgent(MultiStepAgent):
         )
         cut_off_call: ToolCall | None = None
         for chat_tool_call in chat_message.tool_calls:
+            call_id = chat_tool_call.id
+            # Results are stored by id, so a blank or repeated id would drop the earlier call.
+            if not call_id.strip() or call_id in parallel_calls:
+                call_id = str(uuid.uuid4())
             tool_call = ToolCall(
-                name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=chat_tool_call.id
+                name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=call_id
             )
             if last_cut_off and chat_tool_call is last_tc:
                 cut_off_call = tool_call
