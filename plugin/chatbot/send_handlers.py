@@ -534,15 +534,15 @@ class SendHandlersMixin:
 
             # Option to auto-approve tools from external agents
             prompt_for_permission = as_bool(get_config("agent_backend.prompt_for_permission"))
-            # Pause only when this callback will actually wait on the user.
-            paused = False
-            if (not self._panel.stop_requested) and prompt_for_permission:
-                paused = lane_hold.pause()
+            pause_no: int | None = None
             if self._panel.stop_requested:
                 approved = False
             elif not prompt_for_permission:
                 approved = True
             else:
+                # Pause on this drain thread before the box opens so another
+                # document can chat while the user decides.
+                pause_no = lane_hold.pause()
                 try:
                     approved = show_approval_dialog(self._panel.ctx, description, tool_name, parent_frame=self._panel.frame)
                 except Exception as e:
@@ -551,12 +551,23 @@ class SendHandlersMixin:
 
             # Retake off the drain thread: resume can wait for another
             # document's chat, and the drain runs on the UI thread.
-            if paused and not self._panel.stop_requested:
+            # Every callback that opened a box retakes, including after an
+            # earlier retake timed out and left this hold without the lane.
+            if pause_no is not None and not self._panel.stop_requested:
+                this_pause = pause_no
+
                 def resume_then_submit() -> None:
                     try:
-                        lane_hold.resume()
-                    finally:
-                        submit(approved)
+                        lane_hold.resume(this_pause)
+                    except BlockingWaitStopped:
+                        # Stop already answered this request with cancelled.
+                        return
+                    except TimeoutError:
+                        # Another document held the lane past request_timeout.
+                        # Submit anyway so an approved turn is not dropped;
+                        # the acquire helper already logged the timeout.
+                        status_cb(_("Thinking..."))
+                    submit(approved)
 
                 run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
                 return

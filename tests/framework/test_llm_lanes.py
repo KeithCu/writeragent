@@ -439,7 +439,7 @@ def test_lane_hold_pause_lets_another_caller_in() -> None:
     other_got = threading.Event()
     hold.acquire()
     try:
-        assert hold.pause() is True
+        hold.pause()
         assert not _LLM_REQUEST_LOCK.locked()
 
         def other() -> None:
@@ -469,7 +469,7 @@ def test_lane_hold_close_after_pause_does_not_release_foreign_holder() -> None:
     foreign_holding = threading.Event()
     release_foreign = threading.Event()
     hold.acquire()
-    assert hold.pause() is True
+    hold.pause()
 
     def foreign() -> None:
         with llm_request_lane(timeout=1.0):
@@ -500,9 +500,68 @@ def test_lane_hold_resume_retakes_after_pause() -> None:
     hold = LlmRequestLaneHold(timeout=1.0)
     hold.acquire()
     try:
-        assert hold.pause() is True
-        hold.resume()
+        pause_no = hold.pause()
+        hold.resume(pause_no)
         assert _LLM_REQUEST_LOCK.locked()
     finally:
         hold.close()
         assert not _LLM_REQUEST_LOCK.locked()
+
+
+def test_lane_hold_newer_pause_cancels_older_resume() -> None:
+    from plugin.framework.i18n import _
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, _LLM_REQUEST_LOCK
+
+    waiting = threading.Event()
+
+    def status_cb(msg: str) -> None:
+        if msg == _("Waiting for another document's reply..."):
+            waiting.set()
+
+    hold = LlmRequestLaneHold(timeout=2.0, status_callback=status_cb)
+    other_holding = threading.Event()
+    release_other = threading.Event()
+    resume_done = threading.Event()
+    hold.acquire()
+    pause_no = hold.pause()
+
+    def other() -> None:
+        _LLM_REQUEST_LOCK.acquire()
+        try:
+            other_holding.set()
+            release_other.wait(5.0)
+        finally:
+            _LLM_REQUEST_LOCK.release()
+
+    def retake() -> None:
+        hold.resume(pause_no)
+        resume_done.set()
+
+    other_thread = threading.Thread(target=other, name="other-lane-holder")
+    resume_thread = threading.Thread(target=retake, name="older-lane-retake")
+    resume_started = False
+    other_thread.start()
+    try:
+        assert other_holding.wait(timeout=2.0)
+        resume_thread.start()
+        resume_started = True
+        # The second pause starts only after the retake is waiting on the lane.
+        assert waiting.wait(timeout=2.0)
+        hold.pause()
+        release_other.set()
+        resume_thread.join(timeout=2.0)
+        assert not resume_thread.is_alive()
+        assert resume_done.is_set()
+        assert not _LLM_REQUEST_LOCK.locked()
+    finally:
+        release_other.set()
+        other_thread.join(timeout=2.0)
+        if resume_started:
+            resume_thread.join(timeout=2.0)
+        assert not other_thread.is_alive()
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass

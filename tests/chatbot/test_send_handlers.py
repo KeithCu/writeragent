@@ -168,10 +168,10 @@ def test_agent_backend_lane_status_callback_queues_status() -> None:
         def __exit__(self, *_args: Any) -> None:
             return None
 
-        def pause(self) -> bool:
-            return False
+        def pause(self) -> int:
+            return 1
 
-        def resume(self) -> None:
+        def resume(self, pause_no: int) -> None:
             return None
 
     captured_drain_q: list[Any] = []
@@ -212,6 +212,25 @@ def _agent_cfg(key, *_args, **_kwargs):
     return None
 
 
+class _CallbackLaneHold:
+    """Lane hold for tests that invoke the approval callback without a live worker."""
+
+    def __init__(self, **_kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> "_CallbackLaneHold":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def pause(self) -> int:
+        return 1
+
+    def resume(self, pause_no: int) -> None:
+        return None
+
+
 def _drive_agent_permission_drain(q, run_agent, *_args, on_approval_callback=None, **_kwargs):
     worker = threading.Thread(target=run_agent, name="agent-permission-worker")
     worker.start()
@@ -240,7 +259,6 @@ def test_agent_permission_wait_releases_llm_lane() -> None:
 
     dialog_open = threading.Event()
     release_dialog = threading.Event()
-    send_continue = threading.Event()
     submitted = threading.Event()
     other_got_lane = threading.Event()
     other_failed = threading.Event()
@@ -251,7 +269,7 @@ def test_agent_permission_wait_releases_llm_lane() -> None:
     def send(queue, **_kwargs):
         queue.put((StreamQueueKind.APPROVAL_REQUIRED, "run tool", "shell", {}, 7))
         submitted.wait(5)
-        send_continue.wait(5)
+        other_got_lane.wait(5)
         queue.put((StreamQueueKind.STREAM_DONE, None))
 
     adapter.send.side_effect = send
@@ -283,19 +301,9 @@ def test_agent_permission_wait_releases_llm_lane() -> None:
             patch("plugin.chatbot.send_handlers.show_approval_dialog", side_effect=fake_dialog),
             patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
         ):
-            # Finish send only after the other chat has taken the lane during the wait.
-            def finish_when_other_chat_ran() -> None:
-                other_got_lane.wait(5)
-                send_continue.set()
-
-            finisher = threading.Thread(target=finish_when_other_chat_ran, name="finish-agent-send")
-            finisher.start()
             panel._execute_agent_backend_effect("hello", model, "writer")
-            finisher.join(timeout=5)
-            assert not finisher.is_alive()
     finally:
         release_dialog.set()
-        send_continue.set()
         other.join(timeout=5)
         assert not other.is_alive()
 
@@ -360,6 +368,205 @@ def test_agent_permission_answer_retakes_llm_lane() -> None:
     assert other_blocked.is_set()
     assert not _LLM_REQUEST_LOCK.locked()
     adapter.submit_approval.assert_called_once_with(7, True)
+
+
+def test_agent_permission_stop_during_retake_does_not_submit() -> None:
+    """Stop while the retake waits must not send the approval."""
+    from plugin.framework.i18n import _
+    from plugin.framework.llm_lanes import _LLM_REQUEST_LOCK, llm_request_lane
+    from plugin.framework.send_cancellation import SendCancellation, send_scope
+    from plugin.framework.worker_pool import run_in_background as real_run_in_background
+
+    panel = DummyChatbotPanel()
+    panel.session.refresh_document_context = MagicMock()
+    panel.session.document_context = "doc"
+    model = MagicMock()
+    model.getURL.return_value = "file:///tmp/doc.odt"
+
+    scope = SendCancellation()
+    panel._send_cancellation = scope
+
+    dialog_open = threading.Event()
+    other_holding = threading.Event()
+    release_other = threading.Event()
+    waiting = threading.Event()
+    send_done = threading.Event()
+    retake_handles: list[object] = []
+
+    adapter = MagicMock()
+    adapter.is_available.return_value = True
+
+    def send(queue, **_kwargs):
+        queue.put((StreamQueueKind.APPROVAL_REQUIRED, "run tool", "shell", {}, 7))
+        send_done.wait(5)
+        queue.put((StreamQueueKind.STOPPED, None))
+
+    adapter.send.side_effect = send
+
+    def fake_dialog(*_a, **_k):
+        dialog_open.set()
+        other_holding.wait(5)
+        return True
+
+    def other_chat() -> None:
+        dialog_open.wait(5)
+        with llm_request_lane(timeout=2.0):
+            other_holding.set()
+            release_other.wait(5)
+
+    def drain(q, run_agent, *_args, on_approval_callback=None, **_kwargs):
+        worker = threading.Thread(target=run_agent, name="agent-permission-stop-worker")
+        worker.start()
+        try:
+            with send_scope(scope):
+                while True:
+                    item = q.get(timeout=5)
+                    kind = item[0]
+                    if kind == StreamQueueKind.STATUS and item[1] == _("Waiting for another document's reply..."):
+                        waiting.set()
+                    elif kind == StreamQueueKind.APPROVAL_REQUIRED and on_approval_callback is not None:
+                        on_approval_callback(item)
+                    elif kind in (StreamQueueKind.STREAM_DONE, StreamQueueKind.ERROR, StreamQueueKind.STOPPED):
+                        break
+        finally:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+    def capture_run(func, *args, **kwargs):
+        handle = real_run_in_background(func, *args, **kwargs)
+        if kwargs.get("name") == "acp-permission-lane":
+            retake_handles.append(handle)
+        return handle
+
+    def stop_when_waiting() -> None:
+        waiting.wait(5)
+        scope.cancel()
+        send_done.set()
+
+    other = threading.Thread(target=other_chat, name="other-doc-chat-stop")
+    stopper = threading.Thread(target=stop_when_waiting, name="stop-during-retake")
+    panel._run_unified_worker_drain_loop = drain  # type: ignore
+    other.start()
+    stopper.start()
+    try:
+        with (
+            patch("plugin.chatbot.send_handlers.get_config", side_effect=_agent_cfg),
+            patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+            patch("plugin.chatbot.send_handlers.get_core_directives_for_type", return_value=""),
+            patch("plugin.chatbot.send_handlers.full_manual", return_value=""),
+            patch("plugin.chatbot.send_handlers.show_approval_dialog", side_effect=fake_dialog),
+            patch("plugin.chatbot.send_handlers.run_in_background", side_effect=capture_run),
+            patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
+        ):
+            panel._execute_agent_backend_effect("hello", model, "writer")
+        for handle in retake_handles:
+            handle.join(timeout=5)
+            assert not handle.is_alive()
+        adapter.submit_approval.assert_not_called()
+    finally:
+        send_done.set()
+        release_other.set()
+        other.join(timeout=5)
+        stopper.join(timeout=5)
+        assert not other.is_alive()
+        assert not stopper.is_alive()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_agent_permission_retake_timeout_still_submits() -> None:
+    """A retake timeout still submits the approval and restores Thinking."""
+    from plugin.framework.i18n import _
+    from plugin.framework.llm_lanes import _LLM_REQUEST_LOCK, llm_request_lane
+    import plugin.framework.llm_lanes as llm_lanes
+
+    panel = DummyChatbotPanel()
+    panel.session.refresh_document_context = MagicMock()
+    panel.session.document_context = "doc"
+    model = MagicMock()
+    model.getURL.return_value = "file:///tmp/doc.odt"
+
+    dialog_open = threading.Event()
+    other_holding = threading.Event()
+    release_other = threading.Event()
+    submitted = threading.Event()
+    statuses: list[str] = []
+
+    adapter = MagicMock()
+    adapter.is_available.return_value = True
+
+    def send(queue, **_kwargs):
+        queue.put((StreamQueueKind.APPROVAL_REQUIRED, "run tool", "shell", {}, 7))
+        submitted.wait(5)
+        queue.put((StreamQueueKind.STREAM_DONE, None))
+
+    adapter.send.side_effect = send
+    adapter.submit_approval.side_effect = lambda *_a, **_k: submitted.set()
+
+    def fake_dialog(*_a, **_k):
+        dialog_open.set()
+        other_holding.wait(5)
+        return True
+
+    def other_chat() -> None:
+        dialog_open.wait(5)
+        with llm_request_lane(timeout=2.0):
+            other_holding.set()
+            release_other.wait(5)
+
+    def drain(q, run_agent, *_args, on_approval_callback=None, **_kwargs):
+        worker = threading.Thread(target=run_agent, name="agent-permission-timeout-worker")
+        worker.start()
+        try:
+            while True:
+                item = q.get(timeout=5)
+                kind = item[0]
+                if kind == StreamQueueKind.STATUS:
+                    statuses.append(item[1])
+                elif kind == StreamQueueKind.APPROVAL_REQUIRED and on_approval_callback is not None:
+                    on_approval_callback(item)
+                elif kind in (StreamQueueKind.STREAM_DONE, StreamQueueKind.ERROR, StreamQueueKind.STOPPED):
+                    break
+        finally:
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+    real_get_config = llm_lanes.config.get_config
+
+    def short_timeout(key):
+        if key == "request_timeout":
+            return 0.3
+        return real_get_config(key)
+
+    other = threading.Thread(target=other_chat, name="other-doc-chat-timeout")
+    panel._run_unified_worker_drain_loop = drain  # type: ignore
+    other.start()
+    try:
+        with (
+            patch("plugin.chatbot.send_handlers.get_config", side_effect=_agent_cfg),
+            patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+            patch("plugin.chatbot.send_handlers.get_core_directives_for_type", return_value=""),
+            patch("plugin.chatbot.send_handlers.full_manual", return_value=""),
+            patch("plugin.chatbot.send_handlers.show_approval_dialog", side_effect=fake_dialog),
+            patch("plugin.framework.llm_lanes.config.get_config", side_effect=short_timeout),
+            patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
+        ):
+            panel._execute_agent_backend_effect("hello", model, "writer")
+    finally:
+        release_other.set()
+        other.join(timeout=5)
+        assert not other.is_alive()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+    adapter.submit_approval.assert_called_once_with(7, True)
+    assert _("Thinking...") in statuses
 
 
 def test_agent_backend_prompt_includes_mcp_when_server_running():
@@ -869,9 +1076,17 @@ def test_acp_approval_default_and_dead_turn():
     host = DummyHost()
     adapter = mock.MagicMock()
     turn_session = mock.MagicMock()
+    allowed = threading.Event()
+
+    def _on_submit(request_id, approved):
+        if request_id == 123 and approved is True:
+            allowed.set()
+
+    adapter.submit_approval.side_effect = _on_submit
 
     with mock.patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter), \
          mock.patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=turn_session), \
+         mock.patch("plugin.chatbot.send_handlers.LlmRequestLaneHold", _CallbackLaneHold), \
          mock.patch.object(host, "_run_unified_worker_drain_loop") as mock_loop:
 
         with mock.patch("plugin.chatbot.send_handlers.show_approval_dialog") as mock_dialog:
@@ -890,6 +1105,7 @@ def test_acp_approval_default_and_dead_turn():
             host.stop_requested = True
             cb(("approval_required", "desc2", "tool2", {}, 124))
 
+            assert allowed.wait(5)
             mock_dialog.assert_called_once_with(host.ctx, "desc", "tool", parent_frame=host.frame)
             adapter.submit_approval.assert_any_call(123, True)
             adapter.submit_approval.assert_any_call(124, False)
@@ -1877,6 +2093,8 @@ def test_execute_agent_backend_effect_errors():
 def test_approval_dialog_submit_false_on_error():
     panel = DummyChatbotPanel()
     adapter = MagicMock()
+    submitted = threading.Event()
+    adapter.submit_approval.side_effect = lambda *_a, **_k: submitted.set()
 
     # We will grab the on_approval_required function by mocking _run_unified_worker_drain_loop
     cb_capture = []
@@ -1887,6 +2105,7 @@ def test_approval_dialog_submit_false_on_error():
 
     with patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=MagicMock()), \
          patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter), \
+         patch("plugin.chatbot.send_handlers.LlmRequestLaneHold", _CallbackLaneHold), \
          patch("plugin.chatbot.send_handlers.get_config", return_value="some_backend"):
          panel._execute_agent_backend_effect("query", MagicMock(), "writer")
 
@@ -1895,6 +2114,7 @@ def test_approval_dialog_submit_false_on_error():
          patch("plugin.chatbot.send_handlers.as_bool", return_value=True):
         cb(("approval_required", "desc", "tool", {}, "req_id"))
 
+    assert submitted.wait(5)
     adapter.submit_approval.assert_called_once_with("req_id", False)
 
 

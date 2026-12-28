@@ -84,6 +84,7 @@ def llm_request_lane(timeout: float | None = None, status_callback: Callable[[st
 
     A single global lock exists for single-slot local servers (like Ollama or llama.cpp)
     that can only process one request at a time process-wide.
+    Wait and ``status_callback`` rules are on ``_acquire_llm_request_lock``.
     """
     _acquire_llm_request_lock(timeout, status_callback, resume_status)
     try:
@@ -100,6 +101,7 @@ class LlmRequestLaneHold:
     hold still owns the lock, so a pause cannot free a later caller's hold.
     The drain thread may pause; resume waits off the UI thread. The worker
     that opened the hold closes it.
+    Wait and ``status_callback`` rules are on ``_acquire_llm_request_lock``.
     """
 
     def __init__(self, timeout: float | None = None, status_callback: Callable[[str], None] | None = None, resume_status: str | None = None) -> None:
@@ -109,6 +111,7 @@ class LlmRequestLaneHold:
         self._mu: threading.Lock = threading.Lock()
         self._owned: bool = False
         self._closed: bool = False
+        self._pause_no: int = 0
 
     def __enter__(self) -> LlmRequestLaneHold:
         self.acquire()
@@ -121,31 +124,32 @@ class LlmRequestLaneHold:
         """Take the lane for this hold. Same wait rules as ``llm_request_lane``."""
         _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status)
         with self._mu:
-            if self._closed:
-                _LLM_REQUEST_LOCK.release()
-                return
             self._owned = True
 
-    def pause(self) -> bool:
+    def pause(self) -> int:
         """Release the lane while this send waits for the user.
 
-        Returns True when this hold owned the lock and released it.
+        Always returns a new pause number. A later pause cancels an earlier
+        retake: ``resume`` keeps the lock only when its number is still the
+        latest.
         """
         with self._mu:
-            if not self._owned:
-                return False
-            self._owned = False
-            _LLM_REQUEST_LOCK.release()
-            return True
+            self._pause_no += 1
+            if self._owned:
+                self._owned = False
+                _LLM_REQUEST_LOCK.release()
+            return self._pause_no
 
-    def resume(self) -> None:
-        """Retake the lane after the user answers, unless this hold is already closed."""
-        with self._mu:
-            if self._closed or self._owned:
-                return
+    def resume(self, pause_no: int) -> None:
+        """Retake the lane after the user answers this pause.
+
+        Keeps the lock only when *pause_no* is still the latest pause and this
+        hold is not closed. Otherwise the lock is released so a newer box can
+        wait without this send holding the lane.
+        """
         _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status)
         with self._mu:
-            if self._closed or self._owned:
+            if self._closed or pause_no != self._pause_no:
                 _LLM_REQUEST_LOCK.release()
                 return
             self._owned = True
