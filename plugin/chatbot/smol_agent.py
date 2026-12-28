@@ -650,8 +650,14 @@ def run_smol_side_turn(
     )
     if isinstance(res, dict) and res.get("status") == "error":
         return res
+    # At the step limit smolagents asks once more for an answer, and the model may send nothing.
+    no_answer = _("The agent stopped without an answer.")
     if res is None or not str(res).strip():
-        return make_tool_error(_("The agent stopped without an answer."))
+        return make_tool_error(no_answer)
     if mode is not None and mode.leave_status is not None:
-        return interpret_sticky_final_answer(res, leave_status=mode.leave_status)
+        outcome = interpret_sticky_final_answer(res, leave_status=mode.leave_status)
+        if outcome.get("status") == "ok" and not str(outcome.get("result") or "").strip():
+            # Keep status "ok": the error branch sends mode_finished and drops the user out of the mode.
+            return {**outcome, "result": no_answer}
+        return outcome
     return {"status": "ok", "result": str(res)}

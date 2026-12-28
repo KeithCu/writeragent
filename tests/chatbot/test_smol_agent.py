@@ -699,6 +699,51 @@ def test_run_smol_side_turn_empty_replies_returns_error():
     assert isinstance(out.get("message"), str) and out["message"].strip()
 
 
+def test_run_smol_side_turn_blank_sticky_reply_keeps_mode():
+    from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_BRAINSTORMING, require_sidebar_mode
+    from plugin.chatbot.smol_agent import run_smol_side_turn
+
+    class _BlankReplyModel(Model):
+        def generate(self, messages, **kwargs):
+            return ChatMessage.from_dict(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "reply_to_user", "arguments": '{"answer": ""}'},
+                        }
+                    ],
+                }
+            )
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    ctx.append_thinking_callback = None
+    ctx.status_callback = None
+    with (
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_BlankReplyModel(model_id="test")),
+        patch("plugin.chatbot.smol_agent.get_config", return_value=1),
+    ):
+        out = run_smol_side_turn(
+            ctx,
+            query="design",
+            history_text=None,
+            tools=[],
+            instructions="inst",
+            examples_key="brainstorming",
+            mode=require_sidebar_mode(CHAT_MODE_BRAINSTORMING),
+            status_message="Brainstorming...",
+            stop_message="Brainstorming stopped by user.",
+            error_prefix="Brainstorming failed",
+        )
+
+    assert out["status"] == "ok"
+    assert isinstance(out.get("result"), str) and out["result"].strip()
+
+
 def test_run_inner_tool_agent():
     from plugin.chatbot.smol_agent import run_inner_tool_agent
 

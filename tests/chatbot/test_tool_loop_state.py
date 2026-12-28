@@ -407,7 +407,7 @@ def test_next_tool_malformed_arguments_and_missing_func():
     assert len(new_state.pending_tools) == 0
 
     spawn_eff = next(e for e in effects if isinstance(e, SpawnToolWorkerEffect))
-    assert spawn_eff.func_name == "unknown" # Missing name defaults to unknown
+    assert spawn_eff.func_name == "unnamed_tool" # Missing name defaults to unnamed_tool
     assert spawn_eff.func_args == {}  # Handled parsing failure
     assert spawn_eff.func_args_str == "invalid-json"
 
@@ -840,15 +840,16 @@ def test_missing_ids_across_turns_do_not_collide_under_compaction():
 
 def test_stream_done_unnamed_call_keeps_error_tool_row():
     from plugin.chatbot.compaction import sanitize_tool_pairs
+    from plugin.framework.client.responses_shim import responses_input
 
-    raw_call = {"id": "c1", "function": {"name": "", "arguments": "{}"}}
+    raw_call = {"id": "c1", "function": {"name": "  ", "arguments": "{}"}}
     tr1 = next_state(
         create_base_state(round_num=0),
         create_event(EventKind.STREAM_DONE, response={"content": "", "tool_calls": [raw_call]}),
     )
     asst_eff = next(e for e in tr1.effects if isinstance(e, AddMessageEffect))
     assert asst_eff.tool_calls[0]["function"]["name"] == "unnamed_tool"
-    assert raw_call["function"]["name"] == ""  # input is not mutated
+    assert raw_call["function"]["name"] == "  "  # input is not mutated
 
     tr2 = next_state(tr1.state, create_event(EventKind.NEXT_TOOL))
     spawn = next(e for e in tr2.effects if isinstance(e, SpawnToolWorkerEffect))
@@ -877,7 +878,8 @@ def test_stream_done_unnamed_call_keeps_error_tool_row():
         {"role": "tool", "tool_call_id": tool_eff.call_id, "content": tool_eff.content},
     ]
     cleaned = sanitize_tool_pairs(messages)
-    assert cleaned[-1] == {"role": "tool", "tool_call_id": "c1", "content": err_json}
+    _, items = responses_input(cleaned, model_name="gpt-5")
+    assert items[-1] == {"type": "function_call_output", "call_id": "c1", "output": err_json}
 
 
 def test_object_dict_or_empty():
@@ -893,9 +895,9 @@ def test_object_dict_or_empty():
 
 def test_pending_tool_call_fields():
     assert pending_tool_call_fields({"id": "c1", "function": {"name": "foo", "arguments": "{}"}}) == ("foo", "{}", "c1")
-    assert pending_tool_call_fields(None) == ("unknown", "{}", "")
-    assert pending_tool_call_fields({"id": "c2"}) == ("unknown", "{}", "c2")
-    assert pending_tool_call_fields({"function": "bad"}) == ("unknown", "{}", "")
+    assert pending_tool_call_fields(None) == ("unnamed_tool", "{}", "")
+    assert pending_tool_call_fields({"id": "c2"}) == ("unnamed_tool", "{}", "c2")
+    assert pending_tool_call_fields({"function": "bad"}) == ("unnamed_tool", "{}", "")
 
 
 def test_format_replaced_zero_debug_line():
@@ -1179,27 +1181,6 @@ def test_stream_done_deduplicates_tool_call_ids() -> None:
     assert all(isinstance(cid, str) and cid.strip() for cid in ids)
     assert len(set(ids)) == 2
     assert [tc["id"] for tc in tr.state.pending_tools] == ids
-
-    # Repeated ids that match the old synthetic format still produce unique ids.
-    colliding = [
-        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
-        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
-    ]
-    tr_colliding = next_state(
-        create_base_state(round_num=0),
-        create_event(
-            EventKind.STREAM_DONE,
-            response={"tool_calls": colliding, "content": None},
-            parsed_tool_args=[{"domain": "web_research", "task": "a"}, {"domain": "web_research", "task": "b"}],
-            concurrent_ok=[True, True],
-        ),
-    )
-    msg_colliding = next(e for e in tr_colliding.effects if isinstance(e, AddMessageEffect))
-    assert msg_colliding.tool_calls is not None
-    colliding_ids = [tc["id"] for tc in msg_colliding.tool_calls]
-    assert all(isinstance(cid, str) and cid.strip() for cid in colliding_ids)
-    assert len(set(colliding_ids)) == 2
-    assert [tc["id"] for tc in tr_colliding.state.pending_tools] == colliding_ids
 
 
 def test_stream_done_length_marks_only_cut_last_tool_call() -> None:

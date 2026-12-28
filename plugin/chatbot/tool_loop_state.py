@@ -7,7 +7,8 @@
 
 ``next_state`` contains only pure state transitions and effect descriptions:
 no UNO calls, no I/O, no UI formatting, and only a strict JSON check for
-cut-off tool arguments. ``as_dict`` and
+cut-off tool arguments, except that ``with_ids_and_names`` generates random
+UUID4 ids when a tool call has a blank or duplicate id. ``as_dict`` and
 ``format_running_tool_line`` are helpers for callers (the latter lives here to
 avoid a cycle between ``tool_loop_actions`` and ``memory``). Other UI
 formatting and side effects are performed by the action interpreter in
@@ -68,7 +69,7 @@ def as_dict(value: object) -> dict[str, Any]:
 
 
 def _non_blank_name(value: object) -> str:
-    return value if isinstance(value, str) and value.strip() else "unknown"
+    return value if isinstance(value, str) and value.strip() else "unnamed_tool"
 
 
 def pending_tool_call_fields(tc: object) -> tuple[str, str, str]:
@@ -97,8 +98,13 @@ def next_tool_group(pending: List[Any], cap: int) -> List[Any]:
     return pending[:size]
 
 
-def with_tool_call_ids(tool_calls: List[Any]) -> List[Any]:
-    """Copy *tool_calls*, giving each dict a unique non-blank id and a non-blank function.name."""
+def with_ids_and_names(tool_calls: List[Any]) -> List[Any]:
+    """Copy *tool_calls*, giving each dict a unique non-blank id and a non-blank function.name.
+
+    Generated ids use UUID4 because compaction shortens old results by id
+    (``_apply_tail_stubs``), so an id must stay unique across questions, not
+    only within one reply.
+    """
     # crosshair: off
     seen: set[str] = set()
     out: List[Any] = []
@@ -111,8 +117,9 @@ def with_tool_call_ids(tool_calls: List[Any]) -> List[Any]:
             seen.add(call_id)
             func = object_dict_or_empty(tc.get("function"))
             name = func.get("name")
-            if not (isinstance(name, str) and name.strip()):
-                tc = {**tc, "function": {**func, "name": "unnamed_tool"}}
+            safe_name = _non_blank_name(name)
+            if safe_name != name:
+                tc = {**tc, "function": {**func, "name": safe_name}}
         out.append(tc)
     return out
 
@@ -464,12 +471,14 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 return _ready_transition(state, effects)
 
             else:
-                # Some providers send tool calls with missing or duplicate ids
-                # or missing function names. Each tool reply pairs with its
-                # call by id, and sanitize_tool_pairs drops calls with blank
-                # names, so fill them in here before the assistant message and
-                # the pending list are built from them.
-                tool_calls = with_tool_call_ids(tool_calls)
+                # Some providers send tool calls with missing or duplicate ids,
+                # or a whitespace-only function name (the client has already
+                # merged or dropped empty ones). Each tool reply pairs with its
+                # call by id, and the Responses API conversion drops calls with
+                # whitespace-only names together with their error results, so
+                # fill them in here before the assistant message and the
+                # pending list are built from them.
+                tool_calls = with_ids_and_names(tool_calls)
                 last_cut_off = False
                 last_tc = object_dict_or_empty(tool_calls[-1])
                 last_func = object_dict_or_empty(last_tc.get("function"))
