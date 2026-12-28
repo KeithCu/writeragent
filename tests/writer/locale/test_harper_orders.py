@@ -289,7 +289,7 @@ def _walk(
 
 
 def _join_harper_threads() -> list[str]:
-    """Wait for in-flight ensure and lint workers before shutting the runtime down.
+    """Wait for in-flight ensure and lint workers before shutdown or a new Harper test.
 
     ``mark_idle()`` can clear RESOLVING while a start job is still running, so
     joining these threads is what stops a late client install after shutdown.
@@ -447,9 +447,12 @@ def _run_orders(
 
 
 def _patch_harper(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A leftover ensure or lint worker from an earlier test would pick up the
+    # fake get_harper_binary, or its process would be recorded and reported as
+    # harper-ls still alive. Join those threads before any patch or recording.
     leftover = _join_harper_threads()
     assert not leftover, (
-        f"Harper start job left over from an earlier test: {leftover}"
+        f"Harper threads left over from an earlier test: {leftover}"
     )
     monkeypatch.setattr(harper_module, "_LINT_BUDGET_SEC", 1.0)
     monkeypatch.setattr(harper_module, "_DIALOG_LINT_BUDGET_SEC", 1.0)
