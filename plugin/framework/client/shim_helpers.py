@@ -128,11 +128,12 @@ def split_snapshot_text(content: Any) -> tuple[Any, str | None]:
 
 
 def _attach_cache_control(content: Any, control: dict[str, str]) -> Any | None:
-    """Attach cache_control to the last non-empty text block in content.
+    """Attach cache_control to the last cacheable block in content.
 
+    Matches non-empty text blocks as well as tool_result and image blocks.
     Returns the updated content structure (without mutating the input), or
-    None if the content has no non-empty text (or is whitespace-only). A plain
-    string becomes a single text block list so cache_control can be attached.
+    None if no cacheable block is present. A plain string becomes a single
+    text block list so cache_control can be attached.
     """
     if isinstance(content, str):
         if not content.strip():
@@ -141,9 +142,16 @@ def _attach_cache_control(content: Any, control: dict[str, str]) -> Any | None:
     if isinstance(content, list):
         for i in range(len(content) - 1, -1, -1):
             part = content[i]
-            if isinstance(part, dict) and part.get("type") == "text":
-                txt = part.get("text")
-                if isinstance(txt, str) and txt.strip():
+            if isinstance(part, dict):
+                part_type = part.get("type")
+                if part_type == "text":
+                    txt = part.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        new_part = dict(part, cache_control=control)
+                        new_content = list(content)
+                        new_content[i] = new_part
+                        return new_content
+                elif part_type in ("tool_result", "image"):
                     new_part = dict(part, cache_control=control)
                     new_content = list(content)
                     new_content[i] = new_part
@@ -208,15 +216,19 @@ def annotate_anthropic_cache(
     messages: list[dict[str, Any]],
     *,
     system_cache_control: dict[str, str] | None = None,
+    mark_last_turn: bool = False,
 ) -> list[dict[str, Any]]:
-    """Place cache breakpoints on the opening system prompt and before the trailing snapshot.
+    """Place cache breakpoints on the opening system prompt and the latest turn.
 
     When system_cache_control is provided, the last opening system or developer
     message gets that breakpoint attached to its last text block.
     For a user send (or native Anthropic tool round where the snapshot is
     placed as a trailing text block), an ephemeral marker is set on the block
-    preceding the tail block. For an OpenRouter Claude tool round ending in a
-    tool message with a snapshot, the snapshot is stripped into a trailing user
+    preceding the tail block. When mark_last_turn is True and the trailing user
+    message has no snapshot block (such as a non-streaming multi-turn delegate
+    request), the last cacheable block in that message receives an ephemeral
+    marker instead. For an OpenRouter Claude tool round ending in a tool
+    message with a snapshot, the snapshot is stripped into a trailing user
     message and the tool result is marked. The live snapshot itself is never
     marked.
     """
@@ -239,6 +251,12 @@ def annotate_anthropic_cache(
         c = last_msg.get("content")
         if isinstance(c, list) and len(c) >= 2 and is_snapshot_block(c[-1]):
             return _mark_part(messages, -1, -2)
+        if mark_last_turn:
+            new_content = _attach_cache_control(c, {"type": "ephemeral"})
+            if new_content is not None:
+                new_messages = list(messages)
+                new_messages[-1] = dict(last_msg, content=new_content)
+                return new_messages
         return messages
 
     # OpenRouter Claude tool round: the last message is role:"tool" carrying the

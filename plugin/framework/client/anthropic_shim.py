@@ -377,7 +377,10 @@ class AnthropicShim(BaseProviderShim):
         # wants thinking minimised, so no thinking field is sent. Legacy models reject adaptive.
         thinking = (level == "" or level in OUR_EFFORTS) and not model.startswith(_NO_ADAPTIVE_THINKING)
         system_msg, converted = _convert_messages(messages)
-        converted = annotate_anthropic_cache(converted)
+        # Non-streaming multi-turn requests (such as smol_agent delegates) omit the
+        # trailing document snapshot, so mark the latest user/tool-result block to
+        # cache prior turns without wasting a cache write on single-turn calls.
+        converted = annotate_anthropic_cache(converted, mark_last_turn=not stream and len(converted) >= 2)
         data: dict[str, Any] = {"model": model, "messages": converted, "max_tokens": max_tokens, "stream": stream}
         # plugin/framework/client/auth.py sends anthropic-version 2023-06-01, where temperature
         # is incompatible with thinking (https://platform.claude.com/docs/en/build-with-claude/thinking),

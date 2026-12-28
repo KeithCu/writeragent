@@ -481,7 +481,7 @@ def test_anthropic_multi_tool_snapshot_on_first_result_stays_one_user_message():
     assert msgs[0]["content"] == [{"type": "text", "text": "Hi"}, {"type": "text", "text": snap}]
     assert [p["type"] for p in msgs[1]["content"]] == ["tool_result"]
     assert [p["type"] for p in msgs[3]["content"]] == ["tool_result", "tool_result", "text"]
-    assert msgs[5] == {"role": "user", "content": [{"type": "text", "text": "Next question"}]}
+    assert msgs[5] == {"role": "user", "content": [{"type": "text", "text": "Next question", "cache_control": {"type": "ephemeral"}}]}
 
 
 def test_anthropic_user_send_prompt_caching():
@@ -710,3 +710,54 @@ def test_default_effort_requests_adaptive_thinking_except_legacy_models():
         assert data.get("thinking") == expected_thinking, (model, effort, data)
         assert data.get("temperature") == expected_temp, (model, effort, data)
         assert data.get("output_config") == expected_output_config, (model, effort, data)
+
+
+def test_anthropic_non_streaming_delegate_caches_latest_turn():
+    """Multi-turn non-streaming requests without snapshots mark the latest user/tool-result turn."""
+    shim = _shim()
+    tools = [_tool_def("draw_rect", "Draw a rectangle")]
+
+    # Round 1 (single turn after system): only system breakpoint, no wasted write on user task.
+    round1 = [
+        {"role": "system", "content": "Delegate instructions"},
+        {"role": "user", "content": [{"type": "text", "text": "New task:\nDraw a box"}]},
+    ]
+    _m, _p, body1, _h = shim.build_chat_request(round1, 512, None, tools, False, "claude-sonnet-4-5", None)
+    data1 = json.loads(body1)
+    assert data1["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in data1["messages"][0]["content"][0]
+    assert json.dumps(data1).count("cache_control") == 1
+
+    # Round 2 (smol_agent tool observation arrives as role=user): system (1h) + latest user (5m).
+    round2 = round1 + [
+        {"role": "assistant", "content": [{"type": "text", "text": "Calling draw_rect"}]},
+        {"role": "user", "content": [{"type": "text", "text": "Observation:\nDrawn rect 1"}]},
+    ]
+    _m, _p, body2, _h = shim.build_chat_request(round2, 512, None, tools, False, "claude-sonnet-4-5", None)
+    data2 = json.loads(body2)
+    assert data2["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in data2["messages"][0]["content"][0]
+    assert "cache_control" not in data2["messages"][1]["content"][0]
+    assert data2["messages"][2]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "ttl" not in data2["messages"][2]["content"][0]["cache_control"]
+    assert json.dumps(data2).count("cache_control") == 2
+
+    # Round 2 variant ending in native tool_result without a snapshot: marks the tool_result block.
+    tool_round = [
+        {"role": "system", "content": "Delegate instructions"},
+        {"role": "user", "content": "Draw a box"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "function": {"name": "draw_rect", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+    ]
+    _m, _p, body_tool, _h = shim.build_chat_request(tool_round, 512, None, tools, False, "claude-sonnet-4-5", None)
+    data_tool = json.loads(body_tool)
+    assert data_tool["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert data_tool["messages"][-1]["content"][0]["type"] == "tool_result"
+    assert data_tool["messages"][-1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert json.dumps(data_tool).count("cache_control") == 2
+
+    # Streaming request without snapshot stays unmarked on the trailing user message.
+    _m, _p, body_stream, _h = shim.build_chat_request(round2, 512, None, tools, True, "claude-sonnet-4-5", None)
+    data_stream = json.loads(body_stream)
+    assert "cache_control" not in data_stream["messages"][2]["content"][0]
+    assert json.dumps(data_stream).count("cache_control") == 1
