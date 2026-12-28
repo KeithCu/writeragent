@@ -214,6 +214,23 @@ def test_make_coverage_runs_unit_pytest_with_html_report_and_no_fail_under() -> 
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_make_coverage_all_combines_unit_and_uno_without_fail_under() -> None:
+    """Nightly coverage-all must keep the unit selection, add PR-tier UNO workers, and skip a percentage gate."""
+    out = _make_dry_run("coverage-all")
+    assert "--cov" in out
+    assert "--cov-report=" in out
+    assert "--cov-fail-under" not in out
+    assert "not slow and not integration" in out
+    assert "*_uno.py" in out
+    assert "uno_parallel.py" in out
+    assert "--all" in out
+    assert "--tier pr" in out
+    assert "--workers" in out
+    assert "--coverage-dir" in out
+    assert "coverage_all.py" in out
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
 def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     """sidebar-fuzz defaults to 5 minutes without changing compute-fuzz's 480-minute default."""
     sidebar_out = _make_dry_run("sidebar-fuzz")

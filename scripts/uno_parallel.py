@@ -16,6 +16,9 @@ throwaway LibreOffice profile, and random UNO pipe name; parallel workers
 write output to log files under a separate ``writeragent-<label>-logs-*``
 directory outside ``worker_tmp``. Clean runs delete the log directory; failed
 or interrupted runs intentionally leave it on disk for the user to inspect.
+``--coverage-dir DIR`` wraps each worker in ``coverage run`` and writes that
+worker's data file under DIR, which must sit outside the worker temp directory
+because that directory is deleted when the worker exits.
 """
 
 from __future__ import annotations
@@ -548,6 +551,23 @@ def make_worker_tempdir(idx: int) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{_WORKER_TMP_PREFIX}{os.getpid()}-{idx}-")).resolve()
 
 
+def uno_coverage_data_path(coverage_dir: Path, idx: int) -> Path:
+    """Absolute coverage data file for UNO worker *idx* under *coverage_dir*."""
+    return (coverage_dir / f".coverage.uno-{idx}").resolve()
+
+
+def _lo_python_imports_coverage(lo_python: str, env: dict[str, str]) -> bool:
+    """True when LibreOffice's Python can import coverage with the worker environment."""
+    probe = subprocess.run(
+        [lo_python, "-c", "import coverage"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
 def _make_lo_worker_spec(
     idx: int,
     *,
@@ -557,14 +577,23 @@ def _make_lo_worker_spec(
     runner_args: list[str],
     files: list[str],
     target_label: str = "",
+    coverage_dir: Path | None = None,
 ) -> WorkerSpec:
     worker_tmp = make_worker_tempdir(idx)
     cmd = [lo_python, "-u", "-m", "plugin.testing_runner", *runner_args]
+    env = worker_tempdir_env(base_env, worker_tmp)
+    if coverage_dir is not None:
+        cmd = [lo_python, "-u", "-m", "coverage", "run", "-m", "plugin.testing_runner", *runner_args]
+        data_file = uno_coverage_data_path(coverage_dir, idx)
+        if data_file == worker_tmp or worker_tmp in data_file.parents:
+            cleanup_worker_tempdir(worker_tmp)
+            raise ValueError(f"coverage data file {data_file} is inside worker temp directory {worker_tmp}")
+        env["COVERAGE_FILE"] = str(data_file)
     return WorkerSpec(
         index=idx,
         files=files,
         cmd=cmd,
-        env=worker_tempdir_env(base_env, worker_tmp),
+        env=env,
         cwd=repo_root,
         cleanup=lambda: cleanup_worker_tempdir(worker_tmp),
         target_label=target_label,
@@ -580,6 +609,7 @@ def run_lo_uno_files(
     shard: int = 0,
     workers: int = 0,
     tier: str = "all",
+    coverage_dir: Path | None = None,
 ) -> int:
     """Run UNO tests via ``plugin.testing_runner`` (1 process at <=6 files, parallel workers above)."""
     if workers < 0:
@@ -593,6 +623,17 @@ def run_lo_uno_files(
     tier_args = ["--tier", tier]
     reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(lo_python)
+    resolved_coverage_dir: Path | None = None
+    if coverage_dir is not None:
+        resolved_coverage_dir = coverage_dir.expanduser().resolve()
+        resolved_coverage_dir.mkdir(parents=True, exist_ok=True)
+        if not _lo_python_imports_coverage(lo_python, base_env):
+            print(
+                f"error: LibreOffice Python {lo_python} cannot import coverage",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
     specs: list[WorkerSpec] = []
     try:
         if run_all or shard:
@@ -615,6 +656,7 @@ def run_lo_uno_files(
                     runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
                     files=chunk,
                     target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",
+                    coverage_dir=resolved_coverage_dir,
                 )
             )
     except BaseException:
@@ -656,6 +698,11 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         default="all",
         help="Suite tier passed to shard discovery and every worker.",
     )
+    parser.add_argument(
+        "--coverage-dir",
+        default="",
+        help="Write one coverage data file per worker under this directory (opt-in).",
+    )
     parser.add_argument("files", nargs="*", help="UNO test file paths (relative to repo root or absolute).")
     args = parser.parse_args(argv)
 
@@ -670,6 +717,8 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         print("error: --shard cannot be combined with explicit file paths", file=sys.stderr, flush=True)
         return 2
 
+    coverage_dir = Path(args.coverage_dir) if str(args.coverage_dir).strip() else None
+
     if args.all:
         return run_lo_uno_files(
             [],
@@ -678,6 +727,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             run_all=True,
             workers=args.workers,
             tier=args.tier,
+            coverage_dir=coverage_dir,
         )
     if args.shard:
         return run_lo_uno_files(
@@ -687,13 +737,21 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
             shard=args.shard,
             workers=args.workers,
             tier=args.tier,
+            coverage_dir=coverage_dir,
         )
 
     files = list(args.files)
     if not files:
         print("test-uno: no matching UNO files — nothing to test", flush=True)
         return 0
-    return run_lo_uno_files(files, lo_python=lo_python, repo_root=repo_root, workers=args.workers, tier=args.tier)
+    return run_lo_uno_files(
+        files,
+        lo_python=lo_python,
+        repo_root=repo_root,
+        workers=args.workers,
+        tier=args.tier,
+        coverage_dir=coverage_dir,
+    )
 
 
 if __name__ == "__main__":
