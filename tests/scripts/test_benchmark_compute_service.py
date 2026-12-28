@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -116,6 +117,31 @@ def test_health_monitor_metrics() -> None:
     assert monitor.p50_ms == pytest.approx(6.0)
     assert monitor.p95_ms == pytest.approx(10.0)
     assert monitor.max_ms == pytest.approx(10.0)
+
+
+class _ImpatientThread(threading.Thread):
+    """A join with a time limit returns at once, as if the limit ran out before the thread ended."""
+
+    def join(self, timeout: float | None = None) -> None:
+        if timeout is None:
+            super().join()
+
+
+def test_health_monitor_stop_waits_for_the_last_probe() -> None:
+    """A probe still waiting when stop() is called is counted before stop() returns."""
+    probing = threading.Event()
+
+    def _late(_url: str, timeout: float) -> None:
+        probing.set()
+        threading.Event().wait(0.2)
+        raise TimeoutError("timed out")
+
+    monitor = HealthMonitor("http://127.0.0.1:9999")
+    with patch("benchmark_compute_service.urllib.request.urlopen", _late), patch("benchmark_compute_service.threading.Thread", _ImpatientThread):
+        monitor.start()
+        assert probing.wait(5)
+        monitor.stop()
+    assert monitor.failures == ["timed out"]
 
 
 @patch("benchmark_compute_service.os.cpu_count", return_value=6)

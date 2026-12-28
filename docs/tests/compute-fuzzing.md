@@ -10,6 +10,7 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 | [Pool orders](../../tests/compute_service/test_pool_orders.py) | Three or four clients share the worker pool while workers are replaced, fail, sit idle or shut down | simulated |
 | [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
 | [Real mix](../../tests/harness/compute_mix.py) | Workbooks, one-shot calls, killed workers and broken connections against the real server | real |
+| [Recalculation storm](../../tests/compute_service/test_recalc_storm.py) | Many documents recalculate at once on the real server; every value must be right and `/health` must stay quick | real |
 | [Parser tests](../../tests/compute_service/test_parsers_verification.py) | Random and damaged requests go through the service's own parsers | no threads |
 
 ## How it works
@@ -52,6 +53,7 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 | One chat-order failure again | `make chat-fuzz REPLAY=build/chat-fuzz/two-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
+| Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
 | One part with more seeds | `WRITERAGENT_COMPUTE_ORDERS=5000 python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py` |
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
@@ -137,7 +139,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
 
-[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, and nested repaints. [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py) runs automatic compaction and `/compact` with the real `compact_session`, a small context window, and Stop or Clear landing while a summary is being written. [`test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) runs those sidebar paths with history write failures, and with failing tools, malformed tool calls, and model errors where those faults can fire. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to all four. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
+[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, nested repaints, and the recording, transcription, and read-aloud scenarios (`voice_rec_*`). [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py) runs automatic compaction and `/compact` with the real `compact_session`, a small context window, and Stop or Clear landing while a summary is being written. [`test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) runs those sidebar paths with history write failures, and with failing tools, malformed tool calls, and model errors where those faults can fire. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to all four. [`test_voice_orders.py`](../../tests/chatbot/test_voice_orders.py) holds the same-seed and planted-fault tests for those recording scenarios. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
 
 [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) runs the real script-editor host, child, and page on the same scheduler with a pretend LibreOffice, pipes, and window. A pretend person types, saves, runs, switches scripts, and opens cells or Run Python Script on three documents. After the last action the harness waits for the editor to go quiet and fails if it never does. A clean window must match its own stored script, and shown text is recorded only for the session the page is showing. Set `WRITERAGENT_EDITOR_ORDERS=200` to run more seeds, or `WRITERAGENT_EDITOR_SEED=17` to repeat one. Known failures leave a few seeds out of the default counts; a named seed still replays one. Planted-fault tests use that same filtered seed list.
 
@@ -150,6 +152,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
 | [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
+| [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |
 | [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
 | [`editor_sim.py`](../../tests/harness/editor_sim.py) | the pretend LibreOffice, pipes, and window for script-editor order runs |
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
