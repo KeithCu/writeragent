@@ -154,9 +154,8 @@ def harper_start_failure_message(exc: BaseException, *, download: bool) -> str:
     if 429 in codes or "rate limit" in texts:
         return _("couldn't download the grammar checker (GitHub request limit). It tries again while you write.")
     # A certificate failure is wrapped in URLError; HTTPError is a URLError subclass.
-    if any(isinstance(item, ssl.SSLError) for item in chain):
-        return _("couldn't download the grammar checker. It tries again while you write.")
-    if any(isinstance(item, urllib.error.HTTPError) for item in chain):
+    # Check both before URLError so those failures keep the generic download sentence.
+    if any(isinstance(item, (ssl.SSLError, urllib.error.HTTPError)) for item in chain):
         return _("couldn't download the grammar checker. It tries again while you write.")
     if any(
         isinstance(item, (TimeoutError, ConnectionError, socket.gaierror, urllib.error.URLError))
@@ -394,6 +393,9 @@ class HarperRuntime:
             if self.state is HarperRuntimeState.READY and any(c.is_alive() for c in self.clients.values()):
                 return False
             if self.state is HarperRuntimeState.FAILED:
+                # Each failed try covers the page number and word count, so someone who
+                # stays offline is interrupted less and less often. The cap of 10
+                # (5 minutes) limits the wait after the network returns.
                 pause = _HARPER_FAIL_COOLDOWN_SEC * min(self.start_failures, 10)
                 if time.monotonic() - self.failed_at < pause:
                     return False

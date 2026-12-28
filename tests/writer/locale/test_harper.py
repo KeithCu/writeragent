@@ -1359,6 +1359,9 @@ def test_main_thread_state_lock_does_not_wait_out_a_held_runtime_lock() -> None:
             mock_bg.assert_not_called()
             assert harper_module.runtime.state is HarperRuntimeState.READY
             assert harper_module.runtime.is_ready() is False
+            harper_module.runtime.start_failed()
+            harper_module.runtime.note_start_failure_shown()
+            harper_module.runtime.show_start_failure_once()
             assert not release.is_set()
             assert holder.is_alive()
     finally:
@@ -2586,6 +2589,7 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
         patch.object(sink, "ready", wraps=sink.ready) as mock_ready,
     ):
         _ready_runtime(client)
+    assert harper_module.runtime.start_failures == 0
     mock_ready.assert_called_once()
     assert mock_ready.call_args.kwargs.get("result") == "Harper ready"
     assert harper_module.runtime.is_ready()

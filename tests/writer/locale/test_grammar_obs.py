@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.writer.locale import grammar_obs as go
+from plugin.writer.locale import harper as harper_module
 from plugin.writer.locale.grammar_obs import slice_preview_debug
 from plugin.writer.locale.grammar_work_queue import (
     GrammarWorkItem,
@@ -910,6 +911,7 @@ def test_writer_agent_late_failure_after_grammar_off_not_shown() -> None:
         ),
     ):
         sink.failed("Grammar check", result="HTTP 502")
+        sink.start_failed("reason")
 
     assert factory.shown() is None
     assert factory.indicators == []
@@ -1168,3 +1170,118 @@ def test_status_bar_start_failure_moves_to_current_window(monkeypatch: pytest.Mo
     assert factory_b.indicators
     assert reason in factory_b.indicators[0].last_text
     assert factory_b.shown() is None
+
+
+def test_ready_inside_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ready nested in the old line's end() must not leave a later failure line open."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    sink = go.StatusBarGrammarStatus()
+    factory = _FakeIndicatorFactory()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.side_effect = factory.create
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("request", "Downloading", False)
+        factory.nested.append(lambda: sink._paint("ready", "Harper ready", False))
+        sink._paint("start_failed", reason, False)
+        handle = sink._dismiss_handle
+        if handle is not None:
+            handle.join(timeout=2.0)
+
+    assert factory.shown() is None
+    assert len(factory.indicators) == 1
+
+
+def test_old_dismiss_keeps_newer_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 10 s dismiss of an old start-failure line must not end a newer progress line."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    sink = go.StatusBarGrammarStatus()
+    factory = _FakeIndicatorFactory()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.side_effect = factory.create
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch.object(go, "run_in_background") as mock_bg,
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("start_failed", reason, False)
+        sink._paint("request", "Starting", False)
+        mock_bg.call_args.args[0]()
+
+    assert factory.shown() == "LibreHarper: Starting"
+
+
+def test_painted_failure_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A painted start-failure line records that this failed try was already shown."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    monkeypatch.setattr(harper_module.runtime, "state", harper_module.HarperRuntimeState.FAILED)
+    monkeypatch.setattr(harper_module.runtime, "start_failure_shown", False)
+    sink = go.StatusBarGrammarStatus()
+    factory = _FakeIndicatorFactory()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.side_effect = factory.create
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("start_failed", reason, False)
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+
+    assert harper_module.runtime.start_failure_shown
+
+
+def test_writeragent_bar_with_sidebar(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WriterAgent still paints a start failure on the status bar when the sidebar is listening."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    factory = _FakeIndicatorFactory()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.side_effect = factory.create
+    mock_bus = MagicMock()
+    mock_bus.has_subscribers.return_value = True
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_event_bus", return_value=mock_bus),
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch.object(go, "desktop_create_is_unsafe", return_value=False),
+        patch.object(go, "pump_main_thread_work_queue"),
+        patch.object(go, "process_events_to_idle"),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink = go.WriterAgentGrammarStatus()
+        sink.start_failed(reason)
+        handle = sink._status_bar._dismiss_handle
+        if handle is not None:
+            handle.join(timeout=2.0)
+
+    assert [ind.last_text for ind in factory.indicators] == [f"Grammar: {reason}"]

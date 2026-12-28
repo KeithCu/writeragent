@@ -478,13 +478,13 @@ class StatusBarGrammarStatus(GrammarStatus):
                 indicator.start(msg, 100)
             else:
                 indicator.setText(msg)
-                indicator.setValue(100 if phase in ("failed", "start_failed") else 50)
+                indicator.setValue(100 if phase == "failed" else 50)
             if phase == "start_failed":
                 # Cycle: harper.py imports get_grammar_status from this module.
                 from plugin.writer.locale.harper import runtime
 
                 runtime.note_start_failure_shown()
-                # A nested paint during start/setText already owns the line and its dismiss.
+                # A nested paint during start already owns the line and its dismiss.
                 if token == self._status_token:
                     self._schedule_harper_failure_dismiss(token)
         except Exception as e:
