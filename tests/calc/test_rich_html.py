@@ -62,6 +62,15 @@ def _cell_and_docs():
     active_sheet.getColumns.return_value.getCount.return_value = 1024
     active_sheet.getRows.return_value.getCount.return_value = 1048576
     active_sheet.createCursorByRange.return_value.getIsMerged.return_value = False
+    used = MagicMock()
+    used.EndColumn = 0
+    used.EndRow = 0
+    sheet_cursor = MagicMock()
+    sheet_cursor.getRangeAddress.return_value = used
+    active_sheet.createCursor.return_value = sheet_cursor
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    active_sheet.getCellRangeByPosition.return_value.queryContentCells.return_value = empty_formulas
     cell.getSpreadsheet.return_value = active_sheet
     calc_ctrl.getActiveSheet.return_value = active_sheet
     calc_doc = mark_calc(MagicMock())
@@ -483,6 +492,9 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     footprint_range = MagicMock()
     footprint_range.getSpreadsheet.return_value = sheet
     footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$2"
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    footprint_range.queryContentCells.return_value = empty_formulas
     sheet.getCellRangeByPosition.return_value = footprint_range
     fake_undo = FakeUndoManager()
     calc_doc.getUndoManager.return_value = fake_undo
