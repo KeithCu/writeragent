@@ -37,7 +37,7 @@ _TOOLS = [
         "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}}},
     }
 ]
-# During the gone window the list changes to this extra tool and drops echo.
+# After the 2nd call the list drops echo; calls 2 and 3 are both refused.
 _TOOLS_WITHOUT_ECHO = [
     {
         "name": "other",
@@ -107,7 +107,11 @@ class _PretendMcp:
                 pass
 
             def do_POST(self) -> None:
-                fake._handle(self)
+                try:
+                    fake._handle(self)
+                except ConnectionError:
+                    # Stop closes the client's socket, so there may be nobody left to answer.
+                    self.close_connection = True
 
         self.httpd = ThreadingHTTPServer((_HOST, port), Handler)
         self.port = int(self.httpd.server_address[1])
@@ -154,8 +158,9 @@ class _PretendMcp:
         if method == "tools/call":
             with self.run_lock:
                 self.calls += 1
-                echo_gone = self.list_changes and self.calls in (2, 3)
-                self.echo_gone = echo_gone
+                echo_gone = self.list_changes and not self.healthy and self.calls in (2, 3)
+                # Call 3 is still refused, but the list offers echo again so the client can retry.
+                self.echo_gone = echo_gone and self.calls == 2
         if not self.healthy:
             # A healthy call finishes in a few ms; this delay lets Stop and restart land mid-call.
             with self.rng_lock:

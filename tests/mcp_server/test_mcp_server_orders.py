@@ -304,6 +304,7 @@ def _run_client(
             req_id = client_idx * 1000 + seq + 10
             token = f"c{client_idx}-r{seq}-{rng.randrange(1_000_000)}"
             tool = rng.choice(_TOOLS)
+            token = f"{token}-{tool}"
             doc_url = rng.choice(_DOC_URLS)
             try:
                 if kind == "leave":
@@ -461,6 +462,7 @@ def run_server_order(run: OrderRun) -> None:
     mcp_session.reset_tool_catalog_for_tests()
     prev_wait = mcp_protocol._WAIT_TIMEOUT
     prev_process = mcp_protocol._PROCESS_TIMEOUT
+    # 0.3 s is shorter than the main thread's 0.7 s sleep, so 429 and 504 really happen.
     mcp_protocol._WAIT_TIMEOUT = 0.3
     mcp_protocol._PROCESS_TIMEOUT = 0.3
 
@@ -545,6 +547,7 @@ def run_server_order(run: OrderRun) -> None:
             time.sleep(0.02)
 
         answers = [answer for state in states for answer in state.answers]
+        # Stopping the server may drop a request, so lost answers are allowed only in orders with a restart.
         if restarted == 0:
             for answer in answers:
                 if answer.dropped and answer.kind in ("call", "list", "cancel", "batch"):
@@ -561,6 +564,8 @@ def run_server_order(run: OrderRun) -> None:
             if answer.token is not None and _item_busy(item):
                 assert runs.get(answer.token, 0) == 0, f"token {answer.token} ran after busy/timeout"
                 continue
+            if answer.kind in ("call", "batch") and answer.token is not None:
+                assert _tool_ran_ok(item) != answer.token.endswith("-boom"), f"wrong outcome for {answer.token}: {item!r}"
             if answer.token is not None and answer.status == 200 and _tool_ran_ok(item):
                 assert runs.get(answer.token, 0) == 1, f"good answer for {answer.token} but runs={runs.get(answer.token, 0)}"
         for token, count in runs.items():
