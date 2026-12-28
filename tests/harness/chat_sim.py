@@ -22,6 +22,7 @@ import gc
 import json
 import logging
 import os
+import sqlite3
 import threading
 from typing import Any
 from unittest.mock import patch
@@ -29,6 +30,8 @@ from unittest.mock import patch
 from plugin.audio import stt_service
 from plugin.chatbot import compaction
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, STOP_BANNER, ChatSession
+from plugin.framework.client.auth import AuthError
+from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.chatbot.compaction import CompactResult, estimate_tokens, tool_schema_tokens
 from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
 from plugin.chatbot.panel_events import PanelEventsController
@@ -75,6 +78,13 @@ _SEND_LIMIT_SEC = 60.0
 _IDLE_POLL_SEC = 0.020
 _PATCH_MODULES = (panel_mod, send_handlers, tool_loop, tool_loop_actions, panel_voice, async_stream, stream_batch, async_drain_guard, blocking_wait, vcl_pumping, queue_executor, send_cancellation, llm_lanes, tool_mod)
 _TOOL_NAMES = ("doc_edit", "fetch_insert", "web_research")
+_HIST_WRITE_ERRORS = (
+    "attempt to write a readonly database",
+    "database is locked",
+    "database or disk is full",
+)
+_HIST_FAIL_FROM = (1, 2, 3, 4, 6)
+_FAILING_TOOL_NAMES = frozenset({"doc_edit", "fetch_insert"})
 # Hold every batcher for the run. Refcount can call BatchingStreamQueue.__del__
 # even with GC off, and that stop() takes a scheduler lock mid-callback.
 _HELD_BATCHERS: list[Any] = []
@@ -503,6 +513,8 @@ class FakeLlmClient:
             self.world.record(f"t={self.world.sched.now:.3f} request {self.chat.letter} send={send.send_id} n={len(messages)}")
         self.chat.request_n += 1
         req = self.chat.request_n
+        if self.world.spec.failing_model and self.world.sched.choose(8, "fail_model") == 0:
+            return self._failing_model_reply(req, append_callback)
         n_pieces = self.world.sched.choose(6, "n_pieces")
         error_halfway = n_pieces > 0 and self.world.sched.choose(8, "error_halfway") == 0
         content_parts: list[str] = []
@@ -544,7 +556,30 @@ class FakeLlmClient:
                     name = _TOOL_NAMES[self.world.sched.choose(len(_TOOL_NAMES), "tool_name")]
                 args = {"text": f"{self.chat.letter}{req}t{t_idx}"} if name != "web_research" else {"query": f"{self.chat.letter}{req}q{t_idx}"}
                 tool_calls.append({"id": f"call_{self.chat.letter}_{req}_{t_idx}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}})
+            if self.world.spec.odd_calls:
+                tool_calls = _odd_tool_calls(self.world, tool_calls)
         return {"role": "assistant", "content": "".join(content_parts), "tool_calls": tool_calls, "finish_reason": "tool_calls" if tool_calls else "stop", "images": [], "usage": {}}
+
+    def _failing_model_reply(self, req: int, append_callback: Any) -> dict[str, Any]:
+        """One scheduler-chosen model fault: HTTP error, timeout, auth, empty, or length."""
+        kind = self.world.sched.choose(6, "fail_model_kind")
+        if kind == 0:
+            raise NetworkError("HTTP Error 400: bad request")
+        if kind == 1:
+            raise NetworkError("HTTP Error 500: server error")
+        if kind == 2:
+            raise TimeoutError("model timed out")
+        if kind == 3:
+            raise AuthError("invalid api key", provider="sim")
+        if kind == 4:
+            return {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
+        piece = f"{self.chat.letter}{req}.0 "
+        send = self.chat.current_send
+        if send is not None:
+            send.text_pieces.append(piece)
+        if append_callback is not None:
+            append_callback(piece)
+        return {"role": "assistant", "content": piece, "tool_calls": None, "finish_reason": "length", "images": [], "usage": {}}
 
     # Separate from request_with_tools: no thinking pieces, no mid-reply error, long tracked text, and a server token limit.
     def _compaction_request(
@@ -775,6 +810,115 @@ def _sim_registry() -> ToolRegistry:
     return registry
 
 
+class _FailingHistory:
+    """In-memory history backend that raises ``sqlite3.OperationalError`` on chosen writes."""
+
+    def __init__(self, world: ChatWorld) -> None:
+        self.world = world
+        self.rows: list[dict[str, Any]] = []
+        self.writes = 0
+
+    def _before_write(self) -> None:
+        self.writes += 1
+        if self.writes < self.world.history_fail_from:
+            return
+        if self.world.history_fail_once and self.writes > self.world.history_fail_from:
+            return
+        raise sqlite3.OperationalError(self.world.history_fail_msg)
+
+    def add_message(self, role: str, content: Any) -> None:
+        self._before_write()
+        self.rows.append({"role": role, "content": content})
+
+    def update_last_user_content(self, content: Any) -> None:
+        self._before_write()
+        for idx in range(len(self.rows) - 1, -1, -1):
+            if self.rows[idx].get("role") == "user":
+                self.rows[idx] = {"role": "user", "content": content}
+                return
+        self.rows.append({"role": "user", "content": content})
+
+    def get_messages(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.rows]
+
+    def replace_messages(self, messages: list[dict[str, Any]]) -> None:
+        self._before_write()
+        self.rows = [dict(msg) for msg in messages]
+
+
+def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rewrite 3 in 10 calls into a malformed shape the loop has to survive."""
+    out: list[dict[str, Any]] = []
+    prev_id: str | None = None
+    for call in tool_calls:
+        mutated = dict(call)
+        func = dict(mutated.get("function") or {})
+        mutated["function"] = func
+        if world.sched.choose(10, "odd_call") < 3:
+            kind = world.sched.choose(10, "odd_call_kind")
+            if kind == 0:
+                func["name"] = "no_such_tool"
+            elif kind == 1:
+                func["name"] = ""
+            elif kind == 2:
+                mutated.pop("id", None)
+            elif kind == 3:
+                mutated["id"] = prev_id if prev_id is not None else ""
+            elif kind == 4:
+                func["arguments"] = '{"text": "cut'
+            elif kind == 5:
+                func["arguments"] = ""
+            elif kind == 6:
+                func["arguments"] = ["text"] if world.sched.choose(2, "odd_args_shape") == 0 else 12
+            elif kind == 7:
+                raw = func.get("arguments")
+                parsed = json.loads(raw) if isinstance(raw, str) and raw else {}
+                if not isinstance(parsed, dict):
+                    parsed = {}
+                parsed["extra"] = "x"
+                func["arguments"] = json.dumps(parsed)
+            else:
+                mutated.pop("type", None)
+        out.append(mutated)
+        call_id = mutated.get("id")
+        prev_id = call_id if isinstance(call_id, str) else prev_id
+    return out
+
+
+def _install_failing_tools(world: ChatWorld) -> None:
+    """Make a third of ``doc_edit`` and ``fetch_insert`` calls raise or return a bad result."""
+    for name in _FAILING_TOOL_NAMES:
+        tool = world.registry.get(name)
+        assert tool is not None
+        orig = tool.execute
+
+        def execute(ctx: ToolContext, *, _orig: Any = orig, **kwargs: Any) -> Any:
+            if world.sched.choose(3, "fail_tool") != 0:
+                return _orig(ctx, **kwargs)
+            kind = world.sched.choose(9, "fail_tool_kind")
+            if kind == 0:
+                raise RuntimeError("tool failed before edit")
+            if kind == 1:
+                _orig(ctx, **kwargs)
+                raise RuntimeError("tool failed after edit")
+            if kind == 2:
+                raise ToolExecutionError("tool refused the edit", details={"reason": "sim"})
+            if kind == 3:
+                raise MemoryError("tool ran out of memory")
+            _orig(ctx, **kwargs)
+            if kind == 4:
+                return None
+            if kind == 5:
+                return "edited"
+            if kind == 6:
+                return {"message": "edited"}
+            if kind == 7:
+                return {"status": "ok", "blob": b"edited"}
+            return {"status": "error", "message": "tool said no"}
+
+        tool.execute = execute  # type: ignore[method-assign]
+
+
 class _FakeServices:
     def __init__(self) -> None:
         self.events = _FakeBus()
@@ -917,6 +1061,15 @@ class ChatWorld:
         self.peer_messages: list[str] = []
         self.voice_takes: dict[str, tuple[SendRecord, str]] = {}
         self.registry = _sim_registry()
+        self.history_fail_from = 0
+        self.history_fail_once = False
+        self.history_fail_msg = ""
+        if spec.failing_history:
+            self.history_fail_from = _HIST_FAIL_FROM[sched.choose(len(_HIST_FAIL_FROM), "hist_from")]
+            self.history_fail_once = sched.choose(10, "hist_once") < 4
+            self.history_fail_msg = _HIST_WRITE_ERRORS[sched.choose(len(_HIST_WRITE_ERRORS), "hist_err")]
+        if spec.failing_tools:
+            _install_failing_tools(self)
         self.window = 32_768
         self.server_limit = 32_768
         self.slash_quarters = False
@@ -1317,6 +1470,8 @@ def _other_chat_busy(chat: Chat) -> bool:
 
 def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False) -> Chat:
     chat = Chat(world, letter, mode=mode)
+    if world.spec.failing_history:
+        chat.session.db = _FailingHistory(world)
     listener = SendButtonListener(ctx, chat.frame, chat.send_btn, chat.stop_btn, chat.query, chat.response, None, chat.model_selector, chat.status, chat.session, clear_control=chat.clear_btn)
     listener.cached_doc_type = "calc"
     listener.client = FakeLlmClient(world, chat)
@@ -2100,6 +2255,10 @@ class _ScenarioSpec:
     check_mcp: bool = False
     force_web_tool: bool = False
     real_compaction: bool = False
+    failing_history: bool = False
+    failing_tools: bool = False
+    odd_calls: bool = False
+    failing_model: bool = False
 
 
 def _person_actor(
@@ -2155,6 +2314,12 @@ SCENARIOS: dict[str, _ScenarioSpec] = {
     "repaint_two": _ScenarioSpec(letters=("A", "B"), rich_text=True, actors=(_person_actor("A"), _person_actor("B"))),
     "auto": _ScenarioSpec(real_compaction=True, actors=(_compaction_actor("A"),)),
     "auto_two": _ScenarioSpec(real_compaction=True, letters=("A", "B"), actors=(_compaction_actor("A"), _compaction_actor("B"))),
+    "fail_one": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A"),)),
+    "fail_two": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B"))),
+    "fail_web": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, mode_a="web_research", actors=(_person_actor("A"),)),
+    "fail_voice": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", voice=True),)),
+    "fail_compact": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", compact=True),)),
+    "fail_approval": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, approval=True, force_web_tool=True, actors=(_person_actor("A", approval=True),)),
 }
 
 

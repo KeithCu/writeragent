@@ -383,7 +383,7 @@ def order_scenarios_from_module(module: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any]:
+def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
     """Write the plugin manifest and load the chat-order test modules.
 
     Chat simulation imports the sidebar, which imports ``com.sun.star``. The
@@ -393,18 +393,18 @@ def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any]:
     """
     _ensure_plugin_manifest()
     importlib.import_module("tests.conftest")
-    from tests.chatbot import test_chat_mode_orders, test_chat_orders, test_compaction_orders
+    from tests.chatbot import test_chat_failure_orders, test_chat_mode_orders, test_chat_orders, test_compaction_orders
     from tests.framework import test_main_thread_orders
     from tests.harness.chat_sim import run_chat_order
 
-    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, run_chat_order
+    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders, run_chat_order
 
 
 def chat_order_scenarios() -> tuple[str, ...]:
-    """Collect chat-order scenarios from the four test files so a new one is included."""
-    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, _run_chat_order = _import_chat_order_modules()
+    """Collect chat-order scenarios from the order test files so a new one is included."""
+    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders, _run_chat_order = _import_chat_order_modules()
     names: list[str] = []
-    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders):
+    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders):
         names.extend(order_scenarios_from_module(module))
     return tuple(names)
 
@@ -715,7 +715,7 @@ class ChatSuite:
         ovr = overrides or {}
         early_jump = float(mode_config.get("early_jump", 0.0) or 0.0)
         captured: list[OrderRun] = []
-        test_main_thread_orders, _chat_orders, _chat_mode_orders, _compaction_orders, run_chat_order = _import_chat_order_modules()
+        test_main_thread_orders, _chat_orders, _chat_mode_orders, _compaction_orders, _failure_orders, run_chat_order = _import_chat_order_modules()
 
         def _run_scenario(run: OrderRun) -> None:
             captured.append(run)
