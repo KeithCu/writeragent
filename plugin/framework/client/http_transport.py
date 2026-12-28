@@ -240,8 +240,18 @@ class LlmHttpTransport:
         except Exception:
             log.debug("persistent connection close failed", exc_info=True)
 
-    def _drop_stopped_connection(self, conn: http.client.HTTPConnection | http.client.HTTPSConnection) -> None:
-        """Close a socket Stop won after connect and before the body is sent."""
+    def _drop_stopped_connection(
+        self,
+        conn: http.client.HTTPConnection | http.client.HTTPSConnection | None,
+    ) -> None:
+        """Close the connection a stopped or timed-out call was using, and no other.
+
+        ``None`` means the transport had already closed it when the call began.
+        The worker can finish after a later request opened a new connection, so
+        there is nothing left here to close.
+        """
+        if conn is None:
+            return
         if conn is self._persistent_conn:
             self.close()
             return
@@ -330,7 +340,7 @@ class LlmHttpTransport:
 
     def _run_abortable(
         self,
-        conn: http.client.HTTPConnection | http.client.HTTPSConnection,
+        conn: http.client.HTTPConnection | http.client.HTTPSConnection | None,
         cancel: SendCancellation | None,
         *,
         name: str,
@@ -380,6 +390,13 @@ class LlmHttpTransport:
                 wait_sec = min(wait_sec, remaining)
             done.wait(wait_sec)
         handle.join(timeout=0.05)
+        # Stop's socket shutdown can wake the worker (returning EOF or raising
+        # AttributeError after conn.close() clears response.fp) before the poll
+        # loop observes cancellation; treat that as STOPPED, not a short body.
+        if is_cancelled(cancel):
+            cancelled.set()
+            self._drop_stopped_connection(conn)
+            raise stopped_error()
         error = outcome.get("error")
         if isinstance(error, Exception):
             raise error
@@ -389,6 +406,13 @@ class LlmHttpTransport:
         """Connect without waiting out the read budget, and without ignoring Stop."""
         conn.timeout = self._connect_timeout
         self._run_abortable(conn, cancel, name="http-connect", fn=conn.connect, timeout_sec=self._connect_timeout)
+
+    def _read_abortable(self, read: Callable[[], bytes], cancel: SendCancellation | None) -> bytes:
+        """Run a response-body read via ``_run_abortable`` when a cancel scope is active."""
+        if cancel is None:
+            return read()
+        raw: bytes = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
+        return raw
 
     def _wait_before_retry(
         self,
@@ -439,7 +463,7 @@ class LlmHttpTransport:
             self.close()
             raise stopped_error()
         status = response.status
-        err_body = response.read(_ERROR_BODY_MAX_BYTES).decode("utf-8", errors="replace")
+        err_body = self._read_abortable(lambda: response.read(_ERROR_BODY_MAX_BYTES), cancel).decode("utf-8", errors="replace")
         wire_secrets = http_security.collect_secrets(secrets, http_security.secrets_from_target(path))
         if observe_http_error is not None:
             message = observe_http_error(response, err_body, path, request_body)
@@ -536,7 +560,7 @@ class LlmHttpTransport:
 
         def read_body(resp: http.client.HTTPResponse) -> bytes:
             # Shared by redirect body drains and the final response body.
-            # Bounded reads use the socket's read timeout; Stop aborts via _run_abortable.
+            # Bounded reads use the socket's read timeout; Stop aborts via _read_abortable.
             if max_bytes is not None:
                 bounded_limit = max_bytes
 
@@ -544,10 +568,7 @@ class LlmHttpTransport:
                     return self._read_bounded_response(resp, max_bytes=bounded_limit, cancel=cancel)
             else:
                 read = resp.read
-            if cancel is not None and self._persistent_conn is not None:
-                raw_bytes: bytes = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
-                return raw_bytes
-            return read()
+            return self._read_abortable(read, cancel)
 
         def dispatch(current_body: Any) -> tuple[Literal["again", "done"], Any]:
             nonlocal method, path, wire_headers, redirects_followed, current_model, wire_secrets

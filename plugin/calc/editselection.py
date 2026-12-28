@@ -24,7 +24,7 @@ from typing import Any, Callable
 from plugin.calc.bridge import used_range_address
 from plugin.calc.calc_utils import FORMULA, TEXT
 from plugin.calc.formula_dialect import to_api
-from plugin.calc.manipulator import check_editable, not_editable_user_text
+from plugin.calc.manipulator import not_editable_reason
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
     ApplyChunkFn,
@@ -40,7 +40,7 @@ from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
-from plugin.framework.errors import CalcError, format_error_message
+from plugin.framework.errors import format_error_for_display
 from plugin.framework.i18n import _
 
 # Caps queued LLM tasks so a huge selection cannot queue minutes of requests.
@@ -104,14 +104,10 @@ def do_calc_extend_edit(
             msgbox(ctx, title, message)
 
     def _is_editable(target_range: Any = None) -> bool:
-        try:
-            check_editable(model, cell_range=target_range)
-        except CalcError as exc:
-            msg = not_editable_user_text(exc)
-            if msg is not None:
-                _tell(msg)
-                return False
-            raise
+        msg = not_editable_reason(model, cell_range=target_range)
+        if msg is not None:
+            _tell(msg)
+            return False
         return True
 
     if not _is_editable():
@@ -215,7 +211,7 @@ def do_calc_extend_edit(
         def on_error(e: BaseException) -> None:
             if original is not None:
                 _write_cell(original)
-            msgbox(ctx, title, format_error_message(e))
+            msgbox(ctx, title, format_error_for_display(e))
 
         return apply_chunk, on_error
 

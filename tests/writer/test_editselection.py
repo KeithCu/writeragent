@@ -143,7 +143,7 @@ def test_extend_selection_fails_when_setString_fails(mock_create_client, mock_st
 @patch("plugin.writer.editselection.create_validated_client")
 def test_extend_selection_on_error_long_error_does_not_raise_contract_error(mock_create_client, mock_stream_completion, mock_msgbox):
     from plugin.framework.deal_shim import DEAL_MAX_MSGID
-    from plugin.framework.errors import format_error_message
+    from plugin.framework.errors import format_error_for_display
 
     save({'extend_selection_max_tokens': 100, 'doc.agent_edit_review_mode': 'none', 'additional_instructions': ''})
     mock_create_client.return_value = MagicMock()
@@ -159,7 +159,7 @@ def test_extend_selection_on_error_long_error_does_not_raise_contract_error(mock
         on_error_fn = _stream_completion_args(mock_stream_completion)["on_error_fn"]
         on_error_fn(long_err)
         mock_msgbox.assert_called_once()
-        assert mock_msgbox.call_args.args[2] == format_error_message(long_err)
+        assert mock_msgbox.call_args.args[2] == format_error_for_display(long_err)
 
 
 @patch("plugin.writer.editselection.msgbox")
@@ -167,7 +167,7 @@ def test_extend_selection_on_error_long_error_does_not_raise_contract_error(mock
 @patch("plugin.writer.editselection.create_validated_client")
 def test_edit_selection_on_error_long_error_does_not_raise_contract_error(mock_create_client, mock_stream_completion, mock_msgbox):
     from plugin.framework.deal_shim import DEAL_MAX_MSGID
-    from plugin.framework.errors import format_error_message
+    from plugin.framework.errors import format_error_for_display
 
     save({'edit_selection_max_new_tokens': 100, 'doc.agent_edit_review_mode': 'none', 'additional_instructions': ''})
     mock_create_client.return_value = MagicMock()
@@ -184,7 +184,7 @@ def test_edit_selection_on_error_long_error_does_not_raise_contract_error(mock_c
         on_error_fn = _stream_completion_args(mock_stream_completion)["on_error_fn"]
         on_error_fn(long_err)
         mock_msgbox.assert_called_once()
-        assert mock_msgbox.call_args.args[2] == format_error_message(long_err)
+        assert mock_msgbox.call_args.args[2] == format_error_for_display(long_err)
 
 
 @patch("plugin.writer.editselection.msgbox")
@@ -856,3 +856,30 @@ def test_do_extend_selection_failure_visible(monkeypatch):
 
     assert len(messages) == 1
     assert "simulated stream failure" in messages[0][2]
+
+
+def test_edit_selection_while_drain_owned_shows_friendly_message() -> None:
+    from plugin.framework.async_drain_guard import acquire_drain_owner, release_drain_owner
+
+    acquire_drain_owner("stream")
+    try:
+        with (
+            patch.object(editselection, "msgbox") as mock_msgbox,
+            patch.object(editselection, "record_agent_turn_after"),
+        ):
+            editselection._stream_into_session(
+                MagicMock(),
+                "Edit Selection",
+                MagicMock(),
+                "prompt",
+                "sys",
+                10,
+                MagicMock(),
+            )
+    finally:
+        release_drain_owner()
+
+    mock_msgbox.assert_called_once()
+    shown = mock_msgbox.call_args.args[2]
+    assert "Another request is already running" in shown
+    assert "{" not in shown

@@ -35,6 +35,8 @@ from plugin.chatbot.tool_loop_state import (
     SpawnLLMWorkerEffect,
     SpawnToolWorkerEffect,
     SendOutcome,
+    TOOL_CALL_CUT_OFF_CODE,
+    TOOL_CALL_CUT_OFF_MESSAGE,
     ToolLoopUIEffect,
     TriggerNextToolEffect,
     UIEffectKind,
@@ -66,7 +68,6 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
-from plugin.framework.uno_listeners import ListenerBoundary
 from plugin.framework.worker_pool import run_in_background
 
 log = logging.getLogger(__name__)
@@ -780,8 +781,8 @@ def inline_approval_callback(turn: TurnController | None, cancel: SendCancellati
         event = threading.Event()
         if not put_for_turn(turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
             return (False, None)
-        # wait_for_approval also wakes on Stop: the Stop button cancels the scope
-        # without setting the event.
+        # wait_for_approval also wakes when the scope is cancelled: Stop can
+        # land before the drain shows the card, and then there is no card to close.
         if not wait_for_approval(event, cancel) or not getattr(event, "approved", False):
             put_for_turn(turn, (StreamQueueKind.STOPPED,))
             return (False, None)
@@ -1022,7 +1023,7 @@ def build_tool_execute_fn(
         # exfiltrating data via search queries, so web research asks for approval for the rest of the turn.
         if needs_mcp_ui and captured_turn is not None:
             captured_turn.external_mcp_result_seen = True
-        # execute_safe returns DOCUMENT_DISPOSED as a dict; returning that
+        # ToolRegistry.execute returns DOCUMENT_DISPOSED as a dict; returning that
         # JSON would queue TOOL_DONE and the loop would keep going on a
         # dead document. Raising DocumentDisposedError lets
         # ``_queue_tool_failure``'s ``is_disposal`` end the loop.
@@ -1220,8 +1221,8 @@ class ToolLoopEffectInterpreter:
                 effect.func_name,
                 effect.func_args_str,
                 ToolExecutionError(
-                    "The reply was cut off inside this call (by the token limit or a content filter), so its arguments are incomplete and it was not run. This call changed nothing. Send the content again in several smaller calls.",
-                    code="TOOL_CALL_CUT_OFF",
+                    TOOL_CALL_CUT_OFF_MESSAGE,
+                    code=TOOL_CALL_CUT_OFF_CODE,
                 ),
                 turn,
             )
@@ -1285,7 +1286,7 @@ class ToolLoopEffectInterpreter:
                 if not effect.is_async:
                     log.debug("sync tool done name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 turn.put((StreamQueueKind.TOOL_DONE, effect.call_id, effect.func_name, effect.func_args_str, res))
-            except (Exception, ListenerBoundary) as e:
+            except Exception as e:
                 if not effect.is_async:
                     log.debug("sync tool failed name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 _queue_tool_failure(effect.call_id, effect.func_name, effect.func_args_str, e, turn)

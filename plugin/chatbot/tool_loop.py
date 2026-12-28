@@ -513,6 +513,11 @@ class ToolCallingMixin:
         if self._panel.stop_requested:
             assign_send_outcome(self._panel, "stopped")
 
+    def _fail_before_user_row(self, message: str, text: str, *, skip_append_user: bool) -> None:
+        # Mirror _abort_before_user_row: Ask was emptied before setup failed,
+        # so restore it unless this is a peer send (skip_append_user=True).
+        self._panel._fail_send(message, restore_query=None if skip_append_user else text)
+
     def _do_send_chat_with_tools(
         self,
         query_text: str,
@@ -554,9 +559,11 @@ class ToolCallingMixin:
         api_config = get_api_config(with_api_key=False)
         ok, err_msg = validate_api_config(api_config)
         if not ok:
-            self._panel._append_response("\n[%s]\n" % err_msg)
-            assign_send_outcome(self._panel, "error")
-            self._panel._set_status(_("Error"))
+            self._fail_before_user_row(
+                "[%s]" % err_msg,
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
 
         client = _ensure_llm_client(self._panel, api_config)
@@ -570,7 +577,7 @@ class ToolCallingMixin:
             # so a mid-send combobox change marks this model, not the new one.
             started.text_model = str(api_config.get("model") or "") or None
             started.endpoint = client.endpoint()
-        if started is None or started.session is None:
+        if started is None:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
             self._abort_before_user_row(
@@ -584,12 +591,16 @@ class ToolCallingMixin:
         if started.active_tools is None:
             # Without this check, a failed initial fetch sends a tool-less
             # request and the user sees no error.
-            self._panel._append_response("\n" + _("[Failed to load tools.]") + "\n")
-            assign_send_outcome(self._panel, "error")
-            self._panel._set_status(_("Error"))
+            self._fail_before_user_row(
+                _("[Failed to load tools.]"),
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
 
         self._panel._set_status(_("Reading document..."))
+        # running_turn checked can_write, so session is non-None.
+        assert started.session is not None
         turn_session = started.session
         try:
             # Capture the Writer selection on the UI thread at Send so a caret
@@ -610,20 +621,25 @@ class ToolCallingMixin:
             agent_log("tool_loop.py:doc_context", "Document context for AI", data={"doc_length": len(doc_text), "doc_prefix_first_200": (doc_text or "")[:200], "max_context": CHAT_DOCUMENT_CONTEXT_MAX_CHARS})
         except UnoObjectError:
             log.exception("Document unavailable")
-            self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
-            assign_send_outcome(self._panel, "error")
-            self._panel._set_status(_("Error"))
+            self._fail_before_user_row(
+                _("[Document closed or unavailable.]"),
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
         except Exception as e:
             if is_disposal(e):
                 log.debug("Document likely disposed while reading context: %s", e)
-                self._panel._append_response("\n" + _("[Document closed or unavailable.]") + "\n")
+                msg = _("[Document closed or unavailable.]")
             else:
                 log.exception("Unexpected document error")
                 err_msg = resolve_exception_message(e)
-                self._panel._append_response("\n" + _("[Error reading document: %s]") % err_msg + "\n")
-            assign_send_outcome(self._panel, "error")
-            self._panel._set_status(_("Error"))
+                msg = _("[Error reading document: %s]") % err_msg
+            self._fail_before_user_row(
+                msg,
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
 
         # Peer extracted send already appended the envelope + body once.

@@ -268,6 +268,23 @@ def test_sync_tool_use_skips_empty_id_and_non_object_input():
     assert [call["id"] for call in tool_calls] == ["ok", "empty"]
 
 
+def test_sync_max_tokens_marks_trailing_tool_use_incomplete():
+    shim = _shim()
+    payload = {
+        "type": "message",
+        "content": [
+            {"type": "tool_use", "id": "first", "name": "edit_doc", "input": {"x": 1}},
+            {"type": "tool_use", "id": "last", "name": "edit_doc", "input": {"target": "full_document"}},
+        ],
+        "stop_reason": "max_tokens",
+    }
+    _content, finish_reason, tool_calls, _usage, _images, _message = shim.parse_sync_response(payload)
+    assert finish_reason == "length"
+    assert tool_calls is not None
+    assert json.loads(tool_calls[0]["function"]["arguments"]) == {"x": 1}
+    assert tool_calls[1]["function"]["arguments"] == ""
+
+
 def test_stream_usage_is_normalized_without_summing():
     """message_start nests input tokens. message_delta output_tokens replaces, it does not add."""
     shim = _shim()

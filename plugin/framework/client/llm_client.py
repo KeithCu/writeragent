@@ -768,7 +768,7 @@ class LlmClient:
             last_finish_reason: str | None = None
             # clean_finish is set when the loop ends without an error or Stop.
             # tail_broken marks an error or timeout after finish_reason or [DONE];
-            # the body is then half-read, so the finally block closes instead of draining.
+            # the body is then half-read, so the finally block closes the socket.
             clean_finish = False
             tail_broken = False
             try:
@@ -800,15 +800,27 @@ class LlmClient:
                         except CONNECTION_ERRORS as exc:
                             if not (content_finished or last_finish_reason):
                                 raise
-                            log.info(
-                                "streaming_loop: ignoring tail error after completion (%s): %s",
-                                type(exc).__name__,
-                                exc,
-                            )
+                            if not self._stop_latched(active):
+                                log.info(
+                                    "streaming_loop: ignoring tail error after completion (%s): %s",
+                                    type(exc).__name__,
+                                    exc,
+                                )
                             tail_broken = True
                             return
 
                 for payload in _iter_payloads():
+                    # stop() cancels the scope and closes the socket, which can
+                    # leave buffered SSE lines or a half-received JSON line.
+                    # Check Stop before parsing so a cut line is not logged as a
+                    # decode error and buffered lines do not reach on_content.
+                    if self._stop_latched(active):
+                        log.debug("streaming_loop: Stop requested.")
+                        last_finish_reason = "stop"
+                        # Close connection immediately on stop so reading the stream does not block.
+                        self.close_connection()
+                        break
+
                     if payload == "[DONE]":
                         log.info("streaming_loop: [DONE] received")
                         content_finished = True
@@ -852,16 +864,6 @@ class LlmClient:
 
                     if content_finished:
                         continue
-
-                    # stop() cancels the scope and closes the socket, but http.client
-                    # can already have buffered SSE lines. Checking is_cancelled here
-                    # avoids parsing buffered lines and passing them to on_content.
-                    if self._stop_latched(active):
-                        log.debug("streaming_loop: Stop requested.")
-                        last_finish_reason = "stop"
-                        # Close connection immediately on stop so response.read() does not block.
-                        self.close_connection()
-                        break
 
                     # Check for mid-stream provider error objects inside a 200 stream.
                     stream_err = stream_error_message(chunk)
@@ -1035,20 +1037,17 @@ class LlmClient:
                             on_content(text_piece)
                 clean_finish = not self._stop_latched(active)
             finally:
-                # STREAM_ERROR, INFINITE_LOOP, finish_reason error, and any
-                # other raised stream exception must not fall into
-                # response.read(), which would wait out the rest of the
-                # generation (up to request_timeout, holding llm_request_lane).
-                # A broken or timed-out tail also leaves the body half-read, so
-                # only a clean finish with an intact tail drains for keep-alive
-                # reuse; every other exit (including Stop, B13) closes.
+                # iterate_sse already reads to EOF on a clean finish. Only reuse
+                # the keep-alive socket when both clean_finish holds and the
+                # tail completed intact; every other exit (stream errors,
+                # broken or timed-out tail, Stop) closes the connection, because
+                # reading the rest would wait out the generation (up to
+                # request_timeout) while holding llm_request_lane.
                 if clean_finish and not tail_broken:
-                    try:
-                        remaining = response.read()
-                        if remaining:
-                            log.debug("Consumed extra %d bytes after loop", len(remaining))
-                    except Exception:
-                        log.debug("stream trailing read failed", exc_info=True)
+                    # Before CPython 3.11.8 / 3.12.2, readline leaves a finished
+                    # Content-Length response open, and the next getresponse() on
+                    # this connection would raise ResponseNotReady.
+                    response.close()
                     # Honor Connection: close so we don't try to reuse when the server closed.
                     self._close_if_connection_close(response)
                 else:
@@ -1306,15 +1305,14 @@ class LlmClient:
 
         # Shared post-processing.
         # A model that finishes with stop plus a complete tool_calls list
-        # remaps to tool_calls. Skip that when the request scope is cancelled
-        # (caller cancel= or this client's owned scope): a Stop that already
-        # delivered a partial tool-call delta must not look like a call the UI
-        # should run, and the text fallback is skipped too because the Hermes
-        # parser (returned for any model id) accepts an unclosed <tool_call>
-        # and would turn the stopped text into a call. A reply cut off by the
-        # output limit (finish_reason="length") also skips the text fallback,
-        # because the parser accepts an unclosed <tool_call> and repairs
-        # truncated JSON, so a cut-off call would run with truncated arguments.
+        # remaps to tool_calls. When the request scope is cancelled (caller
+        # cancel= or this client's owned scope), Stop overrides every finish
+        # reason to "stop" and drops all tool_calls (partial deltas as well as
+        # complete calls from finish_reason="tool_calls" or "length") because
+        # no tool may run after Stop. The text fallback is skipped on Stop and
+        # on finish_reason="length" because the Hermes parser (returned for any
+        # model id) accepts an unclosed <tool_call> and repairs truncated JSON,
+        # which would turn stopped or cut-off text into a tool call.
         request_cancelled = self._stop_latched(cancel)
         # Coalesce before the stop->tool_calls remap and the parser gate so an
         # all-phantom list becomes None. The stream debug log also runs on the
@@ -1323,11 +1321,11 @@ class LlmClient:
             tool_calls = coalesce_split_tool_calls(tool_calls) or None
             if stream and tool_calls is not None and log.isEnabledFor(logging.DEBUG):
                 log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
-        if last_finish_reason == "stop" and tool_calls:
-            if request_cancelled:
-                tool_calls = None
-            else:
-                last_finish_reason = "tool_calls"
+        if request_cancelled:
+            tool_calls = None
+            last_finish_reason = "stop"
+        elif last_finish_reason == "stop" and tool_calls:
+            last_finish_reason = "tool_calls"
 
         if content:
             cleaned = strip_leaked_chat_template_control_tokens(content)

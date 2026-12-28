@@ -6,7 +6,7 @@ An assistant that reads a Word file and sends the same words back should leave t
 |---|---|---|
 | [`test_word_files_uno.py`](../../tests/writer/test_word_files_uno.py) | a folder of real `.docx` files | by hand |
 | [`test_corpus_uno.py`](../../tests/writer/test_corpus_uno.py) | six Word-style documents built in code | every pull request |
-| [`test_roundtrip_uno.py`](../../tests/writer/test_roundtrip_uno.py) | about 80 small documents, one feature each | a short set on every pull request, all of it with `make test-roundtrip` |
+| [`test_roundtrip_uno.py`](../../tests/writer/test_roundtrip_uno.py) | about 80 small documents, one feature each | a short set on every pull request, all of it nightly (`nightly-uno.yml`) and with `make test-roundtrip` |
 
 [Excel files](excel-files-round-trip.md) have the same test for Calc. [Document fuzzing](document-fuzzing.md) makes real edits, where something does change.
 

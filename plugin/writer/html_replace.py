@@ -28,6 +28,9 @@ from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_ti
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     cell_paragraphs,
+    drop_guard_paragraph,
+    enumerable_range,
+    guard_whole_text,
     imported_span,
     insert_start_anchor,
     iter_elements,
@@ -351,6 +354,9 @@ def replace_single_range_with_content(
 
     Returns the WriteReport for this replacement.
     """
+    text_obj = text_range.getText()
+    kept_shapes: list[tuple[Any, str, int]] = []
+    rep: write_report.WriteReport
     with (
         TablesKeptApart(model, content),
         image_placeholders.keep_placeholder_images(
@@ -358,8 +364,16 @@ def replace_single_range_with_content(
         ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
-        text_obj = text_range.getText()
-        text_range, guard = _guard_whole_text_para(model, text_obj, text_range)
+        guard = None
+        if not record_changes.is_recording_changes(model):
+            text_range, guard = guard_whole_text(text_obj, text_range)
+        if guard is not None:
+            kept_shapes = [
+                (shape, name, _anchor_paragraph(text_obj, shape))
+                for shape, name in _uncarried_shapes(model, text_obj)
+            ]
+            if not html_import.within_one_paragraph(text_range):
+                _dispose_replaced_at_para_objects(text_range, prepared)
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -402,7 +416,7 @@ def replace_single_range_with_content(
                 else None
             )
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                strike_keeping_comments(model, cursor)
+                html_block_replace.clear_or_strike(model, cursor, keep_para_objects=guard is not None)
             prepped = html_import.prep_import_html(
                 prepared,
                 model,
@@ -476,63 +490,90 @@ def replace_single_range_with_content(
                 _drop_guard_paragraph(model, text_obj, guard)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
-            return write_report.WriteReport(
+            rep = write_report.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
                 unplaced_bookmarks=placed.unplaced,
                 missing_pictures=missing_pictures,
+                dropped_datetimes=prepped.dropped_datetimes,
             )
-
-        # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
-        # whole-paragraph ranges apply all data-lo-* attributes whether recording or not; partial
-        # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
-        # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
-        if inline_preserve:
-            # Reached only if paragraph_format could not be read; carry hosts so this fallback
-            # behaves like a normal partial plan for both host-property restore and break checks.
-            log.debug("replace_single_range_with_content: paragraph_format could not be read; using block fallback")
-            plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
         else:
-            plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
-        if not plan.whole_paragraphs:
-            with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
-                strike_keeping_comments(model, cursor)
-            # Same as the inline path above, plus insert_start_anchor must anchor past
-            # the struck text so data-lo-style lands on the imported paragraphs.
-            cursor.collapseToEnd()
-        try:
-            rep = html_block_replace.import_block_range_replace(
-                model,
-                ctx,
-                text_range,
-                cursor,
-                prepared,
-                plan,
-                break_error_code=break_error_code,
-            )
-            if guard is not None:
-                _drop_guard_paragraph(model, text_obj, guard)
-            return rep
-        except Exception as e:
-            reraise_if_disposed(e)
-            if isinstance(e, ToolExecutionError) and e.code in (
-                "MARKUP_IN_CONTROL",
-                "OBJECT_IN_REPLACE_RANGE",
-                "OBJECT_IN_ANCHOR_RANGE",
-            ):
+            # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
+            # whole-paragraph ranges apply all data-lo-* attributes whether recording or not; partial
+            # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
+            # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
+            if inline_preserve:
+                # Reached only if paragraph_format could not be read; carry hosts so this fallback
+                # behaves like a normal partial plan for both host-property restore and break checks.
+                log.debug("replace_single_range_with_content: paragraph_format could not be read; using block fallback")
+                plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
+            else:
+                plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
+            if not plan.whole_paragraphs:
+                with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
+                    html_block_replace.clear_or_strike(model, cursor, keep_para_objects=guard is not None)
+                # Same as the inline path above, plus insert_start_anchor must anchor past
+                # the struck text so data-lo-style lands on the imported paragraphs.
+                cursor.collapseToEnd()
+            try:
+                rep = html_block_replace.import_block_range_replace(
+                    model,
+                    ctx,
+                    text_range,
+                    cursor,
+                    prepared,
+                    plan,
+                    break_error_code=break_error_code,
+                    keep_para_objects=guard is not None,
+                )
+                if guard is not None:
+                    _drop_guard_paragraph(model, text_obj, guard)
+            except Exception as e:
+                reraise_if_disposed(e)
+                if isinstance(e, ToolExecutionError) and e.code in (
+                    "MARKUP_IN_CONTROL",
+                    "OBJECT_IN_REPLACE_RANGE",
+                    "OBJECT_IN_ANCHOR_RANGE",
+                ):
+                    raise
+                # Block/rich HTML into a table cell can raise an empty RuntimeException from the StarWriter
+                # HTML import (nested-XText cursor mapping). Surface a clear, actionable message instead of
+                # the opaque error; the atomic wrapper rolls back the partial edit either way.
+                if in_table_cell and html_import_styles.content_has_block_markup(prepared):
+                    raise ToolExecutionError(
+                        "Rich/block HTML can't be inserted inside a table cell yet (the LibreOffice HTML "
+                        "import mishandles nested cell text). Use plain text or inline tags only inside "
+                        "table cells, or place block/rich content outside the table.",
+                        code="TABLE_BLOCK_IN_CELL",
+                    ) from e
                 raise
-            # Block/rich HTML into a table cell can raise an empty RuntimeException from the StarWriter
-            # HTML import (nested-XText cursor mapping). Surface a clear, actionable message instead of
-            # the opaque error; the atomic wrapper rolls back the partial edit either way.
-            if in_table_cell and html_import_styles.content_has_block_markup(prepared):
-                raise ToolExecutionError(
-                    "Rich/block HTML can't be inserted inside a table cell yet (the LibreOffice HTML "
-                    "import mishandles nested cell text). Use plain text or inline tags only inside "
-                    "table cells, or place block/rich content outside the table.",
-                    code="TABLE_BLOCK_IN_CELL",
-                ) from e
-            raise
+    if kept_shapes:
+        # Filter to still-live shapes before calling _moved_shapes: getAnchor() on a
+        # deleted frame aborts LibreOffice, and on a deleted drawing shape returns None.
+        live = [shape for shape, _anchor in region_shapes(model, text_obj)[0]]
+        surviving = [
+            entry for entry in kept_shapes if any(uno_same(entry[0], other) for other in live)
+        ]
+        rep.moved_shapes = _moved_shapes(text_obj, surviving)
+    return rep
+
+
+def _dispose_replaced_at_para_objects(text_range: Any, prepared: str) -> None:
+    """Dispose ``AT_PARAGRAPH`` pictures and rebuilt frames in *text_range* before a stepped clear.
+
+    ``keep_placeholder_images`` has already captured carried pictures and swapped unchanged frames
+    for markers in *prepared*. Disposing ``AT_PARAGRAPH`` pictures and frames whose wrappers remain
+    in *prepared* (rebuilt by the HTML import because their inner text changed) prevents dropped
+    picture wrappers from surviving and edited frames or new ``<img>`` tags from leaving duplicates.
+    """
+    rebuilt = image_placeholders.carried_frame_ids(prepared)
+    for el in iter_elements(enumerable_range(text_range).createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
+            if is_graphic(obj) or image_placeholders.carries_frame_object(rebuilt, shape_name(obj)):
+                obj.dispose()
 
 
 def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
@@ -592,6 +633,16 @@ def _anchor_paragraph(text_obj: Any, shape: Any) -> int:
     )
 
 
+def _moved_shapes(text_obj: Any, kept: Sequence[tuple[Any, str, int]]) -> list[str]:
+    """Names of shapes in *kept* (``(shape, name, old_para)``) whose anchor paragraph changed."""
+    return [
+        name
+        for shape, name, old in kept
+        if shape.getPropertyValue("VertOrientRelation") not in _PAGE_RELATIONS
+        and _anchor_paragraph(text_obj, shape) != old
+    ]
+
+
 def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
     """Delete the text of *text_obj* so that floating shapes anchored in it stay.
 
@@ -641,51 +692,10 @@ def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
     return guard
 
 
-def _guard_whole_text_para(model: Any, text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
-    """Add a trailing guard paragraph when *text_range* spans all of a single-paragraph *text_obj*.
-
-    Deleting from start to end of a section takes its ``AT_PARAGRAPH`` frames and shapes
-    with it (``IsSelectFrameAnchoredAtPara``, ``sw/source/core/undo/undobj.cxx``). Inserting a
-    trailing paragraph shifts ``IsAtEndOfSection2`` off the deleted paragraph until
-    ``_drop_guard_paragraph`` removes the guard after import. Returns ``(text_range, None)``
-    when no guard is needed, or ``(para_range, guard)`` because inserting at
-    ``text_obj.getEnd()`` expands *text_range* past the break.
-    """
-    if (
-        record_changes.is_recording_changes(model)
-        or not html_import.within_one_paragraph(text_range)
-        or text_obj.compareRegionStarts(text_range.getStart(), text_obj.getStart()) != 0
-        or text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0
-        or not any(
-            shape.getPropertyValue("AnchorType").value == "AT_PARAGRAPH"
-            and uno_same(anchor.getText(), text_obj)
-            for shape, anchor in region_shapes(model, text_obj)[0]
-        )
-    ):
-        return text_range, None
-    text_obj.insertControlCharacter(text_obj.getEnd(), PARAGRAPH_BREAK, False)
-    guard = text_obj.createTextCursorByRange(text_obj.getEnd())
-    para = text_obj.createTextCursorByRange(text_obj.getStart())
-    para.gotoEndOfParagraph(True)
-    return para, guard
-
-
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` or ``_guard_whole_text_para`` added."""
-    paras = list(iter_elements(text_obj.createEnumeration()))
-    # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
-    if len(paras) >= 2 and supports_service(paras[-2], "com.sun.star.text.TextTable"):
-        return
-    # Nothing was imported: deleting the break would then cover the whole text and take the
-    # shapes. A break at the start leaves them all behind it, so that paragraph can go instead.
-    empty = len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras)
+    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` or ``guard_whole_text`` added."""
     with record_changes.record_changes(model, False):
-        if empty:
-            text_obj.insertControlCharacter(text_obj.getStart(), PARAGRAPH_BREAK, False)
-        guard.goLeft(1, True)
-        guard.setString("")
-        if empty:
-            next(iter_elements(text_obj.createEnumeration())).dispose()
+        drop_guard_paragraph(text_obj, guard)
 
 
 def _clear_region(
@@ -1255,6 +1265,7 @@ def replace_xtext_with_html(
         style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
         duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
+        dropped_datetimes=prepped.dropped_datetimes,
     )
     title = next_agent_edit_undo_title()
     has_table = "<table" in prepared.lower()
@@ -1458,10 +1469,8 @@ def replace_xtext_with_html(
             mutate()
         # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
         if not clearing:
-            report.moved_shapes = [
-                name
-                for (shape, name), old in zip(uncarried, old_paragraphs)
-                if shape.getPropertyValue("VertOrientRelation") not in _PAGE_RELATIONS
-                and _anchor_paragraph(text_obj, shape) != old
-            ]
+            report.moved_shapes = _moved_shapes(
+                text_obj,
+                [(shape, name, old) for (shape, name), old in zip(uncarried, old_paragraphs)],
+            )
     return report

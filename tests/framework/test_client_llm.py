@@ -3250,13 +3250,14 @@ def test_stream_error_closes_without_draining(client):
     conns[0].close.assert_called()
 
 
-def test_clean_stream_still_drains(client):
+def test_clean_stream_keeps_connection_open(client):
     resp = create_mock_http_response(sse_lines=_sse_content_lines("Hello"))
     with patch("http.client.HTTPSConnection") as mock_https:
         conns = _https_steps(mock_https, resp)
         result = client.stream_request_with_tools(messages=[{"role": "user", "content": "Hi"}], max_tokens=10)
     assert result["content"] == "Hello"
-    resp.read.assert_called()
+    resp.close.assert_called_once()
+    resp.read.assert_not_called()
     conns[0].close.assert_not_called()
 
 
@@ -3309,7 +3310,6 @@ def test_reused_keepalive_resends_without_provider_busy(client):
         assert all("Provider busy" not in line for line in statuses)
         remember.assert_not_called()
         assert mock_https.call_count == 2
-        ok.read.assert_called()
     finally:
         stale_sock.close()
 

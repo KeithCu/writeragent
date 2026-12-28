@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for HTML import ruby write (apply_content)."""
 
+import base64
 import http.server
 import os
 import re
@@ -8664,6 +8665,483 @@ def test_insert_before_inline_and_guarded_keep_list_uno(ctx: Any) -> None:
         assert after[2].getPropertyValue("ParaLeftMargin") == 1000
         assert after[3].getPropertyValue("NumberingIsNumber") is False
         assert after[3].getPropertyValue("ListLabelString") == ""
+
+
+@native_test
+def test_insert_before_recording_keeps_list_numbering_and_keep_flags_uno(ctx: Any) -> None:
+    """With Track Changes recording, inserting before a list clause keeps numbering and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        # 1. Block <p> before restart=1 stays "1." (not "3.") across live, Undo/Redo, ODT reload + Reject All.
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Inserted note</p>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert [p.getString() for p in after] == ["First item", "Second item", "Inserted note", "Third item"]
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[3].getPropertyValue("ListLabelString") == "1."
+        assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[3].getPropertyValue("NumberingStartValue") == 1
+        doc.getUndoManager().undo()
+        undone = body_paragraphs(doc.getText())
+        assert [p.getString() for p in undone] == ["First item", "Second item", "Third item"]
+        assert undone[2].getPropertyValue("ListLabelString") == "1."
+        assert undone[2].getPropertyValue("ParaIsNumberingRestart") is True
+        doc.getUndoManager().redo()
+        redone = body_paragraphs(doc.getText())
+        assert [p.getString() for p in redone] == ["First item", "Second item", "Inserted note", "Third item"]
+        assert redone[3].getPropertyValue("ListLabelString") == "1."
+        assert redone[3].getPropertyValue("ParaIsNumberingRestart") is True
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            odt_url = uno.systemPathToFileUrl(os.path.join(tmpdir, "restarted.odt"))
+            doc.storeToURL(odt_url, (create_property_value("FilterName", "writer8"),))
+            desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            reloaded = desktop.loadComponentFromURL(
+                odt_url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+            try:
+                reject_all_changes(reloaded, ctx)
+                rej_odt = body_paragraphs(reloaded.getText())
+                assert [p.getString() for p in rej_odt] == ["First item", "Second item", "Third item"]
+                assert rej_odt[2].getPropertyValue("ListLabelString") == "1."
+                assert rej_odt[2].getPropertyValue("ParaIsNumberingRestart") is True
+                assert rej_odt[2].getPropertyValue("NumberingStartValue") == 1
+            finally:
+                TestingFactory.close_doc(reloaded)
+
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert [p.getString() for p in rej] == ["First item", "Second item", "Third item"]
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 2. Block <ol><li> with review_mode("record") keeps "1." on live and Accept All.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        with review_mode("record"):
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Third item",
+                position="before",
+                content="<ol><li>Added A</li><li>Added B</li></ol>",
+            )
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True, res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[4].getPropertyValue("ListLabelString") == "1."
+        assert after[4].getPropertyValue("ParaIsNumberingRestart") is True
+        accept_all_changes(doc, ctx)
+        acc = body_paragraphs(doc.getText())
+        assert acc[4].getPropertyValue("ListLabelString") == "1."
+        assert acc[4].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 3. exit_list=False before uncounted clause and target="beginning" before restart=3.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        doc.setPropertyValue("RecordChanges", True)
+        cur = doc.getText().createTextCursorByRange(paras[2].getStart())
+        html_insert.insert_html_at_cursor(doc, ctx, cur, "<p>Inserted</p>", exit_list=False)
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getPropertyValue("NumberingIsNumber") is True
+        assert after[2].getPropertyValue("ListLabelString") == "3."
+        assert after[3].getPropertyValue("NumberingIsNumber") is False
+        assert after[3].getPropertyValue("ListLabelString") == ""
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+        assert rej[2].getPropertyValue("ListLabelString") == ""
+
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item"))
+        paras[0].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[0].setPropertyValue("NumberingStartValue", 3)
+        doc.setPropertyValue("RecordChanges", True)
+        html_insert.insert_content_at_position(doc, ctx, "<p>Preamble</p>", "beginning")
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[0].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyValue("ListLabelString") == "3."
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is True
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[0].getPropertyValue("ListLabelString") == "3."
+        assert rej[0].getPropertyValue("ParaIsNumberingRestart") is True
+
+        # 4. Inline markup before restart=1 + keep/split overrides and before uncounted clause.
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+        paras[2].setPropertyValue("NumberingStartValue", 1)
+        paras[2].setPropertyValue("ParaKeepTogether", True)
+        paras[2].setPropertyValue("ParaSplit", False)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<b>Note:</b> ",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "Note: Third item"
+        assert after[2].getPropertyValue("ListLabelString") == "1."
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("ParaKeepTogether") is True
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[2].getPropertyValue("ParaSplit") is False
+        assert after[2].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getString() == "Third item"
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaKeepTogether") is True
+        assert rej[2].getPropertyValue("ParaSplit") is False
+
+        reset_body(doc, ctx)
+        paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+        paras[2].setPropertyValue("NumberingIsNumber", False)
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<i>See</i> ",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(doc.getText())
+        assert after[2].getString() == "See Third item"
+        assert after[2].getPropertyValue("NumberingIsNumber") is False
+        assert after[2].getPropertyValue("ListLabelString") == ""
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert rej[2].getString() == "Third item"
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+
+
+@native_test
+def test_insert_before_styled_start_keeps_list_numbering_and_keep_flags_uno(ctx: Any) -> None:
+    """Inserting a block before a clause starting in bold or a character style keeps restart and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+
+        def seed(*, char_style: str | None = None) -> None:
+            reset_body(doc, ctx)
+            paras = _seed_numbered_clauses(doc, ("First item", "Second item", "Third item"))
+            paras[2].setPropertyValue("ParaIsNumberingRestart", True)
+            paras[2].setPropertyValue("NumberingStartValue", 1)
+            paras[2].setPropertyValue("ParaKeepTogether", True)
+            paras[2].setPropertyValue("ParaSplit", False)
+            first_word = doc.getText().createTextCursorByRange(paras[2].getStart())
+            first_word.goRight(len("Third"), True)
+            if char_style is not None:
+                first_word.setPropertyValue("CharStyleName", char_style)
+            else:
+                first_word.setPropertyValue("CharWeight", BOLD)
+
+        for recording in (False, True):
+            seed()
+            doc.setPropertyValue("RecordChanges", recording)
+            res = tool.execute(
+                native_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Third item",
+                position="before",
+                content="<p>Ins</p>",
+            )
+            assert res["status"] == "ok", (recording, res)
+            after = body_paragraphs(doc.getText())
+            assert [p.getString() for p in after] == ["First item", "Second item", "Ins", "Third item"]
+            assert after[2].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+            assert after[2].getPropertyState("ParaSplit").value == "DEFAULT_VALUE"
+            assert after[3].getPropertyValue("ListLabelString") == "1."
+            assert after[3].getPropertyValue("ParaIsNumberingRestart") is True
+            assert after[3].getPropertyValue("NumberingStartValue") == 1
+            assert after[3].getPropertyValue("ParaKeepTogether") is True
+            assert after[3].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+            assert after[3].getPropertyValue("ParaSplit") is False
+            assert after[3].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+            doc.getUndoManager().undo()
+            undone = body_paragraphs(doc.getText())
+            assert [p.getString() for p in undone] == ["First item", "Second item", "Third item"]
+            assert undone[2].getPropertyValue("ListLabelString") == "1."
+            assert undone[2].getPropertyValue("ParaIsNumberingRestart") is True
+            assert undone[2].getPropertyValue("ParaKeepTogether") is True
+            doc.getUndoManager().redo()
+            redone = body_paragraphs(doc.getText())
+            assert [p.getString() for p in redone] == ["First item", "Second item", "Ins", "Third item"]
+            assert redone[3].getPropertyValue("ListLabelString") == "1."
+            assert redone[3].getPropertyValue("ParaIsNumberingRestart") is True
+            assert redone[3].getPropertyValue("ParaKeepTogether") is True
+
+        # Recording only: fresh insert has one Insert redline and Reject All keeps restart and keep.
+        seed()
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Ins</p>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(doc.getText())
+        assert [p.getString() for p in rej] == ["First item", "Second item", "Third item"]
+        assert rej[2].getPropertyValue("ListLabelString") == "1."
+        assert rej[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert rej[2].getPropertyValue("ParaKeepTogether") is True
+
+        # Recording with a character-style start keeps the restarted label.
+        seed(char_style="Emphasis")
+        doc.setPropertyValue("RecordChanges", True)
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Third item",
+            position="before",
+            content="<p>Ins</p>",
+        )
+        assert res["status"] == "ok", res
+        after = body_paragraphs(doc.getText())
+        assert [p.getString() for p in after] == ["First item", "Second item", "Ins", "Third item"]
+        assert after[3].getPropertyValue("ListLabelString") == "1."
+
+
+@native_test
+def test_insert_before_recording_keeps_outline_heading_numbering_and_keep_flags_uno(ctx: Any) -> None:
+    """With Track Changes recording, inserting before an outline heading keeps numbering and keep flags."""
+    tool = ApplyDocumentContent()
+
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        enable_chapter_numbering(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, "Chapter One", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+        cur.setPropertyValue("ParaKeepTogether", False)
+        cur.setPropertyValue("ParaSplit", False)
+        text.insertString(cur, "Chapter Five", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("NumberingIsNumber", False)
+        text.insertString(cur, "Uncounted Chapter", False)
+        doc.setPropertyValue("RecordChanges", True)
+
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Chapter Five",
+            position="before",
+            content="<h2>Added Heading</h2>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert"]
+        after = body_paragraphs(text)
+        assert after[1].getPropertyValue("ParaIsNumberingRestart") is False
+        assert after[1].getPropertyState("ParaKeepTogether").value == "DEFAULT_VALUE"
+        assert after[1].getPropertyState("ParaSplit").value == "DEFAULT_VALUE"
+        assert after[2].getPropertyValue("ListLabelString") == "5"
+        assert after[2].getPropertyValue("ParaIsNumberingRestart") is True
+        assert after[2].getPropertyValue("ParaKeepTogether") is False
+        assert after[2].getPropertyState("ParaKeepTogether").value == "DIRECT_VALUE"
+        assert after[2].getPropertyValue("ParaSplit") is False
+        assert after[2].getPropertyState("ParaSplit").value == "DIRECT_VALUE"
+
+        res = tool.execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Uncounted Chapter",
+            position="before",
+            content="<h2>Added Before Uncounted</h2>",
+        )
+        assert res["status"] == "ok", res
+        assert list_redline_types(doc) == ["Insert", "Insert"]
+        after = body_paragraphs(text)
+        assert after[3].getPropertyValue("NumberingIsNumber") is True
+        assert after[4].getPropertyValue("NumberingIsNumber") is False
+        assert after[4].getPropertyValue("ListLabelString") == ""
+
+        reject_all_changes(doc, ctx)
+        rej = body_paragraphs(text)
+        assert [p.getString() for p in rej] == ["Chapter One", "Chapter Five", "Uncounted Chapter"]
+        assert rej[1].getPropertyValue("ListLabelString") == "5"
+        assert rej[1].getPropertyValue("ParaIsNumberingRestart") is True
+        assert rej[1].getPropertyValue("ParaKeepTogether") is False
+        assert rej[1].getPropertyValue("ParaSplit") is False
+        assert rej[2].getPropertyValue("NumberingIsNumber") is False
+        assert rej[2].getPropertyValue("ListLabelString") == ""
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any, doc: Any) -> None:
+    """Inline markup and empty <p></p> keep direct breaks/page style; block inserts still move them."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    # Inline markup at paragraph start keeps PAGE_BEFORE/AFTER/BOTH, with Undo/Redo.
+    for brk in (PAGE_BEFORE, PAGE_AFTER, PAGE_BOTH):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("BreakType", brk)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+        assert res["status"] == "ok", (brk.value, res)
+        after = body_paragraphs(text)
+        assert after[1].getString() == "Note: Target"
+        assert after[1].getPropertyValue("BreakType") == brk
+        assert after[1].getPropertyState("BreakType").value == "DIRECT_VALUE"
+        if brk == PAGE_BEFORE:
+            undo_mgr.undo()
+            undone = body_paragraphs(text)
+            assert undone[1].getString() == "Target"
+            assert undone[1].getPropertyValue("BreakType") == PAGE_BEFORE
+            undo_mgr.redo()
+            redone = body_paragraphs(text)
+            assert redone[1].getString() == "Note: Target"
+            assert redone[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # Inline markup with <br> and direct PageDescName + PageNumberOffset survive.
+    seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+    target = body_paragraphs(text)[1]
+    target.setPropertyValue("PageDescName", "First Page")
+    target.setPropertyValue("PageNumberOffset", 3)
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b><br>")
+    assert res["status"] == "ok", res
+    after = body_paragraphs(text)
+    assert after[1].getString() == "Note:\nTarget"
+    assert after[1].getPropertyValue("PageDescName") == "First Page"
+    assert after[1].getPropertyValue("PageNumberOffset") == 3
+
+    # Empty <p></p> before plain, bold-start, beginning, and PageDescName targets keeps the break.
+    for bold, kwargs, page_desc in (
+        (False, {"target": "search", "old_content": "Target", "position": "before"}, False),
+        (True, {"target": "search", "old_content": "Target", "position": "before"}, False),
+        (True, {"target": "search", "old_content": "Target", "position": "before"}, True),
+        (False, {"target": "beginning"}, False),
+    ):
+        idx = 0 if kwargs["target"] == "beginning" else 1
+        rows = [("Standard", "Target"), ("Standard", "After")] if idx == 0 else [
+            ("Standard", "Before"),
+            ("Standard", "Target"),
+            ("Standard", "After"),
+        ]
+        seed_styled_body(doc, rows)
+        target = body_paragraphs(text)[idx]
+        if bold:
+            cur = text.createTextCursorByRange(target)
+            cur.setPropertyValue("CharWeight", BOLD)
+        if page_desc:
+            target.setPropertyValue("PageDescName", "First Page")
+            target.setPropertyValue("PageNumberOffset", 3)
+        else:
+            target.setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, content="<p></p>", **kwargs)
+        assert res["status"] == "ok", (bold, kwargs, page_desc, res)
+        kept = body_paragraphs(text)[idx]
+        assert kept.getString() == "Target"
+        if page_desc:
+            assert kept.getPropertyValue("PageDescName") == "First Page"
+            assert kept.getPropertyValue("PageNumberOffset") == 3
+        else:
+            assert kept.getPropertyValue("BreakType") == PAGE_BEFORE
+            assert kept.getPropertyState("BreakType").value == "DIRECT_VALUE"
+
+    # Empty <p></p> into a standalone empty paragraph keeps PAGE_BEFORE.
+    seed_styled_body(doc, [("Standard", "Before"), ("Standard", ""), ("Standard", "After")])
+    target = body_paragraphs(text)[1]
+    target.setPropertyValue("BreakType", PAGE_BEFORE)
+    cur = text.createTextCursorByRange(target.getStart())
+    html_insert.insert_content_at_position(doc, ctx, "<p></p>", "selection", selection=cur)
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # Style-borne break stays inherited; direct NONE override stays direct.
+    h1 = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    h1.setPropertyValue("BreakType", PAGE_BEFORE)
+    seed_styled_body(doc, [("Standard", "Before"), ("Heading 1", "Target"), ("Standard", "After")])
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+    assert res["status"] == "ok", res
+    styled_after = body_paragraphs(text)[1]
+    assert styled_after.getPropertyValue("BreakType") == PAGE_BEFORE
+    assert styled_after.getPropertyState("BreakType").value == "DEFAULT_VALUE"
+
+    seed_styled_body(doc, [("Standard", "Before"), ("Heading 1", "Target"), ("Standard", "After")])
+    body_paragraphs(text)[1].setPropertyValue("BreakType", BREAK_NONE)
+    res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<b>Note:</b> ")
+    assert res["status"] == "ok", res
+    none_after = body_paragraphs(text)[1]
+    assert none_after.getPropertyValue("BreakType") == BREAK_NONE
+    assert none_after.getPropertyState("BreakType").value == "DIRECT_VALUE"
+
+    # Block inserts that add a paragraph still move PAGE_BEFORE onto the first added block.
+    for bold in (False, True):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        if bold:
+            cur = text.createTextCursorByRange(target)
+            cur.setPropertyValue("CharWeight", BOLD)
+        target.setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content="<p>Intro</p>")
+        assert res["status"] == "ok", (bold, res)
+        after = body_paragraphs(text)
+        assert [p.getString() for p in after] == ["Before", "Intro", "Target", "After"]
+        assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        assert after[2].getPropertyValue("BreakType") == BREAK_NONE
+
+    # Inline markup that LibreOffice splits into its own paragraph (floated image or anchor)
+    # moves PAGE_BEFORE onto the new paragraph without duplicating it on the target.
+    png_b64 = base64.b64encode(Path(logo_32_path()).read_bytes()).decode("ascii")
+    for label, html, expected_texts in (
+        (
+            "floated_img",
+            f'<img src="data:image/png;base64,{png_b64}" align="left">',
+            ["Before", "", "Target", "After"],
+        ),
+        (
+            "anchor_leadin",
+            '<a name="x"></a><b>x</b> ',
+            ["Before", "x", " Target", "After"],
+        ),
+    ):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=html)
+        assert res["status"] == "ok", (label, res)
+        after = body_paragraphs(text)
+        assert [p.getString() for p in after] == expected_texts, label
+        assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE, label
+        assert after[2].getPropertyValue("BreakType") == BREAK_NONE, label
 
 
 @native_test

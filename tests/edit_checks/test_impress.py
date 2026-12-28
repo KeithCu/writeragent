@@ -314,6 +314,39 @@ def test_impress_save_odp_allows_new_master_shape_theme_when_rgb_matches() -> No
     assert impress_save_differences([open_0, open_themed], copy.deepcopy(open_0), odp_saved) != []
 
 
+def test_impress_save_odf_allows_theme_when_before_style_was_none() -> None:
+    """In ODF, a fill or outline that was NONE before the edit allows theme -1 reloading as the style theme when RGB matches."""
+    before_shape = _shape("ObjText")
+    before_shape["fill"] = {"style": "NONE"}
+    before_shape["outline"] = {"style": "NONE"}
+    open_0 = _snap([_slide("Canvas", shapes=[before_shape])])
+
+    after_shape = _shape("ObjText", fill_color=0xCC3300)
+    after_shape["fill"]["theme"] = -1
+    after_shape["outline"] = {"style": "SOLID", "color": 0xCC3300, "theme": -1, "width": 50, "transparency": 0}
+    open_1 = _snap([_slide("Canvas", shapes=[after_shape])])
+
+    saved_after = copy.deepcopy(open_1)
+    saved_after["slides"][0]["shapes"][0]["fill"]["theme"] = 4
+    saved_after["slides"][0]["shapes"][0]["outline"]["theme"] = 4
+    assert impress_save_differences([open_0, open_1], copy.deepcopy(open_0), saved_after) == []
+
+    # RGB drift, open theme != -1, non-NONE pre-edit theme drift, and .pptx still fail.
+    bad_rgb = copy.deepcopy(saved_after)
+    bad_rgb["slides"][0]["shapes"][0]["fill"]["color"] = 0x112233
+    assert impress_save_differences([open_0, open_1], copy.deepcopy(open_0), bad_rgb) != []
+
+    open_themed = copy.deepcopy(open_1)
+    open_themed["slides"][0]["shapes"][0]["fill"]["theme"] = 5
+    assert impress_save_differences([open_0, open_themed], copy.deepcopy(open_0), saved_after) != []
+
+    solid_before = copy.deepcopy(open_0)
+    solid_before["slides"][0]["shapes"][0]["fill"] = {"style": "SOLID", "transparency": 0, "color": 0x336699, "theme": 3}
+    assert impress_save_differences([solid_before, open_1], copy.deepcopy(solid_before), saved_after) != []
+
+    assert impress_save_differences([open_0, open_1], _pptx(open_0), _pptx(saved_after)) != []
+
+
 def test_impress_undo_tolerates_small_table_size_rounding_only() -> None:
     """UNDO_VIEW_ONLY tolerates <=2 unit TableShape size rounding on undo, rejecting >2, non-tables, and non-undo checks."""
     tbl = {**_shape("Table1"), "type": "TableShape", "size": (21000, 9000)}

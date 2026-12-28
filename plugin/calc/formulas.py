@@ -20,9 +20,12 @@
 Provides built-in Calc function discovery and arbitrary formula pre-evaluation tools.
 
 ``EvaluateFormula`` copies the active sheet to a temporary sheet, restores
-copied formula references shifted by the copy, writes the formula at a bare cell
-coordinate on the copy (a sheet prefix is not followed, and a defined name is
-rejected), reads the result, and removes the copy in a ``finally``. An empty
+copied sheet-local named ranges and formula references shifted by the copy,
+writes the formula at a bare cell coordinate on the copy (a sheet prefix is not
+followed, and a defined name is rejected), reads the result (temporarily
+enabling AutoCalc if off so the cell is calculated; only the live cells this
+formula reads and ``==`` forced formulas are recalculated, while other dirty
+live formulas stay as they are), and removes the copy in a ``finally``. An empty
 scratch sheet would evaluate ``=A1+B1`` to 0.
 """
 
@@ -44,7 +47,7 @@ else:
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
 from plugin.calc.array_formula import nests_py_call, returns_array
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import cell_value_and_type, restore_copied_formulas
+from plugin.calc.calc_utils import cell_value_and_type, restore_copied_formulas, restore_copied_named_ranges
 from plugin.calc.error_detector import ERROR_TYPES
 from plugin.calc.formula_dialect import make_cell_address, to_api
 from plugin.framework.errors import ToolExecutionError, is_disposal, make_tool_ok, reraise_if_disposed, uno_read
@@ -179,6 +182,8 @@ class EvaluateFormula(ToolCalcErrorBase):
     is_mutation: bool | None = False
 
     def requires_document_lock(self, arguments: Any = None) -> bool:
+        # Copies and deletes a temporary sheet on the workbook (under an undo
+        # guard), so it must serialize with mutations despite is_mutation=False.
         return True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -206,7 +211,8 @@ class EvaluateFormula(ToolCalcErrorBase):
 
         active_sheet = CalcBridge(doc).get_active_sheet()
         active_name = active_sheet.getName()
-        ref_pos = make_cell_address(active_sheet.getRangeAddress().Sheet, col, row)
+        active_idx = int(active_sheet.getRangeAddress().Sheet)
+        ref_pos = make_cell_address(active_idx, col, row)
         formula_string = to_api(doc, formula_string, ref_pos)
 
         counter = 0
@@ -221,11 +227,14 @@ class EvaluateFormula(ToolCalcErrorBase):
             cleanup_msg = f"Failed to clean up temporary evaluation sheet '{temp_sheet_name}'"
             try:
                 sheet = sheets.getByName(temp_sheet_name)
+                dst_idx = int(sheet.getRangeAddress().Sheet)
                 # ScDocument::CopyTab (sc/source/core/data/documen2.cxx:932-937) shifts relative
-                # cross-sheet references by the copy distance, so without this an unrestored
-                # =Src.A1 reads the next sheet along and the result differs from the live sheet.
-                unfixed = restore_copied_formulas(active_sheet, sheet)
-                result = self._evaluate_on_copy(sheet, col, row, formula_string, cell_address)
+                # cross-sheet references by the copy distance, so without restoring sheet-local
+                # named ranges and formulas first an unrestored =Src.A1 reads the next sheet along
+                # and the result differs from the live sheet.
+                unfixed = restore_copied_named_ranges(doc, active_sheet, sheet, active_idx, dst_idx)
+                unfixed.extend(restore_copied_formulas(active_sheet, sheet))
+                result = self._evaluate_on_copy(doc, sheet, col, row, formula_string, cell_address)
             except BaseException as exc:
                 cleaned = _drop_eval_sheet(sheets, temp_sheet_name, undo_guard)
                 # A failed cleanup turns an ordinary evaluation error into a
@@ -237,7 +246,7 @@ class EvaluateFormula(ToolCalcErrorBase):
                 raise
             warnings: list[str] = []
             if unfixed:
-                noun = "formula" if len(unfixed) == 1 else "formulas"
+                noun = "reference" if len(unfixed) == 1 else "references"
                 warnings.append(
                     f"Could not restore {len(unfixed)} copied {noun} (first: {unfixed[0]}); "
                     "the result may differ from the live sheet."
@@ -250,6 +259,7 @@ class EvaluateFormula(ToolCalcErrorBase):
 
     def _evaluate_on_copy(
         self,
+        doc: Any,
         sheet: Any,
         col: int,
         row: int,
@@ -264,23 +274,36 @@ class EvaluateFormula(ToolCalcErrorBase):
             reraise_if_disposed(e)
             return self._tool_error(f"Invalid cell context address '{cell_address}': {e}", code="INVALID_PARAM")
 
+        # With AutoCalc off, setFormula leaves the cell uncalculated (value 0, Error 0).
+        # Turning it on only while writing and reading this cell avoids doc.calculate();
+        # only the live cells this formula reads (ScFormulaCell::NeedsInterpret,
+        # sc/inc/formulacell.hxx:440-452) and == forced formulas (ScDocument::SetAutoCalc,
+        # sc/source/core/data/documen7.cxx:602-613; sc/source/core/tool/compiler.cxx:5150-5151)
+        # are recalculated, while other dirty live formulas stay as they are.
+        was_auto_calc = bool(doc.isAutomaticCalculationEnabled())
+        if not was_auto_calc:
+            doc.enableAutomaticCalculation(True)
         try:
-            cell.setFormula(formula_string)
-        except Exception as e:
-            reraise_if_disposed(e)
-            return self._tool_error(f"Failed to set formula '{formula_string}' at cell '{cell_address}': {e}")
+            try:
+                cell.setFormula(formula_string)
+            except Exception as e:
+                reraise_if_disposed(e)
+                return self._tool_error(f"Failed to set formula '{formula_string}' at cell '{cell_address}': {e}")
 
-        error_code = cell.Error
-        if error_code != 0:
-            return self._tool_error(
-                formula_evaluation_error_message(error_code),
-                code="CALC_ERROR",
-                top_level={"error_code": error_code},
+            error_code = cell.Error
+            if error_code != 0:
+                return self._tool_error(
+                    formula_evaluation_error_message(error_code),
+                    code="CALC_ERROR",
+                    top_level={"error_code": error_code},
+                )
+
+            result, result_type_str = cell_value_and_type(
+                cell, formula_error_as_string=False, empty_as_none=False
             )
-
-        result, result_type_str = cell_value_and_type(
-            cell, formula_error_as_string=False, empty_as_none=False
-        )
+        finally:
+            if not was_auto_calc:
+                quiet_probe_cleanup(lambda: doc.enableAutomaticCalculation(False), "enableAutomaticCalculation")
 
         eval_result = make_tool_ok(formula=formula_string, result=result, result_type=result_type_str)
         if returns_array(formula_string):

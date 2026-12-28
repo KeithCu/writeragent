@@ -211,6 +211,28 @@ def test_rewrite_exported_field_spans_preserves_header_field_attributes(span: st
     assert rewrite_exported_field_spans(f"<p>{span}</p>", nonce="test1234") == f"<p>{expected_token}</p>"
 
 
+@pytest.mark.parametrize(
+    "span, expected_dropped",
+    [
+        ('<span title="date" data-fixed="true" data-datetime="2024-03-24T10:00">x</span>', ["2024-03-24T10:00"]),
+        ('<span title="date" data-fixed="true" data-datetime="2024-03-24T10:00:00Z">x</span>', ["2024-03-24T10:00:00Z"]),
+        ('<span title="date" data-fixed="true" data-datetime="2024-03-24 10:00:00">x</span>', ["2024-03-24 10:00:00"]),
+        ('<span title="date" data-fixed="true" data-datetime="20240324">x</span>', ["20240324"]),
+        ('<span title="time" data-fixed="true" data-datetime="2024-03-24">14:30:00</span>', ["2024-03-24"]),
+        ('<span title="date" data-fixed="true" data-datetime="2024-02-30">x</span>', ["2024-02-30"]),
+        ('<span title="date" data-fixed="true" data-datetime="2024-24-03">x</span>', ["2024-24-03"]),
+        ('<span title="time" data-fixed="true" data-datetime="2024-03-24T25:61:00">x</span>', ["2024-03-24T25:61:00"]),
+        ('<span title="date" data-fixed="true" data-datetime="2024-02-29">2/29/24</span>', []),
+        ('<span title="date" data-fixed="true" data-datetime="2024-03-24">3/24/24</span>', []),
+        ('<span title="date" data-fixed="true" data-datetime="2024-03-24T00:00:00">3/24/24</span>', []),
+    ],
+)
+def test_rewrite_exported_field_spans_records_dropped_datetimes(span: str, expected_dropped: list[str]) -> None:
+    dropped: list[str] = []
+    rewrite_exported_field_spans(f"<p>{span}</p>", nonce="test1234", dropped_datetimes=dropped)
+    assert dropped == expected_dropped
+
+
 def test_carried_field_counts_matches_rewritable_spans():
     assert carried_field_counts(
         '<p><span title="page-number">1<span title="page-count">9</span></span></p>'

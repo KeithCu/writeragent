@@ -1064,10 +1064,14 @@ class TestFormulaPoolSupervisor:
 
     def test_pool_shutdown_stops_reaper_thread(self) -> None:
         """Pool shutdown stops its idle-reaper thread."""
-        before = _idle_reaper_idents()
+        # Match this pool's reaper name only: warm_child.Supervisor lazily starts
+        # "wa-warm-child-idle-reaper" on the first spawn in a process.
+        reaper_name = "Formula worker-idle-reaper"
+        before = _idle_reaper_idents(reaper_name)
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, idle_worker_ttl_sec=3600.0))
         try:
-            started = _idle_reaper_idents() - before
+            assert f"{pool.worker_name}-idle-reaper" == reaper_name
+            started = _idle_reaper_idents(reaper_name) - before
             assert len(started) == 1
             reaper_threads = [t for t in threading.enumerate() if t.ident in started]
         finally:
@@ -1938,26 +1942,30 @@ class TestFormulaHttpEndpoint:
         assert "kept" in body2.get("error", "") or "NameError" in body2.get("error", "")
 
 
-def _idle_reaper_idents() -> set[int]:
-    return {t.ident for t in threading.enumerate() if t.name.endswith("-idle-reaper") and t.ident is not None}
+def _idle_reaper_idents(name: str) -> set[int]:
+    return {t.ident for t in threading.enumerate() if t.name == name and t.ident is not None}
 
 
 def test_idle_ttl_zero_or_none_does_not_start_reaper(monkeypatch: pytest.MonkeyPatch) -> None:
     """0 or None on idle TTL leaves the reaper off. A zero interval would spin."""
-    before = _idle_reaper_idents()
+    reaper_name = "Formula worker-idle-reaper"
+    before = _idle_reaper_idents(reaper_name)
     pool = pool_without_children(monkeypatch)
     try:
-        assert _idle_reaper_idents() - before == set()
+        assert f"{pool.worker_name}-idle-reaper" == reaper_name
+        assert _idle_reaper_idents(reaper_name) - before == set()
     finally:
         pool.shutdown()
 
-    before = _idle_reaper_idents()
+    reaper_name = "Worker-idle-reaper"
+    before = _idle_reaper_idents(reaper_name)
     from compute_service.formula_pool import _WORKER_SCRIPT
     from compute_service.worker_base import BaseProcessPool
 
     pool_none = BaseProcessPool(script_path=_WORKER_SCRIPT, num_workers=0, idle_worker_ttl_sec=None)
     try:
-        assert _idle_reaper_idents() - before == set()
+        assert f"{pool_none.worker_name}-idle-reaper" == reaper_name
+        assert _idle_reaper_idents(reaper_name) - before == set()
     finally:
         pool_none.shutdown()
 

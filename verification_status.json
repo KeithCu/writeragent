@@ -258,8 +258,6 @@
         "priority": "high",
         "tool": "deal+hypothesis",
         "functions_contracted": [
-          "venv_authorized_top_level_modules",
-          "venv_blocked_modules",
           "format_venv_import_policy_for_prompt"
         ],
         "ci_integration": true
@@ -346,8 +344,7 @@
         "tool": "crosshair+deal+hypothesis",
         "functions_contracted": [
           "scrub_subprocess_env",
-          "wrap_command_for_sandbox",
-          "is_safe_workspace_path"
+          "wrap_command_for_sandbox"
         ],
         "crosshair_target": "plugin.framework.subprocess_env.scrub_subprocess_env",
         "crosshair_last_run": "2026-08-09",
@@ -382,15 +379,6 @@
         "crosshair_result": "no_counterexamples",
         "ci_integration": true,
         "notes": "Promoted 2026-08-27: light Hypothesis in make verify / vhs; parse_address and parse_range_string stay # crosshair: off (sheet-prefix + A1 regex); pytest+deal still apply."
-      },
-      "formula_dep_chain.py": {
-        "status": "verified",
-        "priority": "high",
-        "tool": "deal+hypothesis",
-        "functions_contracted": [
-          "_resolve_sheet_and_cell"
-        ],
-        "ci_integration": true
       },
       "sheet_filter_criteria.py": {
         "status": "verified",
@@ -564,7 +552,6 @@
           "snowball_lang_from_locale_tag",
           "parse_research_cache_key",
           "format_research_cache_key",
-          "jaccard",
           "research_cache_similarity"
         ],
         "ci_integration": true
@@ -574,9 +561,7 @@
         "tool": "deal+hypothesis",
         "functions_contracted": [
           "upsert_memory_arguments_dict",
-          "memory_key_from_tool_arguments",
-          "format_upsert_memory_chat_line",
-          "format_upsert_memory_chat_line_from_arguments"
+          "format_upsert_memory_chat_line"
         ],
         "crosshair_result": "skipped_engine_limitation",
         "notes": "safe_json_loads / symbolic str \u2192 CrossHairInternal; omitted from crosshair-check-all",
@@ -638,7 +623,6 @@
         "functions_contracted": [
           "encode_odf_style_name",
           "compact_lo_style_name",
-          "extract_autostyle_parents_from_fodt",
           "parse_style_block"
         ],
         "ci_integration": true

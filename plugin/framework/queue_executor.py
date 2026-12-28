@@ -172,9 +172,17 @@ def _resolve_scope(bound_scope: SendCancellation | None | ScopeUnset) -> SendCan
 
 
 class _WorkItem:
-    __slots__: ClassVar[tuple[str, ...]] = ("fn", "args", "kwargs", "event", "result", "exception", "cancelled", "_claimed", "scope")
+    __slots__: ClassVar[tuple[str, ...]] = ("fn", "args", "kwargs", "event", "result", "exception", "cancelled", "_claimed", "scope", "tag")
 
-    def __init__(self, fn: Any, args: Any, kwargs: Any, blocking: bool = True, scope: SendCancellation | None = None) -> None:
+    def __init__(
+        self,
+        fn: Any,
+        args: Any,
+        kwargs: Any,
+        blocking: bool = True,
+        scope: SendCancellation | None = None,
+        tag: str | None = None,
+    ) -> None:
         self.fn: Any = fn
         self.args: Any = args
         self.kwargs: Any = kwargs
@@ -184,6 +192,7 @@ class _WorkItem:
         self.cancelled: bool = False
         self._claimed: bool = False
         self.scope: SendCancellation | None = scope
+        self.tag: str | None = tag
 
 
 class MainThread:
@@ -294,7 +303,7 @@ class MainThread:
         self._claim_lock: threading.Lock = threading.Lock()
         self._initialized: bool = False
         self._logged_callback_problem: bool = False
-        self._pending_posts: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any], SendCancellation | None]] = []
+        self._pending_posts: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any], SendCancellation | None, str | None]] = []
         self._pending_lock: threading.Condition = threading.Condition()
         self._order_lock: threading.RLock = threading.RLock()
 
@@ -374,8 +383,8 @@ class MainThread:
                 # Slots just opened. Waiters in post() are on this condition.
                 self._pending_lock.notify_all()
             try:
-                for fn, args, kwargs, scope in pending:
-                    self._enqueue_work(fn, args, kwargs, blocking=False, bound_scope=scope, poke=False)
+                for fn, args, kwargs, scope, work_tag in pending:
+                    self._enqueue_work(fn, args, kwargs, blocking=False, bound_scope=scope, poke=False, work_tag=work_tag)
                     enqueued += 1
             except Exception as exc:
                 # Keep tail pending and continue caller work; later flush retries the tail.
@@ -477,30 +486,68 @@ class MainThread:
             item.exception = SendCancelled()
             item.event.set()
 
-    def process_queue(self) -> None:
-        """Process one item from queue (called from main thread via AsyncCallback).
+    def _claim_locked(self, item: _WorkItem) -> bool:
+        """Check cancellation and claim *item* while holding ``_claim_lock``. Returns True if skipped."""
+        if item.cancelled or is_cancelled(item.scope):
+            self._abandon_unstarted(item)
+            return True
+        item._claimed = True  # caller's timeout can no longer cancel this execution
+        return False
 
-        Processing one item at a time lets the VCL event loop handle
-        other events (redraws, user input) between tool executions.
-        """
-        # Dequeue and the cancel check share ``_claim_lock``. ``scope.cancel()``
-        # sets the flag before Stop's drain; checking ``is_cancelled()`` here
-        # covers an item the drain never marked. ``get_nowait`` first lets
-        # Stop's drain see only items still queued, and the one already
-        # removed still runs. The callable stays outside the lock
-        # (``threading.Lock`` is not reentrant, and a test poke can re-enter).
-        with self._claim_lock:
+    def _drain_queue_locked(self) -> list[_WorkItem]:
+        """Empty ``_work_queue`` into a list. Caller holds ``_order_lock`` and ``_claim_lock``."""
+        pending: list[_WorkItem] = []
+        while True:
             try:
-                item = self._work_queue.get_nowait()
+                pending.append(self._work_queue.get_nowait())
             except queue.Empty:
-                return
-            scope = item.scope
-            if item.cancelled or is_cancelled(scope):
-                self._abandon_unstarted(item)
-                skipped = True
-            else:
-                item._claimed = True  # caller's timeout can no longer cancel this execution
-                skipped = False
+                return pending
+
+    def _dequeue_and_claim(self, work_tag: str | None) -> tuple[_WorkItem, bool] | None:
+        """Pop the next item (or the first matching *work_tag*) and claim or cancel it.
+
+        Dequeue and the cancel check share ``_claim_lock``. ``scope.cancel()``
+        sets the flag before Stop's drain; checking ``is_cancelled()`` here
+        covers an item the drain never marked. ``get_nowait`` first lets
+        Stop's drain see only items still queued, and the one already removed
+        still runs. When *work_tag* is None, pops the head under ``_claim_lock``
+        alone. When *work_tag* is set, scans under ``_order_lock`` then
+        ``_claim_lock`` (the same lock order as ``_enqueue_work`` and
+        ``cancel_pending_work``) so non-matching items stay queued in exact FIFO
+        order without interleaving puts.
+        """
+        if work_tag is None:
+            with self._claim_lock:
+                try:
+                    item = self._work_queue.get_nowait()
+                except queue.Empty:
+                    return None
+                return item, self._claim_locked(item)
+
+        with self._order_lock:
+            with self._claim_lock:
+                if self._work_queue.empty():
+                    return None
+                pending = self._drain_queue_locked()
+                matched: _WorkItem | None = None
+                for candidate in pending:
+                    if matched is None and candidate.tag == work_tag:
+                        matched = candidate
+                        continue
+                    self._work_queue.put(candidate)
+                if matched is None:
+                    return None
+                return matched, self._claim_locked(matched)
+
+    def _process_one(self, work_tag: str | None) -> bool:
+        """Dequeue and run one item (unfiltered when *work_tag* is None). Returns True if an item was dequeued."""
+        # The callable stays outside the lock (``threading.Lock`` is not reentrant,
+        # and a test poke can re-enter).
+        claimed = self._dequeue_and_claim(work_tag)
+        if claimed is None:
+            return False
+        item, skipped = claimed
+        scope = item.scope
 
         if not skipped:
             # ``scope.cancel()`` sets an Event and does not take ``_claim_lock``.
@@ -538,9 +585,28 @@ class MainThread:
                     item.event.set()
                 _log_marshal(logging.DEBUG, "process_queue done fn=%s %s", fn_label, executor=self)
 
-        # Re-poke if more items waiting
-        if not self._work_queue.empty():
+        # Normal process_queue consumes an AsyncCallback tick, so re-poke while
+        # items remain. Selective tagged drains run directly without consuming a
+        # VCL callback, leaving remaining unrelated items with their own pokes.
+        if work_tag is None and not self._work_queue.empty():
             self._poke_main_thread()
+        return True
+
+    def process_queue(self) -> None:
+        """Process one item from queue (called from main thread via AsyncCallback).
+
+        Processing one item at a time lets the VCL event loop handle
+        other events (redraws, user input) between tool executions.
+        """
+        self._process_one(None)
+
+    def process_tagged(self, work_tag: str) -> bool:
+        """Process the first queued item with *work_tag*, keeping other items in FIFO order.
+
+        Returns True when a matching item was dequeued (run or skipped if
+        cancelled), False when no queued item carries *work_tag*.
+        """
+        return self._process_one(work_tag)
 
     def _poke_main_thread(self) -> None:
         """Ask the VCL event loop to call our notify() callback."""
@@ -571,12 +637,7 @@ class MainThread:
         kept_any = False
         with self._order_lock:
             with self._claim_lock:
-                pending: list[_WorkItem] = []
-                while True:
-                    try:
-                        pending.append(self._work_queue.get_nowait())
-                    except queue.Empty:
-                        break
+                pending = self._drain_queue_locked()
                 keep: list[_WorkItem] = []
                 for item in pending:
                     if scope is not None and item.scope is not scope:
@@ -596,12 +657,22 @@ class MainThread:
                 self._pending_posts = [row for row in self._pending_posts if row[3] is not scope]
             self._pending_lock.notify_all()
 
-    def _enqueue_work(self, fn: Any, args: Any, kwargs: Any, blocking: bool = True, *, bound_scope: SendCancellation | None | ScopeUnset = SCOPE_UNSET, poke: bool = True) -> _WorkItem:
+    def _enqueue_work(
+        self,
+        fn: Any,
+        args: Any,
+        kwargs: Any,
+        blocking: bool = True,
+        *,
+        bound_scope: SendCancellation | None | ScopeUnset = SCOPE_UNSET,
+        poke: bool = True,
+        work_tag: str | None = None,
+    ) -> _WorkItem:
         """Add work item to queue. *poke* False lets a batch caller poke once."""
         scope = _resolve_scope(bound_scope)
         if scope is not None:
             scope.bind_executor(self)
-        item = _WorkItem(fn, args, kwargs, blocking, scope)
+        item = _WorkItem(fn, args, kwargs, blocking, scope, tag=work_tag)
         # ``_order_lock`` (re-entrant: a flush holds it) orders this put behind
         # a flush in progress. ``_claim_lock`` is the same lock as
         # ``cancel_pending_work``'s drain. Checking ``is_cancelled(scope)``
@@ -677,6 +748,7 @@ class MainThread:
         *args: Any,
         timeout: float = 30.0,
         bound_scope: SendCancellation | None | ScopeUnset = SCOPE_UNSET,
+        work_tag: str | None = None,
         **kwargs: Any,
     ) -> Any:
         """Execute function on main thread (blocking).
@@ -705,7 +777,7 @@ class MainThread:
             raise RuntimeError(msg)
 
         self._flush_pending_posts()
-        item = self._enqueue_work(fn, args, kwargs, blocking=True, bound_scope=bound_scope)
+        item = self._enqueue_work(fn, args, kwargs, blocking=True, bound_scope=bound_scope, work_tag=work_tag)
         return self._wait_for_result(item, timeout)
 
     def post(
@@ -715,6 +787,7 @@ class MainThread:
         *args: Any,
         bound_scope: SendCancellation | None | ScopeUnset = SCOPE_UNSET,
         force_queue: bool = False,
+        work_tag: str | None = None,
         **kwargs: Any,
     ) -> None:
         """Post function to main thread without waiting for its result.
@@ -764,11 +837,11 @@ class MainThread:
                         return
                     if self.is_marshal_ready():
                         break
-                    self._pending_posts.append((fn, args, kwargs, scope))
+                    self._pending_posts.append((fn, args, kwargs, scope, work_tag))
                     return
 
         self._flush_pending_posts()
-        self._enqueue_work(fn, args, kwargs, blocking=False, bound_scope=bound_scope)
+        self._enqueue_work(fn, args, kwargs, blocking=False, bound_scope=bound_scope, work_tag=work_tag)
 
 
 main = MainThread()
@@ -801,6 +874,20 @@ def pump_main_thread_work_queue(*, max_items: int = 1, executor: MainThread | No
 
     for _unused in range(max_items):
         ex.process_queue()
+
+
+def pump_tagged_work_queue(
+    work_tag: str,
+    *,
+    executor: MainThread | None = None,
+) -> bool:
+    """Process one queued item matching *work_tag* on the LO main thread.
+
+    Unrelated items remain queued in FIFO order. Returns True when a matching
+    item was dequeued (run or skipped if cancelled), False otherwise.
+    """
+    ex = executor or main
+    return ex.is_current() and ex.process_tagged(work_tag)
 
 
 def pump_ui_idle(toolkit: Any, *, max_queue_items: int = 1, executor: MainThread | None = None) -> None:

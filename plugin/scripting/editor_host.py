@@ -48,7 +48,7 @@ from plugin.framework.ipc import (
     write_packed_frame_with_timeout,
 )
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
-from plugin.framework.queue_executor import MainThread, main, pump_main_thread_work_queue
+from plugin.framework.queue_executor import MainThread, main, pump_tagged_work_queue
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
 from plugin.framework.uno_context import product_display_name
@@ -110,7 +110,16 @@ _WEBVIEW_PROBE_CODE_MONACO = _WEBVIEW_PROBE_CODE.replace("    import webview\n",
 
 EDITOR_BACKENDS = ("codemirror", "monaco")
 
-# Idle budget for handle_waiting_messages: only time spent with nothing queued counts.
+# Tag for work that handle_waiting_messages drains on warm reopen:
+# - Every blocking reader marshal through _run_on_main, because the reader thread
+#   waits on it and cannot deliver ``flushed`` until it runs.
+# - The ``ask_unsaved`` post, so the picker's unsaved-changes box runs before the
+#   reopen asks its own question.
+# Run completion posts stay untagged because a Run still in flight at reopen is
+# handled by ``run_in_flight``.
+_EDITOR_WORK_TAG = "editor_host"
+
+# Idle budget for handle_waiting_messages, including after the self._marshal_timeout() job-start ceiling.
 _FLUSH_IDLE_SEC = 1.0
 
 
@@ -632,19 +641,26 @@ class PersistentEditor:
         tail = self._stderr_tail
         return tail.text().strip() if tail is not None else ""
 
-    def handle_waiting_messages(self) -> None:
+    def handle_waiting_messages(self) -> bool:
         """Drain child messages that are still in the pipe before a new open.
 
         The reader handles one frame at a time and waits on the UI thread for
         save, close, and picker work, so a later dirty or closed can still be
         unread when the menu command runs. ``flush`` is answered by the child's
         pipe reader, so ``flushed`` arrives after those earlier frames. The wait
-        drains the MainThread work queue so those marshalled jobs can finish;
-        only idle time with nothing queued counts toward ``_FLUSH_IDLE_SEC``.
-        A missing window or a silent child leaves the open path as it was.
+        drains only editor-tagged MainThread work so those marshalled jobs can
+        finish while unrelated work (such as chat tool calls) stays queued in
+        FIFO order until the menu command returns.
+
+        One editor marshal budget (``self._marshal_timeout()``) limits how long
+        new editor jobs are started; the ``_FLUSH_IDLE_SEC`` idle budget still
+        applies after that ceiling so a reader released by the last job can
+        deliver its remaining frames. Returns ``False`` only when the ceiling
+        passed and ``flushed`` never arrived. A missing window, failed send, or
+        silent child returns ``True`` so the open path is unchanged for them.
         """
         if not self.is_running or self.focused() is None:
-            return
+            return True
         done = threading.Event()
         self._flush_seq += 1
         seq = self._flush_seq
@@ -653,13 +669,26 @@ class PersistentEditor:
             self.send({"type": "flush", "seq": seq})
         except Exception:
             log.exception("Editor flush could not be sent")
-            return
+            return True
+        wall_limit = self._marshal_timeout()
+        wall_deadline = time.monotonic() + wall_limit
         idle = 0.0
-        while not done.is_set() and idle < _FLUSH_IDLE_SEC:
-            if self.executor.pending_work_count():
-                pump_main_thread_work_queue(executor=self.executor)
-            elif not done.wait(0.02):
-                idle += 0.02
+        while True:
+            # Past the ceiling no further job is started, but the reader still gets the idle budget
+            # to apply the frames behind the job that just finished.
+            if time.monotonic() < wall_deadline and pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
+                continue
+            if done.is_set() or idle >= _FLUSH_IDLE_SEC:
+                break
+            wait_sec = min(0.02, _FLUSH_IDLE_SEC - idle)
+            t0 = time.monotonic()
+            if done.wait(wait_sec):
+                continue
+            idle += max(wait_sec, time.monotonic() - t0)
+        if done.is_set() or time.monotonic() < wall_deadline:
+            return True
+        log.warning("editor_host: flush not answered within the %.1fs wall-clock limit", wall_limit)
+        return False
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -754,7 +783,7 @@ class PersistentEditor:
     def _run_on_main(self, fn: Callable[[], None], label: str) -> Exception | None:
         """Queue *fn* on the UI thread. Return the marshal failure, else None."""
         try:
-            self.executor.call(fn, timeout=self._marshal_timeout(), bound_scope=None)
+            self.executor.call(fn, timeout=self._marshal_timeout(), bound_scope=None, work_tag=_EDITOR_WORK_TAG)
         except Exception as exc:
             log.exception("%s timed out" if isinstance(exc, TimeoutError) else "%s marshal failed", label)
             return exc
@@ -786,7 +815,7 @@ class PersistentEditor:
                 log.exception("Editor could not send unsaved_choice")
 
         # post, not execute: the modal box waits on the user, not a timeout.
-        self.executor.post(_ask, bound_scope=None)
+        self.executor.post(_ask, bound_scope=None, work_tag=_EDITOR_WORK_TAG)
 
     def _take_pending(
         self, state: EditorSessionState
@@ -815,6 +844,9 @@ class PersistentEditor:
 
     def _on_picker(self, msg: dict[str, Any]) -> None:
         kind = message_type(msg)
+        # Capture before resolve_incoming: a load for another document ends the old session
+        # before it changes these, so a session still found here owns this document.
+        session_doc, session_doc_url = self.run_script_doc, self.run_script_doc_url
         target_session = self.resolve_incoming(msg)
         if session_id_of(msg) and target_session is None:
             return
@@ -841,9 +873,9 @@ class PersistentEditor:
                 handle_editor_script_message(
                     kind,
                     msg,
-                    # Launch document, not whichever window is focused now.
-                    session_doc=self.run_script_doc,
-                    session_doc_url=self.run_script_doc_url,
+                    # Document captured when the message arrived, not whichever window is open now.
+                    session_doc=session_doc,
+                    session_doc_url=session_doc_url,
                     send=_picker_send,
                 )
                 # Keep target["script_name"] in step for the unsaved-changes label.
@@ -874,7 +906,7 @@ class PersistentEditor:
             state.dirty = bool(msg.get("dirty"))
 
     def _save_superseded(self, token_key: tuple[str, str], token: object) -> bool:
-        """True when a newer save of *token_key* replaced *token* or its handler timed out. Call with _save_lock held."""
+        """True when a newer save of *token_key* replaced *token*, or its session ended. Call with _save_lock held."""
         return self._save_tokens.get(token_key) is not token
 
     def _on_save(self, msg: dict[str, Any]) -> None:
@@ -927,10 +959,10 @@ class PersistentEditor:
         def _handle_save() -> None:
             with self._save_lock:
                 if self._save_superseded(token_key, token):
-                    # executor.execute(..., timeout) raising TimeoutError does not
-                    # cancel the queued _handle_save. Check the save token before
-                    # on_save, or the save runs after the user was told it timed out.
-                    log.warning("Editor save skipped: timed out or superseded")
+                    # end_session removes its session's save tokens, so a save still
+                    # queued when its session ends is skipped here. A timed-out call
+                    # never gets this far: MainThread.call cancels it.
+                    log.warning("Editor save skipped: session ended or superseded")
                     return
             try:
                 on_save = captured.on_save
@@ -1243,14 +1275,14 @@ def prepare_monaco_buffer_replace(
 ) -> str:
     """Confirm or queue a save before a load replaces the focused buffer.
 
-    Returns ``proceed`` (nothing dirty, or the user discarded), ``queued``
-    (request_save is in flight; do not load yet), or ``cancel``.
-    A second call after discard returns ``proceed`` without asking again.
-    "queued" means request_save was sent; if the focused session is already gone,
-    the result is "cancel" so the caller does not load.
+    Returns ``proceed`` (flush finished with nothing dirty, or the user
+    discarded), ``queued`` (request_save is in flight; do not load yet), or
+    ``cancel``. A second call after discard returns ``proceed`` without asking
+    again. "queued" means request_save was sent; if the focused session is
+    already gone, the result is "cancel" so the caller does not load.
     """
-    _PERSISTENT_EDITOR.handle_waiting_messages()
-    if not monaco_session_needs_flush():
+    flushed = _PERSISTENT_EDITOR.handle_waiting_messages()
+    if flushed and not monaco_session_needs_flush():
         return "proceed"
     focused = _PERSISTENT_EDITOR.focused()
     if focused is None:

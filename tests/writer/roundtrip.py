@@ -2486,8 +2486,8 @@ def assert_roundtrip(
 def roundtrip(test: Callable[..., None]) -> Callable[[Any, Any], None]:
     """Decorator under ``@with_native_doc("writer")`` that asserts ``full`` round-trip after the test.
 
-    The extra pass runs only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
-    ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). The wrapped test still runs.
+    The extra pass runs only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``nightly-uno.yml``,
+    ``make test-roundtrip-suites``, or the PR CI ``roundtrip_full`` input). The wrapped test still runs.
     Projects to ``wide=False`` so existing feature tests outside ``test_roundtrip_uno.py`` keep
     their original body-level contract while full structural gaps remain tracked in ``XFAILS``.
     """

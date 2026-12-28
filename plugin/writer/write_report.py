@@ -154,9 +154,12 @@ class WriteReport:
     order the matches were written (last match first, but touching matches in document
     order). ``removed_shapes`` names the watermarks,
     frames and shapes a blank header or footer write removed, and ``moved_shapes`` those a
-    header or footer write kept but anchored to a different paragraph. ``missing_pictures``
-    holds the addresses of picture files an ``<img>`` pointed at that could not be loaded. all_matches merges one report per match
-    with ``extend``.
+    header or footer write or a whole-text HTML search replace kept but anchored to a different
+    paragraph. ``missing_pictures``
+    holds the addresses of picture files an ``<img>`` pointed at that could not be loaded.
+    ``dropped_datetimes`` holds unusable ``data-datetime`` values dropped from fixed
+    date/time field spans so the caller warns that LibreOffice filled in today's date/time.
+    all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -179,6 +182,7 @@ class WriteReport:
     formatting: FormattingOutcome = FORMATTING_KEPT
     deleted_notes: list[str] = field(default_factory=list)
     missing_pictures: list[str] = field(default_factory=list)
+    dropped_datetimes: list[str] = field(default_factory=list)
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
         """Record the strongest formatting outcome: loss (flattened/remapped/reset) > kept > unchanged."""
@@ -198,9 +202,11 @@ class WriteReport:
         self.math.extend(other.math)
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
         self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
+        self.moved_shapes = list(dict.fromkeys(self.moved_shapes + other.moved_shapes))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.deleted_notes.extend(other.deleted_notes)
         self.missing_pictures.extend(other.missing_pictures)
+        self.dropped_datetimes.extend(other.dropped_datetimes)
         self.note_formatting(other.formatting)
 
 
@@ -218,7 +224,7 @@ def attach_write_report(
     or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
     reason from the first style skip), STYLE_NOT_FOUND / AMBIGUOUS_NAME (deduped style or
     list token misses), math_objects + MATH_IMPORT_FAILED, LINK_TARGET_STALE,
-    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, IMAGE_FILE_MISSING, SHAPES_REMOVED, SHAPES_MOVED, then deleted_notes + NOTES_DELETED.
+    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, FIELD_DATETIME_INVALID, IMAGE_FILE_MISSING, SHAPES_REMOVED, SHAPES_MOVED, then deleted_notes + NOTES_DELETED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
     exactly one data-lo-style token.
 
@@ -383,6 +389,17 @@ def attach_write_report(
             "message": (
                 f"Could not place range bookmark(s) {names} after HTML import "
                 "(start or end marker was missing or crossed text boundaries)."
+            ),
+        })
+
+    if report.dropped_datetimes:
+        values = ", ".join(repr(v) for v in dict.fromkeys(report.dropped_datetimes))
+        diags.append({
+            "code": "FIELD_DATETIME_INVALID",
+            "message": (
+                f"The content was written, but fixed date/time value(s) {values} are not valid, "
+                "so LibreOffice filled in the current date/time. "
+                "Use YYYY-MM-DDTHH:MM:SS (or YYYY-MM-DD for a date field)."
             ),
         })
 

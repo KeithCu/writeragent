@@ -577,6 +577,21 @@ def test_header_unapplied_data_lo_para_is_reported_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_header_invalid_fixed_datetime_warns_uno(ctx, doc):
+    bad_dt = "2024-03-24T10:00"
+    res = _set(
+        doc,
+        ctx,
+        "header",
+        f'<p><span title="date" data-fixed="true" data-datetime="{bad_dt}">3/24/24</span></p>',
+    )
+    assert res["status"] == "ok", res
+    warnings = [w for w in res.get("warnings", []) if w["code"] == "FIELD_DATETIME_INVALID"]
+    assert warnings and bad_dt in warnings[0]["message"], res
+
+
+@native_test
+@with_native_doc("writer")
 def test_header_custom_style_read_reports_margin_uno(ctx, doc):
     """A custom paragraph style copied into the scratch doc keeps its name and inherited margin."""
     para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")

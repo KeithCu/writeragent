@@ -469,3 +469,42 @@ def test_paste_footprint_counts_paragraphs_and_leading_table():
         assert _paste_footprint([para1, para2]) == (1, 2)
         assert _paste_footprint([tbl]) == (4, 4)
         assert _paste_footprint([para1, tbl]) == (4, 4)
+
+
+def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor():
+    from types import SimpleNamespace
+
+    from plugin.calc.cells import InsertCellHtml
+
+    calc_doc, cell, desktop, _temp_doc, calc_ctrl, _writer_ctrl = _cell_and_docs()
+    sheet = cell.getSpreadsheet()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    footprint_range = MagicMock()
+    footprint_range.getSpreadsheet.return_value = sheet
+    footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$2"
+    sheet.getCellRangeByPosition.return_value = footprint_range
+    fake_undo = FakeUndoManager()
+    calc_doc.getUndoManager.return_value = fake_undo
+
+    para1, para2 = MagicMock(), MagicMock()
+    para1.getString.return_value = "one"
+    para2.getString.return_value = "two"
+
+    with (
+        patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
+        patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
+        patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.rich_html._top_level_elements", return_value=[para1, para2]),
+        patch("plugin.calc.rich_html.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+        patch("plugin.calc.manipulator.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+    ):
+        mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
+        mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
+        ctx = SimpleNamespace(doc=calc_doc, ctx=MagicMock())
+        res = InsertCellHtml().execute_safe(ctx, cell="C5", html="<p>one</p><p>two</p>")
+        assert res["status"] == "error"
+        assert res["code"] == "CELLS_PROTECTED"
+        assert not cell.getText().setString.called
+        assert not calc_ctrl.insertTransferable.called
+        assert fake_undo.entered == []
