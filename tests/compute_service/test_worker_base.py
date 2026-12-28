@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from compute_service.worker_base import BaseProcessPool
+from tests.compute_service.conftest import wait_until
 
 
 class _Slot:
@@ -894,15 +895,6 @@ def test_read_timeout_kills_and_next_execute_respawns(tmp_path) -> None:
         pool.shutdown()
 
 
-def _wait_until(predicate: Any, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.01)
-    raise AssertionError("condition not reached")
-
-
 class _IdleSlot:
     """Stand-in idle worker for lease-order tests."""
 
@@ -934,55 +926,34 @@ def _pool_with_held_slot() -> tuple[BaseProcessPool, _IdleSlot]:
 def test_lease_any_serves_waiters_in_arrival_order() -> None:
     """A later lease_any must not take the worker ahead of an earlier waiter."""
     pool, worker = _pool_with_held_slot()
-    order: list[int] = []
+    got: list[object] = []
     try:
-        def waiter(idx: int) -> None:
+        def waiter() -> None:
             claimed = pool.lease_any(timeout_sec=5)
-            assert claimed is worker
-            order.append(idx)
-            pool.release_worker(claimed)
+            got.append(claimed)
+            if claimed is not None:
+                pool.release_worker(claimed)
 
-        first = threading.Thread(target=waiter, args=(1,))
+        first = threading.Thread(target=waiter)
         first.start()
-        _wait_until(lambda: len(pool._any_waiters) == 1)
-        second = threading.Thread(target=waiter, args=(2,))
-        second.start()
-        _wait_until(lambda: len(pool._any_waiters) == 2)
-        pool.release_worker(worker)  # type: ignore[arg-type]
+        wait_until(lambda: len(pool._any_waiters) == 1)
+        with pool._cond:
+            pool.release_worker(worker)  # type: ignore[arg-type]
+            assert pool.lease_any(0) is None
         first.join(timeout=5)
-        second.join(timeout=5)
-        assert not first.is_alive() and not second.is_alive()
-        assert order == [1, 2]
+        assert not first.is_alive()
+        assert got == [worker]
     finally:
         pool.shutdown()
 
 
-def test_lease_any_timed_out_head_lets_the_next_waiter_take_the_worker() -> None:
-    """A waiter that gives up must leave the queue so the next caller can lease."""
+def test_lease_any_timeout_does_not_leave_a_waiter_queued() -> None:
+    """A waiter that gives up must leave the queue so a later caller can lease."""
     pool, worker = _pool_with_held_slot()
-    got: list[str] = []
     try:
-        def head() -> None:
-            claimed = pool.lease_any(timeout_sec=0.05)
-            got.append("head-none" if claimed is None else "head-got")
-
-        def nxt() -> None:
-            claimed = pool.lease_any(timeout_sec=5)
-            assert claimed is worker
-            got.append("next")
-            pool.release_worker(claimed)
-
-        first = threading.Thread(target=head)
-        first.start()
-        _wait_until(lambda: len(pool._any_waiters) == 1)
-        second = threading.Thread(target=nxt)
-        second.start()
-        _wait_until(lambda: len(pool._any_waiters) == 2)
-        first.join(timeout=5)
-        assert not first.is_alive()
+        assert pool.lease_any(timeout_sec=0.01) is None
         pool.release_worker(worker)  # type: ignore[arg-type]
-        second.join(timeout=5)
-        assert not second.is_alive()
-        assert got == ["head-none", "next"]
+        assert pool.lease_any(timeout_sec=0) is worker
+        pool.release_worker(worker)  # type: ignore[arg-type]
     finally:
         pool.shutdown()

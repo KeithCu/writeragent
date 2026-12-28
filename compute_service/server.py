@@ -756,7 +756,7 @@ def _admit_vision(
 class _PermitGate(Protocol):
     """Acquire/release surface shared by the production gate and test overrides."""
 
-    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool: ...
+    def acquire(self, *, timeout: float | None = None) -> bool: ...
     def release(self) -> None: ...
 
 
@@ -767,54 +767,34 @@ class _ArrivalOrderSemaphore:
     waiter is still blocked, so a storm can 503 a cell that arrived first.
     """
 
-    def __init__(self, value: int = 1) -> None:
-        if value < 0:
-            raise ValueError("semaphore initial value must be >= 0")
+    def __init__(self, value: int) -> None:
+        self._lock: threading.Lock = threading.Lock()
         self._value: int = value
-        self._cond: threading.Condition = threading.Condition()
-        self._waiters: deque[object] = deque()
+        self._waiters: deque[threading.Event] = deque()
 
-    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
-        if not blocking and timeout is not None:
-            raise ValueError("can't specify timeout for non-blocking acquire")
-        with self._cond:
-            if self._value > 0 and not self._waiters:
+    def acquire(self, *, timeout: float | None = None) -> bool:
+        with self._lock:
+            if self._value > 0:  # a free permit means nobody is waiting
                 self._value -= 1
                 return True
-            if not blocking or timeout == 0:
+            if timeout == 0:
                 return False
-            ticket = object()
-            self._waiters.append(ticket)
-            got = False
-            deadline = None if timeout is None else time.monotonic() + timeout
-            try:
-                while True:
-                    if self._waiters[0] is ticket and self._value > 0:
-                        self._waiters.popleft()
-                        self._value -= 1
-                        got = True
-                        if self._waiters and self._value > 0:
-                            self._cond.notify_all()
-                        return True
-                    remaining = None if deadline is None else deadline - time.monotonic()
-                    if remaining is not None and remaining <= 0:
-                        return False
-                    self._cond.wait(remaining)
-            finally:
-                if not got:
-                    try:
-                        self._waiters.remove(ticket)
-                    except ValueError:
-                        pass
-                    if self._waiters and self._value > 0:
-                        self._cond.notify_all()
+            ev = threading.Event()
+            self._waiters.append(ev)
+        if ev.wait(timeout):
+            return True
+        with self._lock:
+            if ev.is_set():  # the permit was handed over just as the wait timed out
+                return True
+            self._waiters.remove(ev)
+            return False
 
-    def release(self, n: int = 1) -> None:
-        if n < 1:
-            raise ValueError("n must be one or more")
-        with self._cond:
-            self._value += n
-            self._cond.notify_all()
+    def release(self) -> None:
+        with self._lock:
+            if self._waiters:
+                self._waiters.popleft().set()
+            else:
+                self._value += 1
 
 
 def _gated(
@@ -1093,8 +1073,8 @@ def create_wsgi_app(
     *,
     execute_fn: ExecuteFn | None = None,
     reset_fn: ResetFn | None = None,
-    semaphore: threading.Semaphore | None = None,
-    poll_semaphore: threading.Semaphore | None = None,
+    semaphore: _PermitGate | None = None,
+    poll_semaphore: _PermitGate | None = None,
     mirror: GeometricSessionManager | None = None,
 ) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).

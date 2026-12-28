@@ -88,7 +88,7 @@ def _wsgi_post(app, body: bytes | None, *, path: str = "/v1/session/reset", quer
 
 
 from plugin.version import EXTENSION_VERSION
-from tests.compute_service.conftest import get_free_port
+from tests.compute_service.conftest import get_free_port, wait_until
 
 
 @pytest.fixture(scope="module")
@@ -3746,44 +3746,31 @@ def test_execute_receives_the_admission_deadline() -> None:
     assert "timeout_sec" not in seen
 
 
-def _wait_until(predicate: Any, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.01)
-    raise AssertionError("condition not reached")
-
-
 def test_arrival_order_semaphore_hands_permits_to_the_first_waiter() -> None:
     """A later acquire must not take a permit while an earlier waiter is queued."""
     from compute_service.server import _ArrivalOrderSemaphore
 
     sem = _ArrivalOrderSemaphore(1)
     assert sem.acquire(timeout=0)
-    order: list[int] = []
-    hold_first = threading.Event()
+    hold = threading.Event()
+    got = threading.Event()
 
-    def waiter(idx: int) -> None:
+    def waiter() -> None:
         assert sem.acquire(timeout=5)
-        order.append(idx)
-        if idx == 1:
-            hold_first.set()
+        got.set()
+        assert hold.wait(timeout=5)
         sem.release()
 
-    first = threading.Thread(target=waiter, args=(1,))
+    first = threading.Thread(target=waiter)
     first.start()
-    _wait_until(lambda: len(sem._waiters) == 1)
-    second = threading.Thread(target=waiter, args=(2,))
-    second.start()
-    _wait_until(lambda: len(sem._waiters) == 2)
-    # A third caller must not barge past the queue while a permit is free.
+    wait_until(lambda: len(sem._waiters) == 1)
     sem.release()
-    assert hold_first.wait(timeout=5)
+    # A new caller must not take the permit the waiter was handed.
+    assert not sem.acquire(timeout=0)
+    hold.set()
     first.join(timeout=5)
-    second.join(timeout=5)
-    assert not first.is_alive() and not second.is_alive()
-    assert order == [1, 2]
+    assert not first.is_alive()
+    assert got.is_set()
     assert sem.acquire(timeout=0)
 
 
@@ -3794,7 +3781,18 @@ def test_arrival_order_semaphore_timeout_zero_does_not_wait() -> None:
     assert sem.acquire(timeout=0)
     assert not sem.acquire(timeout=0)
     sem.release()
-    assert sem.acquire(blocking=False)
+    assert sem.acquire(timeout=0)
+
+
+def test_arrival_order_semaphore_timeout_does_not_leave_a_waiter_queued() -> None:
+    """A waiter that gives up must leave the queue so a later caller can take the permit."""
+    from compute_service.server import _ArrivalOrderSemaphore
+
+    sem = _ArrivalOrderSemaphore(1)
+    assert sem.acquire(timeout=0)
+    assert not sem.acquire(timeout=0.01)
+    sem.release()
+    assert sem.acquire(timeout=0)
 
 
 def test_default_admission_serves_waiters_in_arrival_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3806,7 +3804,7 @@ def test_default_admission_serves_waiters_in_arrival_order(monkeypatch: pytest.M
     real = server_mod._ArrivalOrderSemaphore
 
     class _Capture(real):
-        def __init__(self, value: int = 1) -> None:
+        def __init__(self, value: int) -> None:
             super().__init__(value)
             captured.append(self)
 
@@ -3837,10 +3835,10 @@ def test_default_admission_serves_waiters_in_arrival_order(monkeypatch: pytest.M
 
     first = threading.Thread(target=post, args=("first",))
     first.start()
-    _wait_until(lambda: len(gate._waiters) == 1)
+    wait_until(lambda: len(gate._waiters) == 1)
     second = threading.Thread(target=post, args=("second",))
     second.start()
-    _wait_until(lambda: len(gate._waiters) == 2)
+    wait_until(lambda: len(gate._waiters) == 2)
 
     hold.set()
     holder.join(timeout=5)

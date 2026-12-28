@@ -340,35 +340,14 @@ class BaseProcessPool:
         order is not enough: a later caller can take a free worker while an
         earlier waiter is still blocked, and that earlier cell can 503.
         """
-        deadline = time.monotonic() + max(0.0, float(timeout_sec))
         ticket = object()
         with self._cond:
             self._any_waiters.append(ticket)
-            claimed_ok = False
             try:
-                while True:
-                    if self._is_shutdown:
-                        return None
-                    if self._any_waiters[0] is ticket:
-                        claimed = self._pick_any_worker()
-                        if claimed is not None:
-                            self._any_waiters.popleft()
-                            claimed_ok = True
-                            self._leased.add(claimed)
-                            # Another idle worker may still be free for the next waiter.
-                            self._cond.notify_all()
-                            return claimed
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return None
-                    self._cond.wait(remaining)
+                return self._lease(lambda: self._pick_any_worker() if self._any_waiters[0] is ticket else None, timeout_sec)
             finally:
-                if not claimed_ok:
-                    try:
-                        self._any_waiters.remove(ticket)
-                    except ValueError:
-                        pass
-                    self._cond.notify_all()
+                self._any_waiters.remove(ticket)
+                self._cond.notify_all()  # another idle worker may be free for the next waiter
 
     def lease_specific(self, worker: BaseProcessWorker, timeout_sec: float) -> BaseProcessWorker | None:
         """Acquire *worker* when it is idle, or once its process has exited."""

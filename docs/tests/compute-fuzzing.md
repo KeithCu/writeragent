@@ -153,7 +153,6 @@ What a storm still does:
 - `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. 503 is safe to repeat, 504 only for isolated cells, and both only after a delay. Then an overloaded sheet would fill in without another recalculation.
 - `[eng M few]` Find out what limits quick cells to about 750 a second.
 - `[eng M few]` Keep a busy worker's shared sessions from taking every permit while another worker is idle. It matters once Collabora sends shared sessions.
-- `[eng S many]` Serve waiting cells in the order they came. Now some are overtaken again and again and run out of time.
 
 ## Extending it
 
