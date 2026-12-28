@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
 
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer, parse_content_length
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads, parse_content_length
 
 if TYPE_CHECKING:
     from compute_service.config import ComputeSettings
@@ -73,7 +73,11 @@ def listener_thread_count(threads: int) -> int:
 
 
 def admission_permits(settings: ComputeSettings) -> int:
-    """Permits shared by execute, session reset and vision; two listeners stay free for ``GET /health``."""
+    """Permits shared by execute, session reset and vision.
+
+    Two fewer than the base listeners, so a request can still be read or
+    refused while every permit is held. ``GET /health`` has a thread of its own.
+    """
     return listener_thread_count(settings.threads) - 2
 
 
@@ -113,6 +117,16 @@ def _next_action(state: ConnState) -> str:
         return "park"
     except OSError:
         return "close"
+
+
+def _is_whole_health_request(sock: socket.socket) -> bool:
+    """True when a complete ``GET /health`` is waiting, so the health thread never blocks on a read."""
+    try:
+        sock.setblocking(False)
+        head = sock.recv(4096, socket.MSG_PEEK)
+    except OSError:
+        return False
+    return head.startswith((b"GET /health ", b"GET /health?")) and b"\r\n\r\n" in head
 
 
 def _drain_queue(q: queue.SimpleQueue[ConnState]) -> list[ConnState]:
@@ -275,6 +289,9 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
     """Dual-stack thread-pooled WSGI server; the accept thread holds every idle keep-alive socket."""
 
     park_idle_connections: bool = True
+    # Connections the kernel holds until the accept thread gets to them (capped by net.core.somaxconn).
+    # A recalculation of many documents opens hundreds at once; past the limit the kernel resets some.
+    request_queue_size: int = 4096
     max_body_bytes: int | None = None
 
     server_name: str
@@ -283,6 +300,7 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
     _park_lock: threading.Lock
     _park_queue: queue.SimpleQueue[ConnState]
     _parking_closed: bool
+    _health_lane: _RequestThreads
     _last_park_error_warn: float = 0.0
 
     def __init__(self, host: str, port: int, *, listener_threads: int) -> None:
@@ -294,6 +312,7 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
         self._park_lock = threading.Lock()
         self._park_queue = queue.SimpleQueue()
         self._parking_closed = False
+        self._health_lane = _RequestThreads(1, "http-health")
         self.setup_environ()
 
     def _park_register(self, request: Any, client_address: Any) -> bool:
@@ -341,6 +360,7 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
         return min(state.last_active for state in kept) - expired
 
     def _park_shutdown(self, selector: selectors.BaseSelector) -> None:
+        self._health_lane.shutdown(wait=False)
         with self._park_lock:
             self._parking_closed = True
             queued = _drain_queue(self._park_queue)
@@ -354,13 +374,20 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
         # Unregister before submit: a worker never shares a socket with the selector.
         selector.unregister(state.sock)
         self._accept_times[state.sock] = time.monotonic()
+        # Listeners can all be waiting for a permit; a health check must not queue behind them.
+        if _is_whole_health_request(state.sock):
+            try:
+                self._health_lane.submit(self.process_request_thread, state.sock, state.client_address, True, established=True)
+                return
+            except Exception as exc:
+                log.warning("Health lane submit failed (%s); queueing on listener pool", exc)
         self.process_request(state.sock, state.client_address, established=True)
 
     def _close_parked(self, state: ConnState, selector: selectors.BaseSelector) -> None:
         selector.unregister(state.sock)
         self.shutdown_request(state.sock)
 
-    def process_request_thread(self, request: Any, client_address: Any) -> None:
+    def process_request_thread(self, request: Any, client_address: Any, health_lane: bool = False) -> None:
         """Serve requests while the next one is already readable, then park or close the connection."""
         state = self._conns.get(request)
         if state is None:
@@ -374,6 +401,10 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
                 if action != "again":
                     break
                 self._accept_times[request] = time.monotonic()
+                if health_lane:
+                    # The next request may be a cell; it queues like any other.
+                    self.process_request(request, client_address, established=True)
+                    return
         except Exception:
             action = "close"
             self.handle_error(request, client_address)
