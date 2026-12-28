@@ -121,7 +121,7 @@ None of the more than 60,000 cells got a wrong value, and the service was back t
 
 What a storm still does:
 
-- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. That formula gives roughly the typical wait; some cells run out of time earlier because waiting cells are not served in the order they came. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
+- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. Some cells run out of time earlier, because waiting cells are not served in the order they came. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
 - **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
 - **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
@@ -132,7 +132,7 @@ What a storm still does:
 - **Cells that read a cell below them.** The clients only read upward.
 - **Two known limits of the service.** Only the first caller after a loss is told that a workbook's names are gone. If a direct `/v1/execute` on the same session gets there first, the recalculation doesn't start over. And a recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
-- **Days of uptime:** memory. The longest run against the real server was 20 minutes.
+- **Days of uptime:** memory. The longest run of the real mix in the repository was 20 minutes.
 
 ## Ideas for later
 
@@ -201,6 +201,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
 | [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
+| [`acp_sim.py`](../../tests/harness/acp_sim.py) | the pretend ACP agent CLI and its pipes, and the checks after each ACP order run |
 | [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |
 | [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
 | [`editor_sim.py`](../../tests/harness/editor_sim.py) | the pretend LibreOffice, pipes, and window for script-editor order runs |
