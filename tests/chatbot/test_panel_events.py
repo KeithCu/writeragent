@@ -135,11 +135,11 @@ def test_relabel_button_preserves_rect():
 
 def test_mcp_subscribe_must_defer():
     with patch("plugin.framework.queue_executor.MainThread.on_python_main_thread", return_value=True):
-        with patch("plugin.app.bootstrap_complete", return_value=True):
+        with patch("plugin.bootstrap.bootstrap_initialized", return_value=True):
             assert PanelEventsController.mcp_subscribe_must_defer() is False
 
     with patch("plugin.framework.queue_executor.MainThread.on_python_main_thread", return_value=False):
-        with patch("plugin.app.bootstrap_complete", return_value=False):
+        with patch("plugin.bootstrap.bootstrap_initialized", return_value=False):
             assert PanelEventsController.mcp_subscribe_must_defer() is True
 
 

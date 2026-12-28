@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, cast
 
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main, pump_main_thread_work_queue
+from plugin.framework.worker_pool import run_in_background
 from plugin.framework.uno_context import (
     desktop_create_is_unsafe,
     get_ctx,
@@ -62,9 +64,11 @@ def slice_preview_debug(text: str, max_len: int = 72) -> str:
     return "".join(chars)
 
 
-_TERMINAL_STATUS_PHASES = ("done", "ready", "failed")
-# Terminal phases that end the status-bar indicator; "failed" stays visible until the next update.
+_TERMINAL_STATUS_PHASES = ("done", "ready", "failed", "start_failed")
+# Terminal phases that end the status-bar indicator; a grammar-check "failed" stays until the next update.
+# A Harper start failure paints, then ends after this pause so the page number and word count return.
 _ENDING_STATUS_PHASES = ("done", "ready")
+_HARPER_START_FAILURE_VISIBLE_SEC = 10.0
 
 
 def _frame_from_controller(obj: Any) -> Any | None:
@@ -116,14 +120,15 @@ def _frame_from_existing_desktop_singleton(ctx: Any) -> Any | None:
 def resolve_status_bar_frame(ctx: Any) -> Any | None:
     """Resolve a frame for XStatusIndicator without creating Desktop.
 
-    Prefer a bound proofreading document. If none, use an already-live Desktop
-    singleton in GUI soffice. Missing frame → skip paint (do not call
-    ``get_desktop`` / ``get_active_document``).
+    Prefer the current Desktop frame so a message lands in the window the user
+    is working in when two documents are open. If Desktop is missing or unsafe
+    to look up, use a bound proofreading document. Missing frame → skip paint
+    (do not call ``get_desktop`` / ``get_active_document``).
     """
-    frame = _frame_from_bound_grammar_docs()
+    frame = _frame_from_existing_desktop_singleton(ctx)
     if frame is not None:
         return frame
-    return _frame_from_existing_desktop_singleton(ctx)
+    return _frame_from_bound_grammar_docs()
 
 
 class GrammarStatus:
@@ -201,6 +206,10 @@ class GrammarStatus:
             self._cycle_failed = True
             self._pending_done = None
         self._deliver("failed", text, result=result)
+
+    def start_failed(self, result: str) -> None:
+        """Harper could not fetch or start harper-ls: show *result* as a terminal status."""
+        self._deliver("start_failed", "Harper", result=result)
 
     def relay_status_update(
         self,
@@ -320,12 +329,16 @@ class StatusBarGrammarStatus(GrammarStatus):
     _indicator: Any
     _label: str
     _opens_pending: int
+    _status_token: int
+    _dismiss_handle: Any
 
     def __init__(self, label: str = "LibreHarper") -> None:
         super().__init__()
         self._indicator = None
         self._label = label
         self._opens_pending = 0
+        self._status_token = 0
+        self._dismiss_handle = None
 
     def is_active(self) -> bool:
         """True when an indicator is open or a paint that may open one is still queued."""
@@ -343,6 +356,27 @@ class StatusBarGrammarStatus(GrammarStatus):
             self._paint(phase, result, routine)
         finally:
             self._opening_settled()
+
+    def _schedule_harper_failure_dismiss(self, token: int) -> None:
+        """End the Harper start-failure line after a short pause so the normal bar returns."""
+
+        def _wait() -> None:
+            time.sleep(_HARPER_START_FAILURE_VISIBLE_SEC)
+            try:
+                main.post(self._dismiss_harper_failure, token, bound_scope=None)
+            except Exception:
+                log.debug("[grammar] Harper failure status dismiss skipped", exc_info=True)
+
+        # Dedicated: tests join _dismiss_handle, and a pool slot must stay free.
+        self._dismiss_handle = run_in_background(_wait, name="harper-start-failure-status", dedicated=True)
+
+    def _dismiss_harper_failure(self, token: int) -> None:
+        if token != self._status_token:
+            return
+        indicator = self._indicator
+        self._indicator = None
+        if indicator is not None:
+            indicator.end()
 
     def _deliver(
         self,
@@ -392,9 +426,13 @@ class StatusBarGrammarStatus(GrammarStatus):
 
     def _paint(self, phase: str, result: str, routine: bool) -> None:
         """Update the LibreOffice window status bar using XStatusIndicator."""
+        self._status_token += 1
+        token = self._status_token
         prefix = self._label
         if phase == "done":
             detail = _("Grammar check complete")
+        elif phase == "start_failed":
+            detail = result
         elif phase == "failed":
             detail = _("Failed ({result})").format(result=result) if result else _("Grammar check failed")
         else:
@@ -408,7 +446,7 @@ class StatusBarGrammarStatus(GrammarStatus):
         # the current indicator and never starts a second one that nothing ends.
         try:
             # Grammar was turned off while this check was in flight: no later cycle would end the line, so end silently.
-            if phase == "failed" and not grammar_settings.is_grammar_enabled():
+            if phase in ("failed", "start_failed") and not grammar_settings.is_grammar_enabled():
                 routine = True
             if routine or phase in _ENDING_STATUS_PHASES:
                 indicator = self._indicator
@@ -419,6 +457,15 @@ class StatusBarGrammarStatus(GrammarStatus):
                         indicator.setValue(100)
                     indicator.end()
                 return
+            if phase == "start_failed":
+                # A progress line may still be open on the window the user left.
+                # end() reschedules, so a nested paint can own the line after this.
+                old = self._indicator
+                self._indicator = None
+                if old is not None:
+                    old.end()
+                if token != self._status_token:
+                    return
             frame = resolve_status_bar_frame(get_ctx())
             if frame is None:
                 return
@@ -432,6 +479,14 @@ class StatusBarGrammarStatus(GrammarStatus):
             else:
                 indicator.setText(msg)
                 indicator.setValue(100 if phase == "failed" else 50)
+            if phase == "start_failed":
+                # Cycle: harper.py imports get_grammar_status from this module.
+                from plugin.writer.locale.harper import runtime
+
+                runtime.note_start_failure_shown()
+                # A nested paint during start already owns the line and its dismiss.
+                if token == self._status_token:
+                    self._schedule_harper_failure_dismiss(token)
         except Exception as e:
             log.debug("[grammar] _paint failed: %s", e)
             self._indicator = None
@@ -454,7 +509,7 @@ def _should_paint_writeragent_status_bar(
     ``bus_has_subscribers`` can change before delivery; an extra or missed bar
     paint is benign.
     """
-    if phase == "failed":
+    if phase in ("failed", "start_failed"):
         return True
     if not bus_has_subscribers:
         return True

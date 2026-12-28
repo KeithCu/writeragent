@@ -552,7 +552,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 for name, cell, _text in batch:
                     yield f"{name} {cell}", outcome, detail
                 continue
-            # The batch moved; undo already ran, so name the cell by writing each one alone.
+            # The batch was not `same`; undo already ran, so name the cell by writing each one alone.
             if not restored:
                 stack.pop_all().close()
                 doc, _html, before = stack.enter_context(_opened_and_read(ctx, path))
@@ -573,6 +573,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 if _fresh_after(one):
                     stack.pop_all().close()
                     doc = None
+            # No cell alone gave the batch's result, so report it for the batch.
             if outcome not in alone:
                 first, last = batch[0], batch[-1]
                 yield f"{first[0]} {first[1]} to {last[0]} {last[1]}", outcome, detail

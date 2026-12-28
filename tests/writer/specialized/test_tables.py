@@ -25,6 +25,7 @@ from plugin.writer.specialized.tables import (
     TableSplitCell,
     _TEXT_CONTENT,
     _cell_content,
+    _cell_paragraph_write_texts,
     _hosted_in_band,
     _unknown_cell_message,
 )
@@ -329,6 +330,47 @@ def test_get_table_cells_unknown_table_lists_names():
 
 
 # ---- set cell ---------------------------------------------------------------
+
+
+def test_cell_paragraph_write_texts_keeps_line_breaks_inside_paragraphs():
+    """A ``\\n`` in the new text fills a paragraph's current line breaks before it starts a new paragraph."""
+
+    assert _cell_paragraph_write_texts(
+        ["Cover Page\nfor the NDA"], "Cover Page\nfor the NDA v2"
+    ) == ["Cover Page\nfor the NDA v2"]
+    assert _cell_paragraph_write_texts(
+        ["Name:\n\nTitle:\nx", "Date:"], "Name: Ann\n\nTitle:\nx\nDate: May 1"
+    ) == ["Name: Ann\n\nTitle:\nx", "Date: May 1"]
+    assert _cell_paragraph_write_texts(["One\ntwo"], "One\ntwo\nthree") == [
+        "One\ntwo",
+        "three",
+    ]
+    assert _cell_paragraph_write_texts(["One\ntwo", "three"], "One") == ["One"]
+    assert _cell_paragraph_write_texts(["One", "two"], "One\ntwo B") == ["One", "two B"]
+    assert _cell_paragraph_write_texts(
+        ["Terms", "Net 30 days"],
+        "Terms\n\nNet 30 days",
+        attach_following_blank_lines=True,
+    ) == ["Terms\n", "Net 30 days"]
+    assert _cell_paragraph_write_texts(["One\ntwo", "three"], "One\nthree") == [
+        "One",
+        "three",
+    ]
+    assert _cell_paragraph_write_texts(
+        ["One\ntwo", "mid", "last"], "One\nmid B\nlast"
+    ) == ["One", "mid B", "last"]
+    assert _cell_paragraph_write_texts(
+        ["Cover Page\nfor the NDA", ""], "Cover Page\nfor the NDA v2"
+    ) == ["Cover Page\nfor the NDA v2"]
+    assert _cell_paragraph_write_texts(
+        ["Cover Page\nfor the NDA", ""], "Cover Page\nfor the NDA v2\n"
+    ) == ["Cover Page\nfor the NDA v2", ""]
+    assert _cell_paragraph_write_texts(
+        ["Name:\nTitle:", "Date:\n"], "Name: Ann\nTitle:\nDate:"
+    ) == ["Name: Ann\nTitle:", "Date:"]
+    assert _cell_paragraph_write_texts(
+        ["One\ntwo", "", "three"], "One\n\nthree"
+    ) == ["One", "", "three"]
 
 
 def test_set_table_cell_host_rewrites_existing_paragraphs():

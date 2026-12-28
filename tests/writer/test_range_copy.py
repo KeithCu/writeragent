@@ -198,12 +198,51 @@ def test_begin_next_paragraph_steps_into_the_new_paragraph_and_survives_a_refuse
     rc.begin_next_paragraph(dest_text, cursor)
     dest_text.insertControlCharacter.assert_called_once_with(cursor, rc.PARAGRAPH_BREAK, False)
     cursor.gotoNextParagraph.assert_called_once_with(False)
+    cursor.setPropertiesToDefault.assert_called_once_with(rc._COPIED_CHAR_PROPERTIES)
 
     dest_text.reset_mock()
     cursor.reset_mock()
     dest_text.insertControlCharacter.side_effect = RuntimeError("break refused")
     rc.begin_next_paragraph(dest_text, cursor)
     cursor.gotoNextParagraph.assert_not_called()
+    cursor.setPropertiesToDefault.assert_not_called()
+
+
+def test_copy_text_run_sets_char_style_before_comparing_automatic_color() -> None:
+    """Internet link inherits blue, so CharColor -1 matches the unstyled run until the style is set."""
+    portion = MagicMock()
+    dest_text = MagicMock()
+    cursor = MagicMock()
+    cursor.getStart.return_value = MagicMock(name="start")
+    run = MagicMock()
+    dest_text.createTextCursorByRange.return_value = run
+
+    color_idx = rc._COPIED_CHAR_PROPERTIES.index("CharColor")
+    wanted = [""] * len(rc._COPIED_CHAR_PROPERTIES)
+    wanted[0] = "Internet link"
+    wanted[color_idx] = -1
+    portion.getPropertyValues.return_value = tuple(wanted)
+
+    styled = {"on": False}
+
+    def _set(name: str, value: Any) -> None:
+        if name == "CharStyleName" and value:
+            styled["on"] = True
+
+    def _current(_names: tuple[str, ...]) -> tuple[Any, ...]:
+        current = [""] * len(rc._COPIED_CHAR_PROPERTIES)
+        current[color_idx] = -1
+        if styled["on"]:
+            current[0] = "Internet link"
+            current[color_idx] = 0x000080
+        return tuple(current)
+
+    run.setPropertyValue.side_effect = _set
+    run.getPropertyValues.side_effect = _current
+
+    rc.copy_text_run(portion, dest_text, cursor, "terms")
+
+    run.setPropertyValue.assert_any_call("CharColor", -1)
 
 
 def test_copy_field_into_sets_offset():
@@ -345,6 +384,43 @@ def test_paint_direct_formatting_with_base_range_keeps_host_para_and_paints_char
     temp_text.createTextCursor.assert_not_called()
     temp_text.createTextCursorByRange.assert_called_once_with(base_range)
     assert [c.args for c in run.setPropertyValue.call_args_list] == [("CharWeight", 150.0)]
+
+
+def test_paint_direct_formatting_writes_automatic_color_on_a_styled_link() -> None:
+    """A styled run inherits the link blue, so CharColor -1 must be compared with the run."""
+    para = MagicMock()
+    para.getPropertyValue.side_effect = lambda name: -1 if name == "CharColor" else None
+    portion = MagicMock()
+    portion.getPropertyValue.side_effect = lambda name: {
+        "CharStyleName": "Internet link",
+        "CharColor": -1,
+    }.get(name)
+    para_start = MagicMock(name="para_start")
+    para_cursor = MagicMock()
+    para_cursor.getStart.return_value = para_start
+    run = MagicMock()
+    styled = {"on": False}
+
+    def _set(name: str, _value: Any) -> None:
+        if name == "CharStyleName":
+            styled["on"] = True
+
+    def _run_prop(name: str) -> Any:
+        if name == "CharColor":
+            return 0x000080 if styled["on"] else -1
+        if name == "CharStyleName":
+            return "Internet link" if styled["on"] else ""
+        return None
+
+    run.setPropertyValue.side_effect = _set
+    run.getPropertyValue.side_effect = _run_prop
+    temp_text = MagicMock()
+    temp_text.createTextCursor.return_value = para_cursor
+    temp_text.createTextCursorByRange.return_value = run
+
+    rc.paint_direct_formatting(para, [(portion, "terms")], temp_text, 0, 5)
+
+    run.setPropertyValue.assert_any_call("CharColor", -1)
 
 
 def test_clone_graphics_keeps_automatic_name_when_taken():

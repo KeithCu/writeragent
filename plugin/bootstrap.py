@@ -27,6 +27,19 @@ def bootstrap_initialized() -> bool:
     return _bootstrap_state is BootstrapState.INITIALIZED
 
 
+def bootstrap_must_defer() -> bool:
+    """True when bootstrap has not completed and this is not the Python main thread.
+
+    Menu dispatch and MCP subscribe use this so a Dummy thread does not enter
+    ``bootstrap_extension``, which raises ``BOOTSTRAP_OFF_THREAD``.
+    """
+    if bootstrap_initialized():
+        return False
+    from plugin.framework.queue_executor import MainThread
+
+    return not MainThread.on_python_main_thread()
+
+
 def bootstrap_error() -> BaseException | None:
     """Last bootstrap failure recorded by finish hooks; None when unset."""
     return _bootstrap_error
