@@ -40,6 +40,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.doc.text_helpers import (
     TrackedDeletions,
+    is_writer_layout_copy,
     normalize_linebreaks,
     writer_copied_masters,
     writer_copy_anchor_text,
@@ -497,8 +498,7 @@ def iter_children(xshapes: Any) -> Iterator[tuple[int, Any]]:
     for i, shape in raw:
         if last_slot[shape] != i:
             continue
-        anchor_text = writer_copy_anchor_text(shape)
-        if anchor_text is None or not writer_copied_masters(shape, anchor_text, masters_cache):
+        if not is_writer_layout_copy(shape, masters_cache):
             yield i, shape
 
 

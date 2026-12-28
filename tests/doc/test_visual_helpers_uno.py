@@ -20,7 +20,6 @@ from com.sun.star.text.TextContentAnchorType import (
 )
 
 from plugin.doc.text_helpers import uno_same
-
 from plugin.doc.visual_helpers import (
     DRAW_GRAPHIC_SERVICE,
     apply_character_properties,
