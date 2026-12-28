@@ -23,9 +23,10 @@ switching; one in ten also uses ``early_jump=0.03``.
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
 and normalized message) are saved once under the suite folder. Compute failures are
 then shrunk for at most 60 seconds (fewer events, then fewer threads). Chat failures
-are replayed from seed, scenario, and options. A worker that dies or gets stuck
-also makes the run exit 1 and is listed under ``worker errors`` (with what it was
-running when available).
+are replayed from seed, scenario, and options. The MCP orders use real sockets,
+so a replay may need several tries, and one pass does not prove a fix. A worker
+that dies or gets stuck also makes the run exit 1 and is listed under
+``worker errors`` (with what it was running when available).
 """
 
 from __future__ import annotations

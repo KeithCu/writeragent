@@ -12,6 +12,8 @@ tool call on half of the orders.
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import json
 import logging
 import random
@@ -286,7 +288,9 @@ def run_sub_agent_order(run: OrderRun) -> dict[str, Any]:
     log_disable = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
-        out = _run_turn(ctx, tools, mode, state)
+        # The agent's console logger writes each step to stdout directly, and the fuzzer's stdout is its report.
+        with redirect_stdout(io.StringIO()):
+            out = _run_turn(ctx, tools, mode, state)
     finally:
         logging.disable(log_disable)
 
