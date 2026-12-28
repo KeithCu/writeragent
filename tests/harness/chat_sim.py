@@ -1757,7 +1757,7 @@ _SCENARIOS: dict[str, _ScenarioSpec] = {
 
 
 @contextmanager
-def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None) -> Generator[ChatWorld, None, None]:
+def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None, early_jump: float = 0.0) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
     spec = _SCENARIOS[scenario]
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
@@ -1789,7 +1789,7 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
     log_disable = logging.root.manager.disable
     logging.disable(logging.ERROR)
     try:
-        with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed) as sched:
+        with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed, early_jump=early_jump) as sched:
             run.scheduler = sched
             _tag_background(sched)
             chat_world = ChatWorld(run, sched, spec=spec, fresh_context=use_fresh)
@@ -1861,8 +1861,8 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
         gc.collect()
 
 
-def run_chat_order(run: OrderRun, scenario: str) -> list[tuple[float, str, str]]:
+def run_chat_order(run: OrderRun, scenario: str, *, line_trace: bool | None = None, early_jump: float = 0.0) -> list[tuple[float, str, str]]:
     """Run one scenario for *run.seed* and check the quiet state."""
-    with world(run.seed, run, scenario=scenario) as chat_world:
+    with world(run.seed, run, scenario=scenario, line_trace=line_trace, early_jump=early_jump) as chat_world:
         check_world(chat_world)
         return list(chat_world.sched.trace)

@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Tests for ``scripts/fuzz_compute_service.py``."""
+"""Tests for ``scripts/fuzz_orders.py``."""
 
 from __future__ import annotations
 
@@ -21,12 +21,12 @@ from typing import Any
 import pytest
 
 from compute_service.formula_mirror import GeometricSessionManager
-from scripts import fuzz_compute_service as fuzzer
+from scripts import fuzz_orders as fuzzer
 from tests.compute_service import test_event_pairs, test_pool_orders
 from tests.harness.order_runs import planted
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = PROJECT_ROOT / "scripts" / "fuzz_compute_service.py"
+SCRIPT = PROJECT_ROOT / "scripts" / "fuzz_orders.py"
 _NEED_RESET_SPEC = {
     "owner": "compute_service.formula_mirror:GeometricSessionManager",
     "method": "_run_pass",
@@ -53,6 +53,7 @@ def test_fuzz_short_run_prints_every_scenario(tmp_path: Path) -> None:
         [
             sys.executable,
             str(SCRIPT),
+            "compute",
             "--minutes",
             "0.05",
             "--jobs",
@@ -89,6 +90,7 @@ def test_planted_fault_reports_once_saves_file_and_replays(tmp_path: Path) -> No
         [
             sys.executable,
             str(SCRIPT),
+            "compute",
             "--minutes",
             "0.06",
             "--jobs",
@@ -122,7 +124,7 @@ def test_planted_fault_reports_once_saves_file_and_replays(tmp_path: Path) -> No
     replay_cmd = (
         ["make", "compute-fuzz", f"REPLAY={replay_target}"]
         if shutil.which("make") is not None
-        else [sys.executable, str(SCRIPT), "--replay", replay_target]
+        else [sys.executable, str(SCRIPT), "compute", "--replay", replay_target]
     )
     replay_proc = subprocess.run(
         replay_cmd,
@@ -185,7 +187,7 @@ def test_failures_differing_only_in_numbers_hex_or_list_length_count_as_one_kind
 
 def test_replay_command_quotes_a_path_with_spaces(tmp_path: Path) -> None:
     path = tmp_path / "fuzz results" / "a.json"
-    assert shlex.split(fuzzer._replay_command_for(path)) == ["make", "compute-fuzz", f"REPLAY={path}"]
+    assert shlex.split(fuzzer._replay_command_for(path, "compute-fuzz")) == ["make", "compute-fuzz", f"REPLAY={path}"]
 
 
 def test_format_report_caps_printed_kinds_at_ten(tmp_path: Path) -> None:
@@ -218,6 +220,7 @@ def test_dead_worker_fails_run_and_names_worker(tmp_path: Path) -> None:
         [
             sys.executable,
             str(SCRIPT),
+            "compute",
             "--minutes",
             "0.1",
             "--jobs",
@@ -281,7 +284,7 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
     }
     driver = (
         "import json, sys; from pathlib import Path; "
-        "from scripts import fuzz_compute_service as f; "
+        "from scripts import fuzz_orders as f; "
         'f._build_pair_tasks = lambda: [("pair", "run", "other_crash")]; '
         "f._JOIN_GRACE_SEC = 0.5; "
         f"spec = json.loads({json.dumps(json.dumps(stuck_spec))}); "
@@ -304,7 +307,7 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
 
 def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) -> None:
     spec = {
-        "owner": "scripts:fuzz_compute_service",
+        "owner": "scripts:fuzz_orders",
         "method": "_run_one_order",
         "old": "    ovr = overrides or {}\n",
         "new": (
@@ -320,7 +323,7 @@ def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) 
     }
     driver = (
         "import json, sys; from pathlib import Path; "
-        "from scripts import fuzz_compute_service as f; "
+        "from scripts import fuzz_orders as f; "
         "f._build_pair_tasks = lambda: []; "
         "f._JOIN_GRACE_SEC = 0.5; "
         f"spec = json.loads({json.dumps(json.dumps(spec))}); "
@@ -344,7 +347,7 @@ def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) 
 
 def test_planted_option_is_hidden_from_help() -> None:
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--help"],
+        [sys.executable, str(SCRIPT), "compute", "--help"],
         cwd=PROJECT_ROOT,
         check=False,
         capture_output=True,
@@ -465,3 +468,101 @@ def test_pair_failure_carries_order_run() -> None:
     assert run_obj.events
     assert run_obj.scheduler is not None
     assert run_obj.scheduler.trace
+
+
+def test_chat_scenarios_come_from_order_test_functions() -> None:
+    from tests.chatbot import test_chat_mode_orders, test_chat_orders
+    from tests.framework import test_main_thread_orders
+
+    expected: list[str] = []
+    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders):
+        expected.extend(fuzzer.order_scenarios_from_module(module))
+    assert fuzzer.chat_order_scenarios() == tuple(expected)
+    assert expected
+
+
+def test_chat_fuzz_short_run_prints_report(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "chat",
+            "--minutes",
+            "0.08",
+            "--jobs",
+            "1",
+            "--out-dir",
+            str(tmp_path),
+        ],
+        cwd=PROJECT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Chat orders fuzz," in proc.stdout
+    assert "0 kinds of failure" in proc.stdout
+    assert _scenario_order_count(proc.stdout, "main_thread") + _scenario_order_count(proc.stdout, "one") > 0, proc.stdout
+
+
+def test_chat_planted_fault_saves_file_and_replays(tmp_path: Path) -> None:
+    planted_spec = json.dumps(
+        {
+            "owner": "plugin.framework.stream_batch:BatchingStreamQueue",
+            "method": "_emit_pending_locked",
+            "old": "self._runs = []",
+            "new": "self._runs = self._runs[-1:]",
+        }
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "chat",
+            "--minutes",
+            "0.12",
+            "--jobs",
+            "1",
+            "--out-dir",
+            str(tmp_path),
+            "--planted",
+            planted_spec,
+        ],
+        cwd=PROJECT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "of failure" in proc.stdout, proc.stdout
+    assert "stored piece" in proc.stdout, proc.stdout
+
+    saved = sorted(tmp_path.glob("*.json"))
+    assert saved, f"Expected a saved failure file, got {saved}\n{proc.stdout}"
+    data = json.loads(saved[0].read_text(encoding="utf-8"))
+    assert data["seed"] is not None
+    assert data["scenario"]
+    assert "line_trace" in data
+    assert data["replay"].startswith("make chat-fuzz REPLAY=")
+    assert "make chat-fuzz REPLAY=" in proc.stdout
+
+    replay_target = data["replay"].split("REPLAY=", 1)[1]
+    replay_cmd = (
+        ["make", "chat-fuzz", f"REPLAY={replay_target}"]
+        if shutil.which("make") is not None
+        else [sys.executable, str(SCRIPT), "chat", "--replay", replay_target]
+    )
+    replay_proc = subprocess.run(
+        replay_cmd,
+        cwd=PROJECT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert replay_proc.returncode != 0, replay_proc.stdout + replay_proc.stderr
+    assert f"seed={data['seed']}" in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
+    assert data["check"] in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
+    assert data["message"].splitlines()[0][:48] in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr

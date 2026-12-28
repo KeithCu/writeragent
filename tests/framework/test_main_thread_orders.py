@@ -266,6 +266,7 @@ def run_main_thread_order(
     run: OrderRun,
     *,
     line_trace: bool | None = None,
+    early_jump: float = 0.0,
 ) -> list[tuple[float, str, str]]:
     """Run one seeded random thread-order scenario against :class:`MainThread`."""
     use_line_trace = (run.seed % 2 == 1) if line_trace is None else line_trace
@@ -288,6 +289,7 @@ def run_main_thread_order(
             line_files=line_files,
             line_share=line_share,
             line_seed=line_seed,
+            early_jump=early_jump,
         ) as sched:
             run.scheduler = sched
             pending_cap = (2, 4)[sched.choose(2, "pending_cap")]
