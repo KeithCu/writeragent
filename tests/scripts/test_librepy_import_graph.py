@@ -363,6 +363,11 @@ _NUMPY_VENV_CALC_FUNCTIONS = frozenset(
 )
 
 
+def _stage_librepy_bundle(tmp_path: Path) -> Path:
+    """Stage a LibrePy tree for the isolated import tests in this module."""
+    return stage_librepy_bundle(tmp_path)
+
+
 _STAGED_VENV_PREAMBLE = """
 import os
 import sys
@@ -403,7 +408,7 @@ def _run_in_staged_librepy_venv(staged: Path, body: str) -> subprocess.Completed
 
 def test_librepy_staged_bundle_imports_without_writeragent(tmp_path: Path):
     """Verify that every shipped LibrePy module imports cleanly in an isolated tree."""
-    staged = stage_librepy_bundle(tmp_path)
+    staged = _stage_librepy_bundle(tmp_path)
 
     # Start from the shared staged-tree isolation preamble, then drop site-packages
     # to mirror LibreOffice's embedded Python (no third-party packages like numpy).
@@ -447,7 +452,7 @@ if errors:
 
 def test_librepy_staged_calc_sumif(tmp_path: Path):
     """Staged LibrePy bundle runs converted formula code using auto-imported calc.sumif."""
-    staged = stage_librepy_bundle(tmp_path)
+    staged = _stage_librepy_bundle(tmp_path)
     body = """
 from plugin.framework.uno_bootstrap import register_alias_importer
 from plugin.scripting.sandbox_imports import install_alias_authorizer
@@ -468,7 +473,7 @@ assert res.get("result") == 70, res
 
 def test_librepy_staged_vba_alias_and_converter(tmp_path: Path):
     """Staged LibrePy bundle translates VBA and runs code importing writeragent.scripting.vba."""
-    staged = stage_librepy_bundle(tmp_path)
+    staged = _stage_librepy_bundle(tmp_path)
     body = """
 from plugin.calc.vba_import.parser import parse_module
 from plugin.calc.vba_import.scope import Project
@@ -496,7 +501,7 @@ assert res.get("result") == -2, res
 
 def test_librepy_staged_translate_formula_and_run(tmp_path: Path):
     """Staged LibrePy bundle translates a Calc formula and executes the emitted code."""
-    staged = stage_librepy_bundle(tmp_path)
+    staged = _stage_librepy_bundle(tmp_path)
     body = """
 from plugin.calc.spreadsheet_import.translate import translate_formula
 from plugin.framework.uno_bootstrap import register_alias_importer
