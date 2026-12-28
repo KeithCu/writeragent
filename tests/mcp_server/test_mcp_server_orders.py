@@ -16,12 +16,14 @@ import json
 import random
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Any
 
 import pytest
 
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer
 from plugin.framework.queue_executor import MainThread, Policy
 from plugin.framework.tool import ToolBase
 import plugin.mcp_server.document_mutation_gate as document_mutation_gate
@@ -454,6 +456,11 @@ def _sse_open(servers: list[HttpServer]) -> int:
     return sum(_sse_count(server) for server in servers)
 
 
+def _requests_running(servers: list[HttpServer]) -> int:
+    """Accepted connections whose HTTP worker has not finished yet."""
+    return sum(server._server.executor._pending for server in servers if server._server is not None)
+
+
 def run_server_order(run: OrderRun) -> None:
     rng = random.Random(run.seed)
     _restore_permit()
@@ -535,13 +542,16 @@ def run_server_order(run: OrderRun) -> None:
             if state.sse_sock is not None:
                 state.sse_sock.close()
                 state.sse_sock = None
-        # Clients can leave while the HTTP worker is still inside tools/call.
-        # Keep pumping until those workers drop their request scopes.
+        session_id = mcp_session.current_session_id()
+        status, body = _post_json(port, session_id, {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
+        # Clients can leave while their request is still waiting to be accepted or running.
+        # The server accepts in order, so once this ping is answered every earlier connection has reached a worker.
+        # Keep pumping until those workers finish.
         settle_deadline = time.monotonic() + 4.0
         while time.monotonic() < settle_deadline:
             while executor.pending_work_count():
                 executor.process_queue()
-            if not handler._request_scopes and executor.pending_work_count() == 0 and _sse_open(servers) == 0:
+            if not handler._request_scopes and executor.pending_work_count() == 0 and _sse_open(servers) == 0 and _requests_running(servers) == 0:
                 break
             executor.process_queue()
             time.sleep(0.02)
@@ -578,8 +588,6 @@ def run_server_order(run: OrderRun) -> None:
         assert _sse_open(servers) == 0, f"event streams still open: {_sse_open(servers)}"
         assert executor.pending_work_count() == 0, "main-thread queue still has work"
 
-        session_id = mcp_session.current_session_id()
-        status, body = _post_json(port, session_id, {"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}})
         assert status == 200, f"ping failed: {status} {body!r}"
         assert isinstance(body, dict) and body.get("id") == 1
 
@@ -599,7 +607,8 @@ def run_server_order(run: OrderRun) -> None:
                 except OSError:
                     pass
         for thread in threads:
-            thread.join(timeout=2.0)
+            if thread.ident is not None:
+                thread.join(timeout=2.0)
         for started in servers:
             try:
                 started.stop()
@@ -643,3 +652,57 @@ def test_planted_wrong_response_id() -> None:
     with planted(MCPProtocolHandler, "_process_jsonrpc", "jsonrpc_success(req_id, result)", "jsonrpc_success(req_id + 1, result)"):
         with pytest.raises(OrderFailure, match="no answer with id"):
             _run_server_orders([0], respect_env=False)
+
+
+@pytest.mark.parametrize(("accept_delay", "call_delay"), [(0.05, 0.0), (0.0, 0.3)])
+def test_order_waits_for_requests_whose_client_left(monkeypatch: pytest.MonkeyPatch, accept_delay: float, call_delay: float) -> None:
+    """No tools/call may start after the cleanup checks, even with a slow accept or a slow worker."""
+    this = sys.modules[__name__]
+    checking = threading.Event()
+    late: list[Any] = []
+    servers: list[HttpServer] = []
+    real_accept = DualStackThreadPoolHTTPServer._accept_one
+    real_rpc = MCPProtocolHandler._process_jsonrpc
+    real_gates, real_start = _gates_held, _start_server
+
+    def _slow_accept(self: Any, sock: Any) -> None:
+        time.sleep(accept_delay)
+        real_accept(self, sock)
+
+    def _slow_call(self: Any, msg: Any, *args: Any, **kwargs: Any) -> Any:
+        if msg.get("method") == "tools/call":
+            time.sleep(call_delay)
+            if checking.is_set():
+                late.append(msg["id"])
+        return real_rpc(self, msg, *args, **kwargs)
+
+    def _gates() -> list[str]:
+        checking.set()
+        return real_gates()
+
+    def _start(handler: MCPProtocolHandler, port: int) -> HttpServer:
+        servers.append(real_start(handler, port))
+        return servers[-1]
+
+    monkeypatch.setattr(DualStackThreadPoolHTTPServer, "_accept_one", _slow_accept)
+    monkeypatch.setattr(MCPProtocolHandler, "_process_jsonrpc", _slow_call)
+    monkeypatch.setattr(this, "_pick_kind", lambda _rng: "reset")
+    monkeypatch.setattr(this, "_gates_held", _gates)
+    monkeypatch.setattr(this, "_start_server", _start)
+    # Seed 14 has two clients and no restart.
+    _run_server_orders([14], respect_env=False)
+    inner = servers[-1]._server
+    assert inner is not None
+    inner.drain_executor(5.0)
+    assert late == []
+
+
+def test_server_start_failure_is_reported_and_state_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_bind(_handler: MCPProtocolHandler, port: int) -> HttpServer:
+        raise AssertionError(f"HTTP server did not bind on {port}")
+
+    monkeypatch.setattr(sys.modules[__name__], "_start_server", _no_bind)
+    before = (mcp_protocol._WAIT_TIMEOUT, mcp_protocol._PROCESS_TIMEOUT, MainThread._policy)
+    with pytest.raises(OrderFailure, match="did not bind"):
+        _run_server_orders([0], respect_env=False)
+    assert (mcp_protocol._WAIT_TIMEOUT, mcp_protocol._PROCESS_TIMEOUT, MainThread._policy) == before

@@ -141,6 +141,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
+[`test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) runs the real MCP HTTP server against two to eight clients that leave, reset, send half a request or cancel. [`test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) runs the real MCP client against a pretend server that fails, restarts and forgets sessions. `WRITERAGENT_MCP_ORDERS=<n>` runs more seeds and `WRITERAGENT_MCP_SEED=<n>` repeats one, for both files.
+
 ## The files
 
 | | |
