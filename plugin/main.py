@@ -377,11 +377,7 @@ class MainBootstrapJob(BaseMainBootstrapJob):
             init_logging(self.ctx)
         except Exception:  # UNO boundary: XJobExecutor.trigger entry point
             log.exception("MainBootstrapJob.trigger: init_logging failed")
-        run_guarded_ui_command(
-            self.ctx,
-            DispatchHandler.PRODUCT_TITLE,
-            lambda: self._run_trigger(Event),
-        )
+        run_guarded_ui_command(self.ctx, lambda: self._run_trigger(Event))
 
     def _run_trigger(self, Event: str) -> None:
         """Run one shortcut command after the guard has placed it on a safe thread."""
@@ -411,7 +407,6 @@ class DispatchHandler(ExtensionProtocolHandler):
 
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
-    PRODUCT_TITLE: ClassVar[str] = "WriterAgent"
 
     # ── XDispatch ────────────────────────────────────────────────
 

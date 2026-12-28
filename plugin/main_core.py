@@ -132,13 +132,12 @@ class MainBootstrapJob(BaseMainBootstrapJob):
             if Event and "." in Event:
                 _dispatch_command(Event.removeprefix("plugin."), self.ctx)
 
-        run_guarded_ui_command(self.ctx, DispatchHandler.PRODUCT_TITLE, _run)
+        run_guarded_ui_command(self.ctx, _run)
 
 
 class DispatchHandler(ExtensionProtocolHandler):
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
-    PRODUCT_TITLE: ClassVar[str] = "LibrePy"
 
     def _run_dispatch(self, URL: UnoURL) -> None:
         """Bootstrap LibrePy if needed, then run one menu command."""
