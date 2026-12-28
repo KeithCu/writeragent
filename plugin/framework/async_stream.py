@@ -96,6 +96,9 @@ def _format_agent_tool_stream_line(prefix: str, data: Any) -> str:
             body = json.dumps(data, ensure_ascii=False)
         else:
             body = str(data) if data is not None else ""
+        # A tool result can be hundreds of kilobytes; the chat only needs a short preview.
+        if len(body) > 500:
+            body = body[:500] + "..."
     except Exception:
         body = str(data)
     return "\n%s %s\n" % (prefix, body)
@@ -258,9 +261,11 @@ def _handle_next_tool(state: _DrainState, _data: Any, item: Any) -> None:
 
 
 def _append_tool_line(prefix: str, state: _DrainState, data: Any, _item: Any) -> None:
+    # Tool lines are thinking: visible while the agent works, not stored with
+    # the answer, and not read aloud.
     # crosshair: off
     state.finish_display()
-    state.apply_chunk_fn(_format_agent_tool_stream_line(prefix, data), False)
+    state.apply_chunk_fn(_format_agent_tool_stream_line(prefix, data), True)
 
 
 def _set_approval_event(item: Any) -> None:
@@ -923,8 +928,8 @@ def run_stream_drain_loop(
     Any other return value ends the loop. If on_error itself raises, it is
     not called again. A dispatch handler that raises is the same contract
     (inline on_error, no re-queue, no on_stream_done).
-    - (TOOL_CALL, payload): Agent-backend tool block; shown as text via apply_chunk_fn.
-    - (TOOL_RESULT, payload): Agent-backend tool result block; shown as text via apply_chunk_fn.
+    - (TOOL_CALL, payload): Agent-backend tool block; shown as thinking via apply_chunk_fn.
+    - (TOOL_RESULT, payload): Agent-backend tool result block; shown as thinking via apply_chunk_fn.
     """
     # crosshair: off
     state = _DrainState(

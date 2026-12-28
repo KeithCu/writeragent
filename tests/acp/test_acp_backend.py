@@ -531,6 +531,7 @@ def _bare_backend(
     backend._model_choices = _ModelChoices()
     backend._session_model = None
     backend._model_warn_key = None
+    backend._model_notice = ""
     backend.display_name = display_name
     backend.binary_name = binary_name
     for key, value in attrs.items():
@@ -2127,16 +2128,16 @@ class TestStopReason:
     def test_max_tokens_keeps_the_partial_answer(self):
         events = _prompt_events({"stopReason": "max_tokens"})
         kinds = [event[0] for event in events]
-        assert StreamQueueKind.STATUS in kinds
+        assert StreamQueueKind.CHUNK in kinds
         assert StreamQueueKind.STREAM_DONE in kinds
         assert StreamQueueKind.ERROR not in kinds
-        status = next(event[1] for event in events if event[0] == StreamQueueKind.STATUS and "token" in str(event[1]).lower())
-        assert "token" in status.lower()
+        chunk = next(event[1] for event in events if event[0] == StreamQueueKind.CHUNK and "token" in str(event[1]).lower())
+        assert "token" in chunk.lower()
 
     def test_max_turn_requests_keeps_the_partial_answer(self):
         events = _prompt_events({"stopReason": "max_turn_requests"})
         kinds = [event[0] for event in events]
-        assert any(event[0] == StreamQueueKind.STATUS and "request" in str(event[1]).lower() for event in events)
+        assert any(event[0] == StreamQueueKind.CHUNK and "request" in str(event[1]).lower() for event in events)
         assert StreamQueueKind.STREAM_DONE in kinds
         assert StreamQueueKind.ERROR not in kinds
 
@@ -2550,6 +2551,17 @@ class TestSessionModelSelection:
         assert "session/set_model" not in [m for m, _p in calls]
         assert "session/set_config_option" not in [m for m, _p in calls]
 
+    def test_unknown_model_notice_once_per_session(self):
+        backend = _antigravity_backend()
+        conn = _mock_conn()
+        wanted = "claude-sonnet-5-5-medium"
+        _calls1, events1 = self._run_send(backend, conn, model=wanted)
+        notices1 = [event[1] for event in events1 if event[0] == StreamQueueKind.CHUNK and wanted in str(event[1])]
+        assert len(notices1) == 1
+        _calls2, events2 = self._run_send(backend, conn, model=wanted)
+        notices2 = [event[1] for event in events2 if event[0] == StreamQueueKind.CHUNK and wanted in str(event[1])]
+        assert notices2 == []
+
     def test_current_model_matches_setting_skips_set_model(self):
         backend = _antigravity_backend()
         conn = _mock_conn()
@@ -2646,10 +2658,34 @@ class TestSessionModelSelection:
         backend = _antigravity_backend()
         conn = _mock_conn()
         exc = ToolExecutionError("ACP error: Unknown model ID", details={"rpc_code": -32602})
-        calls1, _ = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
-        calls2, _ = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
+        calls1, events1 = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
+        calls2, events2 = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
         assert [m for m, _p in calls1].count("session/set_model") == 1
         assert [m for m, _p in calls2].count("session/set_model") == 0
+        notices1 = [e[1] for e in events1 if e[0] == StreamQueueKind.CHUNK and "could not switch" in str(e[1])]
+        notices2 = [e[1] for e in events2 if e[0] == StreamQueueKind.CHUNK and "could not switch" in str(e[1])]
+        assert len(notices1) == 1
+        assert notices2 == []
+
+    def test_stopped_model_notice_does_not_outlive_the_setting(self):
+        backend = _antigravity_backend()
+        conn = _mock_conn()
+        real = backend._ensure_session
+
+        def ensure_then_stop(**kw):
+            real(**kw)
+            backend.stop()
+
+        backend._ensure_session = ensure_then_stop
+        _calls1, events1 = self._run_send(backend, conn, model="not-a-model")
+        assert StreamQueueKind.STOPPED in [e[0] for e in events1]
+        backend._ensure_session = real
+        calls2, events2 = self._run_send(backend, conn, model="gemini-3.8-flash-medium")
+        assert [p for m, p in calls2 if m == "session/set_model"] == [
+            {"sessionId": "sess-agy", "modelId": "gemini-3.8-flash-medium"}
+        ]
+        chunks2 = [e[1] for e in events2 if e[0] == StreamQueueKind.CHUNK]
+        assert not any("not-a-model" in str(chunk) for chunk in chunks2)
 
     def test_changed_setting_applies_on_reused_session(self):
         backend = _antigravity_backend()
