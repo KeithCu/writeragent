@@ -8,6 +8,8 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from com.sun.star.table import CellAddress
+
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
@@ -289,8 +291,9 @@ def test_evaluate_formula(ctx, doc):
     assert "error_code" in res_err, f"Expected error_code in response: {res_err}"
     assert "#DIV/0!" in res_err.get("message", ""), f"Expected division by zero message, got {res_err.get('message')}"
 
-    # Cross-sheet formula on the active sheet must keep pointing at its source sheet on the copy.
-    # With Src(0)=20, Decoy(1)=2000, active(2) copied to 3 (+1), an unrestored =Src.A1 shifts to Decoy.A1.
+    # Cross-sheet formula and sheet-local named range with a relative sheet part (Src.$A$1)
+    # on the active sheet must keep pointing at Src on the copy rather than shifting to Decoy.
+    # With Src(0)=20, Decoy(1)=2000, active(2) copied to 3 (+1), unrestored refs shift to Decoy.A1.
     sheets = doc.getSheets()
     sheets.insertNewByName("Src", 0)
     sheets.insertNewByName("Decoy", 1)
@@ -298,6 +301,10 @@ def test_evaluate_formula(ctx, doc):
     sheets.getByName("Decoy").getCellByPosition(0, 0).setValue(2000.0)
     active_sheet.getCellByPosition(3, 0).setFormula("=Src.A1")  # D1
     assert active_sheet.getCellByPosition(3, 0).getValue() == 20.0
+    active_idx = active_sheet.getRangeAddress().Sheet
+    active_sheet.NamedRanges.addNewByName("LocalRel", "Src.$A$1", CellAddress(Sheet=active_idx, Column=0, Row=0), 0)
+    active_sheet.getCellByPosition(3, 1).setFormula("=LocalRel")  # D2
+    assert active_sheet.getCellByPosition(3, 1).getValue() == 20.0
 
     um = doc.getUndoManager() if hasattr(doc, "getUndoManager") else None
     titles_before = list(um.getAllUndoActionTitles()) if um else []
@@ -306,6 +313,13 @@ def test_evaluate_formula(ctx, doc):
     res_cross = eval_tool.execute(tctx, formula="=D1", cell="E1")
     assert res_cross.get("status") == "ok", f"evaluate_formula cross-sheet failed: {res_cross}"
     assert res_cross.get("result") == 20.0, f"Expected 20.0, got {res_cross.get('result')}"
+
+    res_nr_direct = eval_tool.execute(tctx, formula="=LocalRel", cell="E1")
+    assert res_nr_direct.get("status") == "ok", f"evaluate_formula local named range failed: {res_nr_direct}"
+    assert res_nr_direct.get("result") == 20.0, f"Expected 20.0, got {res_nr_direct.get('result')}"
+    res_nr_cell = eval_tool.execute(tctx, formula="=D2", cell="E1")
+    assert res_nr_cell.get("status") == "ok", f"evaluate_formula cell using local named range failed: {res_nr_cell}"
+    assert res_nr_cell.get("result") == 20.0, f"Expected 20.0, got {res_nr_cell.get('result')}"
 
     # Numeric zero formula evaluation
     res_zero = eval_tool.execute(tctx, formula="=1-1", cell="A1")
@@ -328,3 +342,27 @@ def test_evaluate_formula(ctx, doc):
     assert titles_after == titles_before, f"Undo actions changed: {titles_after} vs {titles_before}"
     if hasattr(doc, "isModified"):
         assert doc.isModified() == was_modified, f"isModified changed from {was_modified} to {doc.isModified()}"
+
+    # With AutoCalc off, evaluate_formula still calculates the copy without recalculating
+    # dirty live cells or changing isAutomaticCalculationEnabled / isModified.
+    active_sheet.getCellByPosition(0, 0).setValue(10.0)
+    active_sheet.getCellByPosition(1, 0).setValue(20.0)
+    active_sheet.getCellByPosition(2, 0).setFormula("=A1+B1")
+    doc.calculate()
+    assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+    doc.enableAutomaticCalculation(False)
+    try:
+        active_sheet.getCellByPosition(0, 0).setValue(100.0)
+        assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+        doc.setModified(False)
+        res_ac_sum = eval_tool.execute(tctx, formula="=A1+B1", cell="E1")
+        assert res_ac_sum.get("status") == "ok", f"evaluate_formula AutoCalc off failed: {res_ac_sum}"
+        assert res_ac_sum.get("result") == 120.0, f"Expected 120.0, got {res_ac_sum.get('result')}"
+        res_ac_err = eval_tool.execute(tctx, formula="=1/0", cell="E1")
+        assert res_ac_err.get("status") == "error" and res_ac_err.get("code") == "CALC_ERROR"
+        assert res_ac_err.get("error_code") == 532
+        assert doc.isAutomaticCalculationEnabled() is False
+        assert doc.isModified() is False
+        assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+    finally:
+        doc.enableAutomaticCalculation(True)

@@ -80,6 +80,11 @@ class _EvalCell:
         return self.text
 
 
+class _EmptyNamedRanges:
+    def getElementNames(self) -> tuple[str, ...]:
+        return ()
+
+
 class _EvalSheet:
     def __init__(self, name: str, cell: _EvalCell, foreign: _EvalCell | None = None) -> None:
         self.name = name
@@ -87,6 +92,7 @@ class _EvalSheet:
         self.foreign = foreign if foreign is not None else cell
         self.positions: list[tuple[int, int]] = []
         self.range_calls: list[str] = []
+        self.NamedRanges = _EmptyNamedRanges()
 
     def getName(self) -> str:
         return self.name
@@ -174,7 +180,12 @@ class _EvalUndoManager:
 
 
 class _EvalDoc:
-    def __init__(self, undo_possible: bool = False, modified: bool = False) -> None:
+    def __init__(
+        self,
+        undo_possible: bool = False,
+        modified: bool = False,
+        auto_calc: bool = True,
+    ) -> None:
         self.live_cell = _EvalCell()
         self.temp_cell = _EvalCell()
         self.live = _EvalSheet("Sheet1", self.live_cell)
@@ -184,6 +195,16 @@ class _EvalDoc:
         self.undo_mgr = _EvalUndoManager(possible=undo_possible)
         self._modified = modified
         self.set_modified_calls: list[bool] = []
+        self.NamedRanges = _EmptyNamedRanges()
+        self._auto_calc = auto_calc
+        self.auto_calc_calls: list[bool] = []
+
+    def isAutomaticCalculationEnabled(self) -> bool:
+        return self._auto_calc
+
+    def enableAutomaticCalculation(self, enabled: bool) -> None:
+        self._auto_calc = enabled
+        self.auto_calc_calls.append(enabled)
 
     def supportsService(self, service: str) -> bool:
         return service == CALC_DOCUMENT_SERVICE
@@ -464,34 +485,68 @@ def test_evaluate_formula_writes_calc_grammar(monkeypatch):
 
 
 def test_evaluate_formula_restores_copied_formulas_before_eval(monkeypatch):
-    calls: list[tuple[object, object, list[str]]] = []
-    unfixed: list[str] = []
+    calls: list[tuple[str, object, object, list[str]]] = []
+    unfixed_formulas: list[str] = []
+    unfixed_names: list[str] = []
 
-    def _recorder(src, dst, **_kwargs):
-        calls.append((src, dst, list(doc.temp_cell.formulas)))
-        return list(unfixed)
+    def _record_names(doc_arg, src, dst, src_idx, dst_idx):
+        assert doc_arg is doc and (src_idx, dst_idx) == (0, 0)
+        calls.append(("names", src, dst, list(doc.temp_cell.formulas)))
+        return list(unfixed_names)
 
-    monkeypatch.setattr("plugin.calc.formulas.restore_copied_formulas", _recorder)
+    def _record_formulas(src, dst, **_kwargs):
+        calls.append(("formulas", src, dst, list(doc.temp_cell.formulas)))
+        return list(unfixed_formulas)
+
+    monkeypatch.setattr("plugin.calc.formulas.restore_copied_named_ranges", _record_names)
+    monkeypatch.setattr("plugin.calc.formulas.restore_copied_formulas", _record_formulas)
 
     doc = _EvalDoc(undo_possible=True, modified=False)
     res = EvaluateFormula().execute(_eval_ctx(doc), formula="=A1", cell="C1")
     assert res["status"] == "ok"
     assert "warning" not in res
-    assert calls == [(doc.live, doc.temp, [])]
+    assert calls == [
+        ("names", doc.live, doc.temp, []),
+        ("formulas", doc.live, doc.temp, []),
+    ]
     assert doc.temp_cell.formulas == ["=A1"]
     assert doc.sheets.removed
     assert doc.undo_mgr.hidden_contexts_entered == 1
     assert doc.undo_mgr.hidden_contexts_left == 1
 
     calls.clear()
-    unfixed[:] = ["array formula C1:C2", "array formula D1:D2"]
+    unfixed_names[:] = ["named range 'LocalRel'"]
+    unfixed_formulas[:] = ["array formula C1:C2"]
     doc = _EvalDoc(undo_possible=True, modified=False)
     doc.sheets.raise_on_remove = RuntimeError("Lock contention")
     warned = EvaluateFormula().execute(_eval_ctx(doc), formula="=C1", cell="E1")
     assert warned["status"] == "ok"
-    assert calls == [(doc.live, doc.temp, [])]
-    assert "2 copied formulas" in warned["warning"]
-    assert "array formula C1:C2" in warned["warning"]
+    assert calls == [
+        ("names", doc.live, doc.temp, []),
+        ("formulas", doc.live, doc.temp, []),
+    ]
+    assert "2 copied references" in warned["warning"]
+    assert "named range 'LocalRel'" in warned["warning"]
     assert "Failed to clean up" in warned["warning"]
     assert doc.undo_mgr.hidden_contexts_entered == 1
     assert doc.undo_mgr.hidden_contexts_left == 1
+
+
+def test_evaluate_formula_temporarily_enables_autocalc():
+    doc_on = _EvalDoc(auto_calc=True)
+    res_on = EvaluateFormula().execute(_eval_ctx(doc_on), formula="=1+1", cell="A1")
+    assert res_on["status"] == "ok"
+    assert doc_on.auto_calc_calls == []
+
+    doc_off = _EvalDoc(auto_calc=False)
+    res_off = EvaluateFormula().execute(_eval_ctx(doc_off), formula="=1+1", cell="A1")
+    assert res_off["status"] == "ok"
+    assert doc_off.auto_calc_calls == [True, False]
+    assert doc_off.isAutomaticCalculationEnabled() is False
+
+    doc_err = _EvalDoc(auto_calc=False)
+    doc_err.temp_cell.raise_on_set_formula = RuntimeError("boom")
+    res_err = EvaluateFormula().execute(_eval_ctx(doc_err), formula="=BAD()", cell="A1")
+    assert res_err["status"] == "error"
+    assert doc_err.auto_calc_calls == [True, False]
+    assert doc_err.isAutomaticCalculationEnabled() is False
