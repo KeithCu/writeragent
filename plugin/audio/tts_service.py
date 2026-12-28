@@ -1475,15 +1475,27 @@ def speak_text_async(
     speed: float | None = None,
     enabled: bool | None = None,
 ) -> None:
-    """Synthesize and speak text in a background thread."""
+    """Synthesize and speak text in a background thread.
+
+    ``on_complete`` runs when this call finishes, including when Stop or a
+    later speak cuts the utterance off. Callers that toggle UI from that
+    callback must ignore a stale generation themselves.
+    """
+
+    def _notify_complete() -> None:
+        if on_complete:
+            best_effort(on_complete, "on_complete callback error")
+
     tts_on = bool(config.get_config("audio.tts_enabled")) if enabled is None else bool(enabled)
     if not tts_on:
         log.debug("speak_text_async: TTS is disabled (audio.tts_enabled=False)")
+        _notify_complete()
         return
 
     clean = clean_text_for_speech(text)
     if not clean:
         log.debug("speak_text_async: No speakable text after cleaning")
+        _notify_complete()
         return
 
     active_provider = provider if provider else str(config.get_config("audio.tts_provider") or "system")
@@ -1496,6 +1508,7 @@ def speak_text_async(
         sentences = sentences_for_speech(clean, ctx)
         if not sentences:
             log.debug("speak_text_async: sentence split produced nothing to say")
+            _notify_complete()
             return
 
     utt = _begin_utterance()
@@ -1570,8 +1583,11 @@ def speak_text_async(
         except Exception as exc:
             log.exception("speak_text_async worker error: %s", exc)
         finally:
-            if _end_utterance(utt) and on_complete:
-                best_effort(on_complete, "on_complete callback error")
+            # stop_speech and a later _begin_utterance replace _current, so
+            # _end_utterance returns False. Still notify: Stop stays lit unless
+            # this callback runs.
+            _end_utterance(utt)
+            _notify_complete()
 
     try:
         run_in_background(_worker, dedicated=True, name="tts-speak")
@@ -1582,4 +1598,5 @@ def speak_text_async(
         # stays enabled.
         log.exception("speak_text_async: failed to start speech worker")
         _end_utterance(utt)
+        _notify_complete()
         raise
