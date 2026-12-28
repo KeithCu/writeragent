@@ -157,8 +157,9 @@ def test_subscribe_mcp_events():
 
     bus.subscribe.assert_any_call("mcp:request", controller._on_mcp_request, weak=True)
     bus.subscribe.assert_any_call("mcp:result", controller._on_mcp_result, weak=True)
-    bus.subscribe.assert_any_call("http:server_failed", controller._on_http_server_failed, weak=True)
-    bus.subscribe.assert_any_call("mcp:tunnel_failed", controller._on_http_server_failed, weak=True)
+    bus.subscribe.assert_any_call("http:server_failed", controller._on_mcp_trouble, weak=True)
+    bus.subscribe.assert_any_call("mcp:tunnel_failed", controller._on_mcp_trouble, weak=True)
+    bus.subscribe.assert_any_call("mcp:tunnel_recovered", controller._on_mcp_trouble, weak=True)
 
 
 def test_independent_ui_restore_for_clear():
@@ -406,6 +407,87 @@ def test_subscribe_after_tunnel_failure_shows_bore_failed(monkeypatch):
     assert later.status_control.text == "Ready"
 
 
+def test_open_sidebar_follows_tunnel_fail_recover_and_disable(monkeypatch):
+    """The manager's on_failed, wired in initialize, must reach an open sidebar."""
+    import plugin.mcp_server as mcp_mod
+    from plugin.framework.event_bus import EventBus
+    from plugin.mcp_server.tunnel_state import TunnelStatus
+
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    bus = EventBus()
+    services = SimpleNamespace(events=bus, document=MagicMock())
+    cfg = {
+        "mcp.mcp_enabled": False,
+        "mcp.tunnel_enabled": True,
+        "mcp.mcp_port": 18765,
+        "mcp.tunnel_provider": "bore",
+        "mcp.tunnel_provider_token": "",
+    }
+    monkeypatch.setattr(mcp_mod, "get_config", lambda k: cfg.get(k))
+    monkeypatch.setattr(mcp_mod, "get_secret_config", lambda k: str(cfg.get(k) or ""))
+    monkeypatch.setattr(mcp_mod, "reload_cors_policy_from_config", lambda: None)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
+
+    def _fake_process(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        proc = MagicMock()
+        proc.is_running = True
+        proc.terminate = MagicMock()
+        proc.start = lambda: stdout_cb and stdout_cb("listening at bore.pub:1111")
+        return proc
+
+    mod = mcp_mod.McpModule()
+    mod.name = "mcp"
+    try:
+        mod.initialize(services)
+        cfg["mcp.mcp_enabled"] = True
+        bound = MagicMock()
+        bound.is_running.return_value = True
+        bound.port = 18765
+        mod.server = bound
+
+        panel = DummyEventsPanel()
+        panel._events = PanelEventsController(panel)
+        with (
+            patch("plugin.app.get_tools", return_value=SimpleNamespace(services=services)),
+            patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+        ):
+            panel._events.subscribe_mcp_events()
+            with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+                mod._sync_tunnel()
+            assert panel.status_control.text.startswith("Public tunnel via Bore failed:")
+            assert mod.tunnel is not None and mod.tunnel.status == TunnelStatus.FAILED
+
+            with (
+                patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+                patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_fake_process),
+            ):
+                mod._sync_tunnel()
+                assert panel.status_control.text == "Ready"
+
+            # start() keeps a live process, so stop first; otherwise the next
+            # missing-binary start would not run.
+            mod.tunnel.stop()
+            with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+                mod._sync_tunnel()
+            assert panel.status_control.text.startswith("Public tunnel via Bore failed:")
+            panel._set_status("Working")
+            cfg["mcp.tunnel_enabled"] = False
+            mod._sync_tunnel()
+            assert panel.status_control.text == "Working"
+
+            cfg["mcp.tunnel_enabled"] = True
+            with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+                mod._sync_tunnel()
+            assert panel.status_control.text.startswith("Public tunnel via Bore failed:")
+            cfg["mcp.tunnel_enabled"] = False
+            mod._sync_tunnel()
+            assert panel.status_control.text == "Ready"
+    finally:
+        if mod.tunnel is not None:
+            mod.tunnel.stop()
+        mcp_mod._current_module = None
+
+
 def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):
     import plugin.mcp_server as mcp_mod
 
@@ -419,7 +501,7 @@ def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):
     mod.tunnel = None
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()):
-        controller._on_http_server_failed()
+        controller._on_mcp_trouble()
     assert panel._set_status_calls == []
     assert panel.status_control.text == "Sending…"
 

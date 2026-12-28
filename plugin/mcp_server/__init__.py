@@ -363,9 +363,14 @@ class McpModule(ModuleBase):
         tunnel = self.tunnel
         if tunnel is None:
             return
+        # Captured before stop/start so a sidebar that still shows FAILED can
+        # go back to Ready. on_failed stays "changed to FAILED" only.
+        was_failed = tunnel.status == TunnelStatus.FAILED
         want = bool(get_config("mcp.mcp_enabled") and get_config("mcp.tunnel_enabled") and is_mcp_server_running())
         if not want:
             tunnel.stop()
+            if was_failed:
+                self._services.events.emit("mcp:tunnel_recovered")
             return
         port = get_config("mcp.mcp_port")
         if port is None:
@@ -398,6 +403,8 @@ class McpModule(ModuleBase):
             # a new last_error. Only a refused start or probe/spawn failure is worth logging.
             if not ok and tunnel.last_error and tunnel.last_error != before:
                 log.error("Failed to start MCP public tunnel via %s: %s", provider, tunnel.last_error)
+            if was_failed and ok:
+                self._services.events.emit("mcp:tunnel_recovered")
 
         # config:changed reaches _on_config_changed on the UI thread (config.save posts it there), and get_secret_config() /
         # start()'s binary_available() (subprocess, timeout 10s) can block on
@@ -543,7 +550,7 @@ class McpModule(ModuleBase):
             if tunnel_enabled:
                 set_ctl("TunnelLabel", label=_("Public Tunnel ({0}):").format(pname), visible=True)
                 set_ctl("TunnelUrlField", text=public_url or "", visible=True)
-                state, err = classify_tunnel_status(tunnel, public_url)
+                state, err, hint = classify_tunnel_status(tunnel, public_url)
                 if state == "active":
                     tstatus = _("Status: Active (connected)")
                 elif state == "reconnecting":
@@ -555,8 +562,13 @@ class McpModule(ModuleBase):
                 else:
                     tstatus = _("Status: Not running (is {0} binary installed?)").format(pname)
                 set_ctl("TunnelStatusMsg", label=tstatus, visible=True)
+                # Read-only field so a Tailscale login URL can be selected and copied.
+                if hint:
+                    set_ctl("TunnelHintField", text=hint, visible=True)
+                else:
+                    set_ctl("TunnelHintField", visible=False)
             else:
-                for name in ("TunnelLabel", "TunnelUrlField", "TunnelStatusMsg"):
+                for name in ("TunnelLabel", "TunnelUrlField", "TunnelStatusMsg", "TunnelHintField"):
                     set_ctl(name, visible=False)
 
             dlg.getControl("CopyBtn").addActionListener(CopyListener(dlg, ctx, active_url))

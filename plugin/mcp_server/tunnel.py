@@ -73,6 +73,9 @@ _BORE_URL_RE = re.compile(r"listening at ([\w.\-]+:\d+)")
 # Funnel hostname wherever it appears (optional :port for 8443/10000; 443
 # omits the port).
 _TAILSCALE_URL_RE = re.compile(r"(https://[\w.-]+\.ts\.net(?::\d+)?)")
+# Bore's tracing-subscriber colours even a pipe unless NO_COLOR is set
+# (src/main.rs fmt::init). Status stores the last CLI line for the user to read.
+_ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 # `tailscale funnel <local-port> off` is legacy. serve_v2.go isLegacyInvocation
 # matches `funnel <uint16> off`, and validateArgs returns before unsetServe,
@@ -245,7 +248,7 @@ def detect_tunnel_auth_error(provider: str, line: str) -> Optional[str]:
                     return "ngrok authtoken required or invalid"
 
     if provider == "cloudflare":
-        if any(phrase in lower for phrase in ("unauthorized", "invalid token", "invalid tunnel token", "failed to parse tunnel token", "bad tunnel token")):
+        if any(phrase in lower for phrase in ("unauthorized", "invalid token", "invalid tunnel token", "failed to parse tunnel token", "bad tunnel token", "tunnel token is not valid")):
             return "cloudflare tunnel token invalid or unauthorized"
 
     if provider == "bore" and ("unauthorized" in lower or "invalid secret" in lower):
@@ -602,8 +605,11 @@ class TunnelManager:
         pending = self._apply_effects_unlocked(transition.effects, previous_status)
         self._retire_snippet_url_if_not_live(previous_provider, previous_url, previous_status)
         # Sidebar posts to the main thread, so calling under _lock is safe.
-        # A second FAILED while already FAILED must not emit again.
-        if self._state.status == TunnelStatus.FAILED and previous_status != TunnelStatus.FAILED:
+        # Spawn can dispatch PROCESS_EXITED from inside this transition's
+        # effects. That inner dispatch already notified; this transition's
+        # own state is still STARTING, so reading transition.state avoids a
+        # second call. A second FAILED while already FAILED must not emit again.
+        if transition.state.status == TunnelStatus.FAILED and previous_status != TunnelStatus.FAILED:
             self._notify_failed_unlocked()
         return pending
 
@@ -612,11 +618,15 @@ class TunnelManager:
             self._on_failed()
 
     def _fail_unlocked(self, last_error: str) -> None:
-        """Mark FAILED from a start path the state machine does not own."""
-        already_failed = self._state.status == TunnelStatus.FAILED
+        """Mark FAILED from a start path the state machine does not own.
+
+        Callers dispatch STOP_REQUESTED first, or return unless desired_running
+        is set, so the tunnel is not already FAILED. No CLI ran, so the
+        previous start's last line is cleared.
+        """
+        self._last_line = ""
         self._state = dataclasses.replace(self._state, status=TunnelStatus.FAILED, last_error=last_error, desired_running=False)
-        if not already_failed:
-            self._notify_failed_unlocked()
+        self._notify_failed_unlocked()
 
     def _retire_snippet_provider(self, provider: str) -> None:
         """Drop the settings snippet cache for *provider* (no tunnel lock needed)."""
@@ -758,7 +768,7 @@ class TunnelManager:
                 # it would publish the old URL or fail the new tunnel.
                 if not _is_current_process():
                     return
-                text = line.strip()
+                text = _ANSI_SGR_RE.sub("", line).strip()
                 if text:
                     # Status shows this under starting/reconnecting/failed.
                     # The sidebar and the log stay on last_error only.
@@ -951,7 +961,6 @@ class TunnelManager:
                 log.error("MCP tunnel not started (%s): %s", provider, refusal)
                 self._replace_session()
                 self._pending_start = None
-                self._last_line = ""
                 self._dispatch_unlocked(TunnelEvent(TunnelEventKind.STOP_REQUESTED))
                 self._fail_unlocked(refusal)
             self._retire_snippet_provider(provider)
@@ -991,13 +1000,11 @@ class TunnelManager:
                 return False
             if probe_error:
                 # Store the probe error string so status UI distinguishes missing binary from other failures.
-                self._last_line = ""
                 self._dispatch_unlocked(TunnelEvent(TunnelEventKind.STOP_REQUESTED))
                 self._fail_unlocked(probe_error)
                 self._retire_snippet_provider(provider)
                 return False
 
-            self._last_line = ""
             effect = self._dispatch_unlocked(TunnelEvent(TunnelEventKind.START_REQUESTED, {"port": int(port), "provider": provider, "provider_token": token, "max_retries": max_retries}))
             reset = provider_obj.reset
             reset_token = None
@@ -1047,24 +1054,25 @@ class TunnelManager:
 def classify_tunnel_status(
     tunnel: TunnelManager | None,
     public_url: str | None,
-) -> tuple[str, str | None]:
-    """Return ``(state, last_error)`` for the 5-state tunnel status ladder.
+) -> tuple[str, str | None, str]:
+    """Return ``(state, last_error, hint)`` for the 5-state tunnel status ladder.
 
     Checks ``is_running`` before ``last_error`` because ``RETRY_TIMER_EXPIRED``
     in ``tunnel_state.py`` transitions to ``STARTING`` without clearing
-    ``last_error``.
+    ``last_error``. The hint is the CLI's last line for starting, reconnecting,
+    and failed; active and stopped return an empty hint.
     """
     if public_url:
-        return ("active", None)
+        return ("active", None, "")
     if tunnel and tunnel.is_reconnecting:
-        return ("reconnecting", tunnel.last_error)
+        return ("reconnecting", tunnel.last_error, tunnel.last_line)
     if tunnel and tunnel.is_running:
-        return ("starting", None)
+        return ("starting", None, tunnel.last_line)
     # Read once: this runs without _lock, so a worker thread can clear last_error between two reads.
     err = tunnel.last_error if tunnel else None
     if err:
-        return ("failed", err)
-    return ("stopped", None)
+        return ("failed", err, tunnel.last_line if tunnel else "")
+    return ("stopped", None, "")
 
 
 def tunnel_status_line(
@@ -1073,10 +1081,14 @@ def tunnel_status_line(
     public_url: str | None,
     tunnel_enabled: bool,
 ) -> str | None:
-    """One Status/toast line for public tunnel state, or None if tunnel off."""
+    """Status/toast text for public tunnel state, or None if tunnel off.
+
+    The second line, when present, is the program's last line. The sidebar
+    takes only the first.
+    """
     if not tunnel_enabled:
         return None
-    state, err = classify_tunnel_status(tunnel, public_url)
+    state, err, hint = classify_tunnel_status(tunnel, public_url)
     if state == "active":
         return _("Public tunnel via {0} (no auth)").format(pname)
     if state == "reconnecting":
@@ -1089,9 +1101,6 @@ def tunnel_status_line(
         return _("Public tunnel via {0} not running (is the provider binary installed?)").format(pname)
     # The CLI's last line is Status-only: starting, reconnecting, and failed
     # often wait or die after printing why, while last_error stays generic.
-    # classify_tunnel_status only returns those three states when tunnel is set.
-    assert tunnel is not None
-    hint = tunnel.last_line
     if hint:
         return line + "\n" + hint
     return line
