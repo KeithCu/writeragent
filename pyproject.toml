@@ -78,6 +78,7 @@ dev = [
     # tag xdist_group tests and --dist=loadgroup stops grouping (xdist #1386,
     # fixed upstream but unreleased). Lift the cap after the next xdist release.
     "pytest<9.2",
+    "pytest-cov",
     "pytest-xdist",
     "pytest-timeout",
     "pyyaml",
@@ -371,7 +372,28 @@ reportUnnecessaryTypeIgnoreComment = false
 reportMissingTypeArgument = true
 
 [tool.coverage.run]
-source = ["plugin/framework"]
+source = ["plugin", "compute_service"]
+# sysmon (Python 3.12+) uses sys.monitoring. The default C tracer calls
+# sys.settrace on new threads, which the sandbox audit hook refuses.
+core = "sysmon"
+omit = [
+    "plugin/contrib/calc_formula_parser/*",
+    "plugin/contrib/cdp/*",
+    "plugin/contrib/fstype_network/*",
+    "plugin/contrib/lsp/*",
+    "plugin/contrib/nbformat/*",
+    "plugin/contrib/oddcell/*",
+    "plugin/contrib/pooch/*",
+    "plugin/contrib/ppt_master/*",
+    "plugin/contrib/scripting/*",
+    "plugin/contrib/smolagents/*",
+    "plugin/contrib/tool_call_parsers/*",
+    "plugin/contrib/vec_pack/*",
+    "plugin/lib/*",
+    "plugin/tests/*",
+    "plugin/scripting/samples/*",
+    "plugin/scripting/writeragent_api.py",
+]
 
 [tool.coverage.report]
 show_missing = true

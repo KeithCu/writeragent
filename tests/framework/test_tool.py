@@ -590,8 +590,8 @@ class TestExecute:
         assert result == {"status": "ok", "text": "hello"}
 
     def test_unknown_tool_returns_error(self):
-        # Unknown names (including hallucinated ones and the 'unknown' sentinel
-        # from null tool-name calls) must return a structured error so the model
+        # Unknown names (including hallucinated ones and the 'unnamed_tool' sentinel
+        # from blank tool-name calls) must return a structured error so the model
         # gets actionable feedback rather than an opaque traceback.
         reg = _make_registry()
         ctx = _make_ctx()

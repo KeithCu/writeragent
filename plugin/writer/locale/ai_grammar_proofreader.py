@@ -654,9 +654,12 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
                 return
             get_grammar_status().request(sent_text, result="Harper check", routine=True)
             errors = res.get("errors", [])
+            # A give-up is not a Harper verdict, so pass "" to cache in memory only
+            # and avoid saving it with the document.
+            cache_doc_id = "" if res.get("gave_up") else a_doc_id
             active_errors = store_sentence_result(
                 self.ctx,
-                a_doc_id,
+                cache_doc_id,
                 loc_key,
                 sent_text,
                 errors,

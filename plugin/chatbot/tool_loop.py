@@ -164,8 +164,7 @@ def _strip_user_image(session: ChatSession, msg: dict[str, Any], fallback_text: 
         msg["content"] = clean_text or fallback_text
     else:
         msg["content"] = rest
-    if session.db is not None:
-        session.db.update_last_user_content(msg["content"])
+    session.save_last_user_content(msg["content"])
 
 
 def _parsed_tool_call_args(tc: object) -> dict[str, Any]:
@@ -350,8 +349,7 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         else []
     )
     user_row["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
-    if turn_session.db:
-        turn_session.db.update_last_user_content(user_row["content"])
+    turn_session.save_last_user_content(user_row["content"])
     turn.active_query_text = combined
     host._tool_calling.spawn_llm_worker(
         retry_q,

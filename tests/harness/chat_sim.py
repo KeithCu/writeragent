@@ -13,16 +13,13 @@ document, and the model client are pretend and run on
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-import contextvars
 from dataclasses import dataclass
 import gc
 import json
 import logging
 import os
-import threading
 from typing import Any
 from unittest.mock import patch
 
@@ -57,6 +54,7 @@ from plugin.chatbot import tool_loop
 from plugin.chatbot import tool_loop_actions
 from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
+from tests.harness.vcl_sim import FakeCallback, FakeContext, FakeVclLoop
 
 _LINE_FILES = (
     os.path.realpath(async_stream.__file__),
@@ -198,126 +196,6 @@ class FakeDocument:
         seq = world.next_seq() if started_seq is None else started_seq
         self.edits.append({"t": world.sched.now, "started_at": started, "started_seq": seq, "text": text, "chat": self.chat.letter, "send_id": None if send is None else send.send_id})
         world.record(f"t={world.sched.now:.3f} edit {self.chat.letter} {text} send={None if send is None else send.send_id}")
-
-
-class _FakeCallback:
-    """Minimal stand-in for UNO ``XCallback``."""
-
-    def __init__(self, fn: Callable[[], None]) -> None:
-        self._fn = fn
-
-    def notify(self, aData: Any = None) -> None:
-        del aData
-        self._fn()
-
-
-class FakeVclLoop:
-    """One LibreOffice event-loop thread with AsyncCallback events and clicks."""
-
-    def __init__(self, world: ChatWorld) -> None:
-        self.world = world
-        tf = world.sched.threading_facade(passthrough=True)
-        self._cond = tf.Condition(tf.Lock())
-        self.callbacks: deque[tuple[Any, Any]] = deque()
-        self.clicks: deque[Callable[[], None]] = deque()
-        self._closed = False
-        self.errors: list[BaseException] = []
-
-    def addCallback(self, callback: Any, data: Any) -> None:
-        with self._cond:
-            self.callbacks.append((callback, data))
-            self._cond.notify()
-
-    def post_click(self, fn: Callable[[], None]) -> None:
-        with self._cond:
-            self.clicks.append(fn)
-            self._cond.notify()
-
-    def close(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._cond.notify_all()
-
-    def _pop_event(self, *, wait: bool) -> tuple[Callable[[], None] | None, Any, Any] | None:
-        with self._cond:
-            if wait:
-                while not self.callbacks and not self.clicks and not self._closed:
-                    self._cond.wait()
-            if not self.callbacks and not self.clicks:
-                return None
-            take_click = False
-            if self.callbacks and self.clicks:
-                take_click = self.world.sched.choose(2, "vcl_kind") == 1
-            elif self.clicks:
-                take_click = True
-            if take_click:
-                return (self.clicks.popleft(), None, None)
-            callback, data = self.callbacks.popleft()
-            return (None, callback, data)
-
-    def _run_event(self, click: Callable[[], None] | None, callback: Any, data: Any, *, nested: bool) -> None:
-        try:
-            if not nested and self.world.fresh_context:
-                contextvars.Context().run(click if click is not None else (lambda: callback.notify(data)))
-            elif click is not None:
-                click()
-            else:
-                callback.notify(data)
-        except BaseException as exc:
-            self.errors.append(exc)
-            self.world.record(f"t={self.world.sched.now:.3f} vcl exception {type(exc).__name__}: {exc}")
-            raise
-
-    def pump(self) -> None:
-        MainThread.designated = threading.current_thread()
-        while True:
-            item = self._pop_event(wait=True)
-            if item is None:
-                return
-            click, callback, data = item
-            self._run_event(click, callback, data, nested=False)
-
-    def pump_to_idle(self) -> None:
-        """Drain queued events synchronously on the caller's stack, like VCLXToolkit::processEventsToIdle."""
-        while True:
-            item = self._pop_event(wait=False)
-            if item is None:
-                return
-            click, callback, data = item
-            self._run_event(click, callback, data, nested=True)
-
-
-class _FakeServiceManager:
-    """Fake UNO ServiceManager returning the pretend AsyncCallback service."""
-
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def createInstanceWithContext(self, name: str, ctx: Any) -> Any:
-        del ctx
-        if name == "com.sun.star.awt.AsyncCallback":
-            return self._vcl
-        if name == "com.sun.star.awt.Toolkit":
-            return _FakeToolkit(self._vcl)
-        raise RuntimeError(f"unexpected service {name!r}")
-
-
-class _FakeToolkit:
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def processEventsToIdle(self) -> None:
-        self._vcl.pump_to_idle()
-
-
-class FakeContext:
-    """Component context whose ServiceManager is the pretend VCL host."""
-
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self.ServiceManager = _FakeServiceManager(vcl)
-
-    def getServiceManager(self) -> _FakeServiceManager:
-        return self.ServiceManager
 
 
 class FakeFrame:
@@ -917,7 +795,6 @@ class ChatWorld:
     def __init__(self, run: OrderRun, sched: Scheduler, *, spec: _ScenarioSpec, fresh_context: bool) -> None:
         self.run = run
         self.spec = spec
-        self.fresh_context = fresh_context
         self.sched = sched
         self.chats: dict[str, Chat] = {}
         self.sends: list[SendRecord] = []
@@ -948,7 +825,7 @@ class ChatWorld:
             self.idle_poll = 0.080
         # The loop needs this world, so it is built here rather than passed in.
         # It uses the scheduler facade, not the later module patches.
-        self.vcl = FakeVclLoop(self)
+        self.vcl = FakeVclLoop(self, fresh_context=fresh_context)
 
     def begin_request(self) -> None:
         if self._inflight:
@@ -1284,10 +1161,10 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(tool_loop.model_fetcher, "has_native_vision", lambda *a, **k: False),
         patch("plugin.chatbot.dialogs.show_web_search_query_edit_dialog", lambda ctx, initial: initial + " edited"),
         patch("plugin.framework.client.model_fetcher.has_native_vision", lambda *a, **k: False),
-        patch.object(queue_executor, "make_xcallback", _FakeCallback),
+        patch.object(queue_executor, "make_xcallback", FakeCallback),
         # async_stream binds make_xcallback at import, so the drain would
         # otherwise build the real UNO callback class on the first run only.
-        patch.object(async_stream, "make_xcallback", _FakeCallback),
+        patch.object(async_stream, "make_xcallback", FakeCallback),
         patch.object(stream_batch.BatchingStreamQueue, "__init__", _hold_batch_init),
     ]
     return patches

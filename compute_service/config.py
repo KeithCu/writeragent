@@ -197,7 +197,9 @@ class ComputeSettings:
     default_timeout_sec: int = 30
     max_timeout_sec: int = 600
     workers: int = 2
-    worker_max_tasks: int = 500
+    # A new worker needs seconds to load its libraries (numpy, pandas, scipy,
+    # sympy) on its first cell, so replacing workers too often slows bursts.
+    worker_max_tasks: int = 10_000
     idle_worker_ttl_sec: float = 3600.0
     ocr_workers: int = 0
     ocr_timeout_sec: int = 60

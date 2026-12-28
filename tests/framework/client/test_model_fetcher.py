@@ -1486,6 +1486,7 @@ def test_catalog_truncated_json_is_not_a_model_list():
     response = MagicMock()
     response.status = 200
     response.reason = "OK"
+    response.length = None
     response.read.side_effect = io.BytesIO(raw).read
     response.getheader.return_value = None
     conn = MagicMock()
