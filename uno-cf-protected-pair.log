@@ -1,0 +1,76 @@
+uno-probe: test_conditional_uno.test_conditional_formatting_refused_on_protected_sheet_uno,test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno,test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno in /tmp/wa-fix/calc-protected-sheet (timeout 600s, private tmp /tmp/wa-uno-probe-2611706-11650-V4yU)
+BOOTSTRAP extension built from /tmp/wa-fix/calc-protected-sheet
+BOOTSTRAP stripped venv dir from PATH: /home/keithcu/Desktop/Python/writeragent/.venv/bin, /home/keithcu/Desktop/Python/writeragent/.venv/bin (system LibreOffice python would fail to import uno)
+get_ctx: no extension fallback; using uno.getComponentContext() (set_fallback_ctx was not called)
+get_ctx: no extension fallback; using uno.getComponentContext() (set_fallback_ctx was not called)
+SUITE start calc.test_conditional_uno t=12.08
+TEST call calc.test_conditional_uno.test_conditional_formatting_refused_on_protected_sheet_uno t=12.12
+Tool 'conditional_formatting_add' execution failed
+Traceback (most recent call last):
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 437, in execute_safe
+    return self.execute_args(ctx, kwargs)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 413, in execute_args
+    return self.execute(ctx, **arguments)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/calc/conditional.py", line 473, in execute
+    check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/calc/manipulator.py", line 1194, in check_editable
+    raise CalcError(
+    ...<3 lines>...
+    )
+plugin.framework.errors.CalcError: Sheet 'Sheet1' is protected. Ask the user before unprotecting it with sheet_protect.
+Tool 'conditional_formatting_remove' execution failed
+Traceback (most recent call last):
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 437, in execute_safe
+    return self.execute_args(ctx, kwargs)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 413, in execute_args
+    return self.execute(ctx, **arguments)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/calc/conditional.py", line 592, in execute
+    check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/calc/manipulator.py", line 1194, in check_editable
+    raise CalcError(
+    ...<3 lines>...
+    )
+plugin.framework.errors.CalcError: Sheet 'Sheet1' is protected. Ask the user before unprotecting it with sheet_protect.
+TEST returned calc.test_conditional_uno.test_conditional_formatting_refused_on_protected_sheet_uno t=12.18
+TEST end calc.test_conditional_uno.test_conditional_formatting_refused_on_protected_sheet_uno OK t=12.18
+TEST call calc.test_conditional_uno.test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno t=12.18
+Tool 'conditional_formatting_add' execution failed
+Traceback (most recent call last):
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 437, in execute_safe
+    return self.execute_args(ctx, kwargs)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/framework/tool.py", line 413, in execute_args
+    return self.execute(ctx, **arguments)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "/tmp/wa-fix/calc-protected-sheet/plugin/calc/conditional.py", line 507, in execute
+    raise CalcError(
+    ...<4 lines>...
+    )
+plugin.framework.errors.CalcError: Sheet 'Locked' is protected. LibreOffice doesn't allow new colors for rules while a sheet is protected. Pass style with an existing cell style such as "Good" or "Bad".
+TEST returned calc.test_conditional_uno.test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno t=12.22
+TEST end calc.test_conditional_uno.test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno OK t=12.22
+TEST call calc.test_conditional_uno.test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno t=12.22
+TEST returned calc.test_conditional_uno.test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno t=12.30
+TEST end calc.test_conditional_uno.test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno OK t=12.30
+SUITE end calc.test_conditional_uno passed=3 failed=0 t=12.30
+{
+  "total_passed": 3,
+  "suites": [
+    {
+      "name": "calc.test_conditional_uno",
+      "log": [
+        "Running test: test_conditional_formatting_refused_on_protected_sheet_uno — OK",
+        "Running test: test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno — OK",
+        "Running test: test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno — OK"
+      ]
+    }
+  ]
+}
+"total_passed": 3,
+uno-probe: exit 0 (soffice stopped, profile removed)

@@ -1,0 +1,27 @@
+uno-probe: test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno,test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno in /tmp/wa-fix/calc-protected-sheet (timeout 600s, private tmp /tmp/wa-uno-probe-299430-18273-mm98)
+BOOTSTRAP extension built from /tmp/wa-fix/calc-protected-sheet
+BOOTSTRAP stripped venv dir from PATH: /home/keithcu/Desktop/Python/writeragent/.venv/bin, /home/keithcu/Desktop/Python/writeragent/.venv/bin (system LibreOffice python would fail to import uno)
+get_ctx: no extension fallback; using uno.getComponentContext() (set_fallback_ctx was not called)
+get_ctx: no extension fallback; using uno.getComponentContext() (set_fallback_ctx was not called)
+SUITE start calc.test_sheet_filter_uno t=10.31
+TEST call calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno t=10.34
+TEST returned calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno t=10.63
+TEST end calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno OK t=10.63
+TEST call calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno t=10.63
+TEST returned calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno t=10.83
+TEST end calc.test_sheet_filter_uno.test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno OK t=10.83
+SUITE end calc.test_sheet_filter_uno passed=2 failed=0 t=10.83
+{
+  "total_passed": 2,
+  "suites": [
+    {
+      "name": "calc.test_sheet_filter_uno",
+      "log": [
+        "Running test: test_sheet_filter_allowed_when_xlsx_protection_permits_autofilter_uno — OK",
+        "Running test: test_sheet_filter_allowed_when_xlsx_sha512_protection_permits_autofilter_uno — OK"
+      ]
+    }
+  ]
+}
+"total_passed": 2,
+uno-probe: exit 0 (soffice stopped, profile removed)
