@@ -221,6 +221,20 @@ class Helper:
                 continue
         return models
 
+    def _all_docs(self) -> list[tuple[str, Any, bool]]:
+        """Planned documents, then every other open one as ``other0``, ``other1``..."""
+        planned_uids = set(self.uids.values())
+        others = []
+        for model in self._open_models():
+            try:
+                if str(model.RuntimeUID) not in planned_uids:
+                    others.append(model)
+            except Exception:
+                continue
+        return [(doc_id, doc, False) for doc_id, doc in self.docs.items()] + [
+            ("other%d" % idx, model, True) for idx, model in enumerate(others)
+        ]
+
     def snapshot(self) -> dict[str, Any]:
         """Dump planned documents and any other open office document.
 
@@ -228,72 +242,18 @@ class Helper:
         the plan. An unnamed edit can land there, so the dump includes it.
         """
         out: list[dict[str, Any]] = []
-        planned_uids: set[str] = set()
-        for doc_id, doc in list(self.docs.items()):
+        for doc_id, doc, extra in self._all_docs():
+            entry: dict[str, Any] = {"id": doc_id, "extra": extra}
             try:
-                planned_uids.add(self.uids[doc_id])
-                out.append(
-                    {
-                        "id": doc_id,
-                        "kind": _kind_of(doc),
-                        "text": _dump(doc),
-                        "undo_count": _undo_count(doc),
-                        "closed": False,
-                        "extra": False,
-                    }
-                )
+                entry.update(kind=_kind_of(doc), text=_dump(doc))
             except Exception as exc:
-                out.append(
-                    {
-                        "id": doc_id,
-                        "kind": "writer",
-                        "text": "",
-                        "undo_count": 0,
-                        "closed": False,
-                        "extra": False,
-                        "error": str(exc),
-                    }
-                )
-        extra_idx = 0
-        for model in self._open_models():
-            try:
-                uid = str(model.RuntimeUID)
-            except Exception:
-                continue
-            if uid in planned_uids:
-                continue
-            extra_id = "other%d" % extra_idx
-            extra_idx += 1
-            try:
-                out.append(
-                    {
-                        "id": extra_id,
-                        "kind": _kind_of(model),
-                        "text": _dump(model),
-                        "undo_count": _undo_count(model),
-                        "closed": False,
-                        "extra": True,
-                        "uid": uid,
-                    }
-                )
-            except Exception as exc:
-                out.append(
-                    {
-                        "id": extra_id,
-                        "kind": "writer",
-                        "text": "",
-                        "undo_count": 0,
-                        "closed": False,
-                        "extra": True,
-                        "uid": uid,
-                        "error": str(exc),
-                    }
-                )
+                entry.update(kind="writer", text="", error=str(exc))
+            out.append(entry)
         return {"ok": True, "docs": out}
 
     def undo_all(self) -> dict[str, Any]:
         out: list[dict[str, Any]] = []
-        for doc_id, doc in list(self.docs.items()):
+        for doc_id, doc, _extra in self._all_docs():
             try:
                 # Undo over UNO in a background spreadsheet can change the
                 # document in front (LibreOffice). Bring this one forward first.
@@ -313,7 +273,6 @@ class Helper:
                         "undo_count": start_count,
                         "steps": steps,
                         "after": _dump(doc),
-                        "closed": False,
                     }
                 )
             except Exception as exc:
@@ -323,7 +282,6 @@ class Helper:
                         "undo_count": 0,
                         "steps": [],
                         "after": "",
-                        "closed": False,
                         "error": str(exc),
                     }
                 )

@@ -265,7 +265,7 @@ def test_check_session_flags_a_replaced_name_that_is_still_there() -> None:
     ]
     record["docs"][0]["end"] = "USERd0 u5az xyz\nANCHORd0\nb1aa\nb2cc\n"
     problems = check_session(record)
-    assert any("still in the document" in item or "not in its document once" in item for item in problems)
+    assert any("still in the document" in item for item in problems)
 
 
 def test_check_session_counts_plain_insert_before_the_anchor() -> None:
@@ -400,7 +400,7 @@ def test_check_session_counts_unnamed_edit_in_the_startup_window() -> None:
             start="\n",
             end="b17q\n",
             user_line="",
-            after_undo="",
+            after_undo="\n",
         )
     )
     assert check_session(record) == []
@@ -611,14 +611,14 @@ class _FakeUno:
                     "id": item["id"],
                     "kind": item["kind"],
                     "text": text,
-                    "undo_count": 0,
-                    "closed": False,
                     "extra": False,
                 }
                 if self.mode == "dump" and self.snaps > 1 and item["id"] == self.created[0]["id"]:
                     entry["text"] = ""
                     entry["error"] = "dump failed"
                 docs.append(entry)
+            if self.mode == "startup":
+                docs.append({"id": "other0", "kind": "writer", "text": "", "extra": True})
             return {"ok": True, "docs": docs}
         if op == "refresh_open":
             return {"ok": True, "open": [item["id"] for item in self.created]}
@@ -638,9 +638,10 @@ class _FakeUno:
                         "undo_count": 0,
                         "steps": [],
                         "after": text,
-                        "closed": False,
                     }
                 )
+            if self.mode == "startup":
+                docs.append({"id": "other0", "undo_count": 1, "steps": [{"after": "left"}], "after": "left"})
             return {"ok": True, "docs": docs}
         if op == "quit":
             return {"ok": True, "quit": True}
@@ -791,7 +792,7 @@ def test_check_session_ignores_a_leftover_name_in_the_startup_window() -> None:
             end="b17q\n",
             user_line="",
             undo_steps=[],
-            after_undo="",
+            after_undo="b17q\n",
         )
     )
     assert check_session(record) == []
@@ -995,3 +996,99 @@ def test_user_close_marks_the_document_when_the_window_is_gone(monkeypatch: Any)
     assert session.docs[1]["closed"] is True
     assert session.docs[1]["user_closed"] is True
     assert session.user == [{"kind": "close", "doc": "d1", "gone": True}]
+
+
+def test_check_session_flags_mixed_undo_after_part_of_a_word_was_undone() -> None:
+    record = _good_record()
+    record["docs"][0]["undo_steps"] = [
+        {"after": "USERd0 u5az \nANCHORd0\nb17q\n"},
+        {"after": "USERd0 u5az\nANCHORd0\n"},
+        {"after": "USERd0\nANCHORd0\n"},
+    ]
+    problems = check_session(record)
+    assert problems == ["undo step took back more than one author"]
+
+
+def test_check_session_replaced_name_ignores_an_old_one_in_the_startup_window() -> None:
+    record = _good_record()
+    record["authors"] = {"b1aa": "agent0", "b2cc": "agent0", "u5az": "user"}
+    record["calls"] = [
+        _call("b1aa", named=False),
+        _call("b2cc", named=False, replaces="b1aa"),
+        record["calls"][1],
+    ]
+    record["docs"][0]["end"] = "USERd0 u5az xyz\nANCHORd0\nb2cc\n"
+    record["docs"][0]["undo_steps"] = []
+    record["docs"].append(
+        _doc("other0", extra=True, start="b1aa\n", end="b1aa\n", user_line="", after_undo="b1aa\n")
+    )
+    assert check_session(record) == []
+
+
+def _startup_window(**kw: Any) -> dict[str, Any]:
+    return _doc("other0", extra=True, start="", end="b0aa\nb1bb", user_line="", undo_count=1, **kw)
+
+
+def test_check_session_checks_undo_in_the_startup_window() -> None:
+    record = _good_record()
+    record["authors"].update({"b0aa": "agent0", "b1bb": "agent1"})
+    record["docs"].append(_startup_window(undo_steps=[{"after": ""}], after_undo=""))
+    assert check_session(record) == ["undo step took back more than one author"]
+    record["docs"][-1] = _startup_window(
+        undo_steps=[{"after": "b0aa"}, {"after": "left"}], after_undo="left"
+    )
+    assert check_session(record) == ["document other0 is not as it was at the start"]
+
+
+def test_undo_all_undoes_the_startup_window(monkeypatch: Any) -> None:
+    helper_mod = _load_uno_helper()
+
+    class _FakeDoc:
+        def __init__(self, uid: str, texts: list[str]) -> None:
+            self.RuntimeUID = uid
+            self.texts = texts
+
+        def supportsService(self, _name: str) -> bool:
+            return False
+
+        def getUndoManager(self) -> Any:
+            return types.SimpleNamespace(
+                isUndoPossible=lambda: len(self.texts) > 1,
+                undo=self.texts.pop,
+                getAllUndoActionTitles=lambda: self.texts[1:],
+            )
+
+    planned = _FakeDoc("uid-d0", ["p", "p1"])
+    startup = _FakeDoc("uid-start", ["", "b0aa"])
+    monkeypatch.setattr(helper_mod, "_dump", lambda doc: doc.texts[-1])
+    helper = helper_mod.Helper.__new__(helper_mod.Helper)
+    helper.docs = {"d0": planned}
+    helper.uids = {"d0": "uid-d0"}
+    helper._open_models = lambda: [startup, planned]
+    assert [(d["id"], d["extra"], d["text"]) for d in helper.snapshot()["docs"]] == [
+        ("d0", False, "p1"),
+        ("other0", True, "b0aa"),
+    ]
+    undone = {d["id"]: d for d in helper.undo_all()["docs"]}
+    assert undone["d0"]["after"] == "p"
+    assert undone["other0"]["steps"] == [{"after": ""}]
+
+
+def test_run_session_records_the_undo_of_the_startup_window(monkeypatch: Any, tmp_path: Path) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "SESSION_SEC", 0)
+    monkeypatch.setattr(fuzz, "office_pids_for_home", lambda _home: [1])
+    monkeypatch.setattr(fuzz.McpClient, "health", lambda self, timeout: True)
+    monkeypatch.setattr(fuzz.Session, "run_agent", lambda self, idx, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "run_user", lambda self, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "ping_loop", lambda self, deadline: None)
+    _record, problems = run_session(
+        seed=1,
+        env={},
+        uno=_FakeUno("startup"),
+        base_url="http://127.0.0.1:1",
+        files_dir=tmp_path / "docs",
+        home_dir=tmp_path / "home",
+    )
+    assert "document other0 is not as it was at the start" in problems

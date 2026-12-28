@@ -171,9 +171,7 @@ def check_session(record: dict[str, Any]) -> list[str]:
                 replaced_left = _count(target_doc["end"], replaced)
             else:
                 replaced_left = sum(
-                    _count(doc["end"], replaced)
-                    for doc in docs.values()
-                    if (not doc["closed"]) and doc["end"] is not None
+                    _added_count(doc, replaced) or 0 for doc in docs.values() if not doc["closed"]
                 )
             if replaced_left != 0:
                 problems.append("replaced edit %s is still in the document" % replaced)
@@ -206,14 +204,14 @@ def check_session(record: dict[str, Any]) -> list[str]:
             if cell not in end.splitlines():
                 problems.append("user text %s is not in its place" % name)
 
-    for doc in planned:
+    for doc in record["docs"]:
         if doc["kind"] == "writer" and not doc["closed"] and not doc["relaxed"]:
             words = typed_by_doc[doc["id"]] if doc["id"] in typed_by_doc else []
             expected_line = _expected_user_line(doc["user_line"], words)
             if words and doc["end"] is not None and _writer_first_line(doc["end"]) != expected_line:
                 problems.append("user text is not in its place in %s" % doc["id"])
         if doc["closed"]:
-            if not doc["user_closed"]:
+            if not doc["extra"] and not doc["user_closed"]:
                 problems.append("document %s disappeared" % doc["id"])
             continue
         if doc["error"]:
@@ -223,11 +221,6 @@ def check_session(record: dict[str, Any]) -> list[str]:
         if doc["end"] is None or doc["after_undo"] is None:
             continue
         prev = doc["end"]
-        user_texts = [
-            action["text"]
-            for action in record["user"]
-            if action["kind"] == "type" and action["doc"] == doc["id"]
-        ]
         for step in doc["undo_steps"]:
             after = step["after"]
             if after is None:
@@ -236,19 +229,22 @@ def check_session(record: dict[str, Any]) -> list[str]:
             for token, owner in authors.items():
                 if token in prev and token not in after:
                     owners.add(owner)
-            for typed in user_texts:
-                if typed in prev and typed not in after:
-                    owners.add("user")
+            # Writer undoes typing in pieces, splitting at spaces
+            # (sw/source/core/undo/unins.cxx SwUndoInsert::CanGrouping), so a
+            # step can take part of a word. Only the user writes in the first
+            # paragraph of a planned document.
+            if (
+                doc["kind"] == "writer"
+                and not doc["extra"]
+                and _writer_first_line(prev) != _writer_first_line(after)
+            ):
+                owners.add("user")
             if len(owners) > 1:
                 problems.append("undo step took back more than one author")
             prev = after
         if doc["undo_count"] < UNDO_START_SKIP:
             if doc["after_undo"] != doc["start"]:
                 problems.append("document %s is not as it was at the start" % doc["id"])
-
-    for extra in record["docs"]:
-        if extra["extra"] and extra["error"]:
-            problems.append("document %s could not be read: %s" % (extra["id"], extra["error"]))
 
     ok_edits = [call for call in record["calls"] if call["ok"] and call["mutation"]]
     user_actions = [action for action in record["user"] if action["kind"] != "no_window"]
@@ -1023,8 +1019,6 @@ def _merge_snapshot(
             doc[field] = None if field == "end" else (snap.get("text") or "")
         else:
             doc[field] = snap.get("text") or ""
-        if field == "end" and snap.get("closed"):
-            doc["closed"] = True
     extra_docs: list[dict[str, Any]] = []
     for item in extras:
         err = item.get("error") or ""
@@ -1172,7 +1166,7 @@ def run_session(
         extras = []
         for item in end_extras:
             started = extra_start.get(item["id"]) or {}
-            item["start"] = started.get("start") or started.get("end") or ""
+            item["start"] = started.get("start") or ""
             extras.append(item)
         # Start-up extras that vanished still need to be in the record for unnamed edits.
         end_ids = {item["id"] for item in extras}
@@ -1185,7 +1179,7 @@ def run_session(
 
         undone = _uno_ok(uno, "undo_all", 60)
         undo_by_id = {item["id"]: item for item in undone.get("docs") or []}
-        for doc in session.docs:
+        for doc in session.docs + extras:
             if doc.get("closed"):
                 doc["undo_steps"] = []
                 doc["after_undo"] = None
