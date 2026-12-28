@@ -67,7 +67,7 @@ def local_port_from_args(args: list[str]) -> int | None:
     for arg in args:
         tail = arg.rsplit(":", 1)[-1]
         if tail.isdigit():
-            return int("".join(char for char in tail if char.isdigit()))
+            return int(tail)
     return None
 
 
@@ -161,7 +161,7 @@ def main() -> None:
     port = local_port_from_args(ARGS)
     steps = plan["runs"][run % len(plan["runs"])]
     signal.signal(signal.SIGTERM, on_term)
-    append_log("start", run=run, port=port, steps=steps)
+    append_log("start", run=run, port=port)
     run_steps(steps, run)
 
 

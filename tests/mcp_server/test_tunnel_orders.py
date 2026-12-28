@@ -6,11 +6,12 @@
 """Seeded orders: one pretend tunnel program against the real tunnel manager, HTTP server and settings.
 
 ``WRITERAGENT_TUNNEL_SEED`` repeats one seed. ``WRITERAGENT_TUNNEL_ORDERS`` runs that many seeds.
+Many orders need ``--timeout=0``: pytest's 60 s limit otherwise cuts the run off.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 import json
 import os
 import random
@@ -35,7 +36,7 @@ from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
 PROGRAM = Path(__file__).parents[1] / "harness" / "fake_tunnel" / "program.py"
 BINARY = {"cloudflare": "cloudflared", "bore": "bore", "ngrok": "ngrok", "tailscale": "tailscale"}
 AUTH = {"cloudflare": "ERR Unauthorized: Invalid tunnel token\n", "bore": "Error: invalid secret\n", "ngrok": "ERROR: ERR_NGROK_105\n"}
-# A shown address may lag the process table while a reconnect is in flight.
+# A shown address stays until the manager's exit callback has run; that happens before any reconnect.
 GRACE = 0.6
 TUNNEL_SEED_ENV = "WRITERAGENT_TUNNEL_SEED"
 TUNNEL_ORDERS_ENV = "WRITERAGENT_TUNNEL_ORDERS"
@@ -43,16 +44,8 @@ _JUNK_X = "x" * 1000
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc to see which programs run")
 
-_managers: list[tm.TunnelManager] = []
-
-
-@pytest.fixture(autouse=True)
-def _stop_tunnels() -> Iterator[None]:
-    """A planted mistake can break stop(). Stop again with the real code, or a retry starts a program in the next test."""
-    yield
-    for manager in _managers:
-        manager.stop()
-    _managers.clear()
+# A planted mistake can break stop(). Cleanup calls this real stop, or a retry starts a program in the next test.
+_REAL_STOP = tm.TunnelManager.stop
 
 
 def _free_port() -> int:
@@ -89,7 +82,6 @@ class TunnelWorld:
                 binary = folder / name
                 binary.write_text(f"#!{sys.executable} -IS\n" + PROGRAM.read_text())
                 binary.chmod(0o755)
-        self.missing = missing
         versions = {name: rng.choices(["ok", "slow", "hang", "fails"], [8, 2, 1, 1])[0] for name in BINARY.values()}
         self.off = rng.choices(["ok", "slow", "fails", "hang"], [6, 3, 1, 1])[0]
         (folder / "plan").write_text(json.dumps({"version": versions, "off": self.off, "runs": [self.build_run_steps() for _ in range(12)]}))
@@ -160,10 +152,11 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
     rng, cfg = world.rng, world.cfg
     events = SimpleNamespace(emit=lambda *a, **k: None, subscribe=lambda *a, **k: None)
     services = SimpleNamespace(events=events)
-    dialogs: list[str] = []
     real_probe, real_delay, real_term = tm._run_version_probe, tunnel_state.compute_backoff_delay, worker_pool.AsyncProcess.terminate
     prev = (MainThread._policy, MainThread.designated, MainThread.poke)
-    path = f"{folder}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    # System folders are left out so a missing program stays missing and no real tunnel can start.
+    path = str(folder)
+    before = set(threading.enumerate())
     mod = mcp.McpModule()
     mod.name = "mcp"
     MainThread.install(Policy.test_marshal, designated=threading.current_thread(), poke=lambda _mt: None)
@@ -180,7 +173,7 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
         patch.object(mcp.McpModule, "_register_mcp_routes", lambda self, s: None),
         patch.object(mcp.McpModule, "_mcp_routes_registered", lambda self: bool(cfg["mcp.mcp_enabled"])),
         patch.object(mcp.McpModule, "_unregister_mcp_routes", lambda self: None),
-        patch.object(mcp.McpModule, "_show_start_failure_dialog", lambda self, ctx=None: dialogs.append(self._formatted_start_failure())),
+        patch.object(mcp.McpModule, "_show_start_failure_dialog", lambda self, ctx=None: world.record(self._formatted_start_failure())),
         patch.object(tm.config, "get_config_file_path", lambda: str(folder / "writeragent.json")),
         patch.object(tm, "_run_version_probe", lambda args, timeout: real_probe(args, timeout=1)),
         patch.object(tunnel_state, "compute_backoff_delay", lambda n: real_delay(n) / 20),
@@ -191,7 +184,6 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
             mod.initialize(services)
             tunnel = mod.tunnel
             assert tunnel is not None
-            _managers.append(tunnel)
             reset = tunnel._providers["tailscale"].reset
             assert reset is not None
             real_reset = reset._reset_fn
@@ -204,8 +196,9 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
                 now = time.monotonic()
                 if url and url not in urls:
                     world.shown_since = world.shown_since or now
-                    # A helper that ignored SIGTERM can keep the old process table briefly.
-                    if now - world.shown_since > (2.6 if world.running_helpers() else GRACE):
+                    # A helper inherits the program's stdout and stderr, so the reader threads never see EOF.
+                    # AsyncProcess then waits up to 1.0 s for each of the two readers before it reports the exit.
+                    if now - world.shown_since > (GRACE + 2.0 if world.running_helpers() else GRACE):
                         raise AssertionError(f"dead address shown: {url}, live {urls}")
                 else:
                     world.shown_since = None
@@ -285,9 +278,7 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
                     return f"off, but Settings still offers {cache}" if cache else ""
                 row = live[0]
                 if row["name"] != BINARY[provider] or row["port"] != cfg["mcp.mcp_port"]:
-                    # Bore's command is ``bore local <port>``; a parse miss leaves port None.
-                    if not (row["name"] == "bore" and row["port"] is None):
-                        return f"wrong program: {row}, wanted {provider} {cfg['mcp.mcp_port']}"
+                    return f"wrong program: {row}, wanted {provider} {cfg['mcp.mcp_port']}"
                 if row["url"] is None:
                     return "" if state == "starting" else f"silent program, status {state}"
                 if tunnel.mcp_public_url() != row["url"] + "/mcp":
@@ -319,13 +310,18 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
                 mod._stop_server()
             finally:
                 if mod.tunnel is not None:
-                    mod.tunnel.stop()
+                    _REAL_STOP(mod.tunnel)
                 for event in world.read_log():
                     if _process_is_running(event["pid"]):
                         try:
                             os.kill(event["pid"], signal.SIGKILL)
                         except OSError:
                             pass
+                # A late Funnel reset would otherwise run the developer's own tailscale.
+                # wa-warm-child-* threads belong to the app-wide child supervisor and never end.
+                for thread in set(threading.enumerate()) - before:
+                    if not thread.name.startswith("wa-warm-child"):
+                        thread.join(5)
                 mcp._current_module = None
                 mcp_ui._tested_provider_tunnel_urls.clear()
                 MainThread.install(prev[0], designated=prev[1], poke=prev[2])
