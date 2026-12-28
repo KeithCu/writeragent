@@ -29,6 +29,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.tool_loop_actions import (
     STOP_LINE,
+    abort_turn,
     assign_send_outcome,
     begin_send_turn,
     finalize_sidebar_assistant_response,
@@ -3942,6 +3943,48 @@ def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> No
         _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
 
     assert restored == ["/summarize"]
+
+
+def test_slash_send_unavailable_agent_backend_restores_command_not_expanded_prompt() -> None:
+    from plugin.chatbot.slash_commands import SlashRun, parse_slash_text
+
+    listener = _make_send_listener()
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.cached_doc_type = "writer"
+    ask = _AskBox("/summarize")
+    listener.query_control = ask
+    listener.frame_session = MagicMock()
+    parsed = parse_slash_text("/summarize")
+    assert parsed is not None
+    cmd, _arg = parsed
+    adapter = MagicMock()
+    adapter.is_available.return_value = False
+    adapter.display_name = "Hermes"
+
+    with (
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.chatbot.panel.slash_answer_is_local_only", return_value=False),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model"),
+        patch("plugin.acp.registry.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+        patch("plugin.mcp_server.is_mcp_server_running", return_value=True),
+    ):
+        listener._do_send()
+
+    assert ask.getText() == "/summarize"
+
+    # An already aborted turn still puts the typed command back in Ask.
+    ask.setText("")
+    begin_send_turn(listener)
+    abort_turn(listener)
+    listener._send_handlers._execute_agent_backend_effect(
+        "LONG EXPANDED PROMPT", MagicMock(), "writer", user_transcript_text="/summarize"
+    )
+    assert ask.getText() == "/summarize"
 
 
 def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:

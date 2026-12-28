@@ -783,18 +783,6 @@ def test_unavailable_agent_backend_does_not_store_user_row():
     assert panel.restored_queries == ["hello"]
 
 
-def test_agent_backend_document_context_error_restores_query():
-    panel = DummyChatbotPanel()
-    mock_turn = MagicMock()
-    mock_turn.refresh_document_context.side_effect = Exception("Doc ctx error")
-    with patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=mock_turn), \
-         patch("plugin.chatbot.send_handlers.defer_until_drain_done"):
-        panel._execute_agent_backend_effect("keep this", MagicMock(), "writer")
-    assert send_outcome_terminal_display(panel) == "Error"
-    mock_turn.add_user_message.assert_not_called()
-    assert panel.restored_queries == ["keep this"]
-
-
 def _web_research_cfg_get(**overrides):
     defaults = {
         "chatbot.web_cache_max_mb": 0,  # disable SQLite cache (avoids db path issues in tests)
@@ -1717,6 +1705,8 @@ def test_execute_agent_backend_effect_errors():
         panel._execute_agent_backend_effect("query", MagicMock(), "writer")
     assert send_outcome_terminal_display(panel) == "Error"
     mock_defer.assert_called_once()
+    mock_turn.add_user_message.assert_not_called()
+    assert panel.restored_queries == ["query"]
 
 
 def test_approval_dialog_submit_false_on_error():

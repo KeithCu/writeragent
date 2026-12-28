@@ -398,7 +398,14 @@ class SendHandlersMixin:
         if not send_outcome_is_error(self._panel) and not send_outcome_is_stopped(self._panel):
             assign_send_outcome(self._panel, "ready")
 
-    def _do_send_via_agent_backend(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _do_send_via_agent_backend(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         """Send via external agent backend. No fallback to built-in on failure."""
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
@@ -409,7 +416,9 @@ class SendHandlersMixin:
             )
         self._panel._append_response("AI: ")
         self._panel._set_status(_("Starting agent..."))
-        self._execute_agent_backend_effect(query_text, model, doc_type_str)
+        self._execute_agent_backend_effect(
+            query_text, model, doc_type_str, user_transcript_text=user_transcript_text
+        )
 
     def _retained_agent_backend(self, backend_id: str) -> Any:
         """Keep one CLI on this sidebar until the backend id changes.
@@ -432,15 +441,29 @@ class SendHandlersMixin:
         self._panel._acp_backend_id = backend_id
         return adapter
 
-    def _execute_agent_backend_effect(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _execute_agent_backend_effect(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         doc_type_str = doc_type_str or "writer"
         document_url = ""
         with suppress_disposed("get document URL for agent backend", logger=log):
             if model is not None:
                 document_url = str(model.getURL() or "")
 
+        # Slash sends expand the command into query_text; Ask must get back
+        # what the user typed, the same choice the tool loop makes.
+        restore_text = user_transcript_text or query_text
         turn_session = turn_session_or_stop(self._panel)
         if turn_session is None:
+            # Ask was emptied at Send, and no user row is stored on this exit.
+            self._panel._restore_query_text(restore_text)
+            if self._panel.stop_requested:
+                assign_send_outcome(self._panel, "stopped")
             return
 
         def _handle_early_error(exception_instance: Exception) -> None:
@@ -449,7 +472,7 @@ class SendHandlersMixin:
             # the backend is available. Put the typed text back on this early
             # exit so a missing adapter or a document-context error does not
             # drop the question.
-            self._panel._restore_query_text(query_text)
+            self._panel._restore_query_text(restore_text)
             # No drain runs on this early exit, so abort the turn here (the drain epilogue does it on the normal path).
             defer_until_drain_done(lambda: abort_turn(self._panel))
 
