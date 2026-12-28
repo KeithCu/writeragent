@@ -205,7 +205,8 @@ class InnerCallRecorder(SmolToolAdapter):
     ``forward`` means the tool did not run (except at interpreter shutdown); it is logged
     as a failed call and re-raised, which ends the model's current turn.
     ``WriterAgentToolCallingAgent`` also calls ``record_not_run`` for a cut-off
-    call and for calls it skips after a turn has already failed.
+    call, for leftover JSON arguments that are refused before the tool runs,
+    and for calls it skips after a turn has already failed.
     """
 
     _calls: list[InnerToolCall]
@@ -461,7 +462,9 @@ def call_tool_unvalidated(
     resolved_args = agent._substitute_state_variables(arguments)
     # parse_json_if_needed leaves cut-off JSON as a string when finish_reason is
     # tool_calls or stop, and passing that string on would write it into the document.
-    if isinstance(resolved_args, str) and resolved_args[:1] in "{[":
+    # Leading whitespace is ignored so a newline or space before the brace still refuses.
+    if isinstance(resolved_args, str) and resolved_args.lstrip().startswith(("{", "[")):
+        agent.on_call_not_run(ToolCall(tool_name, resolved_args, ""), "its arguments aren't valid JSON")
         raise AgentToolExecutionError(
             f"Tool '{tool_name}' did not run because its arguments aren't valid JSON.",
             agent.logger,

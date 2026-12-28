@@ -387,5 +387,5 @@ def test_planted_abort_if_stopped_never_stops() -> None:
 def test_planted_empty_last_answer_passed_as_ok() -> None:
     with planted(smol_agent, "run_smol_side_turn", "        return make_tool_error(no_answer)", '        return {"status": "ok", "result": "" if res is None else str(res)}'):
         with pytest.raises(OrderFailure, match="no text"):
-            # Empty last answers next fail at seed 603.
-            _run_orders((603,))
+            # Empty last answers first fail at seed 91.
+            _run_orders((91,))

@@ -483,7 +483,7 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # whitespace-only names together with their error results, so
                 # fill them in here before the assistant message and the
                 # pending list are built from them.
-                used_ids = event_data.get("used_ids", frozenset())
+                used_ids = event_data["used_ids"]
                 tool_calls = with_ids_and_names(tool_calls, used_ids=used_ids)
                 last_cut_off = False
                 last_tc = object_dict_or_empty(tool_calls[-1])

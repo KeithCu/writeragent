@@ -55,11 +55,36 @@ def test_duplicate_tool_call_ids_both_run() -> None:
             ),
         ],
     )
-    outputs = list(agent.process_tool_calls(msg, ActionStep(step_number=1, timing=MagicMock())))
+    step = ActionStep(step_number=1, timing=MagicMock())
+    outputs = list(agent.process_tool_calls(msg, step))
     tool_outs = [item for item in outputs if isinstance(item, ToolOutput)]
     assert tool.seen == ["first", "second"]
     assert [item.output for item in tool_outs] == ["first", "second"]
     assert tool_outs[0].id != tool_outs[1].id
+    assert step.tool_calls is not None
+    assert [call.arguments for call in step.tool_calls] == [{"text": "first"}, {"text": "second"}]
+    assert step.observations is not None
+    assert step.observations.index("first") < step.observations.index("second")
+
+
+def test_none_tool_call_id_still_runs() -> None:
+    tool = _EchoTool()
+    agent = ToolCallingAgent(tools=[tool], model=MagicMock(), verbosity_level=LogLevel.OFF)
+    msg = ChatMessage(
+        role=MessageRole.ASSISTANT,
+        tool_calls=[
+            ChatMessageToolCall(
+                function=ChatMessageToolCallFunction(name="echo", arguments={"text": "ok"}),
+                id=None,  # type: ignore[arg-type]
+                type="function",
+            ),
+        ],
+    )
+    outputs = list(agent.process_tool_calls(msg, ActionStep(step_number=1, timing=MagicMock())))
+    tool_outs = [item for item in outputs if isinstance(item, ToolOutput)]
+    assert tool.seen == ["ok"]
+    assert [item.output for item in tool_outs] == ["ok"]
+    assert isinstance(tool_outs[0].id, str) and tool_outs[0].id.strip()
 
 
 def test_provide_final_answer_error_is_plain_text() -> None:

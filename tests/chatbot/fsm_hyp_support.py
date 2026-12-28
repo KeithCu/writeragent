@@ -149,6 +149,7 @@ def tool_loop_events(draw):
                 "response": {"tool_calls": tool_calls, "content": "", "finish_reason": "stop"},
                 "parsed_tool_args": [{} for _ in tool_calls],
                 "concurrent_ok": draw(st.lists(st.booleans(), min_size=len(tool_calls), max_size=len(tool_calls))),
+                "used_ids": frozenset(),
             },
         )
     if kind == ToolEventKind.TOOL_RESULT:

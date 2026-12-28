@@ -114,6 +114,7 @@ def _assert_cut_tool_call_refused(result: dict[str, Any], expected: ReplySpec, c
                 "response": result,
                 "parsed_tool_args": [{} for _ in range(n_calls)],
                 "concurrent_ok": [False for _ in range(n_calls)],
+                "used_ids": frozenset(),
             },
         ),
     )

@@ -78,6 +78,8 @@ def create_event(kind: EventKind, **kwargs):
             kwargs["parsed_tool_args"] = parsed_args
         if "concurrent_ok" not in kwargs:
             kwargs["concurrent_ok"] = [False] * len(kwargs["parsed_tool_args"])
+        if "used_ids" not in kwargs:
+            kwargs["used_ids"] = frozenset()
     elif kind == EventKind.TOOL_RESULT:
         if "result_data" not in kwargs:
             res_str = kwargs.get("result")
@@ -169,6 +171,7 @@ def test_final_done_empty_content_shows_out_of_tool_rounds_message():
     assert msg_effect.role == "assistant"
     ui_effect = next(e for e in tr.effects if isinstance(e, ToolLoopUIEffect) and e.kind == UIEffectKind.APPEND)
     assert ui_effect.text == expected_msg + "\n"
+    assert tr.effects.index(ui_effect) < tr.effects.index(msg_effect)
 
     tr_missing = next_state(state, create_event(EventKind.FINAL_DONE))
     assert any(isinstance(e, ExitLoopEffect) for e in tr_missing.effects)

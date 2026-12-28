@@ -2221,9 +2221,10 @@ def test_subagent_still_runs_complete_or_non_truncated_calls() -> None:
     assert is_cut_off_tool_args("tool_calls", '{"content": "ok",}') is False
 
 
-def test_subagent_refuses_invalid_json_arguments_when_not_marked_cut_off() -> None:
+@pytest.mark.parametrize("raw_args", ['{"text": "Hello wor', '\n{"text": "Hello wor'])
+def test_subagent_refuses_invalid_json_arguments_when_not_marked_cut_off(raw_args: str) -> None:
     agent, step, seen, calls = _run_cutoff_step(
-        [_tool_call_dict("call_bad", "edit_doc", '{"text": "Hello wor')],
+        [_tool_call_dict("call_bad", "edit_doc", raw_args)],
         "tool_calls",
     )
     with (
@@ -2234,4 +2235,6 @@ def test_subagent_refuses_invalid_json_arguments_when_not_marked_cut_off() -> No
 
     assert "did not run because its arguments aren't valid JSON" in str(exc_info.value)
     assert seen == []
-    assert calls == []
+    assert len(calls) == 1
+    assert calls[0].mutating is False
+    assert calls[0].result["status"] == "error"
