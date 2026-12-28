@@ -96,12 +96,19 @@ def _rejoin_first_list(
     keeps the imported ``NumberingLevel``. An item whose ``data-lo-list-id`` names another
     list stays in that list, and an item keeps its imported rule when the first item's rule
     would turn its bullet into a number or its number into a bullet.
+
+    A table-cell read omits ``data-lo-list-level``, so the import counts nested levels from
+    the ``<ol>``/``<ul>`` wrappers. The first item keeps the level it already had; later
+    items that have no level token are shifted by that kept level minus the depth the parsed
+    record gives the first item. Levels stay between 0 and 9 (``sw/inc/swtypes.hxx``,
+    ``MAXLEVEL = 10``).
     """
     if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
         return
     list_id, num_style = elems[0].getPropertyValues(("ListId", "NumberingStyleName"))
     if not list_id or not num_style:
         return
+    shift = elems[0].getPropertyValue("NumberingLevel") - max(0, records[0].list_depth - 1) if records else 0
     # records[idx] aligns with elems[idx] while every preceding element is a paragraph
     # (records omit tables and drop empty blocks the same way StarWriter import does).
     auto_rule = ""
@@ -137,6 +144,8 @@ def _rejoin_first_list(
             el.setPropertyValues(names, (list_id, num_style))
             if bool(el.getPropertyValue("ListLabelString")) != numbered:
                 el.setPropertyValues(names, imported)
+            if shift and (idx >= len(records) or records[idx].list_level is None):
+                el.setPropertyValue("NumberingLevel", max(0, min(9, el.getPropertyValue("NumberingLevel") + shift)))
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:

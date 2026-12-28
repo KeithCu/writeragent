@@ -9,6 +9,7 @@ A Recording owns one child's lifecycle.
 
 from __future__ import annotations
 
+import errno
 import functools
 import logging
 import os
@@ -266,6 +267,13 @@ class Recording:
         try:
             write_json_line(proc.stdin, {"command": RECORDER_COMMAND_STOP})
         except OSError as exc:
+            # A child closes its pipes before poll() reports the exit, so poll()
+            # above can still be None. Writing to the closed pipe gives EPIPE on
+            # POSIX and EINVAL on Windows (CPython subprocess.Popen._stdin_write).
+            # The monitor and finish() report the crash.
+            if exc.errno in (errno.EPIPE, errno.EINVAL):
+                log.debug("Stop command not delivered, recorder stdin is closed: %s", exc)
+                return
             raise RuntimeError(f"Failed to signal recording subprocess: {exc}") from exc
 
     def finish(self, *, timeout_sec: float | None = None) -> str:

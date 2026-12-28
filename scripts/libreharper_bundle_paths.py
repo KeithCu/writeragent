@@ -74,6 +74,8 @@ LIBREHARPER_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/blocking_wait.py",
     "plugin/framework/vcl_pumping.py",
     "plugin/framework/worker_pool.py",
+    # harper.py arms DeadlineThread so PROOFREAD_AGAIN waits until the walk that got None is over.
+    "plugin/framework/stream_batch.py",
     # harper.py and grammar_work_queue.py register their quit hooks at import;
     # LibreHarper installs no terminate listener, so they never run there.
     "plugin/framework/quit_hooks.py",
