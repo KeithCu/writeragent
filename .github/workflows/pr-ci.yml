@@ -171,7 +171,7 @@ jobs:
       - name: Run typecheck
         if: ${{ inputs.test_mock_sidebar != true }}
         timeout-minutes: 20
-        # Explicit TYPECHECK_FULL=1 (GitHub Actions also sets CI=true) so PR CI runs full typecheck + thread-safety-lint.
+        # TYPECHECK_FULL=1 is required: make typecheck ignores CI=true, so PR CI must ask for the full run.
         run: TYPECHECK_FULL=1 make typecheck
 
       - name: Run unit tests (Pytest)
