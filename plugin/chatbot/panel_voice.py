@@ -341,14 +341,14 @@ class PanelVoiceController:
         self._begin_sticky_rerecord()
 
     def on_audio_auto_stop(self) -> None:
-        """Silence detector ended capture; same FSM path as clicking Stop Rec (stop + send)."""
+        """Capture ended on its own (silence, duration cap, or mic disconnect); stop + send."""
         # A post can already be queued when disposing clears the recorder hooks.
         if self._panel_gone():
             return
         if not self._panel.sidebar_state.send.is_recording:
             log.info("audio auto-stop ignored (not recording)")
             return
-        log.info("Audio silence pause detected — treating as Stop Rec")
+        log.info("Audio capture ended automatically — treating as Stop Rec")
         self._panel.dispatch(SendEvent(SendEventKind.STOP_REC_CLICKED))
 
     def on_capture_stopped(self, path: str | None) -> None:

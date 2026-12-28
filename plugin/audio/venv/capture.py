@@ -16,14 +16,15 @@ if TYPE_CHECKING:
     import threading
 
 from plugin.audio.silence_detector import (
+    AUDIO_DISCONNECTED_ERROR,
     CHANNELS,
     MAX_RECORDING_DURATION_SEC,
-    MIN_SPEECH_MS,
     RECORDER_STATUS_AUTO_STOPPED,
     RECORDER_STATUS_SILENCE_PROGRESS,
     SAMPLE_RATE,
     SilenceDetector,
     SilenceDetectorConfig,
+    has_enough_audio_to_keep,
 )
 
 
@@ -70,7 +71,6 @@ def record_to_wav(
 
     vad = SilenceDetector(silence_config or SilenceDetectorConfig(silence_stop_ms=0), sample_rate=SAMPLE_RATE)
     auto_stopped = False
-    frames_written = 0
     latched: tuple[int, BaseException | None] | None = None
 
     def note_failure(rank: int, exc: BaseException | None) -> None:
@@ -104,7 +104,7 @@ def record_to_wav(
             stop_event.set()
 
     def callback(indata: Any, frames: int, time_info: Any, status: Any) -> None:
-        nonlocal auto_stopped, frames_written
+        nonlocal auto_stopped
         if status:
             log.debug("audio capture status: %s", status)
         pcm = bytes(indata)
@@ -114,7 +114,6 @@ def record_to_wav(
             note_failure(3, exc)
             stop_event.set()
             return
-        frames_written += len(pcm) // (2 * CHANNELS)
         if auto_stopped:
             return
         try:
@@ -177,13 +176,12 @@ def record_to_wav(
             ) from latched_exc
         if rank == 2:
             raise RuntimeError(f"Audio capture failed: {latched_exc}") from latched_exc
-        if frames_written * 1000 < MIN_SPEECH_MS * SAMPLE_RATE:
-            raise RuntimeError(
-                "Audio capture stopped unexpectedly; the microphone may have been disconnected."
-            )
+        frames = wav_file.getnframes()
+        if not has_enough_audio_to_keep(frames):
+            raise RuntimeError(AUDIO_DISCONNECTED_ERROR)
         log.warning(
             "audio capture ended early after %.2fs; keeping recorded audio",
-            frames_written / SAMPLE_RATE,
+            frames / SAMPLE_RATE,
         )
         auto_stopped = True
 
