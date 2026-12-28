@@ -508,6 +508,99 @@ def test_dispatch_handler_shows_error_report(monkeypatch):
     mock_report.assert_called_once()
 
 
+def test_dispatch_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch):
+    """Uninitialized dispatch on a Dummy thread posts to main instead of bootstrapping there."""
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Path = "main.settings"
+    url.Query = ""
+    url.Complete = "org.extension.writeragent:main.settings"
+
+    dispatched: list[str] = []
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr("plugin.framework.worker_pool.run_in_background", lambda _fn: None)
+
+    set_ctx: list[Any] = []
+    posted: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(queue_main, "set_context", lambda c: set_ctx.append(c))
+
+    def fake_post(fn, *args, **kwargs):
+        posted.append((fn, kwargs.get("bound_scope", "MISSING")))
+
+    monkeypatch.setattr(queue_main, "post", fake_post)
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert set_ctx == [ctx]
+    assert len(posted) == 1
+    assert posted[0][1] is None
+    assert dispatched == []
+
+    posted[0][0]()
+    assert dispatched == ["main.settings"]
+
+
+def test_deferred_dispatch_reports_command_failure(monkeypatch):
+    """A deferred dispatch that raises on the main thread still shows the Dispatch Error report."""
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr(
+        "plugin.app.dispatch_command",
+        MagicMock(side_effect=RuntimeError("deferred command failure")),
+    )
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+
+    posted: list[Any] = []
+    monkeypatch.setattr(queue_main, "set_context", lambda _c: None)
+    monkeypatch.setattr(queue_main, "post", lambda fn, *args, **kwargs: posted.append(fn))
+
+    handler = main.DispatchHandler(MagicMock())
+    url = MagicMock()
+    url.Path = "test.command"
+    url.Query = ""
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    mock_report.assert_not_called()
+    posted[0]()
+    mock_report.assert_called_once()
+
+
+def test_dispatch_post_failure_reports_error(monkeypatch):
+    """If main.post itself fails, dispatch reports the error instead of swallowing it."""
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    dispatched: list[str] = []
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(queue_main, "set_context", lambda _c: None)
+    monkeypatch.setattr(
+        queue_main,
+        "post",
+        MagicMock(side_effect=RuntimeError("AsyncCallback unavailable")),
+    )
+
+    handler = main.DispatchHandler(MagicMock())
+    url = MagicMock()
+    url.Path = "test.command"
+    url.Query = ""
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    mock_report.assert_called_once()
+    assert dispatched == []
+
+
 # --- Bug 6 tests: removeStatusListener drops proxy with uno_same ---
 
 

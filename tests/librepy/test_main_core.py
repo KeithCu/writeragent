@@ -2,7 +2,7 @@
 
 import sys
 import threading
-from typing import Iterator
+from typing import Any, Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -169,6 +169,120 @@ def test_dispatch_reports_failure_once(monkeypatch) -> None:
 
     monkeypatch.setattr(main_core, "_dispatch_command", boom)
     handler.dispatch(url, ())
+    assert len(reported) == 1
+    assert reported[0][0] == "test.action"
+    assert isinstance(reported[0][1], RuntimeError)
+
+
+def test_dispatch_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch) -> None:
+    """Uninitialized LibrePy dispatch on a Dummy thread posts to main instead of bootstrapping there."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    dispatched: list[tuple[str, Any]] = []
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(
+        main_core,
+        "_dispatch_command",
+        lambda cmd, c: dispatched.append((cmd, c)),
+    )
+
+    set_ctx: list[Any] = []
+    posted: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(queue_main, "set_context", lambda c: set_ctx.append(c))
+
+    def fake_post(fn, *args, **kwargs):
+        posted.append((fn, kwargs.get("bound_scope", "MISSING")))
+
+    monkeypatch.setattr(queue_main, "post", fake_post)
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert set_ctx == [ctx]
+    assert len(posted) == 1
+    assert posted[0][1] is None
+    assert dispatched == []
+
+    posted[0][0]()
+    assert dispatched == [("test.action", ctx)]
+
+
+def test_deferred_dispatch_reports_command_failure(monkeypatch) -> None:
+    """A deferred LibrePy dispatch that raises on the main thread still reports the failure."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    reported: list[tuple[str, Exception]] = []
+    monkeypatch.setattr(
+        "plugin.main_core.report_action_failure",
+        lambda cmd, exc: reported.append((cmd, exc)),
+    )
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+
+    def boom(_cmd, _ctx):
+        raise RuntimeError("deferred dispatch error")
+
+    monkeypatch.setattr(main_core, "_dispatch_command", boom)
+
+    posted: list[Any] = []
+    monkeypatch.setattr(queue_main, "set_context", lambda _c: None)
+    monkeypatch.setattr(queue_main, "post", lambda fn, *args, **kwargs: posted.append(fn))
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert reported == []
+    posted[0]()
+    assert len(reported) == 1
+    assert reported[0][0] == "test.action"
+    assert isinstance(reported[0][1], RuntimeError)
+
+
+def test_dispatch_post_failure_reports_error(monkeypatch) -> None:
+    """If main.post itself fails, LibrePy dispatch reports the error instead of swallowing it."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    reported: list[tuple[str, Exception]] = []
+    monkeypatch.setattr(
+        "plugin.main_core.report_action_failure",
+        lambda cmd, exc: reported.append((cmd, exc)),
+    )
+    dispatched: list[str] = []
+    monkeypatch.setattr(main_core, "_dispatch_command", lambda cmd, _c: dispatched.append(cmd))
+    monkeypatch.setattr(queue_main, "set_context", lambda _c: None)
+    monkeypatch.setattr(
+        queue_main,
+        "post",
+        MagicMock(side_effect=RuntimeError("AsyncCallback unavailable")),
+    )
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert dispatched == []
     assert len(reported) == 1
     assert reported[0][0] == "test.action"
     assert isinstance(reported[0][1], RuntimeError)

@@ -61,7 +61,7 @@ except ImportError:
     pass
 
 from plugin.framework.logging import init_logging, log_exception
-
+from plugin.framework.queue_executor import MainThread, main as queue_main
 
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.uno_context import (
@@ -406,8 +406,22 @@ class DispatchHandler(ExtensionProtocolHandler):
 
     # ── XDispatch ────────────────────────────────────────────────
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
-        command = command_from_dispatch_url(URL)
+    def _report_dispatch_error(self, e: Exception) -> None:
+        log_exception(e, context="Dispatch")
+        from plugin.chatbot.dialogs import msgbox_with_report
+        from plugin.framework.i18n import _
+
+        msgbox_with_report(
+            self.ctx,
+            _("Dispatch Error"),
+            str(e),
+            reportable=True,
+            report_title="Dispatch Error",
+            report_extra=str(e),
+        )
+
+    def _run_dispatch(self, command: str) -> None:
+        """Run one menu command and refresh menu text; report failures to the user."""
         try:
             init_logging(self.ctx)
             log.info(f"Dispatch entered: {command}")
@@ -417,18 +431,22 @@ class DispatchHandler(ExtensionProtocolHandler):
 
             run_in_background(menu_status.publish)
         except Exception as e:  # UNO boundary: XDispatch.dispatch entry point
-            log_exception(e, context="Dispatch")
-            from plugin.chatbot.dialogs import msgbox_with_report
-            from plugin.framework.i18n import _
+            self._report_dispatch_error(e)
 
-            msgbox_with_report(
-                self.ctx,
-                _("Dispatch Error"),
-                str(e),
-                reportable=True,
-                report_title="Dispatch Error",
-                report_extra=str(e),
-            )
+    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+        command = command_from_dispatch_url(URL)
+        try:
+            # Menu dispatch can arrive on a PyUNO Dummy thread before OnStartApp
+            # bootstrap. bootstrap_extension refuses that thread, so post the
+            # command to the Python main thread. post is non-blocking: a
+            # synchronous host dispatch waiting on main.call would deadlock.
+            if not app.bootstrap_complete() and not MainThread.on_python_main_thread():
+                queue_main.set_context(self.ctx)
+                queue_main.post(lambda: self._run_dispatch(command), bound_scope=None)
+                return
+            self._run_dispatch(command)
+        except Exception as e:  # UNO boundary: XDispatch.dispatch marshal
+            self._report_dispatch_error(e)
 
     def addStatusListener(self, Control: Any, URL: UnoURL) -> None:
         menu_status.add(Control, URL)

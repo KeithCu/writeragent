@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 from plugin.framework.logging import init_logging, log_exception
 from plugin.framework.constants import EXTENSION_ID_LIBREPY
+from plugin.framework.queue_executor import MainThread, main as queue_main
 from plugin.framework.url_utils import dispatch_command_from_url
 
 EXTENSION_ID = EXTENSION_ID_LIBREPY
@@ -40,6 +41,7 @@ log = logging.getLogger(__name__)
 
 from plugin.bootstrap import (
     bootstrap_extension,
+    bootstrap_initialized,
     clear_bootstrap_error,
     MainBootstrapJob as BaseMainBootstrapJob,
     mark_initialized,
@@ -135,23 +137,41 @@ class DispatchHandler(ExtensionProtocolHandler):
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
-        command = dispatch_command_from_url(URL)
+    def _report_dispatch_error(self, command: str, e: Exception) -> None:
+        log_exception(e, context="LibrePy dispatch")
+        try:
+            report_action_failure(command, e)
+        except Exception:
+            log.exception("LibrePy dispatch error report failed")
+
+    def _run_dispatch(self, command: str, url: UnoURL) -> None:
+        """Bootstrap LibrePy if needed, then run one menu command."""
         try:
             init_logging(self.ctx)
             log.debug(
                 "LibrePy dispatch: command=%r complete=%r path=%r",
                 command,
-                URL.Complete,
-                URL.Path,
+                url.Complete,
+                url.Path,
             )
             _dispatch_command(command, self.ctx)
         except Exception as e:
-            log_exception(e, context="LibrePy dispatch")
-            try:
-                report_action_failure(command, e)
-            except Exception:
-                log.exception("LibrePy dispatch error report failed")
+            self._report_dispatch_error(command, e)
+
+    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+        command = dispatch_command_from_url(URL)
+        try:
+            # _dispatch_command bootstraps LibrePy, and bootstrap_extension
+            # refuses Dummy-* threads. Post the command to the Python main
+            # thread when startup has not finished. post is non-blocking so a
+            # synchronous host dispatch cannot deadlock on main.call.
+            if not bootstrap_initialized() and not MainThread.on_python_main_thread():
+                queue_main.set_context(self.ctx)
+                queue_main.post(lambda: self._run_dispatch(command, URL), bound_scope=None)
+                return
+            self._run_dispatch(command, URL)
+        except Exception as e:
+            self._report_dispatch_error(command, e)
 
 
 g_ImplementationHelper = unohelper.ImplementationHelper()
