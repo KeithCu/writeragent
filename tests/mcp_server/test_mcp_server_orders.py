@@ -28,6 +28,7 @@ import plugin.mcp_server.document_mutation_gate as document_mutation_gate
 import plugin.mcp_server.mcp_protocol as mcp_protocol
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
 import plugin.mcp_server.mcp_session as mcp_session
+from plugin.mcp_server import wire_types
 from plugin.mcp_server.routes import HttpRouteRegistry
 from plugin.mcp_server.server import HttpServer
 from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
@@ -225,7 +226,16 @@ def _rpc_headers(session_id: str | None, doc_url: str | None = None) -> dict[str
 
 
 def _connect(port: int) -> socket.socket:
-    sock = socket.create_connection((_HOST, port), timeout=8.0)
+    # A refused connect sent nothing, so retrying cannot run a tool twice.
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            sock = socket.create_connection((_HOST, port), timeout=8.0)
+            break
+        except ConnectionRefusedError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
     sock.settimeout(8.0)
     return sock
 
@@ -274,7 +284,7 @@ def _call_message(req_id: int, tool: str, token: str) -> dict[str, Any]:
 
 
 def _run_client(
-    port_box: list[int],
+    port: int,
     rng: random.Random,
     client_idx: int,
     n_requests: int,
@@ -284,7 +294,7 @@ def _run_client(
     session_id: str | None = None
     try:
         try:
-            session_id = _initialize(port_box[0])
+            session_id = _initialize(port)
         except OSError:
             session_id = None
         for seq in range(n_requests):
@@ -295,7 +305,6 @@ def _run_client(
             token = f"c{client_idx}-r{seq}-{rng.randrange(1_000_000)}"
             tool = rng.choice(_TOOLS)
             doc_url = rng.choice(_DOC_URLS)
-            port = port_box[0]
             try:
                 if kind == "leave":
                     sock = _connect(port)
@@ -307,7 +316,7 @@ def _run_client(
                     _send_http(sock, "POST", "/mcp", _rpc_headers(session_id, doc_url), payload)
                     _reset_close(sock)
                     state.answers.append(_Answer(req_id, kind, token, dropped=True))
-                elif kind == "half_leave":
+                elif kind in ("half_leave", "half_wait"):
                     sock = _connect(port)
                     payload = json.dumps(_call_message(req_id, tool, token)).encode()
                     header = (
@@ -315,17 +324,8 @@ def _run_client(
                         f"Content-Length: {len(payload)}\r\n\r\n"
                     ).encode()
                     sock.sendall(header + payload[: max(1, len(payload) // 2)])
-                    sock.close()
-                    state.answers.append(_Answer(req_id, kind, token, dropped=True))
-                elif kind == "half_wait":
-                    sock = _connect(port)
-                    payload = json.dumps(_call_message(req_id, tool, token)).encode()
-                    header = (
-                        f"POST /mcp HTTP/1.1\r\nHost: {_HOST}\r\nContent-Type: application/json\r\n"
-                        f"Content-Length: {len(payload)}\r\n\r\n"
-                    ).encode()
-                    sock.sendall(header + payload[: max(1, len(payload) // 2)])
-                    time.sleep(rng.choice((0.05, 0.15, 0.3)))
+                    if kind == "half_wait":
+                        time.sleep(rng.choice((0.05, 0.15, 0.3)))
                     sock.close()
                     state.answers.append(_Answer(req_id, kind, token, dropped=True))
                 elif kind == "sse":
@@ -411,6 +411,11 @@ def _tool_ran_ok(item: dict[str, Any] | None) -> bool:
     return isinstance(result, dict) and "content" in result and not result.get("isError")
 
 
+def _item_busy(item: dict[str, Any]) -> bool:
+    error = item.get("error")
+    return isinstance(error, dict) and error.get("code") in (wire_types.SERVER_BUSY, wire_types.EXECUTION_TIMEOUT)
+
+
 def _start_server(handler: MCPProtocolHandler, port: int) -> HttpServer:
     registry = HttpRouteRegistry()
     registry.add("POST", "/mcp", handler.handle_mcp_post)
@@ -444,11 +449,20 @@ def _sse_count(server: HttpServer) -> int:
     return int(inner.sse_registry.count)
 
 
+def _sse_open(servers: list[HttpServer]) -> int:
+    return sum(_sse_count(server) for server in servers)
+
+
 def run_server_order(run: OrderRun) -> None:
     rng = random.Random(run.seed)
     _restore_permit()
+    prev_session = mcp_session.current_session_id()
     mcp_session.reset_session_id_for_tests()
     mcp_session.reset_tool_catalog_for_tests()
+    prev_wait = mcp_protocol._WAIT_TIMEOUT
+    prev_process = mcp_protocol._PROCESS_TIMEOUT
+    mcp_protocol._WAIT_TIMEOUT = 0.3
+    mcp_protocol._PROCESS_TIMEOUT = 0.3
 
     runs: dict[str, int] = {}
     run_lock = threading.Lock()
@@ -467,11 +481,8 @@ def run_server_order(run: OrderRun) -> None:
     prev_policy = MainThread._policy
     prev_designated = MainThread.designated
     prev_poke = MainThread.poke
-    MainThread.install(Policy.test_marshal, designated=threading.current_thread(), poke=lambda _mt: None)
 
     port = _free_port()
-    port_box = [port]
-    server = _start_server(handler, port)
     n_clients = rng.randint(2, 8)
     restarts = rng.randint(1, 2) if rng.random() < (1.0 / 3.0) else 0
     stop = threading.Event()
@@ -479,13 +490,18 @@ def run_server_order(run: OrderRun) -> None:
     threads = [
         threading.Thread(
             target=_run_client,
-            args=(port_box, random.Random(rng.randrange(1 << 30)), idx, rng.randint(3, 10), states[idx], stop),
+            args=(port, random.Random(rng.randrange(1 << 30)), idx, rng.randint(3, 10), states[idx], stop),
             name=f"mcp-order-client-{idx}",
         )
         for idx in range(n_clients)
     ]
+    servers: list[HttpServer] = []
+    server: HttpServer | None = None
     run.record(f"seed={run.seed} clients={n_clients} restarts={restarts} port={port}")
     try:
+        MainThread.install(Policy.test_marshal, designated=threading.current_thread(), poke=lambda _mt: None)
+        server = _start_server(handler, port)
+        servers.append(server)
         for thread in threads:
             thread.start()
         deadline = time.monotonic() + 20.0
@@ -495,10 +511,12 @@ def run_server_order(run: OrderRun) -> None:
                 raise AssertionError("clients still running at order deadline")
             while executor.pending_work_count():
                 executor.process_queue()
-            if restarted < restarts and rng.random() < 0.08:
+            recorded = sum(len(state.answers) for state in states)
+            if restarted < restarts and recorded >= 3 * (restarted + 1) and rng.random() < 0.08:
                 server.stop()
                 time.sleep(0.05)
                 server = _start_server(handler, port)
+                servers.append(server)
                 restarted += 1
                 run.record(f"restart {restarted} on port {port}")
             elif rng.random() < 0.08:
@@ -521,23 +539,30 @@ def run_server_order(run: OrderRun) -> None:
         while time.monotonic() < settle_deadline:
             while executor.pending_work_count():
                 executor.process_queue()
-            if not handler._request_scopes and executor.pending_work_count() == 0 and _sse_count(server) == 0:
+            if not handler._request_scopes and executor.pending_work_count() == 0 and _sse_open(servers) == 0:
                 break
             executor.process_queue()
             time.sleep(0.02)
 
         answers = [answer for state in states for answer in state.answers]
+        if restarted == 0:
+            for answer in answers:
+                if answer.dropped and answer.kind in ("call", "list", "cancel", "batch"):
+                    raise AssertionError(f"{answer.kind} {answer.req_id} got no answer")
         for answer in answers:
-            if answer.dropped or answer.token is None:
+            if answer.dropped:
                 continue
             item = _answer_for_id(answer)
-            if answer.status in (429, 504):
-                assert runs.get(answer.token, 0) == 0, f"token {answer.token} ran after HTTP {answer.status}"
+            assert item is not None, f"no answer with id {answer.req_id}: {answer.status} {answer.body!r}"
+            assert answer.status in (200, 429, 504), f"HTTP {answer.status} for {answer.req_id}: {answer.body!r}"
+            if answer.token is not None and _tool_ran_ok(item):
+                payload = json.loads(item["result"]["content"][0]["text"])
+                assert payload["token"] == answer.token, f"answer for {answer.token} carries another token"
+            if answer.token is not None and _item_busy(item):
+                assert runs.get(answer.token, 0) == 0, f"token {answer.token} ran after busy/timeout"
                 continue
-            if answer.status == 200 and _tool_ran_ok(item):
+            if answer.token is not None and answer.status == 200 and _tool_ran_ok(item):
                 assert runs.get(answer.token, 0) == 1, f"good answer for {answer.token} but runs={runs.get(answer.token, 0)}"
-            if item is not None:
-                assert item.get("id") == answer.req_id, f"answer id {item.get('id')!r} != request {answer.req_id!r}"
         for token, count in runs.items():
             assert count <= 1, f"token {token} ran {count} times"
 
@@ -545,7 +570,7 @@ def run_server_order(run: OrderRun) -> None:
         assert not _gates_held(), f"mutation gates still held: {_gates_held()}"
         assert mcp_protocol._tool_semaphore.acquire(blocking=False), "tool permit was not given back"
         mcp_protocol._tool_semaphore.release()
-        assert _sse_count(server) == 0, f"event streams still open: {_sse_count(server)}"
+        assert _sse_open(servers) == 0, f"event streams still open: {_sse_open(servers)}"
         assert executor.pending_work_count() == 0, "main-thread queue still has work"
 
         session_id = mcp_session.current_session_id()
@@ -553,6 +578,7 @@ def run_server_order(run: OrderRun) -> None:
         assert status == 200, f"ping failed: {status} {body!r}"
         assert isinstance(body, dict) and body.get("id") == 1
 
+        assert server is not None
         stop_started = time.monotonic()
         stopper = threading.Thread(target=server.stop, name="mcp-order-stop")
         stopper.start()
@@ -569,11 +595,15 @@ def run_server_order(run: OrderRun) -> None:
                     pass
         for thread in threads:
             thread.join(timeout=2.0)
-        try:
-            server.stop()
-        except Exception:
-            pass
+        for started in servers:
+            try:
+                started.stop()
+            except Exception:
+                pass
         MainThread.install(prev_policy, designated=prev_designated, poke=prev_poke)
+        mcp_protocol._WAIT_TIMEOUT = prev_wait
+        mcp_protocol._PROCESS_TIMEOUT = prev_process
+        mcp_session.set_session_id_for_tests(prev_session)
         _restore_permit()
 
 
@@ -593,17 +623,18 @@ def test_mcp_server_orders() -> None:
 
 
 def test_planted_permit_not_given_back() -> None:
-    prev_wait = mcp_protocol._WAIT_TIMEOUT
-    mcp_protocol._WAIT_TIMEOUT = 0.2
-    try:
-        with planted(mcp_protocol, "_permit", "_tool_semaphore.release()", "pass"):
-            with pytest.raises(OrderFailure):
-                _run_server_orders([0], respect_env=False)
-    finally:
-        mcp_protocol._WAIT_TIMEOUT = prev_wait
+    with planted(mcp_protocol, "_permit", "_tool_semaphore.release()", "pass"):
+        with pytest.raises(OrderFailure, match="tool permit was not given back"):
+            _run_server_orders([0], respect_env=False)
 
 
 def test_planted_request_scope_left_behind() -> None:
     with planted(MCPProtocolHandler, "_process_jsonrpc", "bucket.remove(scope)", "pass"):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="leftover request scopes"):
+            _run_server_orders([0], respect_env=False)
+
+
+def test_planted_wrong_response_id() -> None:
+    with planted(MCPProtocolHandler, "_process_jsonrpc", "jsonrpc_success(req_id, result)", "jsonrpc_success(req_id + 1, result)"):
+        with pytest.raises(OrderFailure, match="no answer with id"):
             _run_server_orders([0], respect_env=False)

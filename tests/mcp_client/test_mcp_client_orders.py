@@ -12,6 +12,7 @@ import json
 import random
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Any
@@ -36,12 +37,8 @@ _TOOLS = [
         "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}}},
     }
 ]
-_TOOLS_CHANGED = [
-    {
-        "name": _TOOL,
-        "description": "Echo the token.",
-        "inputSchema": {"type": "object", "properties": {"token": {"type": "string"}}},
-    },
+# During the gone window the list changes to this extra tool and drops echo.
+_TOOLS_WITHOUT_ECHO = [
     {
         "name": "other",
         "description": "Unused extra tool while the list is changing.",
@@ -65,6 +62,19 @@ _FAULTS = (
 )
 
 
+def _drop(handler: BaseHTTPRequestHandler, *, reset: bool = False) -> None:
+    """Close the HTTP connection now.
+
+    ``handler.rfile`` keeps the socket descriptor open, so closing only
+    ``handler.connection`` leaves the HTTP/1.1 handler waiting for another request.
+    """
+    handler.close_connection = True
+    if reset:
+        handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    handler.rfile.close()
+    handler.connection.close()
+
+
 class _PretendMcp:
     """Streamable-HTTP MCP server that can fail, restart, and forget sessions."""
 
@@ -75,7 +85,9 @@ class _PretendMcp:
         self.sessions = sessions
         self.unknown_status = unknown_status
         self.healthy = True
-        self.list_changed = False
+        self.list_changes = False
+        self.echo_gone = False
+        self.calls = 0
         self.runs: dict[str, int] = {}
         self.run_lock = threading.Lock()
         self.live_sessions: set[str] = set()
@@ -138,17 +150,30 @@ class _PretendMcp:
             if sid not in self.live_sessions:
                 self._send(handler, self.unknown_status, b"")
                 return
+        echo_gone = False
+        if method == "tools/call":
+            with self.run_lock:
+                self.calls += 1
+                echo_gone = self.list_changes and self.calls in (2, 3)
+                self.echo_gone = echo_gone
+        if not self.healthy:
+            # A healthy call finishes in a few ms; this delay lets Stop and restart land mid-call.
+            with self.rng_lock:
+                nap = self.rng.choice((0.01, 0.03, 0.08))
+            time.sleep(nap)
+        if echo_gone:
+            self._send_unknown_echo(handler, body)
+            return
         fault = None
         if not self.healthy and method in ("tools/call", "tools/list", "initialize"):
             with self.rng_lock:
                 if self.rng.random() < 0.2:
                     fault = self.rng.choice(_FAULTS)
         if fault == "hangup_before":
-            handler.connection.close()
+            _drop(handler)
             return
         if fault == "reset":
-            handler.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            handler.connection.close()
+            _drop(handler, reset=True)
             return
         if fault in ("http_500", "http_503", "http_429"):
             # Production maps 502/504/524 to uncertain, not 500/503/429. Refuse before the tool runs.
@@ -176,7 +201,7 @@ class _PretendMcp:
             if method == "tools/call":
                 self._run_tool(body)
             time.sleep(1.3)
-            handler.connection.close()
+            _drop(handler)
             return
 
         extra: dict[str, str] = {}
@@ -189,7 +214,7 @@ class _PretendMcp:
         if fault == "hangup_after":
             if method == "tools/call":
                 self._run_tool(body)
-            handler.connection.close()
+            _drop(handler)
             return
         reply_id = body.get("id")
         if fault == "wrong_id":
@@ -197,19 +222,41 @@ class _PretendMcp:
         reply = {"jsonrpc": "2.0", "id": reply_id, **self._answer(body)}
         if fault == "cut":
             payload = json.dumps(reply).encode()
+            if self.sse:
+                payload = b"event: message\ndata: " + payload + b"\n\n"
             handler.send_response(200)
-            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Type", "text/event-stream" if self.sse else "application/json")
             handler.send_header("Content-Length", str(len(payload)))
             handler.end_headers()
             handler.wfile.write(payload[: max(1, len(payload) // 2)])
             handler.wfile.flush()
-            handler.connection.close()
+            _drop(handler)
             return
         if self.sse:
             chunk = b"event: message\ndata: " + json.dumps(reply).encode() + b"\n\n"
             self._send(handler, 200, chunk, "text/event-stream", extra)
         else:
             self._send(handler, 200, json.dumps(reply).encode(), "application/json", extra)
+
+    def _send_unknown_echo(self, handler: BaseHTTPRequestHandler, body: dict[str, Any]) -> None:
+        """Refuse echo without running it; SSE orders also emit list_changed first."""
+        reply = {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "error": {"code": -32602, "message": f"Unknown tool: {_TOOL}"},
+        }
+        if self.sse:
+            chunk = (
+                b"event: message\ndata: "
+                + json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).encode()
+                + b"\n\n"
+                + b"event: message\ndata: "
+                + json.dumps(reply).encode()
+                + b"\n\n"
+            )
+            self._send(handler, 200, chunk, "text/event-stream")
+            return
+        self._send(handler, 200, json.dumps(reply).encode())
 
     def _run_tool(self, body: dict[str, Any]) -> str:
         params = body.get("params") if isinstance(body.get("params"), dict) else {}
@@ -230,7 +277,7 @@ class _PretendMcp:
                 }
             }
         if method == "tools/list":
-            tools = _TOOLS_CHANGED if self.list_changed else _TOOLS
+            tools = _TOOLS_WITHOUT_ECHO if self.echo_gone else _TOOLS
             return {"result": {"tools": tools}}
         if method == "tools/call":
             token = self._run_tool(body)
@@ -280,7 +327,7 @@ def run_client_order(run: OrderRun) -> None:
     pretend.start()
     pretend.healthy = False
     if list_changes:
-        pretend.list_changed = True
+        pretend.list_changes = True
     run.record(
         f"seed={run.seed} sse={sse} sessions={sessions} unknown={unknown_status} "
         f"restarts={restarts} list_changed={list_changes} chats={n_chats}"
@@ -303,7 +350,7 @@ def run_client_order(run: OrderRun) -> None:
                 cancel = SendCancellation()
                 stopper: threading.Thread | None = None
                 if chat_rng.random() < 0.2:
-                    delay = chat_rng.choice((0.02, 0.05, 0.12))
+                    delay = chat_rng.choice((0.0, 0.01, 0.03))
 
                     def _stop(scope: SendCancellation = cancel, wait: float = delay) -> None:
                         time.sleep(wait)
@@ -351,7 +398,9 @@ def run_client_order(run: OrderRun) -> None:
             chat_threads.append(thread)
             thread.start()
         if restarts:
-            time.sleep(rng.choice((0.05, 0.12, 0.2)))
+            after = rng.randint(1, 4)
+            while pretend.calls < after and any(thread.is_alive() for thread in chat_threads):
+                time.sleep(0.002)
             pretend.restart_forgetting_sessions()
             run.record("server restarted and forgot sessions")
         for thread in chat_threads:
@@ -361,9 +410,11 @@ def run_client_order(run: OrderRun) -> None:
             thread.join(timeout=1.0)
         if errors:
             raise errors[0]
+        for token, count in pretend.runs.items():
+            assert count <= 1, f"token {token} ran {count} times"
 
         pretend.healthy = True
-        pretend.list_changed = False
+        pretend.echo_gone = False
         # Keep the live connection: a forgotten session must be rebuilt on the first healthy call.
         time.sleep(0.45)
         conn = get_connection(_server_entry(pretend.url, server_name))
@@ -402,7 +453,7 @@ def test_mcp_client_orders() -> None:
 
 def test_planted_no_answer_never_uncertain() -> None:
     with planted(mcp_client.McpServerConnection, "_no_answer", 'if method == "tools/call":', "if False:"):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="ran but error code is 'MCP_CLIENT_ERROR'"):
             _run_client_orders(list(range(8)), respect_env=False)
 
 
@@ -414,5 +465,17 @@ def test_planted_unknown_session_only_404() -> None:
         "if e.status not in (400, 404) or not self._session_id:",
         "if e.status != 404 or not self._session_id:",
     ):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match="returned HTTP 400 for tools/list"):
             _run_client_orders([7], respect_env=False)
+
+
+def test_planted_resend_after_dropped_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "_FAULTS", ("hangup_after",))
+    with planted(
+        mcp_client.McpServerConnection,
+        "_request_locked",
+        "if e.status not in (400, 404) or not self._session_id:",
+        "if not isinstance(e.__cause__, ConnectionError) and (e.status not in (400, 404) or not self._session_id):",
+    ):
+        with pytest.raises(OrderFailure, match="ran 2 times|ran but error code"):
+            _run_client_orders(list(range(8)), respect_env=False)
