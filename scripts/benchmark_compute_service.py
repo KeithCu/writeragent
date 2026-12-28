@@ -272,6 +272,10 @@ def execute_request(
     return (resp.success, resp.duration_ms)
 
 
+# The health check in compute_service/Dockerfile gives up after 2 s.
+HEALTH_LIMIT_MS = 2000.0
+
+
 class HealthMonitor:
     """Background liveness prober for /health during concurrency stress."""
 
@@ -293,7 +297,8 @@ class HealthMonitor:
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread is not None:
-            self._thread.join(timeout=3.0)
+            # The probe's own timeout ends the wait; callers read the counters next.
+            self._thread.join()
 
     def _run(self) -> None:
         while not self._stop_event.is_set():
