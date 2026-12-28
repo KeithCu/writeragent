@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, final
 
 from plugin.doc.text_helpers import get_document_directory
 from plugin.doc.udprops import get_document_property, remove_document_property, set_document_property
@@ -73,6 +73,45 @@ def _reset_notebook_exec_count(target: Any) -> None:
 
 PYTHON_WORKBOOK_SESSION_PROP = "WriterAgentPythonSessionId"
 _SESSION_MODE_KEY = "scripting.python_session_mode"
+
+
+@final
+class _keep_unmodified:
+    """Restore ``isModified()`` after a session-property write or remove, only when it started clean.
+
+    Adding or removing ``WriterAgentPythonSessionId`` marks the document modified.
+    A file the user already edited stays dirty. A failed ``isModified()`` read counts as modified.
+    Implemented as a class rather than ``@contextmanager`` so any pyuno exception unwinding
+    through the ``with`` body is not rewritten by generator ``__exit__``.
+    """
+
+    _raw_doc: Any
+    _was_unmodified: bool
+
+    def __init__(self, raw_doc: Any) -> None:
+        self._raw_doc = raw_doc
+        self._was_unmodified = False
+
+    def __enter__(self) -> _keep_unmodified:
+        try:
+            self._was_unmodified = not bool(self._raw_doc.isModified())
+        except Exception:
+            log.debug("session_manager: isModified failed", exc_info=True)
+            self._was_unmodified = False
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        if not self._was_unmodified:
+            return
+        try:
+            self._raw_doc.setModified(False)
+        except Exception:
+            log.debug("session_manager: setModified(False) failed", exc_info=True)
 
 
 def python_session_mode() -> str:
@@ -175,15 +214,16 @@ def _stored_session_prop(raw_doc: Any) -> str | None:
 def _retire_orphaned_unsaved_session(raw_doc: Any, url: str, existing: str | None) -> None:
     if not url or not existing:
         return
-    try:
-        # Remove the property so next Save As continues to follow URL
-        remove_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
-        # If the session property is still present after a failed remove, skip worker reset until
-        # removal actually succeeds and avoid triple resets on every lookup.
-        still_present = get_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
-    except Exception:
-        log.debug("session_manager: removing session property failed", exc_info=True)
-        return
+    with _keep_unmodified(raw_doc):
+        try:
+            # Remove the property so next Save As continues to follow URL
+            remove_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
+            # If the session property is still present after a failed remove, skip worker reset until
+            # removal actually succeeds and avoid triple resets on every lookup.
+            still_present = get_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
+        except Exception:
+            log.debug("session_manager: removing session property failed", exc_info=True)
+            return
     if still_present:
         log.debug("session_manager: session property still present after remove; skipping reset")
         return
@@ -219,10 +259,11 @@ def mint_document_key(doc: Any) -> str:
         return key
     raw_doc = unwrap_uno(doc)
     new_id = new_unsaved_document_key()
-    try:
-        set_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP, new_id)
-    except Exception:
-        log.debug("session_manager: writing session property failed", exc_info=True)
+    with _keep_unmodified(raw_doc):
+        try:
+            set_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP, new_id)
+        except Exception:
+            log.debug("session_manager: writing session property failed", exc_info=True)
     # A document with no UserDefinedProperties bag keeps no key, so each call
     # mints a new one. Do not use id(raw_doc): CPython recycles ids after GC,
     # so two unsaved documents opened in sequence could share a stale worker session.

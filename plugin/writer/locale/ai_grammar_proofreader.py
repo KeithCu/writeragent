@@ -58,6 +58,7 @@ from plugin.framework.grammar_rule_ids import (
     normalize_uno_locale_to_bcp47,
 )
 from plugin.framework import i18n, uno_context
+from plugin.framework.i18n import _
 from plugin.writer.locale import grammar_persistence, grammar_proofread_locale
 from plugin.writer.locale.grammar_proofread_locale import (
     filter_sentence_spans_for_thresholds,
@@ -639,9 +640,10 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
             return
         from plugin.framework.config import user_config_dir
 
-        harper_try_lint = _harper_module().harper_try_lint
+        harper = _harper_module()
+        harper_try_lint = harper.harper_try_lint
         cfg_dir = user_config_dir() or ""
-        if uncached_spans[0][2]:
+        if uncached_spans[0][2] and not harper.runtime.start_failed():
             get_grammar_status().start(uncached_spans[0][2], result="Harper", routine=True)
         issue_count = 0
         ignore_set = IgnoreSet.for_document(a_doc_id)
@@ -650,7 +652,12 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
             res = harper_try_lint(sent_text, cfg_dir, bcp47=loc_key, ctx=self.ctx)
             if res is None:
                 grammar_obs("do_proofreading_harper_ensure", doc_id=a_doc_id, grammar_bcp47=loc_key)
-                get_grammar_status().request(sent_text, result="Starting Harper…")
+                # None also means the last start failed and the retry pause is running;
+                # that is not a start, so show the failure once instead of "Starting Harper…".
+                if harper.runtime.start_failed():
+                    harper.runtime.show_start_failure_once()
+                    return
+                get_grammar_status().request(sent_text, result=_("Starting Harper…"))
                 return
             get_grammar_status().request(sent_text, result="Harper check", routine=True)
             errors = res.get("errors", [])

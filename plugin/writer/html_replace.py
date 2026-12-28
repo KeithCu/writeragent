@@ -1152,8 +1152,9 @@ def _refuse_unpreservable_tables(looks: Sequence[_TableLook]) -> None:
     raise ToolExecutionError(
         f"Cannot replace this header or footer because it contains {', '.join(parts)}, "
         "which HTML write-back would drop; nothing was changed. "
-        "Use page_replace_header_footer_text to edit text outside tables, table tools to edit "
-        "cells, or pass content='' to clear the region.",
+        "Use page_replace_header_footer_text to change text, also inside table cells, "
+        "or table_set_cell to change number and formula cells, "
+        "or pass content='' to clear the region.",
         code="OBJECT_IN_REPLACE_RANGE",
     )
 

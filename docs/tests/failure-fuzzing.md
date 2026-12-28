@@ -57,18 +57,28 @@ Except in the speech tests, a failed seed prints the command that repeats it. Th
 
 ## MCP agents and a user in real LibreOffice
 
-One to three real Writer and Calc documents are open. Two or three agents edit them at once over HTTP, naming a document by its id, by its file address, or not at all. `xdotool` is the user: it types, changes windows, undoes, saves, opens dialogs and closes documents. The sidebar chat edits along in some sessions, with a pretend model. Everything runs outside LibreOffice, so a crash or a freeze is seen from there too.
+One to three real Writer and Calc documents are open. Two or three agents edit them at once over HTTP, naming a document by its id, by its file address, or not at all. `xdotool` is the user: it types, changes windows, undoes, saves, opens dialogs and closes documents. Everything runs outside LibreOffice, so a crash or a freeze is seen from there too.
 
 Each agent's edit and each word of the user has a name that occurs nowhere else. At the end of a session:
 
 - each edit is in its document once and in no other one, and only if its answer said ok;
-- the user's words are whole and where they were typed;
+- the user's words are whole and where they were typed: the first Writer paragraph is the user's line, and Calc dumps name each non-empty cell (`Sheet1.A3:…`) and each chart (`CHART:name`);
 - each Undo step takes back the work of one author, and after the last step the document is as it was at the start;
 - LibreOffice was never busy for more than three seconds, and the server still answers.
 
-A smaller check found the most: the user is in the middle of a word, one tool runs, and the user goes on typing. It was done with every tool, once with the cursor in the text and once with a selection. A second small check runs every tool on a document in the background and looks whether the one in front changed.
+The dump includes LibreOffice's start-up window and leaves out hidden documents, such as the Writer that Calc `insert_html` keeps for the last paste. Undo and Redo in a document switch off the strict checks for that document only. One session in four leaves Undo and Redo out, so those checks still run.
 
-`make mcp-live-fuzz` is planned as the lasting version. Until it is there, this part has no test in the repo.
+A smaller check found the most: the user is in the middle of a word, one tool runs, and the user goes on typing. It was done with every tool, once with the cursor in the text and once with a selection. A second small check runs every tool on a document in the background and looks whether the one in front changed. Both of those smaller checks were done once; they have no test in the repo. The `make mcp-live-fuzz` command below runs the live sessions, not those two checks.
+
+Linux only, not part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`, and it keeps its own HOME and profile under `build/mcp-live-fuzz/`.
+
+```bash
+make mcp-live-fuzz                   # 5 minutes, random seed
+make mcp-live-fuzz MINUTES=2 SEED=42 # 2 minutes starting at seed 42
+make mcp-live-fuzz REPLAY=42         # replay seed 42 ten times and report failure count
+```
+
+Failed sessions are saved under `build/mcp-live-fuzz/` as JSON plus a screenshot.
 
 ## What was run
 
@@ -117,9 +127,9 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **Real tunnel services.** Their programs are only played, from their documented output.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
-- **An agent's edits.** They come through the MCP server, which has its own orders. The two never run together.
+- **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
 - **MCP agents on slides and drawings**, and with Track Changes on.
-- **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there.
+- **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run.
 
 ## Ideas for later
 
@@ -127,7 +137,6 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 
 - `[eng M few]` Let the pretend agent edit through the real MCP server during its turn, and press Stop in the middle. An agent that ignores Stop has up to 3 seconds before it is killed.
 - `[feature S few]` Tell the user when an agent was replaced after a crash, or got a new session because the document was saved under a new name. It no longer knows the chat above.
-- `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
 - `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off and no message appears. Try again a little later, or show a message.
 - `[eng S few]` Let the live MCP sessions edit Impress and Draw documents too.
 - `[eng S few]` Run the live MCP sessions with Track Changes on.

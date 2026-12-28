@@ -1968,20 +1968,20 @@ nav = _NavProxy()
 class _PageProxy:
     """Proxy for page tools."""
 
-    def get_columns(self, *, style: str = 'Standard') -> _Item:
+    def get_columns(self, *, style: str | None = None) -> _Item:
         """Get the column layout for a page style. Column widths are relative weights, not millimetres. Margins are millimetres.
 
         Args:
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
         """
         return _result(call_host_tool("page_get_columns", style=style))
 
-    def get_header_footer_text(self, region: str, *, style: str = 'Standard', include_images: bool = True) -> _Item:
+    def get_header_footer_text(self, region: str, *, style: str | None = None, include_images: bool = True) -> _Item:
         """Get this page-style header or footer as HTML so you can edit structure (fields, tables, logos) and send it back to page_set_header_footer_text. Uses the same XHTML export as get_content, pointed at the region's XText. Also lists images, fields, and paragraph_count so structure is visible without parsing the HTML. Use header_first / footer_first when first_is_shared is false.
 
         Args:
             region (required): Which region to read. 'header'/'footer' are the shared ones. Use the '_first' variants for a 'different first page' letterhead and the '_left' variants when left/right pages differ (see first_is_shared / header_is_shared in page_get_style_properties). One of: header, footer, header_first, footer_first, header_left, footer_left.
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
             include_images (optional): Include embedded logo/image bytes in the HTML. Headers are small; omitting images would hide the letterhead the caller is about to edit.
         """
         return _result(call_host_tool("page_get_header_footer_text", style=style, region=region, include_images=include_images))
@@ -2008,11 +2008,11 @@ class _PageProxy:
         """
         return _result(call_host_tool("page_get_objects", page=page, locator=locator, paragraph=paragraph))
 
-    def get_style_properties(self, *, style: str = 'Standard') -> _Item:
+    def get_style_properties(self, *, style: str | None = None) -> _Item:
         """Get dimensions, margins, and header/footer states of a page style.
 
         Args:
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
         """
         return _result(call_host_tool("page_get_style_properties", style=style))
 
@@ -2033,46 +2033,46 @@ class _PageProxy:
         """
         return _result(call_host_tool("page_insert_break", before_text=before_text, after_text=after_text, occurrence=occurrence, case_sensitive=case_sensitive, page_style=page_style, restart_page_number=restart_page_number))
 
-    def replace_header_footer_text(self, region: str, old_content: str, content: str, *, style: str = 'Standard', case_sensitive: bool | None = None, occurrence: int | None = None, all_matches: bool = False) -> _Item:
+    def replace_header_footer_text(self, region: str, old_content: str, content: str, *, style: str | None = None, case_sensitive: bool | None = None, occurrence: int | None = None, all_matches: bool = False) -> _Item:
         """Replace one substring in this page-style header or footer. Leaves page-number fields and floating graphics in place. One old_content/content pair per call — call again for a second change, the same way apply_content search-replace does. Does not turn the region on and does not rewrite it; use page_set_header_footer_text for a full HTML replacement. A region that only mirrors the shared header or footer is skipped. Refuses when an image is anchored to a character inside the match, or when the edit would delete a bookmark or cut across a reference mark.
 
         Args:
             region (required): Which region to edit. 'header'/'footer' are the shared ones. '_first' and '_left' are skipped when they only mirror the shared region. One of: header, footer, header_first, footer_first, header_left, footer_left.
             old_content (required): Exact substring to find in the region's text. Does not match inside a field.
             content (required): Text to write in place of old_content. Empty deletes the match.
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
             case_sensitive (optional): Omit to match exact case first and ignore case only when nothing matches; true or false forces that mode.
             occurrence (optional): 0-based match to replace (default 0). Cannot be combined with all_matches=true.
             all_matches (optional): Replace every match. Cannot be combined with occurrence.
         """
         return _result(call_host_tool("page_replace_header_footer_text", style=style, region=region, old_content=old_content, content=content, case_sensitive=case_sensitive, occurrence=occurrence, all_matches=all_matches))
 
-    def set_columns(self, column_count: int, *, style: str = 'Standard', spacing_mm: float | None = None) -> _Item:
+    def set_columns(self, column_count: int, *, style: str | None = None, spacing_mm: float | None = None) -> _Item:
         """Set the number of columns and spacing for a page style.
 
         Args:
             column_count (required): Number of columns (1-99).
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
             spacing_mm (optional): Spacing between columns in mm. Omit to keep the current column gap.
         """
         return _result(call_host_tool("page_set_columns", style=style, column_count=column_count, spacing_mm=spacing_mm))
 
-    def set_header_footer_text(self, region: str, content: str, *, style: str = 'Standard', auto_height: bool | None = None) -> _Item:
+    def set_header_footer_text(self, region: str, content: str, *, style: str | None = None, auto_height: bool | None = None) -> _Item:
         """Replace this page-style header or footer with HTML so logos, tables, and page-number fields survive — the same StarWriter import as apply_content, pointed at the region's XText. Call page_get_header_footer_text first and edit that HTML. Enables a shared header/footer if it is off. Pass auto_height=true so a taller letterhead grows instead of overlapping the body. data-lo-style and data-lo-para from the read are applied as in a full_document write; properties that were not applied come back in warnings. Plain text is wrapped as a paragraph and still goes through import. A _first or _left region that is off or mirrors the shared header or footer is skipped; edit header/footer, or call page_set_style_properties with header_is_on=true (or footer_is_on=true) and its sharing flag false (first_is_shared, header_is_shared, or footer_is_shared) together. Watermarks, frames and shapes the HTML does not show stay in place; content='' removes them. With Track Changes off, a table with the same rows and columns keeps its borders, width and column widths (new backgrounds, visible borders, relative % widths, table centring, non-left cell alignments, top/bottom cell valign, and repeating <thead> headers in the HTML are applied, while border removal, column widths, fixed table widths, align='left', and valign='middle' in the HTML are not); a different shape or number of formatted tables, or a table with a nested table or value/formula cells, is refused. To change one substring and leave fields and floating graphics alone, use page_replace_header_footer_text.
 
         Args:
             region (required): Which region to set. 'header'/'footer' are the shared ones; '_first' targets a 'different first page' letterhead and '_left' the left-hand pages. One of: header, footer, header_first, footer_first, header_left, footer_left.
             content (required): HTML (or plain text) to put in the region. Prefer the HTML returned by page_get_header_footer_text so fields are <span title="page-number"/> and images are <img> — those round-trip.
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
             auto_height (optional): Let the region grow with its content so taller content is not clipped and does not overlap the body. Left unchanged when omitted.
         """
         return _result(call_host_tool("page_set_header_footer_text", style=style, region=region, content=content, auto_height=auto_height))
 
-    def set_style_properties(self, *, style: str = 'Standard', width_mm: float | None = None, height_mm: float | None = None, is_landscape: bool | None = None, left_margin_mm: float | None = None, right_margin_mm: float | None = None, top_margin_mm: float | None = None, bottom_margin_mm: float | None = None, gutter_margin_mm: float | None = None, header_is_on: bool | None = None, footer_is_on: bool | None = None, header_is_shared: bool | None = None, footer_is_shared: bool | None = None, first_is_shared: bool | None = None, header_height_mm: float | None = None, footer_height_mm: float | None = None, header_body_distance_mm: float | None = None, footer_body_distance_mm: float | None = None, back_color: str | int | None = None, back_transparent: bool | None = None, numbering_type: int | None = None, footnote_height_mm: float | None = None, register_paragraph_style: str | None = None, page_style_layout: int | None = None) -> _Item:
+    def set_style_properties(self, *, style: str | None = None, width_mm: float | None = None, height_mm: float | None = None, is_landscape: bool | None = None, left_margin_mm: float | None = None, right_margin_mm: float | None = None, top_margin_mm: float | None = None, bottom_margin_mm: float | None = None, gutter_margin_mm: float | None = None, header_is_on: bool | None = None, footer_is_on: bool | None = None, header_is_shared: bool | None = None, footer_is_shared: bool | None = None, first_is_shared: bool | None = None, header_height_mm: float | None = None, footer_height_mm: float | None = None, header_body_distance_mm: float | None = None, footer_body_distance_mm: float | None = None, back_color: str | int | None = None, back_transparent: bool | None = None, numbering_type: int | None = None, footnote_height_mm: float | None = None, register_paragraph_style: str | None = None, page_style_layout: int | None = None) -> _Item:
         """Modify dimensions, margins, and header/footer toggles of a page style. header_is_on=false / footer_is_on=false refuse if that region still has text, fields, images, or tables — clear with page_set_header_footer_text first, then disable. Enabling (true) is always allowed. No force-off. Header/footer heights, body distances, and sharing flags apply only while that region is on (first_is_shared while either is on).
 
         Args:
-            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
+            style (optional): The name of the page style (see style_list(family='PageStyles')). Omit to use Standard when a page uses it, otherwise the style of the first page.
             width_mm (optional): New width in mm.
             height_mm (optional): New height in mm.
             is_landscape (optional): Sets the IsLandscape flag only. Does not change Width or Height unless width_mm and height_mm are also passed. Landscape A4 is width_mm 297 and height_mm 210.

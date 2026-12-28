@@ -250,6 +250,8 @@ class BlockRecord:
     in_list: bool = False
     # 1-based position of the outermost <ol>/<ul> holding this block; 0 outside a list.
     list_no: int = 0
+    # Count of open <ol>/<ul> wrappers around this block; 0 outside a list.
+    list_depth: int = 0
     filled: bool = False
     # A tag that names no paragraph style of its own, as <h1> or <pre> does.
     plain: bool = False
@@ -309,6 +311,7 @@ class BlockRecord:
         if other.in_list:
             self.in_list = True
             self.list_no = other.list_no
+            self.list_depth = other.list_depth
         self.plain = self.plain and other.plain
         if other.inline_para_props:
             self.inline_para_props = self.inline_para_props | other.inline_para_props
@@ -721,6 +724,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
             list_no=self._list_count if in_list else 0,
+            list_depth=self._list_depth,
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
             inline_para_props=frozenset() if self.loose_content else self._inline_para_props_of(tag, attrs),
             margins={} if self.loose_content or tag == "hr" else inline_vertical_margins(dict(attrs).get("style") or ""),

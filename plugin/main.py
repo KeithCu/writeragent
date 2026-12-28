@@ -60,8 +60,7 @@ try:
 except ImportError:
     pass
 
-from plugin.framework.logging import init_logging, log_exception
-
+from plugin.framework.logging import init_logging
 
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.uno_context import (
@@ -403,32 +402,20 @@ class DispatchHandler(ExtensionProtocolHandler):
 
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
+    PRODUCT_TITLE: ClassVar[str] = "WriterAgent"
 
     # ── XDispatch ────────────────────────────────────────────────
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+    def _run_dispatch(self, URL: UnoURL) -> None:
+        """Run one menu command and refresh menu text."""
         command = command_from_dispatch_url(URL)
-        try:
-            init_logging(self.ctx)
-            log.info(f"Dispatch entered: {command}")
-            app.dispatch_command(command)
-            # After action, push updated menu text
-            from plugin.framework.worker_pool import run_in_background
+        init_logging(self.ctx)
+        log.info(f"Dispatch entered: {command}")
+        app.dispatch_command(command)
+        # After action, push updated menu text
+        from plugin.framework.worker_pool import run_in_background
 
-            run_in_background(menu_status.publish)
-        except Exception as e:  # UNO boundary: XDispatch.dispatch entry point
-            log_exception(e, context="Dispatch")
-            from plugin.chatbot.dialogs import msgbox_with_report
-            from plugin.framework.i18n import _
-
-            msgbox_with_report(
-                self.ctx,
-                _("Dispatch Error"),
-                str(e),
-                reportable=True,
-                report_title="Dispatch Error",
-                report_extra=str(e),
-            )
+        run_in_background(menu_status.publish)
 
     def addStatusListener(self, Control: Any, URL: UnoURL) -> None:
         menu_status.add(Control, URL)

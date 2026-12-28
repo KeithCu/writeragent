@@ -734,7 +734,7 @@ def _set_underline_on_underlined(cursor: Any, kind: int) -> None:
 
 
 def _restore_dropped_css(text_obj: Any, nonce: str, *, model: Any) -> None:
-    """Restore hidden text, visibility, underline kind, and raised/lowered size from ``[[WA-ESC:...]]`` tokens, then delete them."""
+    """Restore hidden text, visibility, underline kind, case map, and raised/lowered size from ``[[WA-ESC:...]]`` tokens, then delete them."""
     prefix = html_import_prep.dropped_css_token_prefix(nonce)
     pending: list[tuple[Any, str]] = []
     for cursor, m in field_restore.find_tokens(text_obj, prefix, html_import_prep.DROPPED_CSS_TOKEN_RE, model=model):
@@ -742,13 +742,17 @@ def _restore_dropped_css(text_obj: Any, nonce: str, *, model: Any) -> None:
         go_left(cursor, int(m[3]), True)
         pending.append((cursor, m[2]))
     # Apply last-to-first (outermost-to-innermost): nested tokens end after their inner ones,
-    # so reversing lets an inner span's plain underline, visibility, or kind override its container.
+    # so reversing lets an inner span's plain underline, visibility, kind, or case override its container.
     for cursor, marks in reversed(pending):
         for mark in marks.split(","):
             if mark == "h":
                 cursor.setPropertyValue("CharHidden", True)
             elif mark == "v":
                 cursor.setPropertyValue("CharHidden", False)
+            elif mark == "n":
+                cursor.setPropertyValue("CharCaseMap", 0)
+            elif mark.startswith("c"):
+                cursor.setPropertyValue("CharCaseMap", int(mark[1:]))
             elif mark.startswith("u"):
                 _set_underline_on_underlined(cursor, int(mark[1:]))
             elif mark.startswith("e"):
@@ -2219,10 +2223,11 @@ def import_at_unstyled_target(
             keep_old_break=keep_old_break,
         )
     if unstyled is not None:
+        start = insert_start_from_anchor(text_obj, start_anchor, cursor)
         _restore_unstyled_target(
             model,
             text_obj,
-            insert_start_from_anchor(text_obj, start_anchor, cursor),
+            start,
             imported_end or cursor,
             unstyled[1],
         )

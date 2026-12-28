@@ -16,7 +16,7 @@ import tempfile
 import uno
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import cell_paragraphs, iter_elements
+from plugin.doc.text_helpers import cell_paragraphs, iter_elements, set_para_props
 from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.testing_runner import native_test
@@ -37,10 +37,11 @@ from plugin.writer.page import (
 )
 from plugin.writer.range_copy import region_shapes, shape_name
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
-from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, insert_form_field, list_redline_types, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, body_paragraphs, body_shape, body_texts, insert_form_field, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.PageNumberType import CURRENT
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -2628,6 +2629,108 @@ def test_header_tabs_roundtrip_uno(ctx, doc):
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     assert style.getPropertyValue("HeaderText").getString() == "Acme LLP\tDraft\tPage 1"
+
+
+def _right_tab(pos: int):
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = pos
+    ts.Alignment = TAB_ALIGN_RIGHT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+    return ts
+
+
+def _insert_page_number_field(doc, text, cur) -> None:
+    field = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+    field.setPropertyValue("NumberingType", uno.getConstantByName("com.sun.star.style.NumberingType.ARABIC"))
+    field.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    text.insertTextContent(cur, field, False)
+
+
+def _para_tab_positions(para) -> list[int]:
+    return [int(t.Position) for t in (para.getPropertyValue("ParaTabStops") or ())]
+
+
+def _assert_direct_tabs(para, expected: int, label: str) -> None:
+    assert para.getPropertyState("ParaTabStops").value == "DIRECT_VALUE", label
+    stops = _para_tab_positions(para)
+    assert len(stops) == 1 and abs(stops[0] - expected) <= 5, (label, stops)
+
+
+@native_test(nightly=True)
+@with_native_doc("writer")
+def test_footer_line_count_change_keeps_tab_stops_uno(ctx, doc):
+    """Adding or removing a footer line keeps the other lines' own tab stops; one Undo restores the footer."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+
+    def _seed_two_lines() -> None:
+        footer = style.getPropertyValue("FooterText")
+        footer.setString("")
+        cur = footer.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Footer")
+        footer.insertString(cur, "Contract 12\tPage ", False)
+        _insert_page_number_field(doc, footer, cur)
+        footer.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Footer")
+        footer.insertString(cur, "Confidential\tDraft", False)
+        paras = body_paragraphs(footer)
+        set_para_props(paras[0], {"ParaTabStops": (_right_tab(8000),)})
+        set_para_props(paras[1], {"ParaTabStops": (_right_tab(5000),)})
+
+    def _footer_paras():
+        return body_paragraphs(style.getPropertyValue("FooterText"))
+
+    def _rewrite(html: str) -> None:
+        res = _set(doc, ctx, "footer", html)
+        assert res["status"] == "ok", res
+
+    # Add a line at the end.
+    _seed_two_lines()
+    got = _get(doc, ctx, "footer")
+    assert got["status"] == "ok", got
+    _rewrite(got["content"] + "<p>Added at end</p>")
+    paras = _footer_paras()
+    assert len(paras) == 3, [p.getString() for p in paras]
+    _assert_direct_tabs(paras[0], 8000, "end-add first")
+    _assert_direct_tabs(paras[1], 5000, "end-add second")
+    doc.getUndoManager().undo()
+    paras = _footer_paras()
+    assert len(paras) == 2, [p.getString() for p in paras]
+    _assert_direct_tabs(paras[0], 8000, "undo first")
+    _assert_direct_tabs(paras[1], 5000, "undo second")
+
+    # Add a line at the start.
+    _seed_two_lines()
+    got = _get(doc, ctx, "footer")
+    _rewrite("<p>Added at start</p>" + got["content"])
+    paras = _footer_paras()
+    assert len(paras) == 3, [p.getString() for p in paras]
+    _assert_direct_tabs(paras[1], 8000, "start-add first kept")
+    _assert_direct_tabs(paras[2], 5000, "start-add second kept")
+
+    # Remove the second line.
+    _seed_two_lines()
+    got = _get(doc, ctx, "footer")
+    first_html = got["content"].split("</p>", 1)[0] + "</p>"
+    _rewrite(first_html)
+    paras = _footer_paras()
+    assert len(paras) == 1, [p.getString() for p in paras]
+    _assert_direct_tabs(paras[0], 8000, "remove second")
+
+    # One line with tab stops and a page number, then a second line added.
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("")
+    cur = footer.createTextCursor()
+    cur.setPropertyValue("ParaStyleName", "Footer")
+    footer.insertString(cur, "Contract 12\tPage ", False)
+    _insert_page_number_field(doc, footer, cur)
+    set_para_props(body_paragraphs(footer)[0], {"ParaTabStops": (_right_tab(8000),)})
+    got = _get(doc, ctx, "footer")
+    _rewrite(got["content"] + "<p>Second line</p>")
+    paras = _footer_paras()
+    assert len(paras) == 2, [p.getString() for p in paras]
+    _assert_direct_tabs(paras[0], 8000, "one-line add")
 
 
 @native_test
