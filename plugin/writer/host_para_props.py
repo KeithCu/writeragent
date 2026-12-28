@@ -6,7 +6,7 @@
 """Snapshot and restore of the direct paragraph properties a block write replaces.
 
 ``range_host_paragraphs`` / ``host_paragraphs_from_elements`` record each old
-paragraph's style and direct paragraph properties (``HostPara``) before the
+paragraph's style, direct paragraph properties, and text (``HostPara``) before the
 write clears it. ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
@@ -219,7 +219,7 @@ def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | N
 
 
 def range_host_paragraphs(rng: Any) -> tuple[HostPara | None, ...]:
-    """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
+    """Style, direct paragraph properties, and text of each element *rng* covers, in order; None for a table.
 
     Enumerates through ``enumerable_range`` so a range inside a table cell yields the cell's
     paragraphs rather than the outer table.
@@ -254,8 +254,12 @@ def restore_host_para_props(
     come back to it, and any *stamped* values it did not ask for are cleared so it shows its
     paragraph style's own values. When *first_host_kept* is false (such as ``full_document``
     or header/footer rewrites, which clear the region first) and the counts differ, old and
-    new paragraphs are paired by text so a surviving line keeps its direct layout. A new
-    line with no old partner stays unmapped.
+    new paragraphs are paired by text so a surviving line keeps its direct layout. Exact
+    text matches first; a changed block then matches without digits so a page-number field
+    can still pair. Blank paragraphs pair only between those matched lines. When the old
+    first paragraph moves off the first slot, it keeps layout such as tab stops and margins
+    and leaves its break and page style on the new first paragraph. A new line with no old
+    partner stays unmapped.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -369,7 +373,7 @@ def restore_host_para_props(
 
 
 def _match_para_text(text: str) -> str:
-    """Text used to pair paragraphs when counts differ.
+    """Digit-free text used to pair a changed block when counts differ.
 
     Digits are dropped so a page-number field that reads as ``1`` on the snapshot
     still matches the same line when the imported field reads as ``0`` or empty.
@@ -380,7 +384,7 @@ def _match_para_text(text: str) -> str:
         return compact
     if any(ch.isdigit() for ch in text):
         return "#"
-    return ""
+    return compact
 
 
 def _pair_hosts_when_count_differs(
@@ -389,44 +393,78 @@ def _pair_hosts_when_count_differs(
 ) -> list[tuple[Any, HostPara | None]]:
     """Pair imported elements with old hosts by paragraph text when the counts differ.
 
-    Non-empty lines match through ``difflib``. A same-length ``replace`` still pairs a
-    line whose wording changed. Empty paragraphs pair only in the gaps between those
-    matched lines, because every empty paragraph has the same text. An inserted line
+    Only non-empty paragraphs go into ``difflib``, so a run of blanks cannot outrank
+    real lines and pairing stays cheap on documents with many empty paragraphs.
+    Exact text matches first; the digit-free key runs only inside a ``replace`` block
+    so lines that differ only by number keep their own layout. A same-length
+    ``replace`` on that second pass still pairs a line whose wording changed. Empty
+    paragraphs pair only in the gaps between those matched lines. An inserted line
     stays unmapped.
     """
-    old_keys = [_match_para_text("" if host is None else host.text) for host in hosts]
-    new_keys = [
-        _match_para_text(el.getString()) if supports_service(el, "com.sun.star.text.Paragraph") else ""
-        for el in elems
+    old = [(i, host.text) for i, host in enumerate(hosts) if host is not None and host.text]
+    new_paras = [
+        (i, el.getString())
+        for i, el in enumerate(elems)
+        if supports_service(el, "com.sun.star.text.Paragraph")
     ]
-    pairs: list[tuple[Any, HostPara | None]] = [(el, None) for el in elems]
+    new = [(i, text) for i, text in new_paras if text]
     anchors: list[tuple[int, int]] = []
-    for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes():
-        # "replace" with as many lines on both sides: a changed word.
-        if op == "equal" or (op == "replace" and a2 - a1 == b2 - b1):
-            for k in range(a2 - a1):
-                old_key = old_keys[a1 + k]
-                new_key = new_keys[b1 + k]
-                if not old_key or not new_key:
-                    continue
-                pairs[b1 + k] = (elems[b1 + k], hosts[a1 + k])
-                anchors.append((a1 + k, b1 + k))
-    # Empty paragraphs share one key, so pair them only between lines that already matched.
+
+    def match(
+        old_block: list[tuple[int, str]],
+        new_block: list[tuple[int, str]],
+        key: Callable[[str], str],
+        last: bool,
+    ) -> None:
+        ops = difflib.SequenceMatcher(
+            None,
+            [key(text) for _idx, text in old_block],
+            [key(text) for _idx, text in new_block],
+            autojunk=False,
+        ).get_opcodes()
+        for op, a1, a2, b1, b2 in ops:
+            if op == "equal" or (last and op == "replace" and a2 - a1 == b2 - b1):
+                anchors.extend((old_block[a1 + k][0], new_block[b1 + k][0]) for k in range(a2 - a1))
+            elif op == "replace" and not last:
+                match(old_block[a1:a2], new_block[b1:b2], _match_para_text, True)
+
+    match(old, new, lambda text: text, False)
+
+    pairs: list[tuple[Any, HostPara | None]] = [(el, None) for el in elems]
+    for old_idx, new_idx in anchors:
+        pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    # Empty paragraphs share one text, so pair them only between lines that already matched.
     if anchors:
         bounds = [(-1, -1), *anchors, (len(hosts), len(elems))]
         for (old_lo, new_lo), (old_hi, new_hi) in zip(bounds, bounds[1:]):
             old_empty = [
                 idx
                 for idx in range(old_lo + 1, old_hi)
-                if hosts[idx] is not None and not old_keys[idx]
+                if (host := hosts[idx]) is not None and not host.text
             ]
             new_empty = [
                 idx
-                for idx in range(new_lo + 1, new_hi)
-                if supports_service(elems[idx], "com.sun.star.text.Paragraph") and not new_keys[idx]
+                for idx, text in new_paras
+                if new_lo < idx < new_hi and not text
             ]
             for old_idx, new_idx in zip(old_empty, new_empty):
                 pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    # The first new paragraph keeps the old first paragraph's break and page style.
+    first = hosts[0] if hosts else None
+    if first is not None:
+        for new_idx, (elem, host) in enumerate(pairs):
+            if new_idx > 0 and host is first:
+                pairs[new_idx] = (
+                    elem,
+                    first._replace(
+                        props={
+                            name: value
+                            for name, value in first.props.items()
+                            if name not in BREAK_CHECK_PROPS
+                        }
+                    ),
+                )
+                break
     return pairs
 
 

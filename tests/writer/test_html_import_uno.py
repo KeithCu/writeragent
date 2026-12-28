@@ -5435,8 +5435,8 @@ def test_multi_block_search_keeps_later_paragraph_props_uno(ctx: Any, doc: Any) 
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno(ctx: Any, doc: Any) -> None:
-    """full_document restores direct paragraph properties on equal counts and skips on count mismatch."""
+def test_full_document_keeps_surviving_paragraph_props_when_a_block_is_inserted_uno(ctx: Any, doc: Any) -> None:
+    """full_document restores direct paragraph properties on equal counts and on a surviving line after an insert."""
     from plugin.writer.get_document_content import GetDocumentContent
 
     text = doc.getText()
@@ -5449,8 +5449,8 @@ def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno
     assert res.get("status") == "ok", res
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
-    # 2. Extra paragraph inserted: neither Inserted nor Bravo takes direct widows or tab stops.
-    _seed_direct_props_body(doc)
+    # 2. Extra paragraph inserted: Inserted has no direct widows or tab stops; Bravo keeps its snapshot.
+    expected_bravo = _seed_direct_props_body(doc)
     blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
     expanded = "\n".join([blocks[0], '<p data-lo-style="Textbody">Inserted.</p>', *blocks[1:]])
     res = ApplyDocumentContent().execute(tctx, target="full_document", content=expanded)
@@ -5463,9 +5463,47 @@ def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno
         "Charlie clause.",
         "Delta clause.",
     ]
-    for para in (paras[1], paras[2]):
-        assert para.getPropertyState("ParaWidows").value != "DIRECT_VALUE"
-        assert para.getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert _direct_props_snapshot(paras[2]) == expected_bravo
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_add_line_keeps_first_page_style_once_uno(ctx: Any, doc: Any) -> None:
+    """Adding a line above the first paragraph leaves that paragraph's page style on the new first paragraph only."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Agreement title."),
+            ("Text body", "Bravo clause."),
+            ("Text body", "Charlie clause."),
+        ],
+    )
+    body_paragraphs(text)[0].setPropertyValue("PageDescName", "First Page")
+    html = GetDocumentContent().execute(tctx, scope="full")["content"]
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content='<p data-lo-style="Textbody">Draft notice.</p>' + html,
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Draft notice.",
+        "Agreement title.",
+        "Bravo clause.",
+        "Charlie clause.",
+    ]
+    assert paras[0].getPropertyValue("PageDescName") == "First Page"
+    assert paras[1].getPropertyValue("PageDescName") in ("", None)
+    assert paras[2].getPropertyValue("PageDescName") in ("", None)
+    assert paras[3].getPropertyValue("PageDescName") in ("", None)
+    assert doc.getCurrentController().getPropertyValue("PageCount") == 1
 
 
 @native_test(nightly=True)
@@ -6941,16 +6979,17 @@ def test_leading_imported_table_keeps_paragraph_slots_uno(ctx: Any, doc: Any) ->
     assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
     assert paras[1].getPropertyValue("ParaLeftMargin") == 1000
 
-    # 2. full_document over 2 hosts: true count mismatch (3 != 2) restores nothing.
+    # 2. full_document over 2 hosts: count mismatch pairs B/C with H1/H2 by the
+    # same-length replace of the two surviving paragraph slots.
     _seed_leading_table_hosts(doc, count=2)
     res2 = tool.execute(tctx, target="full_document", content=_LEADING_TABLE_HTML)
     assert res2.get("status") == "ok", res2
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["B", "C"]
-    assert int(paras[0].getPropertyValue("ParaAdjust")) == default_adjust
+    assert int(paras[0].getPropertyValue("ParaAdjust")) == 1  # RIGHT from H1
     assert paras[0].getPropertyValue("ParaLeftMargin") == 0
-    assert int(paras[1].getPropertyValue("ParaAdjust")) == default_adjust
-    assert paras[1].getPropertyValue("ParaLeftMargin") == 0
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 3  # CENTER from H2
+    assert paras[1].getPropertyValue("ParaLeftMargin") == 2000
 
     # 3. Mid-document search over H1..H3 in [P0, H1, H2, H3, P4].
     _seed_leading_table_hosts(doc, count=3, prefix=True, suffix=True)

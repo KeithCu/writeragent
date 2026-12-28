@@ -177,9 +177,9 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     assert p1.direct["ParaRightMargin"] == 300  # content direct value (!= stamped) kept
     assert p2.written == {}  # style changed from Text body to Heading 1
 
-    # 2. Count mismatch with first_host_kept=False restores nothing.
-    r0 = _FakePara("Text body")
-    r1 = _FakePara("Text body")
+    # 2. Count mismatch with first_host_kept=False restores nothing when no line matches.
+    r0 = _FakePara("Text body", text="A")
+    r1 = _FakePara("Text body", text="B")
     _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, first_host_kept=False)
     assert r0.written == {}
     assert r1.written == {}
@@ -608,3 +608,72 @@ def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
     assert e1.written == {"ParaLeftMargin": 400}
     assert e2.written == {"ParaWidows": 3}
     assert e3.written == {"ParaLeftMargin": 800}
+
+    # Lines that differ only by digits keep their own values when the first is removed.
+    digit_hosts = (
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 3000}, "Suite 100\tA"),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 6000}, "Suite 200\tA"),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 9000}, "Suite 300\tA"),
+    )
+    d0 = _FakePara("Footer", "Suite 200\tA")
+    d1 = _FakePara("Footer", "Suite 300\tA")
+    _run_restore(
+        [d0, d1],
+        digit_hosts,
+        "<p>Suite 200\tA</p><p>Suite 300\tA</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert d0.written == {"ParaLeftMargin": 6000}
+    assert d1.written == {"ParaLeftMargin": 9000}
+
+    # A blank run must not steal the match from a surviving name line.
+    blank_hosts = (
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 3000}, "Acme Ltd\tLondon"),
+        host_para_props.HostPara("Footer", {}, ""),
+        host_para_props.HostPara("Footer", {}, ""),
+        host_para_props.HostPara("Footer", {}, ""),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 6000}, "Confidential\tDraft"),
+    )
+    b0 = _FakePara("Footer", "Notice")
+    b1 = _FakePara("Footer", "")
+    b2 = _FakePara("Footer", "")
+    b3 = _FakePara("Footer", "")
+    b4 = _FakePara("Footer", "Acme Ltd\tLondon")
+    b5 = _FakePara("Footer", "")
+    b6 = _FakePara("Footer", "Confidential\tDraft")
+    _run_restore(
+        [b0, b1, b2, b3, b4, b5, b6],
+        blank_hosts,
+        "<p>Notice</p><p></p><p></p><p></p><p>Acme Ltd\tLondon</p><p></p><p>Confidential\tDraft</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert b0.written == {}
+    assert b4.written == {"ParaLeftMargin": 3000}
+    assert b6.written == {"ParaLeftMargin": 6000}
+
+    # Adding a line on top keeps the old first line's margin and leaves its page style
+    # on the new first paragraph.
+    page_hosts = (
+        host_para_props.HostPara(
+            "Text body",
+            {"PageDescName": "First Page", "ParaLeftMargin": 400},
+            "Agreement title.",
+        ),
+        host_para_props.HostPara("Text body", {"ParaLeftMargin": 800}, "Bravo clause."),
+    )
+    p_new = _FakePara("Text body", "Draft notice.")
+    p_old = _FakePara("Text body", "Agreement title.")
+    p_bravo = _FakePara("Text body", "Bravo clause.")
+    _run_restore(
+        [p_new, p_old, p_bravo],
+        page_hosts,
+        "<p>Draft notice.</p><p>Agreement title.</p><p>Bravo clause.</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert p_new.written == {}
+    assert p_old.written == {"ParaLeftMargin": 400}
+    assert "PageDescName" not in p_old.written
+    assert p_bravo.written == {"ParaLeftMargin": 800}
