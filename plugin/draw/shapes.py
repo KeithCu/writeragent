@@ -2297,7 +2297,8 @@ def _is_markable(shape: Any) -> bool:
 
     Hidden shapes are skipped; a group is markable when empty or when any child is markable.
     """
-    if not shape.getPropertyValue("Visible"):
+    # Media shapes have no Visible property (ImplGetSvxMediaShapePropertyMap, svx/source/unodraw/unoprov.cxx:703).
+    if not uno_read(lambda: shape.getPropertyValue("Visible"), True):
         return False
     children = [child for _idx, child in iter_children(shape)] if is_group(shape) else []
     return not children or any(_is_markable(child) for child in children)
@@ -2337,8 +2338,8 @@ def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str,
 
     Disconnected anchors: SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:202-207) gives
     the group the anchor of GetMark(0), and SdrPageView::IsObjMarkable
-    (svx/source/svdraw/svdpagv.cxx:687) skips hidden shapes, so ChgAnchor checks only the
-    lowest member LibreOffice can mark (see _anchor_without_layout).
+    (svx/source/svdraw/svdpagv.cxx:687) skips hidden shapes, so only the anchor of the lowest
+    member LibreOffice can mark is checked here (see _anchor_without_layout).
     """
     boxes = [
         f"{shape_name(box)} ({address})"

@@ -5390,6 +5390,26 @@ def test_writer_shape_group_hidden_tracked_changes_uno(ctx, doc):
     assert res_shown["status"] == "ok", res_shown
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_media_shape_uno(ctx, doc):
+    """MediaShape has no Visible property, so _is_markable defaults it to True instead of failing."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    body = doc.getText()
+    media = doc.createInstance("com.sun.star.drawing.MediaShape")
+    media.setSize(Size(2000, 1000))
+    media.setPosition(Point(1000, 0))
+    media.Name = "Media1"
+    media.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    body.insertTextContent(body.getStart(), media, False)
+    _anchored_rectangle(doc, body, "Rect1", 5000)
+
+    grouped = GroupShapes().execute(tctx, indices=[0, 1], name="MediaGrp")
+    assert grouped["status"] == "ok", grouped
+    ungrouped = UngroupShape().execute(tctx, name="MediaGrp")
+    assert ungrouped["status"] == "ok", ungrouped
+
+
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
 
 
