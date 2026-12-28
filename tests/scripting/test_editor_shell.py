@@ -1534,7 +1534,6 @@ def test_save_ignores_unrelated_list_and_stays_dirty_on_own_error() -> None:
         type("a_edit");
         el("btn-save").click();
         await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_a)}, selected_script_name: "A"}});
-        snap("after_unrelated_list");
         await deliver({{type: "scripts_list", session_id: "s1", reply_to: lastReq, sections: {json.dumps(sections_a)}, selected_script_name: "A", status_error_text: "Read-only"}});
         el("script-select").value = "B";
         el("script-select").trigger("change");
@@ -1629,6 +1628,133 @@ def test_unsaved_question_save_locks_until_matching_reply_or_error() -> None:
     assert err_out["selectValue"] == "A"
     assert err_out["text"] == "a1"
     assert err_out["dirty"] is True
+
+    # A second Save or Save As under the unsaved-question lock moves the lock to the new request number.
+    for trigger in (
+        'el("btn-save").click();',
+        'el("btn-save-as").click(); el("new-script-name-input").value = "C"; el("btn-new-script-create").click();',
+    ):
+        sections_c = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a1", "B": "b0", "C": "a1"}}]
+        second_out = _run_shell_scenario(
+            f"""
+            backend.focus = () => {{}};
+            await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+            await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+            type("a1");
+            el("script-select").value = "B";
+            el("script-select").trigger("change");
+            await deliver({{type: "unsaved_choice", choice: "save"}});
+            const r1 = lastReq;
+            {trigger}
+            const r2 = lastReq;
+            await deliver({{type: "scripts_list", session_id: "s1", reply_to: r1, sections: {json.dumps(sections_saved)}, selected_script_name: "A", status_ok_text: "Saved"}});
+            snap("after_reply1");
+            type("typed_in_gap");
+            snap("typed");
+            await deliver({{type: "scripts_list", session_id: "s1", reply_to: r2, sections: {json.dumps(sections_c)}, selected_script_name: "A", status_ok_text: "Saved"}});
+            """,
+            include_scripts_manager=True,
+        )
+        assert second_out["snaps"]["after_reply1"] == {
+            "text": "a1",
+            "readOnly": True,
+            "dataDisabled": True,
+            "plainDisabled": True,
+        }
+        assert second_out["snaps"]["typed"]["text"] == "a1"
+        assert second_out["snaps"]["typed"]["readOnly"] is True
+        assert second_out["readOnly"] is False
+        assert second_out["selectValue"] == "B"
+        assert second_out["text"] == "b0"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_delete_tagged_error_restores_name_across_late_list() -> None:
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    sections_b = [{"id": "user", "title": "My Scripts", "scripts": {"B": "b0"}}]
+
+    late_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        await deliver({{type: "error", reply_to: delReq, message: "The script list update timed out.", session_id: "s1"}});
+        sent.push({{shown_after_error: win.waShownScript()}});
+        await deliver({{type: "scripts_list", session_id: "s1", reply_to: delReq, sections: {json.dumps(sections_b)}, selected_script_name: "B"}});
+        sent.push({{shown_after_late_list: win.waShownScript()}});
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown_after_error": "A"} in late_out["sent"]
+    assert {"shown_after_late_list": "A"} in late_out["sent"]
+    assert [m for m in late_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"] == [
+        {"type": "save_script", "name": "A", "code": "a0", "origin": "user", "requested": False}
+    ]
+
+    save_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        type("a_edit");
+        el("btn-delete-script").click();
+        await deliver({{type: "error", reply_to: lastReq, message: "Delete failed", session_id: "s1"}});
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert [m for m in save_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"] == [
+        {"type": "save_script", "name": "A", "code": "a_edit", "origin": "user", "requested": False}
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_delete_ignores_unrelated_list_before_own_reply() -> None:
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    sections_b = [{"id": "user", "title": "My Scripts", "scripts": {"B": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        type("a_edit");
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        sent.push({{shown_after_unrelated: win.waShownScript(), text}});
+        await deliver({{type: "scripts_list", session_id: "s1", reply_to: delReq, sections: {json.dumps(sections_b)}, selected_script_name: "B", status_ok_text: "deleted"}});
+        sent.push({{shown_after_delete_reply: win.waShownScript(), text}});
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown_after_unrelated": "A", "text": "a_edit"} in out["sent"]
+    assert {"shown_after_delete_reply": "B", "text": "b0"} in out["sent"]
+    assert out["selectValue"] == "B"
+    assert out["text"] == "b0"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_untagged_error_keeps_pending_save_dirty_clear() -> None:
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    sections_saved = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a1", "B": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        type("a1");
+        el("btn-save").click();
+        await deliver({{type: "error", message: "The script list update timed out.", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", reply_to: lastReq, sections: {json.dumps(sections_saved)}, selected_script_name: "A", status_ok_text: "Saved"}});
+        """,
+        include_scripts_manager=True,
+    )
+    assert out["dirty"] is False
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

@@ -143,9 +143,9 @@ def test_editor_save_exception_sends_error_frame():
     assert sent and sent[0]["type"] == "error"
     assert "document disposed" in sent[0]["message"]
     assert "RuntimeError" in sent[0]["traceback"]
-    assert state.pending_load is pending_load
-    assert state.pending_on_save is pending_on_save
-    assert state.pending_on_closed is pending_on_closed
+    assert state.pending_load is None
+    assert state.pending_on_save is None
+    assert state.pending_on_closed is None
 
 
 def test_editor_save_error_send_failure_stays_in_dispatch():
@@ -1414,6 +1414,34 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     assert "load_follows" not in sent[0]
     assert state3.pending_load is None
 
+    # A raising non-run save callback also clears pending_load so a later save does not jump.
+    sent.clear()
+    activated.clear()
+    calls = {"n": 0}
+
+    def _raise_then_ok(*_a):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("save boom")
+        return {"type": "saved", "ok": True}
+
+    state4 = launch_mod.EditorSessionState(
+        "sid4",
+        "calc_cell",
+        {"cell_address": "A4"},
+        on_save=_raise_then_ok,
+    )
+    state4.pending_load = {"type": "load", "mode": "calc_cell", "code": "next4"}
+    state4.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    editor.register_session(state4)
+    editor._dispatch_incoming({"type": "save", "session_id": "sid4", "code": "x = 4", "action": "save"})
+    assert sent[0]["type"] == "error"
+    assert state4.pending_load is None
+    editor._dispatch_incoming({"type": "save", "session_id": "sid4", "code": "x = 5", "action": "save"})
+    assert sent[1]["type"] == "saved"
+    assert "load_follows" not in sent[1]
+    assert activated == []
+
 
 @pytest.mark.parametrize("kind", ["save_script", "delete_script"])
 def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
@@ -1545,6 +1573,7 @@ def test_launch_reread_failure_leaves_existing_session_open(monkeypatch):
         assert closed == []
         assert pe.focused() is old_state
         assert pe._proc is proc
+        assert launch_mod._REPLACE_CONFIRMED not in old_state.extra
     finally:
         _reset_persistent_editor()
 

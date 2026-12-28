@@ -440,7 +440,7 @@ def test_save_script_sends_requested_flag(monkeypatch):
 
     assert written == [
         {"type": "save_script", "name": "MyScript", "code": "x = 1", "origin": "user", "requested": True, "request": 7},
-        {"type": "save_script", "name": "MyScript", "code": "x = 2", "origin": "user", "requested": False},
+        {"type": "save_script", "name": "MyScript", "code": "x = 2", "origin": "user", "requested": False, "request": None},
         {"type": "delete_script", "name": "MyScript", "origin": "user", "request": 8},
     ]
 

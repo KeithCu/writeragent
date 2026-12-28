@@ -358,8 +358,8 @@
                 if (isRunReply) {
                   setRunButtonRunning(false);
                 }
-                // A Run never takes the requested-Save lock, so only the Save's own reply, an untagged error, or the load releases it.
-                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
+                // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
+                if (msg.action !== "run") {
                   setSavePendingLoad(false);
                 }
                 var dataInput = getDataBindingInput();

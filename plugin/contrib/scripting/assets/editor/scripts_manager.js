@@ -254,8 +254,7 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
-    // A refused Save As returns to the script it came from. Picking a script or a load clears saveAsFrom,
-    // so the name differs from key only while a delete is in flight.
+    // Only the reply with the Save As number ends the wait, because an earlier save's list does not have the new name yet.
     if (saveAsFrom !== null && replyTo === saveAsFrom.request) {
       if (msg.status_error_text && currentSelectedName === saveAsFrom.key) {
         currentSelectedName = saveAsFrom.name;
@@ -282,6 +281,7 @@
     var hadDeletedScript = false;
     if (pendingDelete !== null && replyTo === pendingDelete.request) {
       hadDeletedScript = true;
+      currentSelectedName = "";
       pendingDelete = null;
     }
     updateDropdown();
@@ -461,24 +461,30 @@
       // A save that times out answers with error, not scripts_list; a Run's error does not answer the save.
       if (msg.action !== "run") {
         var hasReplyTo = msg.reply_to !== undefined && msg.reply_to !== null;
-        if (!hasReplyTo || (pendingSave !== null && msg.reply_to === pendingSave.request)) {
+        if (pendingSave !== null && msg.reply_to === pendingSave.request) {
           pendingSave = null;
           if (runPendingAfterSave) {
             pendingUnsavedAction = null;
             runPendingAfterSave = false;
           }
+        } else if (!hasReplyTo && runPendingAfterSave) {
+          // An untagged error unlocks the editor shell, so drop the deferred action too.
+          pendingUnsavedAction = null;
+          runPendingAfterSave = false;
         }
-        if (hasReplyTo && saveAsFrom !== null && msg.reply_to === saveAsFrom.request) {
+        if (saveAsFrom !== null && msg.reply_to === saveAsFrom.request) {
           if (currentSelectedName === saveAsFrom.key) {
             currentSelectedName = saveAsFrom.name;
             currentOrigin = saveAsFrom.origin;
           }
           saveAsFrom = null;
         }
-        if (hasReplyTo && pendingNew !== null && msg.reply_to === pendingNew.request) {
+        if (pendingNew !== null && msg.reply_to === pendingNew.request) {
           pendingNew = null;
         }
-        if (hasReplyTo && pendingDelete !== null && msg.reply_to === pendingDelete.request) {
+        if (pendingDelete !== null && msg.reply_to === pendingDelete.request) {
+          currentSelectedName = pendingDelete.name;
+          currentOrigin = originFromName(pendingDelete.name);
           pendingDelete = null;
         }
       }
@@ -736,6 +742,16 @@
     }
   }
 
+  function startPendingSave(req, code, lock) {
+    pendingSave = { request: req, code: code };
+    if (lock || runPendingAfterSave) {
+      var api = uiApi();
+      if (api && api.setSavePendingLoad) {
+        api.setSavePendingLoad(true, req);
+      }
+    }
+  }
+
   // WARNING: If you change script creation/save-as modal logic, also update:
   // plugin/scripting/python_runner_ui.py (_on_new, _on_save_as)
   // and dialog layout in extension/Dialogs/NewScriptDialog.xdl
@@ -772,7 +788,7 @@
       saveAsFrom = { name: currentSelectedName, origin: currentOrigin, key: key, request: req };
       currentSelectedName = key;
       currentOrigin = origin;
-      pendingSave = { request: req, code: code };
+      startPendingSave(req, code, false);
       forgetRunSnapshot();
     }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
@@ -791,15 +807,12 @@
       var code = window.editor.getValue();
       var origin = scriptIndex[activeScript] ? scriptIndex[activeScript].origin : currentOrigin;
       var req = nextRequest();
-      pendingSave = { request: req, code: code };
       forgetRunSnapshot();
       var api = uiApi();
       var requested = api && api.lockForRequestedSave
         ? api.lockForRequestedSave(req)
         : false;
-      if (lockForUnsaved && !requested && api && api.setSavePendingLoad) {
-        api.setSavePendingLoad(true, req);
-      }
+      startPendingSave(req, code, lockForUnsaved && !requested);
       window.pywebview.api.save_script(activeScript, code, origin, requested, currentSessionId(), req);
       setStatus(fmt("saving_script", activeScript), "ok");
       return true;

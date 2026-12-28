@@ -999,6 +999,9 @@ class PersistentEditor:
                         self.send({**error_frame(str(e), e), "action": action}, session=captured)
             except Exception as e:
                 log.exception("Editor save handler failed")
+                if action != "run":
+                    with self._save_lock:
+                        captured._clear_pending()
                 try:
                     _send_save(error_frame(str(e), e), restore_token=prev_token)
                 except Exception:
@@ -1345,7 +1348,11 @@ def _register_load_session(
 
 
 def _refresh_run_script_load(load: dict[str, Any]) -> dict[str, Any]:
-    """Re-read the selected script for a ``run_script`` load after a prompt or save."""
+    """Re-read the selected script for a ``run_script`` load.
+
+    The code in the load was read before the save or the unsaved-changes question,
+    so an old copy would replace text stored since.
+    """
     if load.get("mode") != "run_script":
         return load
     doc = load.get("run_script_doc")
@@ -1469,8 +1476,12 @@ def launch_monaco_editor(
     try:
         ipc_message = _refresh_run_script_load(ipc_message)
     except Exception:
-        if _PERSISTENT_EDITOR.focused() is None:
+        focused = _PERSISTENT_EDITOR.focused()
+        if focused is None:
             terminate_persistent_editor()
+        else:
+            # The buffer was not replaced, so a later open must ask about unsaved edits again.
+            focused.extra.pop(_REPLACE_CONFIRMED, None)
         raise
 
     try:
