@@ -100,8 +100,10 @@ def _rejoin_first_list(
     A table-cell read omits ``data-lo-list-level``, so the import counts nested levels from
     the ``<ol>``/``<ul>`` wrappers. The first item keeps the level it already had; later
     items that have no level token are shifted by that kept level minus the depth the parsed
-    record gives the first item. Levels stay between 0 and 9 (``sw/inc/swtypes.hxx``,
-    ``MAXLEVEL = 10``).
+    record gives the first item. A level token on the first item means the content states
+    its levels, so an item no deeper than it without a token is level 0 and is not shifted;
+    deeper items without a token are still shifted. Levels stay between 0 and 9
+    (``sw/inc/swtypes.hxx``, ``MAXLEVEL = 10``).
     """
     if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
         return
@@ -144,7 +146,16 @@ def _rejoin_first_list(
             el.setPropertyValues(names, (list_id, num_style))
             if bool(el.getPropertyValue("ListLabelString")) != numbered:
                 el.setPropertyValues(names, imported)
-            if shift and (idx >= len(records) or records[idx].list_level is None):
+            untagged = idx >= len(records) or records[idx].list_level is None
+            # A tagged first item states its levels: a later item no deeper than it
+            # without a token is level 0. Deeper untagged items still take the shift.
+            stated_level_zero = (
+                records
+                and records[0].list_level is not None
+                and idx < len(records)
+                and records[idx].list_depth <= records[0].list_depth
+            )
+            if shift and untagged and not stated_level_zero:
                 el.setPropertyValue("NumberingLevel", max(0, min(9, el.getPropertyValue("NumberingLevel") + shift)))
 
 
@@ -535,10 +546,11 @@ def _replace_whole_paragraphs(
     uniform font when the first imported block is plain ``<p>``/text, a block
     naming the host's style (unless it starts a same-kind list followed by
     another list), or a same-kind list that is the only list in the content
-    (in which case later items of that list also take the first item's ``ListId``
-    and ``NumberingStyleName`` unless they ask for another list or would change
-    between bullet and number), while other headings, lists, tables, and
-    differently styled blocks reset layout. When
+    when every replaced paragraph is a non-heading list item, or when that
+    list has a single item (in which case later items of that list also take
+    the first item's ``ListId`` and ``NumberingStyleName`` unless they ask for
+    another list or would change between bullet and number), while other
+    headings, lists, tables, and differently styled blocks reset layout. When
     the first paragraph keeps its layout, it gets its saved direct
     paragraph properties back, and each later paragraph gets back the properties
     of the old paragraph at the same position under the rules of
@@ -552,7 +564,9 @@ def _replace_whole_paragraphs(
     host_style = cursor.getPropertyValue("ParaStyleName")
     host_styles = _host_styles(rng)
     list_tag = _direct_list_tag(cursor)
-    layout = html_import_styles.first_block_layout(content, host_style, list_tag)
+    # The first paragraph of a heading or mixed range does not speak for a whole new list.
+    all_list_items = bool(host_styles) and all(h is not None and h.in_list for h in host_styles)
+    layout = html_import_styles.first_block_layout(content, host_style, list_tag, all_list_items)
     keep_layout = layout.keep_layout
     auto_list_rules = html_import_styles.collect_auto_list_rules(
         model, text_obj, content, extracted=layout.extracted

@@ -91,7 +91,10 @@ project does not turn it on for these tests.
     token, so write-back shifts later items that have no level token by the first
     item's kept level minus the nesting the parsed record already gives that first
     item when the written list is the only same-kind list (`first_block_layout`),
-    including when the item count changes.
+    including when the item count changes. A level token on the first written
+    item means the content states its levels, so a later item no deeper than
+    that first item without a token is level 0 and is not shifted; deeper items
+    without a token are still shifted.
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
     `NumberingIsNumber=False` on write-back. A list paragraph written without

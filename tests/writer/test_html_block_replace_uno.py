@@ -676,6 +676,48 @@ def test_rewriting_word_lists_keeps_rule_and_list_id_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_body_list_item_count_change_keeps_top_level_item_uno(ctx: Any) -> None:
+    """Adding a body sub-item keeps a later top-level item at level 0 when the first written item states its level."""
+    level_li = '<li data-lo-list-level="1">'
+    cases = (
+        (
+            "flat",
+            "<ol>" + level_li + "Sub a</li>" + level_li + "Sub b</li><li>Second</li></ol>",
+            (("Sub b", 1, "b."), ("Second", 0, "2.")),
+        ),
+        (
+            "newnested+top",
+            "<ol>" + level_li + "Sub a<ol><li>Deep</li></ol></li><li>Second</li></ol>",
+            (("Deep", 2, "1."), ("Second", 0, "2.")),
+        ),
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_lists.docx"
+        corpus_fixture.write_word_lists(path)
+        url = uno.systemPathToFileUrl(str(path))
+        for label, content, expected in cases:
+            with TestingFactory.native_doc(ctx, doc_type=url, reuse=False) as doc:
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", False)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="Sub a\nSecond",
+                        content=content,
+                    )
+                assert res["status"] == "ok", (label, res)
+                rows = {
+                    para.getString(): (
+                        int(para.getPropertyValue("NumberingLevel") or 0),
+                        str(para.getPropertyValue("ListLabelString") or ""),
+                    )
+                    for para in body_paragraphs(doc.getText())
+                }
+                for text, level, marker in expected:
+                    assert rows[text] == (level, marker), (label, text, rows)
+
+
+@native_test
 def test_merging_list_items_keeps_rule_list_id_and_spacing_uno(ctx: Any) -> None:
     """Merging N list items into 1 keeps the original list, numbering, and spacing."""
     for recording in (False, True):
