@@ -79,11 +79,11 @@ _LOOK_BATCH = (
 )
 _RUN_PROPS = ("CharWeight", "CharPosture", "CharColor", "CharHeight", "CharFontName", "CharUnderline", "CharStrikeout")
 # Sheet-qualified or bare A1 refs, including a whole A1:B2 range as one token.
-# Look-behind keeps a name such as Assumptions2 from matching the s2 inside it.
-_SHEET_PREFIX_RE = r"\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_]*)\s*[.!]"
+# Look-behind keeps a name such as Assumptions2 or Größe2 from matching the address inside it.
+_SHEET_PREFIX_RE = r"\$?(?:'(?:[^']|'')+'|[^\W\d]\w*)\s*[.!]"
 _A1_REF_RE = r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}"
 _FORMULA_REF_RE = re.compile(
-    rf"(?<![A-Za-z0-9_.])(?P<ref>(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE}(?::(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE})?)"
+    rf"(?<![\w.])(?P<ref>(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE}(?::(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE})?)"
     r"(?![A-Za-z0-9_(])"
 )
 _ONE_REF_RE = re.compile(
@@ -240,7 +240,8 @@ def _cell_look(doc: Any, cell: Any, format_cache: dict[int, str]) -> dict[str, A
 
 
 def _mask_volatile(formula: str, data: Any, shown: str, error: int) -> tuple[Any, str, int]:
-    if formula.startswith("=") and _VOLATILE_RE.search(formula):
+    # Text cells also pass through here; "Call NOW (urgent)" must stay comparable.
+    if formula.startswith(("=", "{=")) and _VOLATILE_RE.search(formula):
         return None, "", 0
     return data, shown, error
 
@@ -367,11 +368,48 @@ def _cell_runs(cell: Any) -> list[tuple[Any, ...]] | None:
     return runs if styled or len(runs) > 1 else None
 
 
+def _cf_box_corner(ranges: Sequence[str]) -> tuple[int, int]:
+    """Smallest column and row over *ranges*: the origin LibreOffice re-anchors a rule to."""
+    starts = [parse_range_string(label)[0] for label in ranges]
+    return min(col for col, _row in starts), min(row for _col, row in starts)
+
+
+def _cf_unique_cell(covers: Sequence[set[tuple[int, int]]], index: int) -> tuple[int, int] | None:
+    """A cell that *covers[index]* holds and no other format does, or None."""
+    others: set[tuple[int, int]] = set()
+    for other_idx, cells in enumerate(covers):
+        if other_idx != index:
+            others |= cells
+    unique = covers[index] - others
+    return min(unique) if unique else None
+
+
+def _reanchor_cf_formula(formula: str, sheet: str, src: tuple[int, int], corner: tuple[int, int]) -> str:
+    """Rewrite *formula* as if it were measured from *corner* instead of *src*.
+
+    ``sheet.ConditionalFormats`` returns Formula1/Formula2 relative to the
+    rule's source cell (``sc/source/ui/unoobj/condformatuno.cxx:774-776``).
+    ``ScConditionalFormat::DeleteArea`` (``sc/source/core/data/conditio.cxx:2142``)
+    can leave that source outside the remaining ranges, and the next insert
+    or delete re-anchors to the box corner first
+    (``ScConditionEntry::UpdateReference``, ``conditio.cxx:521``).
+    """
+    dcol = corner[0] - src[0]
+    drow = corner[1] - src[1]
+    if dcol == 0 and drow == 0:
+        return formula
+    return _rewrite_formula(
+        formula, sheet, sheet, lambda col, row: (col + dcol, row + drow), relative_to_origin=True
+    )
+
+
 def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
     # sheet.ConditionalFormats sees color scales and data bars; the range ConditionalFormat property does not.
     formats = sheet.ConditionalFormats.getConditionalFormats()
     cell_styles = doc.getStyleFamilies().getByName("CellStyles") if formats else None
-    out = []
+    sheet_name = str(sheet.getName())
+    parsed: list[tuple[Any, list[str]]] = []
+    covers: list[set[tuple[int, int]]] = []
     for fmt in formats:
         ranges = []
         for addr in fmt.getPropertyValue("Range").getRangeAddresses():
@@ -381,15 +419,36 @@ def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
             addr.EndColumn = min(addr.EndColumn, _USED_COL_CAP)
             addr.EndRow = min(addr.EndRow, _USED_ROW_CAP)
             ranges.append(_range_a1(addr))
+        parsed.append((fmt, ranges))
+        covers.append({parse_address(addr) for addr in merged_addrs(ranges)} if ranges else set())
+    out = []
+    for fmt_idx, (fmt, ranges) in enumerate(parsed):
         rules = []
+        corner = _cf_box_corner(ranges) if ranges else (0, 0)
+        unique = _cf_unique_cell(covers, fmt_idx)
+        # The cell ConditionalFormat property lists only classic entries, in order
+        # (sc/source/ui/unoobj/fmtuno.cxx:163-182), and only the first format of a
+        # cell (cellsuno.cxx:2406-2412, rIndex[0]).
+        classic = (
+            sheet.getCellByPosition(*unique).getPropertyValue("ConditionalFormat") if unique is not None else None
+        )
+        classic_idx = 0
         for idx in range(fmt.getCount()):
             entry = fmt.getByIndex(idx)
             # sheet.ConditionalFormats entries are ConditionFormatEntry services, not TableConditionalEntry.
             rule: dict[str, Any] = {"type": int(entry.getType())}
             if rule["type"] == 0:
                 rule["operator"] = int(entry.getPropertyValue("Operator"))
-                rule["formula1"] = str(entry.getPropertyValue("Formula1") or "")
-                rule["formula2"] = str(entry.getPropertyValue("Formula2") or "")
+                formula1 = str(entry.getPropertyValue("Formula1") or "")
+                formula2 = str(entry.getPropertyValue("Formula2") or "")
+                if classic is not None:
+                    src_pos = classic.getByIndex(classic_idx).getSourcePosition()
+                    src = (int(src_pos.Column), int(src_pos.Row))
+                    formula1 = _reanchor_cf_formula(formula1, sheet_name, src, corner)
+                    formula2 = _reanchor_cf_formula(formula2, sheet_name, src, corner)
+                classic_idx += 1
+                rule["formula1"] = formula1
+                rule["formula2"] = formula2
                 style_name = str(entry.getPropertyValue("StyleName") or "")
                 rule["style"] = style_name
                 if style_name and cell_styles is not None and cell_styles.hasByName(style_name):
@@ -738,11 +797,12 @@ def _formula_results(doc: Any) -> dict[tuple[str, str], tuple[str, Any, int, str
 def _stale_result_changed(before: tuple[str, Any, int, str], after: tuple[str, Any, int, str]) -> bool:
     _formula, before_value, before_error, before_shown = before
     _after_formula, after_value, after_error, after_shown = after
-    if before_error != after_error or before_shown != after_shown:
+    if before_error != after_error:
         return True
-    if isinstance(before_value, float) and isinstance(after_value, float):
+    # Equal error codes leave both values as floats or both as None.
+    if before_value != after_value:
         return abs(before_value - after_value) >= 1e-9
-    return before_value != after_value
+    return before_shown != after_shown
 
 
 def stale_formula_results(doc: Any) -> list[str]:
@@ -757,7 +817,7 @@ def stale_formula_results(doc: Any) -> list[str]:
     diffs: list[str] = []
     for key, prior in before.items():
         formula = prior[0]
-        if formula.startswith("=") and _VOLATILE_RE.search(formula):
+        if _VOLATILE_RE.search(formula):
             continue
         now = after.get(key)
         if now is None or _stale_result_changed(prior, now):
@@ -827,6 +887,16 @@ def _format_ref(prefix: str | None, acol: str, col: int, arow: str, row: int, *,
 
 def _ref_error(prefix: str | None, row_text: str) -> str:
     return f"{prefix or ''}#REF!{row_text}"
+
+
+def _lost_col_ref(prefix: str | None, acol: str, arow: str, row: str) -> str:
+    """A deleted column keeps the $ flags around #REF! (``$#REF!$3``)."""
+    return f"{prefix or ''}{acol}#REF!{arow}{row}"
+
+
+def _lost_row_ref(prefix: str | None, acol: str, col: str, arow: str) -> str:
+    """A deleted row keeps the $ flags around #REF! (``$A$#REF!``)."""
+    return f"{prefix or ''}{acol}{col}{arow}#REF!"
 
 
 def _map_range_ends(
@@ -909,8 +979,7 @@ def _rewrite_formula(
     deleted_col: int | None = None,
     deleted_row: int | None = None,
     keep_absolute_rows: bool = False,
-    keep_absolute: bool = False,
-    loose_refs: bool = False,
+    relative_to_origin: bool = False,
 ) -> str:
     def repl(match: re.Match[str]) -> str:
         token = match.group("ref")
@@ -918,19 +987,22 @@ def _rewrite_formula(
             cell = _parse_one_ref(token)
             prefix = cell.group("prefix")
             target = _prefix_sheet(prefix) if prefix else formula_sheet
-            if target != edited:
+            # Measuring from a rule origin shifts relative refs on every sheet.
+            if not relative_to_origin and target != edited:
                 return token
             mapped = mapper(column_to_index(cell.group("col")), int(cell.group("row")) - 1)
             if mapped is None:
                 if deleted_row is not None:
-                    return f"{prefix or ''}{cell.group('acol')}{cell.group('col')}#REF!"
-                return _ref_error(prefix, cell.group("row"))
+                    return _lost_row_ref(prefix, cell.group("acol"), cell.group("col"), cell.group("arow"))
+                return _lost_col_ref(prefix, cell.group("acol"), cell.group("arow"), cell.group("row"))
             mapped_col, mapped_row = mapped
-            if keep_absolute and cell.group("acol") == "$":
+            if relative_to_origin and cell.group("acol") == "$":
                 mapped_col = column_to_index(cell.group("col"))
-            if (keep_absolute or keep_absolute_rows) and cell.group("arow") == "$":
+            if (relative_to_origin or keep_absolute_rows) and cell.group("arow") == "$":
                 mapped_row = int(cell.group("row")) - 1
-            return _format_ref(prefix, cell.group("acol"), mapped_col, cell.group("arow"), mapped_row, loose=loose_refs)
+            return _format_ref(
+                prefix, cell.group("acol"), mapped_col, cell.group("arow"), mapped_row, loose=relative_to_origin
+            )
         left_text, right_text = token.split(":", 1)
         left = _parse_one_ref(left_text)
         right = _parse_one_ref(right_text)
@@ -939,7 +1011,7 @@ def _rewrite_formula(
         target = _prefix_sheet(prefix) if prefix else (
             _prefix_sheet(right.group("prefix")) if right.group("prefix") else formula_sheet
         )
-        if target != edited:
+        if not relative_to_origin and target != edited:
             return token
         mapped = _map_range_ends(
             (column_to_index(left.group("col")), int(left.group("row")) - 1),
@@ -952,24 +1024,27 @@ def _rewrite_formula(
         if mapped is None:
             if deleted_row is not None:
                 return (
-                    f"{prefix or ''}{left.group('acol')}{left.group('col')}#REF!"
-                    f":{right_prefix or ''}{right.group('acol')}{right.group('col')}#REF!"
+                    f"{_lost_row_ref(prefix, left.group('acol'), left.group('col'), left.group('arow'))}"
+                    f":{_lost_row_ref(right_prefix, right.group('acol'), right.group('col'), right.group('arow'))}"
                 )
-            return f"{_ref_error(prefix, left.group('row'))}:{_ref_error(right_prefix, right.group('row'))}"
+            return (
+                f"{_lost_col_ref(prefix, left.group('acol'), left.group('arow'), left.group('row'))}"
+                f":{_lost_col_ref(right_prefix, right.group('acol'), right.group('arow'), right.group('row'))}"
+            )
         (start_col, start_row), (end_col, end_row) = mapped
-        if keep_absolute:
+        if relative_to_origin:
             if left.group("acol") == "$":
                 start_col = column_to_index(left.group("col"))
             if right.group("acol") == "$":
                 end_col = column_to_index(right.group("col"))
-        if keep_absolute or keep_absolute_rows:
+        if relative_to_origin or keep_absolute_rows:
             if left.group("arow") == "$":
                 start_row = int(left.group("row")) - 1
             if right.group("arow") == "$":
                 end_row = int(right.group("row")) - 1
         return (
-            f"{_format_ref(prefix, left.group('acol'), start_col, left.group('arow'), start_row, loose=loose_refs)}"
-            f":{_format_ref(right_prefix, right.group('acol'), end_col, right.group('arow'), end_row, loose=loose_refs)}"
+            f"{_format_ref(prefix, left.group('acol'), start_col, left.group('arow'), start_row, loose=relative_to_origin)}"
+            f":{_format_ref(right_prefix, right.group('acol'), end_col, right.group('arow'), end_row, loose=relative_to_origin)}"
         )
 
     return _sub_outside_strings(_FORMULA_REF_RE, repl, formula)
@@ -987,10 +1062,9 @@ def _rewrite_validation_item(
     """Shift cell references in a validation rule the same way formulas move."""
     out = dict(item)
     for key in ("formula1", "formula2"):
-        if key in out:
-            out[key] = _rewrite_formula(
-                str(out[key]), formula_sheet, edited, mapper, deleted_col=deleted_col, deleted_row=deleted_row
-            )
+        out[key] = _rewrite_formula(
+            str(out[key]), formula_sheet, edited, mapper, deleted_col=deleted_col, deleted_row=deleted_row
+        )
     return out
 
 
@@ -1291,11 +1365,7 @@ def _rename_sheet_in_snap(snap: CalcSnap, old: str, new: str) -> CalcSnap:
         sheet["validation"] = [
             {
                 **item,
-                **{
-                    key: _rename_token(str(item[key]), old, new)
-                    for key in ("formula1", "formula2")
-                    if key in item
-                },
+                **{key: _rename_token(str(item[key]), old, new) for key in ("formula1", "formula2")},
             }
             for item in sheet["validation"]
         ]
@@ -1438,30 +1508,28 @@ def _expected_before(before: CalcSnap, allowed: Allowed) -> CalcSnap:
 
 
 def _cf_rule_relative(rule: dict[str, Any], sheet: str, origin_col: int, origin_row: int) -> dict[str, Any]:
-    """Rewrite a rule's formulas relative to the first cell of its range.
+    """Rewrite a rule's formulas relative to the box corner of its ranges.
 
-    LibreOffice returns Formula1/Formula2 relative to ``GetSrcPos()``, which is
-    the top-left of the format's range (``sc/source/ui/unoobj/condformatuno.cxx:774-776``,
-    ``sc/source/core/data/conditio.cxx:521``). After a range split that first
-    cell can change, so comparison uses offsets from that cell.
+    Snapshot text is already re-anchored to that corner. Color-scale and
+    data-bar ``getFormula()`` values are plain numbers or empty
+    (``sc/source/ui/unoobj/condformatuno.cxx:1049``, ``:1425``), so only
+    classic ``formula1``/``formula2`` hold references.
     """
 
     def mapper(col: int, row: int) -> tuple[int, int]:
         return (col - origin_col, row - origin_row)
 
     def moved(formula: str) -> str:
-        return _rewrite_formula(formula, sheet, sheet, mapper, keep_absolute=True, loose_refs=True)
+        return _rewrite_formula(formula, sheet, sheet, mapper, relative_to_origin=True)
 
     out_rule = dict(rule)
     for key in ("formula1", "formula2"):
         if key in out_rule:
             out_rule[key] = moved(str(out_rule[key]))
-    if "entries" in out_rule:
-        out_rule["entries"] = [{**entry, "formula": moved(str(entry["formula"]))} for entry in out_rule["entries"]]
     return out_rule
 
 
-def _conditional_by_cell(entries: Sequence[dict[str, Any]], sheet: str = "") -> dict[str, list[dict[str, Any]]]:
+def _conditional_by_cell(entries: Sequence[dict[str, Any]], sheet: str) -> dict[str, list[dict[str, Any]]]:
     """Expand conditional-format range entries into a per-cell map ``cell_addr -> list[rule]``.
 
     Overlapping ``sheet.ConditionalFormats`` entries that carry the same rule
@@ -1474,9 +1542,7 @@ def _conditional_by_cell(entries: Sequence[dict[str, Any]], sheet: str = "") -> 
     by_cell: dict[str, list[dict[str, Any]]] = {}
     for item in entries:
         ranges = item.get("ranges", [])
-        origin_col, origin_row = (0, 0)
-        if ranges:
-            (origin_col, origin_row), _end = parse_range_string(ranges[0])
+        origin_col, origin_row = _cf_box_corner(ranges) if ranges else (0, 0)
         rules = [_cf_rule_relative(rule, sheet, origin_col, origin_row) for rule in item.get("rules", [])]
         for addr in sorted(merged_addrs(ranges)):
             cell_rules = by_cell.setdefault(addr, [])

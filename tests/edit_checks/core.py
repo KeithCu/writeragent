@@ -280,8 +280,10 @@ def check_edits(
 ) -> list[Failure]:
     """Run *actions* in order on *doc* and return every :class:`Failure` without raising.
 
-    In a multi-edit chain, post-chain ``save`` and final ``undo`` rollback failures are
-    attributed to the last non-error edit's action name, whichever earlier step caused them.
+    In a multi-edit chain, post-chain ``save`` failures, ``undo stopped early``, and the
+    end-only ``undo`` path are attributed to the last non-error edit's action name, whichever
+    earlier step caused them. When ``undo_each_step`` is set, a per-step Undo mismatch or
+    live-check problem is named after the edit that was undone.
     Pass ``initial_snapshot`` only when it matches *doc*'s current state, because the final
     ``undo`` check compares the undone document against it. When ``skipped`` is passed,
     action names whose ``make()`` returns ``None`` are appended to it. Pass ``check_save=False``
@@ -309,6 +311,7 @@ def check_edits(
     # Document states by undo depth, and the states Redo can bring back (the next one last).
     undo_states: list[SnapT] = [current]
     redo_states: list[SnapT] = []
+    redo_actions: list[str] = []
     # An edit changed the document without recording a step, so Undo cannot bring the states back.
     untracked_change = False
     last_edit_action = ""
@@ -382,9 +385,9 @@ def check_edits(
                 for _step in range(steps):
                     target.append(source.pop())
                     if undoing:
-                        undo_actions.pop()
+                        redo_actions.append(undo_actions.pop())
                     else:
-                        undo_actions.append(action.name)
+                        undo_actions.append(redo_actions.pop())
                 state_diffs = app.differences(undo_states[-1], after, app.undo_allowed)
                 if state_diffs:
                     failures.append(Failure("undo", action.name, "\n".join(state_diffs[:20])))
@@ -421,6 +424,7 @@ def check_edits(
             undo_base = after
             undo_states, redo_states = [after], []
             undo_actions = []
+            redo_actions = []
             undo_broken = False
             untracked_change = False
         elif not call.expect_undo:
@@ -456,6 +460,7 @@ def check_edits(
                 undo_actions.append(action.name)
                 undo_states.append(after)
                 redo_states = []
+                redo_actions = []
 
         current = after
         titles_before = titles_after
@@ -496,7 +501,7 @@ def check_edits(
                     edit_undos = step_idx - save_added_steps
                     remaining = len(undo_actions) - 1 - edit_undos
                     undone_action = undo_actions[remaining]
-                    _record_live_check(app, doc, failures, undone_action, "undo", chain=True)
+                    _record_live_check(app, doc, failures, undone_action, "undo")
                     undone = app.snapshot(doc)
                     step_diffs = app.differences(undo_states[remaining], undone, app.undo_allowed)
                     if step_diffs:
@@ -506,7 +511,6 @@ def check_edits(
                                 "undo",
                                 undone_action,
                                 f"undoing step {step_no} of {len(undo_actions)}\n" + "\n".join(step_diffs[:20]),
-                                chain=True,
                             )
                         )
                         break

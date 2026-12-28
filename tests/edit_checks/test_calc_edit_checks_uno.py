@@ -249,6 +249,53 @@ def test_calc_planted_faults_uno(ctx: Any) -> None:
     assert not fault_problems, "planted fault check failures:\n" + "\n".join(fault_problems)
 
 
+def _conditional_diffs(before: CalcSnap, after: CalcSnap, allowed: Allowed | None) -> list[str]:
+    return [diff for diff in calc_differences(before, after, allowed) if ".conditional." in diff]
+
+
+@native_test
+def test_calc_conditional_relative_rule_survives_range_holes_uno(ctx: Any) -> None:
+    """A relative rule still matches after a middle cell, the top cell, and a row insert."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        sales = doc.getSheets().getByName("Sales")
+        for row, value in ((5, 4), (6, 5), (7, 6)):
+            sales.getCellByPosition(1, row - 1).setValue(value)
+        added = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sales.B5:B7"], "operator": "FORMULA", "formula1": "B5>3", "style": "Bad"},
+            doc_type="calc",
+        )
+        assert added.get("status") == "ok", added
+        before = calc_snapshot(doc)
+        cleared_middle = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B6"]}, doc_type="calc"
+        )
+        assert cleared_middle.get("status") == "ok", cleared_middle
+        after_middle = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_middle, Allowed(conditional=frozenset({("Sales", "B6")}))) == []
+
+        cleared_top = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B5"]}, doc_type="calc"
+        )
+        assert cleared_top.get("status") == "ok", cleared_top
+        after_top = calc_snapshot(doc)
+        assert _conditional_diffs(after_middle, after_top, Allowed(conditional=frozenset({("Sales", "B5")}))) == []
+
+        inserted = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "insert_structure",
+            {"structure_type": "rows", "start": 1, "count": 1, "sheet": "Sales"},
+            doc_type="calc",
+        )
+        assert inserted.get("status") == "ok", inserted
+        after_insert = calc_snapshot(doc)
+        assert _conditional_diffs(after_top, after_insert, Allowed(insert_row=("Sales", 0), formula_results=True)) == []
+
+
 @native_test
 def test_calc_short_chain_with_new_checks_uno(ctx: Any) -> None:
     """A three-edit Calc chain passes with per-step Undo and the stale-result check on."""

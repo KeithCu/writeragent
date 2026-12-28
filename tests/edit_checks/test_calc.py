@@ -671,6 +671,34 @@ def test_calc_formula_ref_lookbehind_leaves_names_that_contain_an_address() -> N
     stale_name["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "=AssumptionT2+C1"
     assert calc_differences(before, stale_name, allowed) != []
 
+    unicode_before = copy.deepcopy(before)
+    unicode_before["by_sheet"]["Sales"]["cells"]["A1"]["formula"] = "=Größe2+B1"
+    unicode_after = copy.deepcopy(after)
+    unicode_after["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "=Größe2+C1"
+    assert calc_differences(unicode_before, unicode_after, allowed) == []
+
+    sheet_before = {
+        "sheets": [
+            {"name": "Sales", "visible": True, "protected": False},
+            {"name": "Übersicht", "visible": True, "protected": False},
+        ],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet({"A1": _cell("=$Übersicht.A1+B1", 3.0, "3", cell_type="FORMULA")}),
+            "Übersicht": _sheet({"A1": _cell("1", 1.0, "1"), "B1": _cell("2", 2.0, "2")}),
+        },
+    }
+    sheet_after = copy.deepcopy(sheet_before)
+    sheet_after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] = "=$Übersicht.B1+B1"
+    sheet_after["by_sheet"]["Übersicht"]["cells"] = {
+        "B1": _cell("1", 1.0, "1"),
+        "C1": _cell("2", 2.0, "2"),
+    }
+    sheet_after["by_sheet"]["Übersicht"]["used"] = "<shifted>"
+    sheet_after["by_sheet"]["Übersicht"]["col_widths"] = [(0, 4000), (1, 4000)]
+    assert calc_differences(sheet_before, sheet_after, Allowed(insert_col=("Übersicht", 0), formula_results=True)) == []
+
 
 def test_calc_inserting_a_column_moves_validation_formulas() -> None:
     before = {
@@ -706,6 +734,41 @@ def test_calc_inserting_a_column_moves_validation_formulas() -> None:
     unmoved_f2 = copy.deepcopy(after)
     unmoved_f2["by_sheet"]["Sales"]["validation"][0]["formula2"] = "$B$2"
     assert calc_differences(before, unmoved_f2, Allowed(insert_col=("Sales", 0))) != []
+
+
+def test_calc_deleting_a_column_or_row_keeps_validation_dollar_ref_errors() -> None:
+    before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {"A3": _cell("3", 3.0, "3"), "B1": _cell("1", 1.0, "1")},
+                validation=[{
+                    "cell": "B1",
+                    "type": "LIST",
+                    "formula1": "$A$3:$A$3",
+                    "formula2": "",
+                    "operator": "NONE",
+                }],
+            )
+        },
+    }
+    col_after = copy.deepcopy(before)
+    col_after["by_sheet"]["Sales"]["cells"] = {"A1": _cell("1", 1.0, "1")}
+    col_after["by_sheet"]["Sales"]["validation"] = [
+        {"cell": "A1", "type": "LIST", "formula1": "$#REF!$3:$#REF!$3", "formula2": "", "operator": "NONE"}
+    ]
+    col_after["by_sheet"]["Sales"]["used"] = "<shifted>"
+    col_after["by_sheet"]["Sales"]["col_widths"] = []
+    assert calc_differences(before, col_after, Allowed(delete_col=("Sales", 0))) == []
+
+    row_after = copy.deepcopy(before)
+    row_after["by_sheet"]["Sales"]["cells"] = {"B1": _cell("1", 1.0, "1")}
+    row_after["by_sheet"]["Sales"]["validation"] = [
+        {"cell": "B1", "type": "LIST", "formula1": "$A$#REF!:$A$#REF!", "formula2": "", "operator": "NONE"}
+    ]
+    assert calc_differences(before, row_after, Allowed(delete_row=("Sales", 2))) == []
 
 
 def test_calc_renaming_a_sheet_moves_validation_formulas() -> None:
@@ -753,16 +816,16 @@ def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() ->
     }
     split = copy.deepcopy(before)
     split["by_sheet"]["Sales"]["conditional"] = [
-        {"ranges": ["B4", "B2"], "rules": [{**rule, "formula1": "B4>3"}]},
+        {"ranges": ["B4", "B2"], "rules": [{**rule, "formula1": "B2>3"}]},
         {"ranges": ["B3"], "rules": [{**rule, "formula1": "B3>3"}]},
     ]
     assert calc_differences(before, split, None) == []
 
     wrong = copy.deepcopy(split)
-    wrong["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "B4>9"
+    wrong["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "B2>9"
     assert calc_differences(before, wrong, None) != []
 
-    # Absolute references stay put; only the relative ones follow the first cell.
+    # Absolute references stay put; only the relative ones follow the box corner.
     abs_rule = {"type": 0, "operator": 0, "formula1": "$B$2>3", "formula2": "", "style": "Result"}
     abs_before = copy.deepcopy(before)
     abs_before["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["B2:B4"], "rules": [copy.deepcopy(abs_rule)]}]
@@ -772,6 +835,53 @@ def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() ->
         {"ranges": ["B3"], "rules": [copy.deepcopy(abs_rule)]},
     ]
     assert calc_differences(abs_before, abs_split, None) == []
+
+    hole_rule = {"type": 0, "operator": 0, "formula1": "B2>3", "formula2": "", "style": "Result"}
+    hole_before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {f"B{row}": _cell("3", 3.0, "3") for row in range(2, 8)},
+                conditional=[{"ranges": ["B2:B7"], "rules": [copy.deepcopy(hole_rule)]}],
+            )
+        },
+    }
+    middle = copy.deepcopy(hole_before)
+    middle["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B5:B7", "B2:B3"], "rules": [copy.deepcopy(hole_rule)]},
+    ]
+    assert calc_differences(hole_before, middle, Allowed(conditional=frozenset({("Sales", "B4")}))) == []
+
+    top = copy.deepcopy(hole_before)
+    top["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B3:B7"], "rules": [{**hole_rule, "formula1": "B3>3"}]},
+    ]
+    assert calc_differences(hole_before, top, Allowed(conditional=frozenset({("Sales", "B2")}))) == []
+
+    other_rule = {"type": 0, "operator": 0, "formula1": "$Costs.B2>3", "formula2": "", "style": "Result"}
+    other_before = {
+        "sheets": [
+            {"name": "Sales", "visible": True, "protected": False},
+            {"name": "Costs", "visible": True, "protected": False},
+        ],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {"B2": _cell("3", 3.0, "3"), "B3": _cell("5", 5.0, "5"), "B4": _cell("2", 2.0, "2")},
+                conditional=[{"ranges": ["B2:B4"], "rules": [copy.deepcopy(other_rule)]}],
+            ),
+            "Costs": _sheet({"B2": _cell("3", 3.0, "3")}),
+        },
+    }
+    other_split = copy.deepcopy(other_before)
+    other_split["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B4"], "rules": [{**other_rule, "formula1": "$Costs.B4>3"}]},
+        {"ranges": ["B2:B3"], "rules": [copy.deepcopy(other_rule)]},
+    ]
+    assert calc_differences(other_before, other_split, None) == []
 
 
 class _StaleCell:
@@ -863,5 +973,11 @@ def test_stale_formula_results_reports_changed_values_and_skips_volatile_and_tin
     volatile = stale_formula_results(_StaleDoc(_StaleCell("=NOW()", 1.0, "1"), (2.0, "2")))
     assert volatile == []
 
+    array_volatile = stale_formula_results(_StaleDoc(_StaleCell("{=NOW()}", 1.0, "1"), (2.0, "2")))
+    assert array_volatile == []
+
     tiny = stale_formula_results(_StaleDoc(_StaleCell("=B2", 1.0, "1"), (1.0 + 1e-10, "1")))
     assert tiny == []
+
+    rounding = stale_formula_results(_StaleDoc(_StaleCell("=B2", 0.5 - 1e-12, "0"), (0.5, "1")))
+    assert rounding == []

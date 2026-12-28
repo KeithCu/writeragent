@@ -28,6 +28,7 @@ from tests.edit_checks.calc import (
     apply_row_delete,
     empty_cell,
     filter_header_is_region,
+    _conditional_by_cell,
     merged_addrs,
     occupied_addrs,
     open_basic_calc,
@@ -1163,27 +1164,24 @@ def _make_cf_partial_overlap(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
                 if er - sr < 2:
                     continue
                 sub_label = format_range(sc, sr, ec, er - 1)
-                orig_rules = list(entry["rules"])
                 allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
 
-                def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-                    after_cf = after["by_sheet"][sheet]["conditional"]
-                    has_sub = any(
-                        sub_label in item["ranges"]
-                        and any(
+                def landed(before: CalcSnap, after: CalcSnap) -> bool:
+                    before_by = _conditional_by_cell(before["by_sheet"][sheet]["conditional"], sheet)
+                    after_by = _conditional_by_cell(after["by_sheet"][sheet]["conditional"], sheet)
+                    has_sub = all(
+                        any(
                             r.get("operator") == 1  # ConditionFormatOperator.LESS
                             and r.get("formula1") == "3"
                             and r.get("style") == "Bad"
-                            for r in item["rules"]
+                            for r in after_by.get(addr, [])
                         )
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
+                        and all(orig in after_by.get(addr, []) for orig in before_by.get(addr, []))
+                        for addr in merged_addrs([sub_label])
                     )
                     last_cell = format_address(sc, er)
-                    tail_kept = any(
-                        last_cell in merged_addrs(item["ranges"])
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
+                    tail_kept = all(
+                        orig in after_by.get(last_cell, []) for orig in before_by.get(last_cell, [])
                     )
                     return has_sub and tail_kept
 
@@ -1209,16 +1207,25 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                     continue
                 label = entry["ranges"][0]
                 allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
-                remaining = entry["rules"][1:] if remove_one else []
                 args: dict[str, Any] = {"range": [qualify(sheet, label)]}
                 if remove_one:
                     args["rule_index"] = 0
 
-                def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-                    matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
+                def landed(before: CalcSnap, after: CalcSnap) -> bool:
                     if not remove_one:
+                        matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
                         return not matched
-                    return len(matched) == 1 and matched[0]["rules"] == remaining
+                    before_by = _conditional_by_cell(before["by_sheet"][sheet]["conditional"], sheet)
+                    after_by = _conditional_by_cell(after["by_sheet"][sheet]["conditional"], sheet)
+                    gone_by = _conditional_by_cell([{"ranges": [label], "rules": entry["rules"][:1]}], sheet)
+                    for addr in merged_addrs([label]):
+                        kept = list(before_by.get(addr, []))
+                        gone = gone_by.get(addr, [])
+                        if gone and gone[0] in kept:
+                            kept.remove(gone[0])
+                        if after_by.get(addr, []) != kept:
+                            return False
+                    return True
 
                 return Call(args=args, allowed=Allowed(conditional=allowed_cf), landed=landed)
         return None
