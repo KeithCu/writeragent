@@ -127,6 +127,9 @@ def test_deadlock_reproducer_without_policy_then_fixed_with_install(gc_policy_re
     assert done.wait(timeout=1.0)
     assert Leaf.del_count >= 1, "without policy GC should run __del__ on the worker"
 
+    # Phase 1 can leave Leaf cycles behind; a collection before install()
+    # would count those __del__ calls against the worker.
+    gc.collect()
     Leaf.del_count = 0
     Leaf.del_idents.clear()
     fake = FakeExecutor()

@@ -172,7 +172,7 @@ endif
         log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
-        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
+        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install coverage \
         writer calc draw impress \
         set-config vendor docker-build compile-translations compile-translations-core extract-strings merge-translations refresh-pot auto-translate reset-lang preview-translations check ty mypy pyright pyrefly bandit bandit-incr pyspector pyspector-incr pyspector-report ty-run mypy-run mypy-incr-run pyright-run basedpyright basedpyright-run basedpyright-incr-run basedpyright-full-run pyrefly-run \
         ruff ruff-fix ruff-for-build bare-underscore-check ruff-format-check ruff-format-grammar vulture \
@@ -242,6 +242,7 @@ help:
 	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (UNO skipped if probe absent)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
+	@echo "  make coverage               Unit pytest with coverage of plugin/ and compute_service/; HTML in htmlcov/"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full suite on config/helper)"
@@ -739,6 +740,12 @@ PYTEST_UNIT = PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" -u -m pytest tests $(PYTEST
 pytest: proxy-stubs
 	@echo "=== pytest ==="
 	$(PYTEST_UNIT)
+
+# Same unit selection as make pytest. No fail-under gate: the HTML report is for finding gaps.
+coverage: proxy-stubs
+	@echo "=== pytest coverage ==="
+	$(PYTEST_UNIT) --cov --cov-report=html --cov-report=term-missing:skip-covered
+	@echo "HTML report: htmlcov/index.html"
 
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh

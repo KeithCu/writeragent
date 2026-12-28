@@ -407,7 +407,7 @@ def test_next_tool_malformed_arguments_and_missing_func():
     assert len(new_state.pending_tools) == 0
 
     spawn_eff = next(e for e in effects if isinstance(e, SpawnToolWorkerEffect))
-    assert spawn_eff.func_name == "unknown" # Missing name defaults to unknown
+    assert spawn_eff.func_name == "unnamed_tool" # Missing name defaults to unnamed_tool
     assert spawn_eff.func_args == {}  # Handled parsing failure
     assert spawn_eff.func_args_str == "invalid-json"
 
@@ -783,10 +783,103 @@ def test_stream_done_fills_missing_tool_call_ids():
     tr = next_state(state, event)
     msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
     ids = [tc["id"] for tc in msg.tool_calls]
-    assert ids == ["call_%d_0" % state.round_num, "call_%d_1" % state.round_num, "keep"]
+    assert all(isinstance(cid, str) and cid.strip() for cid in ids)
+    assert len(set(ids)) == 3
+    assert ids[2] == "keep"
     # The pending list uses the same ids, so each tool reply matches its call.
     assert [tc["id"] for tc in tr.state.pending_tools] == ids
     assert calls[0]["id"] == ""  # input is not mutated
+
+
+def test_missing_ids_across_turns_do_not_collide_under_compaction():
+    from plugin.chatbot.chat_session import ChatSession
+    from plugin.chatbot.compaction import CompactionState, messages_for_llm
+
+    call_1 = {"id": "", "function": {"name": "get_content", "arguments": "{}"}}
+    tr1 = next_state(
+        create_base_state(round_num=0),
+        create_event(EventKind.STREAM_DONE, response={"content": "", "tool_calls": [call_1]}),
+    )
+    msg1 = next(e for e in tr1.effects if isinstance(e, AddMessageEffect))
+    id1 = msg1.tool_calls[0]["id"]
+
+    call_2 = {"id": "", "function": {"name": "get_content", "arguments": "{}"}}
+    tr2 = next_state(
+        create_base_state(round_num=0),
+        create_event(EventKind.STREAM_DONE, response={"content": "", "tool_calls": [call_2]}),
+    )
+    msg2 = next(e for e in tr2.effects if isinstance(e, AddMessageEffect))
+    id2 = msg2.tool_calls[0]["id"]
+
+    assert id1 != id2
+
+    session = ChatSession()
+    session.messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "", "tool_calls": msg1.tool_calls},
+        {"role": "tool", "tool_call_id": id1, "content": "old doc text"},
+        {"role": "user", "content": "q2"},
+        {"role": "assistant", "content": "", "tool_calls": msg2.tool_calls},
+        {"role": "tool", "tool_call_id": id2, "content": "fresh doc text"},
+    ]
+    session.compaction = CompactionState(
+        summary="summary",
+        first_kept_index=2,
+        kept_message_id=id(session.messages[2]),
+        stubbed_tool_call_ids=(id1,),
+    )
+    view = messages_for_llm(session)
+    tool_rows = [m for m in view if m.get("role") == "tool"]
+    assert len(tool_rows) == 2
+    assert tool_rows[0]["tool_call_id"] == id1
+    assert tool_rows[0]["content"] != "old doc text"
+    assert tool_rows[1]["tool_call_id"] == id2
+    assert tool_rows[1]["content"] == "fresh doc text"
+
+
+def test_stream_done_unnamed_call_keeps_error_tool_row():
+    from plugin.chatbot.compaction import sanitize_tool_pairs
+    from plugin.framework.client.responses_shim import responses_input
+
+    raw_call = {"id": "c1", "function": {"name": "  ", "arguments": "{}"}}
+    tr1 = next_state(
+        create_base_state(round_num=0),
+        create_event(EventKind.STREAM_DONE, response={"content": "", "tool_calls": [raw_call]}),
+    )
+    asst_eff = next(e for e in tr1.effects if isinstance(e, AddMessageEffect))
+    assert asst_eff.tool_calls[0]["function"]["name"] == "unnamed_tool"
+    assert raw_call["function"]["name"] == "  "  # input is not mutated
+
+    tr2 = next_state(tr1.state, create_event(EventKind.NEXT_TOOL))
+    spawn = next(e for e in tr2.effects if isinstance(e, SpawnToolWorkerEffect))
+    assert spawn.func_name == "unnamed_tool"
+
+    err_json = json.dumps({"status": "error", "code": "UNKNOWN_TOOL", "message": "Unknown tool: unnamed_tool"})
+    tr3 = next_state(
+        tr2.state,
+        create_event(
+            EventKind.TOOL_RESULT,
+            call_id=spawn.call_id,
+            func_name=spawn.func_name,
+            func_args_str=spawn.func_args_str,
+            func_args=spawn.func_args,
+            result=err_json,
+            result_data={"status": "error", "code": "UNKNOWN_TOOL"},
+            mutates_document=False,
+        ),
+    )
+    tool_eff = next(e for e in tr3.effects if isinstance(e, AddMessageEffect))
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "tool_calls": asst_eff.tool_calls},
+        {"role": "tool", "tool_call_id": tool_eff.call_id, "content": tool_eff.content},
+    ]
+    cleaned = sanitize_tool_pairs(messages)
+    _, items = responses_input(cleaned, model_name="gpt-5")
+    assert items[-1] == {"type": "function_call_output", "call_id": "c1", "output": err_json}
 
 
 def test_object_dict_or_empty():
@@ -802,9 +895,9 @@ def test_object_dict_or_empty():
 
 def test_pending_tool_call_fields():
     assert pending_tool_call_fields({"id": "c1", "function": {"name": "foo", "arguments": "{}"}}) == ("foo", "{}", "c1")
-    assert pending_tool_call_fields(None) == ("unknown", "{}", "")
-    assert pending_tool_call_fields({"id": "c2"}) == ("unknown", "{}", "c2")
-    assert pending_tool_call_fields({"function": "bad"}) == ("unknown", "{}", "")
+    assert pending_tool_call_fields(None) == ("unnamed_tool", "{}", "")
+    assert pending_tool_call_fields({"id": "c2"}) == ("unnamed_tool", "{}", "c2")
+    assert pending_tool_call_fields({"function": "bad"}) == ("unnamed_tool", "{}", "")
 
 
 def test_format_replaced_zero_debug_line():
@@ -1083,28 +1176,11 @@ def test_stream_done_deduplicates_tool_call_ids() -> None:
     )
     msg = next(e for e in tr.effects if isinstance(e, AddMessageEffect))
     assert msg.tool_calls is not None
-    assert [tc["id"] for tc in msg.tool_calls] == ["dup", "call_0_1"]
-    assert [tc["id"] for tc in tr.state.pending_tools] == ["dup", "call_0_1"]
-
-    # When an earlier call already holds the synthetic name call_0_1, deduplication still produces unique ids.
-    colliding = [
-        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "a"}'}},
-        {"id": "call_0_1", "function": {"name": "delegate_to_subagent", "arguments": '{"domain": "web_research", "task": "b"}'}},
-    ]
-    tr_colliding = next_state(
-        create_base_state(round_num=0),
-        create_event(
-            EventKind.STREAM_DONE,
-            response={"tool_calls": colliding, "content": None},
-            parsed_tool_args=[{"domain": "web_research", "task": "a"}, {"domain": "web_research", "task": "b"}],
-            concurrent_ok=[True, True],
-        ),
-    )
-    msg_colliding = next(e for e in tr_colliding.effects if isinstance(e, AddMessageEffect))
-    assert msg_colliding.tool_calls is not None
-    colliding_ids = [tc["id"] for tc in msg_colliding.tool_calls]
-    assert len(set(colliding_ids)) == 2
-    assert [tc["id"] for tc in tr_colliding.state.pending_tools] == colliding_ids
+    ids = [tc["id"] for tc in msg.tool_calls]
+    assert ids[0] == "dup"
+    assert all(isinstance(cid, str) and cid.strip() for cid in ids)
+    assert len(set(ids)) == 2
+    assert [tc["id"] for tc in tr.state.pending_tools] == ids
 
 
 def test_stream_done_length_marks_only_cut_last_tool_call() -> None:
