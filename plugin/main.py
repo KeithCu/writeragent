@@ -86,7 +86,6 @@ from plugin.framework.main_shared import (
     ExtensionProtocolHandler,
     open_dialog_safely,
     register_action_handler,
-    report_action_failure,
     run_guarded_ui_command,
 )
 
@@ -374,35 +373,33 @@ class MainBootstrapJob(BaseMainBootstrapJob):
             log.warning("[grammar] OnStartApp: could not load or run grammar proofreader bootstrap: %s", e, exc_info=True)
 
     def trigger(self, Event: str) -> None:
-        def _run() -> None:
-            try:
-                init_logging(self.ctx)
-            except Exception:  # UNO boundary: XJobExecutor.trigger entry point
-                log.exception("MainBootstrapJob.trigger: init_logging failed")
-
-            try:
-                if Event and "." in Event:
-                    cmd = Event.removeprefix("plugin.")
-                    app.dispatch_command(cmd, self.ctx)
-                    return
-
-                model = get_active_document(self.ctx)
-                from plugin.framework.doc_type import get_document_type, DocumentType
-
-                doc_type = get_document_type(model)
-                if doc_type in (DocumentType.WRITER, DocumentType.CALC) and Event in ("ExtendSelection", "EditSelection"):
-                    # Accelerators call bootstrap before ExtendSelection/EditSelection handlers run.
-                    app.bootstrap(self.ctx)
-                    from plugin.chatbot.selection import do_selection_action_for_document
-
-                    do_selection_action_for_document(self.ctx, model, Event == "EditSelection")
-            except Exception as exc:  # UNO boundary: XJobExecutor.trigger entry point
-                report_action_failure(str(Event or "trigger"), exc)
-
         try:
-            run_guarded_ui_command(self.ctx, DispatchHandler.PRODUCT_TITLE, _run)
-        except Exception as exc:  # UNO boundary: XJobExecutor.trigger marshal
-            report_action_failure(str(Event or "trigger"), exc)
+            init_logging(self.ctx)
+        except Exception:  # UNO boundary: XJobExecutor.trigger entry point
+            log.exception("MainBootstrapJob.trigger: init_logging failed")
+        run_guarded_ui_command(
+            self.ctx,
+            DispatchHandler.PRODUCT_TITLE,
+            lambda: self._run_trigger(Event),
+        )
+
+    def _run_trigger(self, Event: str) -> None:
+        """Run one shortcut command after the guard has placed it on a safe thread."""
+        if Event and "." in Event:
+            cmd = Event.removeprefix("plugin.")
+            app.dispatch_command(cmd, self.ctx)
+            return
+
+        model = get_active_document(self.ctx)
+        from plugin.framework.doc_type import get_document_type, DocumentType
+
+        doc_type = get_document_type(model)
+        if doc_type in (DocumentType.WRITER, DocumentType.CALC) and Event in ("ExtendSelection", "EditSelection"):
+            # Accelerators call bootstrap before ExtendSelection/EditSelection handlers run.
+            app.bootstrap(self.ctx)
+            from plugin.chatbot.selection import do_selection_action_for_document
+
+            do_selection_action_for_document(self.ctx, model, Event == "EditSelection")
 
 
 class DispatchHandler(ExtensionProtocolHandler):

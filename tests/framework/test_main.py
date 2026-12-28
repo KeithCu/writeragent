@@ -987,16 +987,20 @@ def test_main_bootstrap_job_trigger_extend_selection_none_model():
         mock_action.assert_not_called()
 
 
-def test_trigger_body_exception_is_reported():
-    """MainBootstrapJob.trigger catches body exceptions and reports them via report_action_failure."""
+def test_trigger_body_exception_is_reported(monkeypatch):
+    """MainBootstrapJob.trigger shows the Dispatch Error box when the command body fails."""
+    from plugin.framework import main_shared
+
+    monkeypatch.setattr(main_shared, "_action_error_ui", None)
+    mock_report = MagicMock()
     job = main.MainBootstrapJob(MagicMock())
     err = RuntimeError("dispatch exploded")
     with (
         patch("plugin.app.dispatch_command", side_effect=err),
-        patch("plugin.main.report_action_failure") as mock_report,
+        patch("plugin.chatbot.dialogs.msgbox_with_report", mock_report),
     ):
         job.trigger("main.settings")
-        mock_report.assert_called_once_with("main.settings", err)
+        mock_report.assert_called_once()
 
 
 def test_trigger_extend_selection_bootstraps():
@@ -1107,6 +1111,52 @@ def test_trigger_extend_selection_in_uno_helper_shows_restart_and_does_not_run(m
     assert booted == []
     assert acted == []
     assert queue_main.pending_work_count() == 0
+
+
+def test_trigger_post_failure_reports_error(monkeypatch):
+    """If AsyncCallback cannot be created, ExtendSelection reports the error instead of parking the command."""
+    from plugin.framework import main_shared
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr(main_shared, "_action_error_ui", None)
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = None
+    ctx.getServiceManager.return_value.createInstanceWithContext.return_value = None
+
+    job = main.MainBootstrapJob(ctx)
+    run_in_dummy_thread(lambda: job.trigger("ExtendSelection"))
+    mock_report.assert_called_once()
+
+
+def test_deferred_trigger_reports_bootstrap_failure(monkeypatch):
+    """A deferred ExtendSelection whose bootstrap raises still shows the Dispatch Error box."""
+    from plugin.framework import main_shared
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr(main_shared, "_action_error_ui", None)
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(main, "get_active_document", lambda _ctx: MagicMock())
+    monkeypatch.setattr("plugin.framework.doc_type.get_document_type", lambda _doc: DocumentType.WRITER)
+    monkeypatch.setattr(app, "bootstrap", MagicMock(side_effect=RuntimeError("boot boom")))
+
+    posted: list[Any] = []
+    monkeypatch.setattr(queue_main, "has_async_callback", lambda: True)
+    monkeypatch.setattr(queue_main, "post", lambda fn, *args, **kwargs: posted.append(fn))
+
+    job = main.MainBootstrapJob(MagicMock())
+    run_in_dummy_thread(lambda: job.trigger("ExtendSelection"))
+    mock_report.assert_not_called()
+    posted[0]()
+    mock_report.assert_called_once()
 
 
 def test_bootstrap_finish_arms_webview_probe():

@@ -72,6 +72,24 @@ def _defer_ui_command(ctx: Any, run: Callable[[], None]) -> None:
     queue_main.post(run)
 
 
+def _report_dispatch_error(ctx: Any, e: Exception) -> None:
+    """Show the Dispatch Error box. This path does not need the bootstrap error-UI hook."""
+    log_exception(e, context="Dispatch")
+    try:
+        from plugin.chatbot.dialogs import msgbox_with_report
+
+        msgbox_with_report(
+            ctx,
+            i18n._("Dispatch Error"),
+            str(e),
+            reportable=True,
+            report_title="Dispatch Error",
+            report_extra=str(e),
+        )
+    except Exception:
+        log.exception("dispatch error report failed")
+
+
 def run_guarded_ui_command(ctx: Any, product_title: str, run: Callable[[], None]) -> None:
     """Run *run* after the helper-process and uninitialized-thread checks.
 
@@ -86,14 +104,28 @@ def run_guarded_ui_command(ctx: Any, product_title: str, run: Callable[[], None]
     that thread, so this posts *run* to LibreOffice's UI (VCL) thread.
     ``post`` is non-blocking: a synchronous host dispatch waiting on
     ``main.call`` would deadlock.
+
+    Failures of the guard and of *run* go to ``_report_dispatch_error``, so a
+    posted command's failure is not lost in the queue log and a shortcut that
+    fails before bootstrap still shows a box.
     """
-    if uno_context.desktop_create_is_unsafe():
-        _show_helper_restart_message(ctx, product_title)
-        return
-    if bootstrap_must_defer():
-        _defer_ui_command(ctx, run)
-        return
-    run()
+
+    def _run_and_report() -> None:
+        try:
+            run()
+        except Exception as e:  # UNO boundary: posted menu or shortcut command
+            _report_dispatch_error(ctx, e)
+
+    try:
+        if uno_context.desktop_create_is_unsafe():
+            _show_helper_restart_message(ctx, product_title)
+            return
+        if bootstrap_must_defer():
+            _defer_ui_command(ctx, _run_and_report)
+            return
+        _run_and_report()
+    except Exception as e:  # UNO boundary: helper restart or defer
+        _report_dispatch_error(ctx, e)
 
 
 class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XInitialization, XServiceInfo):
@@ -109,41 +141,15 @@ class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XIn
     def initialize(self, aArguments: Any) -> None:
         pass
 
-    def _report_dispatch_error(self, e: Exception) -> None:
-        log_exception(e, context="Dispatch")
-        try:
-            from plugin.chatbot.dialogs import msgbox_with_report
-
-            msgbox_with_report(
-                self.ctx,
-                i18n._("Dispatch Error"),
-                str(e),
-                reportable=True,
-                report_title="Dispatch Error",
-                report_extra=str(e),
-            )
-        except Exception:
-            log.exception("dispatch error report failed")
-
     def _run_dispatch(self, URL: Any) -> None:
         raise NotImplementedError
 
-    def _invoke_dispatch(self, URL: Any) -> None:
-        """Run one menu command; report failures so a posted dispatch is not lost in the queue log."""
-        try:
-            self._run_dispatch(URL)
-        except Exception as e:  # UNO boundary: XDispatch.dispatch entry point
-            self._report_dispatch_error(e)
-
     def dispatch(self, URL: Any, Arguments: Any) -> None:
-        try:
-            run_guarded_ui_command(
-                self.ctx,
-                self.PRODUCT_TITLE,
-                lambda: self._invoke_dispatch(URL),
-            )
-        except Exception as e:  # UNO boundary: XDispatch.dispatch marshal
-            self._report_dispatch_error(e)
+        run_guarded_ui_command(
+            self.ctx,
+            self.PRODUCT_TITLE,
+            lambda: self._run_dispatch(URL),
+        )
 
     def getImplementationName(self) -> str:
         return self.IMPL_NAME

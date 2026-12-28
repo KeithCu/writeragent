@@ -178,6 +178,27 @@ def test_trigger_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_
     assert queue_main.pending_work_count() == 0
 
 
+def test_trigger_post_failure_reports_error(monkeypatch) -> None:
+    """If AsyncCallback cannot be created, LibrePy trigger reports the error and does not raise."""
+    import plugin.main_core as main_core
+    from plugin.framework import main_shared
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr(main_shared, "_action_error_ui", None)
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = None
+    ctx.getServiceManager.return_value.createInstanceWithContext.return_value = None
+    job = main_core.MainBootstrapJob(ctx)
+
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+
+    run_in_dummy_thread(lambda: job.trigger("main.settings"))
+    mock_report.assert_called_once()
+
+
 def test_dispatch_command_reports_handler_failure(monkeypatch) -> None:
     import plugin.main_core as main_core
     from plugin.framework.main_shared import register_action_handler, _ACTION_HANDLERS
