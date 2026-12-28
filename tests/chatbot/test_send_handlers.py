@@ -39,6 +39,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.responses = []
         self.thinking_flags = []
         self.status_history = []
+        self.restored_queries = []
         self._orphan_send_outcome = None
         self._panel_teardown = False
         self._turn = None
@@ -71,6 +72,9 @@ class DummyChatbotPanel(SendHandlersMixin):
 
     def _set_status(self, text):
         self.status_history.append(text)
+
+    def _restore_query_text(self, text):
+        self.restored_queries.append(text)
 
     def rerender_rich_text_session(self):
         pass
@@ -776,6 +780,7 @@ def test_unavailable_agent_backend_does_not_store_user_row():
     panel.session.add_user_message.assert_not_called()
     assert "hello" not in panel.responses
     assert send_outcome_terminal_display(panel) == "Error"
+    assert panel.restored_queries == ["hello"]
 
 
 def _web_research_cfg_get(**overrides):
@@ -1700,6 +1705,8 @@ def test_execute_agent_backend_effect_errors():
         panel._execute_agent_backend_effect("query", MagicMock(), "writer")
     assert send_outcome_terminal_display(panel) == "Error"
     mock_defer.assert_called_once()
+    mock_turn.add_user_message.assert_not_called()
+    assert panel.restored_queries == ["query"]
 
 
 def test_approval_dialog_submit_false_on_error():
