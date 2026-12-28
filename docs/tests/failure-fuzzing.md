@@ -13,7 +13,7 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Python child | the worker manager, the pipes, the child process | nothing; the test kills the child | [`tests/scripting/test_killed_child_orders.py`](../../tests/scripting/test_killed_child_orders.py) |
 | Harper | `HarperRuntime`, its pipes, restarts | a small harper-ls | [`tests/writer/locale/test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) |
 | MCP server | the HTTP server, the protocol, the document gates, the main-thread queue | two documents and five tools; rude clients on raw sockets | [`tests/mcp_server/test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) |
-| MCP tunnel | the tunnel manager, the HTTP server, the settings handling, starting and ending programs | one program that stands in for cloudflared, bore, ngrok and tailscale and opens no connection | `tests/mcp_server/test_tunnel_orders.py` |
+| MCP tunnel | the tunnel manager, the MCP HTTP server, applying settings, starting and ending programs | one small program that stands in for cloudflared, bore, ngrok and tailscale, opens no connection, and hangs, dies or prints nonsense | [`tests/mcp_server/test_tunnel_orders.py`](../../tests/mcp_server/test_tunnel_orders.py) |
 | MCP client | the connection, sessions, circuit breaker | a server that drops, hangs, restarts and forgets | [`tests/mcp_client/test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) |
 | Reading aloud | `tts_service`, the Kokoro worker, the endpoint code | one pretend engine behind Kokoro, Piper, the players and the system voices, and a small endpoint server | [`tests/audio/test_read_aloud_orders.py`](../../tests/audio/test_read_aloud_orders.py) |
 | Speech input | the recorder process, the Whisper script, the voice downloads | a microphone, faster-whisper, a download server | [`tests/audio/test_speech_input_orders.py`](../../tests/audio/test_speech_input_orders.py) |
@@ -111,7 +111,7 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 
 ## What isn't covered
 
-- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The speech tests run on Linux only. The Python child and Harper tests also run on macOS, but not on Windows.
+- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The speech tests run on Linux only. The tunnel test runs on Linux only. The Python child and Harper tests also run on macOS, but not on Windows.
 - **The phonemizer install.** Kokoro installs Misaki with pip for some languages. A pip that hangs or fails wasn't tried.
 - **The engines themselves**, and how they sound.
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
