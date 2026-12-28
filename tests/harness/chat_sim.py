@@ -1628,13 +1628,17 @@ def check_world(world: ChatWorld) -> None:
             fail(f"Edit Selection {sel.run_id} finished {sel.finish_count} times")
         for task_idx, task in enumerate(sel.tasks):
             if task.error_text is not None:
-                # stream_completion_tasks (plugin/chatbot/selection.py) waits for
-                # drain idle on every task, including task 0, so Edit Selection
-                # must not fail with a nested drain error while another chat streams.
-                fail(
-                    f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
-                    f"(idx={task_idx}, other_chat_busy={sel.other_chat_busy}, error={task.error_text!r})"
-                )
+                # run_async_worker_with_drain (plugin/framework/async_stream.py)
+                # refuses a nested drain while another chat already owns the UI pump.
+                # Only task 0 can hit that; later tasks wait for drain idle in
+                # run_next_task inside stream_completion_tasks (plugin/chatbot/selection.py)
+                # and must never error.
+                if task_idx != 0 or not sel.other_chat_busy or "Another request is already running" not in task.error_text:
+                    fail(
+                        f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
+                        f"(idx={task_idx}, other_chat_busy={sel.other_chat_busy}, error={task.error_text!r})"
+                    )
+                continue
             sent = "".join(piece for piece, _seq in task.sent)
             if sel.stopped_seq is None:
                 if task.applied != sent:

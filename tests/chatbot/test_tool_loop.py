@@ -5,6 +5,7 @@ from unittest.mock import Mock, MagicMock, patch
 import pytest
 
 from plugin.framework.stream_batch import BatchingStreamQueue, StreamQueueKind
+from plugin.chatbot.panel import SendButtonListener
 from plugin.chatbot.tool_loop import ToolCallingMixin
 from plugin.chatbot.send_state import SendButtonState, SendMode
 from plugin.chatbot.sidebar_state import SidebarCompositeState
@@ -83,6 +84,8 @@ class FakePanel(ToolCallingMixin):
 
     def _run_rich_ui(self, fn, *args, **kwargs):
         return fn(*args, **kwargs)
+
+    _fail_send = SendButtonListener._fail_send
 
 
 def setup_mock_panel():
@@ -1048,6 +1051,7 @@ def test_spawn_llm_worker_uses_bound_session_not_panel_session() -> None:
 
 def test_tool_loop_translates_status_and_notice_strings(monkeypatch):
     monkeypatch.setattr("plugin.chatbot.tool_loop._", lambda s: f"T:{s}")
+    monkeypatch.setattr("plugin.framework.i18n._", lambda s: f"T:{s}")
     panel, session = setup_mock_panel()
     panel.model_selector = None
     session.refresh_document_context = MagicMock()

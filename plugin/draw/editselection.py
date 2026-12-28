@@ -29,7 +29,7 @@ from plugin.draw.bridge import shape_text
 from plugin.draw.tables import is_table_shape
 from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
-from plugin.framework.errors import best_effort, format_error_message, is_disposal, reraise_if_disposed
+from plugin.framework.errors import best_effort, format_error_for_display, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
@@ -269,7 +269,7 @@ def do_draw_extend_edit(
 
         def on_error(e: BaseException) -> None:
             text_obj.setString(original)
-            msgbox(ctx, title, format_error_message(e))
+            msgbox(ctx, title, format_error_for_display(e))
 
         return apply_chunk, on_error
 

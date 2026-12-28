@@ -65,10 +65,7 @@ def stop_playback_if_speaking(host: Any) -> bool:
     this returns False after stopping speech, so the caller also cancels
     the send.
     """
-    # Lazy: heavy/optional TTS backend.
-    from plugin.audio.tts_service import is_speaking
-
-    if is_speaking():
+    if is_tts_speaking():
         stop_tts()
         # A take still needs Stop, and the ActionEvent owns the step-down.
         # Exiting hands-free here would make one click both stop speech and
@@ -78,6 +75,7 @@ def stop_playback_if_speaking(host: Any) -> bool:
         if not host._send_busy:
             # Playback-only Stop does not dispatch STOP_CLICKED. Still leave
             # hands-free, or the TTS poll would arm the mic again.
+            host._voice.speaking = False
             host._voice.exit_hands_free_record()
             set_model_enabled(host.stop_control, False, "disable stop on speech stopped")
             return True
@@ -177,6 +175,7 @@ class PanelVoiceController:
     _sticky_restart_pending: bool
     _empty_take_count: int
     _speech_gen: int
+    speaking: bool
 
     def __init__(self, panel: Any) -> None:
         self._panel = panel
@@ -188,6 +187,7 @@ class PanelVoiceController:
         # Latest speak_reply generation. A cut-off utterance still posts
         # on_complete; only the current generation may grey Stop.
         self._speech_gen = 0
+        self.speaking = False
 
     def note_send_completed(self, was_busy: bool) -> None:
         # Flag only. The drain flushes after speak_text_async so a voice reply
@@ -318,10 +318,7 @@ class PanelVoiceController:
             return
         speaking = False
         try:
-            # Lazy: heavy/optional TTS backend.
-            from plugin.audio.tts_service import is_speaking
-
-            speaking = bool(is_speaking())
+            speaking = is_tts_speaking()
         except Exception:
             log.debug("hands-free re-record: is_speaking failed", exc_info=True)
         if speaking:
@@ -792,7 +789,7 @@ class PanelVoiceController:
                     if has_new_assistant_msg:
                         content_to_speak = last_msg["content"].replace(STOP_LINE, "")
                         if content_to_speak.strip():
-                            from plugin.audio.tts_service import speak_text_async, is_speaking
+                            from plugin.audio.tts_service import speak_text_async
 
                             # Restore the send-complete status after download/fallback lines.
                             prior_status = terminal or "Ready"
@@ -804,6 +801,7 @@ class PanelVoiceController:
                             def _disable_stop() -> None:
                                 if speech_gen != self._speech_gen:
                                     return
+                                self.speaking = False
                                 if self._panel_gone():
                                     return
                                 if not self._panel._send_busy:
@@ -841,7 +839,8 @@ class PanelVoiceController:
                                 # thread. The audio worker only receives the list.
                                 ctx=self._panel.ctx,
                             )
-                            if is_speaking():
+                            if is_tts_speaking():
+                                self.speaking = True
                                 set_model_enabled(self._panel.stop_control, True, "enable stop for speech")
         except Exception as e:
             log.debug("TTS playback trigger: %s", e)

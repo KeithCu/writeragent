@@ -3709,20 +3709,33 @@ class TestStopDuringSetup:
 
 
 def test_text_updated_while_speaking_keeps_stop_enabled() -> None:
-    listener = _make_send_listener()
-    stop_model = MagicMock()
-    stop_model.Enabled = True
-    listener.send_control.getModel.return_value = MagicMock()
-    listener.stop_control.getModel.return_value = stop_model
-    listener.sidebar_state = SidebarCompositeState(
+    listener_a = _make_send_listener()
+    stop_model_a = MagicMock()
+    stop_model_a.Enabled = True
+    listener_a.send_control.getModel.return_value = MagicMock()
+    listener_a.stop_control.getModel.return_value = stop_model_a
+    listener_a.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.IDLE, False, False, True),
+        tool_loop=None,
+    )
+    listener_a._voice.speaking = True
+
+    listener_b = _make_send_listener()
+    stop_model_b = MagicMock()
+    stop_model_b.Enabled = False
+    listener_b.send_control.getModel.return_value = MagicMock()
+    listener_b.stop_control.getModel.return_value = stop_model_b
+    listener_b.sidebar_state = SidebarCompositeState(
         send=SendButtonState(SendMode.IDLE, False, False, True),
         tool_loop=None,
     )
 
     with patch("plugin.audio.tts_service.is_speaking", return_value=True):
-        listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+        listener_a.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+        listener_b.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
 
-    assert stop_model.Enabled is True
+    assert stop_model_a.Enabled is True
+    assert stop_model_b.Enabled is False
 
 
 def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> None:
@@ -3752,6 +3765,40 @@ def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> No
         patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model", side_effect=RuntimeError("boom")),
     ):
         with pytest.raises(RuntimeError, match="boom"):
+            listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    # Voice take with no STT model must restore the command, not the built prompt.
+    restored.clear()
+    listener.audio_wav_path = "take.wav"
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        patch("plugin.framework.client.model_fetcher.get_text_model", return_value="text-only"),
+        patch("plugin.framework.client.model_fetcher.has_native_audio", return_value=False),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value=""),
+        patch("plugin.chatbot.panel_voice.get_current_endpoint", return_value="https://example.invalid"),
+    ):
+        listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    # Raising inside build_slash_answer_query must still restore the command.
+    restored.clear()
+    listener.audio_wav_path = None
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", side_effect=RuntimeError("disposed")),
+    ):
+        with pytest.raises(RuntimeError, match="disposed"):
             listener._do_send()
 
     assert restored == ["/summarize"]

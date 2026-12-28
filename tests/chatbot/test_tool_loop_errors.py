@@ -18,6 +18,7 @@ from plugin.chatbot.tool_loop_actions import (
     take_stop_partial,
 )
 from plugin.framework.errors import NetworkError, format_error_payload
+from plugin.chatbot.panel import SendButtonListener
 from plugin.chatbot.tool_loop import (
     StreamErrorOutcome,
     SttFallbackResult,
@@ -90,6 +91,8 @@ class MockDummyToolCallingClass(ToolCallingMixin):
 
     def _restore_query_text(self, text):
         self.restored_queries.append(text)
+
+    _fail_send = SendButtonListener._fail_send
 
     def rerender_rich_text_session(self) -> bool:
         return False

@@ -949,10 +949,10 @@ class SendButtonListener(BaseActionListener):
                 # back to Send (disabled).
                 if self._approval_event is None:
                     self._button_action = _LABEL_ACTION_MAP[effect.send_label]
-                    # Keep Stop enabled while TTS reads aloud so typing in Ask
-                    # does not drop the playback-only Stop button (TTS is not
-                    # part of SendButtonState).
-                    stop_enabled = effect.stop_enabled or is_tts_speaking()
+                    # Keep Stop enabled while this panel's TTS reads aloud so
+                    # typing in Ask does not drop the playback-only Stop button
+                    # (TTS is not part of SendButtonState).
+                    stop_enabled = effect.stop_enabled or (self._voice.speaking and is_tts_speaking())
                     self._set_button_states(effect.send_enabled, stop_enabled)
 
                     if self.send_control and self.send_control.getModel():
@@ -1462,7 +1462,6 @@ class SendButtonListener(BaseActionListener):
         if query_text is None:
             return
 
-        slash_transcript_line: str | None = None
         if slash_cmd is not None and planned is not None:
             if planned is SlashRun.COMPACT:
                 run_slash_compact(self, slash_arg, cancel=spawn_scope(self))
@@ -1474,39 +1473,40 @@ class SendButtonListener(BaseActionListener):
                 self._skip_agent_undo_after = True
                 self.run_slash_formula(slash_arg)
                 return
-            if planned is SlashRun.ANSWER:
-                slash_transcript_line = peek_text
-                query_text = build_slash_answer_query(slash_cmd, slash_arg, model)
-                if slash_answer_is_local_only(slash_cmd, model):
-                    turn = running_turn(self)
-                    if turn is not None:
-                        turn.slash_sidebar_only = True
 
         try:
             from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
 
             sync_sidebar_text_model(self.model_selector)
 
-            if self._voice.try_start_async_stt(
-                query_text,
-                on_resolved=lambda qt: _continue_do_send(
-                    self, qt, model, doc_type_label, slash_transcript_line
-                ),
-            ):
+            def _continue(typed: str) -> None:
+                # typed is the Ask text plus any transcript; every restore site puts it back as is.
+                prompt, transcript_line = typed, None
+                if slash_cmd is not None and planned is SlashRun.ANSWER:
+                    transcript_line = typed
+                    spoken = typed.removeprefix(peek_text).strip()
+                    prompt = join_voice_text(build_slash_answer_query(slash_cmd, slash_arg, model), spoken)
+                    if slash_answer_is_local_only(slash_cmd, model):
+                        turn = running_turn(self)
+                        if turn is not None:
+                            turn.slash_sidebar_only = True
+                _continue_do_send(self, prompt, model, doc_type_label, transcript_line)
+
+            if self._voice.try_start_async_stt(query_text, on_resolved=_continue):
                 return
 
             query_text, should_exit = self._voice.resolve_voice_query(query_text)
             if should_exit:
                 return
 
-            _continue_do_send(self, query_text, model, doc_type_label, slash_transcript_line)
+            _continue(query_text)
 
         except Exception:
             # Restore Ask text only when the turn did not already store the user row.
 
             turn = current_turn(self)
             if turn is None or not turn.stored_user_row():
-                self._restore_query_text(slash_transcript_line or query_text)
+                self._restore_query_text(query_text)
             raise
 
     # PeerListener (plugin/doc/peer_message.py)

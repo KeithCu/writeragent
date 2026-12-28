@@ -40,7 +40,7 @@ from plugin.chatbot.selection_prompts import build_rewrite_prompt, strip_echoed_
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
-from plugin.framework.errors import CalcError, format_error_message
+from plugin.framework.errors import CalcError, format_error_for_display
 from plugin.framework.i18n import _
 
 # Caps queued LLM tasks so a huge selection cannot queue minutes of requests.
@@ -215,7 +215,7 @@ def do_calc_extend_edit(
         def on_error(e: BaseException) -> None:
             if original is not None:
                 _write_cell(original)
-            msgbox(ctx, title, format_error_message(e))
+            msgbox(ctx, title, format_error_for_display(e))
 
         return apply_chunk, on_error
 
