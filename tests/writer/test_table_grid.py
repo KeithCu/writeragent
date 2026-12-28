@@ -23,7 +23,9 @@ from plugin.writer.table_grid import (
     has_refreshable_table_formula,
     is_table_cell,
     parse_cell_number,
+    bind_other_table_formulas,
     prepare_formulas_for_band_delete,
+    protected_merge_covers_band,
     refresh_table_formulas,
     _table_geom,
     rewrite_formula_for_band_delete,
@@ -683,6 +685,68 @@ def test_prepare_formulas_rewrites_cross_table_native_formula_without_doc_refres
     assert src_set_calls == []
     fields.refresh.assert_not_called()
     assert currency.getPresentation(False) == "$1,500.50"
+
+
+def test_bind_other_table_formulas_rewrites_only_referring_native_cells() -> None:
+    """Insert/merge/split convert other tables' referring native formulas via setFormula, not the edited table."""
+    src = FakeTable(5, 2, name="Src")
+    src_set_calls: list[str] = []
+    src_formula = SimpleNamespace(
+        CellName="B5",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <B2:B4>",
+        setFormula=src_set_calls.append,
+    )
+    orig_src_cell = src.getCellByName
+    src.getCellByName = lambda name: src_formula if name == "B5" else orig_src_cell(name)
+
+    other = FakeTable(1, 1, name="Other")
+    other_set_calls: list[str] = []
+    other_formula = SimpleNamespace(
+        CellName="A1",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <Src.B2:B4>",
+        setFormula=other_set_calls.append,
+    )
+    other.getCellByName = lambda _name: other_formula
+
+    unrelated = FakeTable(1, 1, name="Unrelated")
+    unrelated_set_calls: list[str] = []
+    unrelated_formula = SimpleNamespace(
+        CellName="A1",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <A1:A1>",
+        setFormula=unrelated_set_calls.append,
+    )
+    unrelated.getCellByName = lambda _name: unrelated_formula
+
+    doc, fields, _undo_actions = _make_band_delete_doc(
+        {"Src": src, "Other": other, "Unrelated": unrelated},
+        [],
+        field_auto_update=False,
+    )
+    rewritten = bind_other_table_formulas(doc, "Src")
+    assert rewritten == [("Other", "A1", "sum <Src.B2:B4>")]
+    assert other_set_calls == ["sum <Src.B2:B4>"]
+    assert src_set_calls == []
+    assert unrelated_set_calls == []
+    fields.refresh.assert_not_called()
+
+
+def test_protected_merge_covers_band_detects_covered_protected_row() -> None:
+    """A protected vertical merge that starts above the deleted row is detected before formula repair."""
+    table = FakeTable(
+        3,
+        2,
+        name="Covered",
+        cell_names=["A1", "B1", "A2", "B2", "B3"],
+        row_spans={"A2": 2},
+        protected={"A2"},
+    )
+    assert protected_merge_covers_band(table, "row", 2) is True
+    assert protected_merge_covers_band(table, "row", 1) is False
+    table_open = FakeTable(3, 2, name="Open")
+    assert protected_merge_covers_band(table_open, "row", 1) is False
 
 
 def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> None:

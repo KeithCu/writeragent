@@ -455,7 +455,7 @@ def _insert_table_formula_field(doc, table, cell_name: str, formula: str, presen
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, doc):
-    """On an ODT document with FieldAutoUpdate on, band delete and rolled-back setFormula warn for zeroed unrelated totals."""
+    """On an ODT document with FieldAutoUpdate on, band delete warns for zeroed unrelated totals; a refused delete leaves them intact."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     um = doc.getUndoManager()
 
@@ -514,8 +514,9 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
         assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0], (axis, res)
         assert len(titles) == 1, (axis, titles)
 
-    # 2. Refused row delete after a native setFormula rewrite names the zeroed unrelated total in the error.
+    # 2. A refused middle-row delete is detected before formula rewrites, so unrelated Word totals stay intact.
     doc.getText().setString("Lead\n")
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
     refused_tbl = insert_named_table(
         doc,
         "RefusedCalc",
@@ -528,7 +529,8 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     cur = refused_tbl.createCursorByCellName("A2")
     cur.gotoCellByName("A3", True)
     assert cur.mergeRange()
-    doc.getTextFields().refresh()
+    other_ref = insert_named_table(doc, "OtherRef", 1, 1)
+    other_ref.getCellByName("A1").setFormula("sum <RefusedCalc.B2:B3>")
     currency_ref, _numeric = _add_unrelated_tables()
 
     def _del_refused():
@@ -538,8 +540,8 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
 
     res_ref, cur_ref = run_on_vcl_main(ctx, _del_refused)
     assert res_ref["status"] == "error" and res_ref["code"] == "TABLE_BAND_NOT_DELETED", res_ref
-    assert cur_ref == "0", cur_ref
-    assert "Totals" in res_ref["message"] and "$1,500.50" in res_ref["message"] and "now 0" in res_ref["message"], res_ref
+    assert cur_ref == "$1,500.50", cur_ref
+    assert "now 0" not in res_ref["message"], res_ref
 
     # 3. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
     doc.getText().setString("Lead\n")
@@ -557,8 +559,7 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     assert cur_off == "$1,500.50", cur_off
     assert "warnings" not in res_off, res_off
 
-    # 4. With FieldAutoUpdate off, a refused delete still names a Word currency total zeroed
-    # by setFormula's table-local UpdateTableFields in the same table as a native cross-table sum.
+    # 4. A refused delete no longer rewrites the mixed table's native formula, so its Word total stays intact.
     doc.getText().setString("Lead\n")
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
     src_mix = insert_named_table(
@@ -589,13 +590,8 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
 
     res_mix, mix_after = run_on_vcl_main(ctx, _del_mixed_refused)
     assert res_mix["status"] == "error" and res_mix["code"] == "TABLE_BAND_NOT_DELETED", res_mix
-    assert mix_after == "0", mix_after
-    assert (
-        "B4" in res_mix["message"]
-        and "Mixed" in res_mix["message"]
-        and "$1,500.50" in res_mix["message"]
-        and "now 0" in res_mix["message"]
-    ), res_mix
+    assert mix_after == "$1,500.50", mix_after
+    assert "now 0" not in res_mix["message"], res_mix
 
 
 @native_test
@@ -683,3 +679,110 @@ def test_table_structure_tools_warn_when_unrelated_currency_total_becomes_zero_u
         assert res_off["status"] == "ok", (label, res_off)
         assert cur_off == "$1,500.50", (label, cur_off)
         assert not any("now 0" in w for w in (res_off.get("warnings") or [])), (label, res_off)
+
+
+def _src_other_after_rename(doc, src_name: str, other_name: str):
+    src = insert_named_table(
+        doc,
+        src_name,
+        5,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30", "A5": "Total"},
+    )
+    src.getCellByName("B5").setFormula("sum <B2:B4>")
+    other = insert_named_table(doc, other_name, 1, 1)
+    other.getCellByName("A1").setFormula("sum <%s.B2:B4>" % src_name)
+    unrel = insert_named_table(doc, "Unrelated" + src_name, 2, 2, {"A1": "x"})
+    doc.getTextFields().refresh()
+    unrel.setName("Tmp" + src_name)
+    unrel.setName("Unrelated" + src_name)
+    return src, other
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
+    """After an unrelated setName, insert, merge, and split keep another table's total current, including Undo of insert."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    doc.getText().setString("Lead\n")
+    _src, other = _src_other_after_rename(doc, "SrcIns", "OtherIns")
+    um.clear()
+
+    def _insert():
+        out = ManageTableStructure().execute(tool_ctx, action="insert", axis="row", name="SrcIns", index=2)
+        doc.getTextFields().refresh()
+        return out, other.getCellByName("A1").getFormula(), other.getCellByName("A1").getString()
+
+    res, formula, value = run_on_vcl_main(ctx, _insert)
+    assert res["status"] == "ok", res
+    assert value == "60", (formula, value)
+
+    def _undo_insert():
+        um.undo()
+        doc.getTextFields().refresh()
+        return other.getCellByName("A1").getFormula(), other.getCellByName("A1").getString()
+
+    undo_formula, undo_value = run_on_vcl_main(ctx, _undo_insert)
+    assert undo_value == "60", (undo_formula, undo_value)
+
+    doc.getText().setString("Lead\n")
+    _src_m, other_m = _src_other_after_rename(doc, "SrcMrg", "OtherMrg")
+    um.clear()
+
+    def _merge():
+        out = TableMergeCells().execute(tool_ctx, name="SrcMrg", cell_range="A2:B2")
+        return out, other_m.getCellByName("A1").getFormula(), other_m.getCellByName("A1").getString()
+
+    res_m, formula_m, value_m = run_on_vcl_main(ctx, _merge)
+    assert res_m["status"] == "ok", res_m
+    assert value_m == "60", (formula_m, value_m)
+    assert "B2:B4" not in formula_m, formula_m
+
+    doc.getText().setString("Lead\n")
+    _src_s, other_s = _src_other_after_rename(doc, "SrcSpl", "OtherSpl")
+    um.clear()
+
+    def _split():
+        out = TableSplitCell().execute(tool_ctx, name="SrcSpl", cell="A2", direction="rows", parts=2)
+        doc.getTextFields().refresh()
+        return out, other_s.getCellByName("A1").getFormula(), other_s.getCellByName("A1").getString()
+
+    res_s, formula_s, value_s = run_on_vcl_main(ctx, _split)
+    assert res_s["status"] == "ok", res_s
+    assert value_s == "60", (formula_s, value_s)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
+    """With FieldAutoUpdate on, a refused middle-row delete leaves unrelated Word amounts intact."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
+    src, other = _src_other_after_rename(doc, "SrcRef", "OtherRef")
+    currency = insert_named_table(
+        doc,
+        "CurrencyRef",
+        4,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "USD 1,200.00", "A3": "b", "B3": "USD 300.50", "A4": "Total"},
+    )
+    _insert_table_formula_field(doc, currency, "B4", "sum (<B2:B3>)", "$1,500.50")
+
+    def _refuse():
+        src.getCellByName("A2").setPropertyValue("IsProtected", True)
+        cur = src.createCursorByCellName("A2")
+        cur.gotoCellByName("A3", True)
+        assert cur.mergeRange()
+        before = currency.getCellByName("B4").getString()
+        out = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="SrcRef", index=2)
+        return before, out, currency.getCellByName("B4").getString(), src.getRows().getCount()
+
+    before, res, after, rows = run_on_vcl_main(ctx, _refuse)
+    assert before == "$1,500.50", before
+    assert res["status"] == "error" and res["code"] == "TABLE_BAND_NOT_DELETED", res
+    assert after == "$1,500.50", after
+    assert rows == 5
+    assert "now 0" not in res["message"], res
+    assert other.getCellByName("A1").getString() == "60"
