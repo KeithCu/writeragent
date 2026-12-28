@@ -42,7 +42,7 @@ Little of it came from the random steps. Most came from looking at a plain situa
 
 - All three extensions name their package `plugin`, and the first one loaded wins. LibreHarper installs beside LibrePy or WriterAgent without a message, and then one of them can fail to load. LibrePy and WriterAgent don't install together at all: unopkg stops with an error ([why](../scripting/librepy-split.md#coexistence-options)).
 - A new spreadsheet counted as changed before the user did anything.
-- Cells with the same code couldn't be told apart, so their spills kept old numbers.
+- Cells with the same code couldn't be told apart, so their spills kept old numbers ([still open](../calc/geometric-recalc-order.md#open)).
 - Running a notebook again removed the user's text and tables below a cell.
 - After harper-ls died, it was running again within a second, but some paragraphs kept no wavy lines until somebody edited them. Only the random sessions showed this.
 
@@ -67,4 +67,4 @@ What held up: killed Python children, quitting in the middle of work, the conver
 - `[eng S few]` Bring the wavy lines back after harper-ls restarts. The request to check again can arrive while Writer is still in the pass that found harper-ls dead, and is then lost.
 - `[eng S few]` Keep a table below a notebook cell when the cell runs again. `clear_cell_output` doesn't stop at tables.
 - `[feature S few]` Put a table result of Run Python Script on the selected cell. It lands one row below, because LibreOffice puts a pasted table there.
-- `[feature S few]` Check short headings and list items with LibreHarper. The limit saves model requests and keeps half-typed text from being checked. Harper runs locally, so only the second reason applies to it.
+- `[feature S few]` Check short headings and list items with LibreHarper. The limit of 15 characters saves model requests and keeps half-typed text from being checked. Harper runs locally, so only the second reason applies to it.
