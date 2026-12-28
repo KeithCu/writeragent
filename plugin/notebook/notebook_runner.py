@@ -16,12 +16,12 @@ from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework import async_drain_guard, queue_executor
 from plugin.framework.doc_type import is_writer
-from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break
+from plugin.doc.text_helpers import PARAGRAPH_SERVICE, clone_text_range, enter_paragraph_after_break
 from plugin.framework.errors import best_effort, document_is_disposed, is_disposal, reraise_if_disposed
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled
-from plugin.framework.uno_context import enum_has_more, get_active_document, get_ctx, get_toolkit
+from plugin.framework.uno_context import enum_has_more, get_active_document, get_ctx, get_toolkit, supports_service
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.notebook import form_lookup
 from plugin.notebook.cell_registry import NotebookCodeCell, NotebookDocState, find_cell_by_hex, load_registry, save_registry
@@ -390,6 +390,75 @@ def _is_next_cell_boundary(para_style: str, content: str, notebook_in_resolved: 
     return bool(stripped and _style_compact(para_style))
 
 
+def _region_starts_before(text: Any, first: Any, second: Any) -> bool:
+    """True when *first* starts before *second*.
+
+    ``XTextRangeCompare.compareRegionStarts`` returns 1 when the first range
+    starts earlier (``offapi/com/sun/star/text/XTextRangeCompare.idl`` lines 37-40).
+    """
+    return int(text.compareRegionStarts(first, second)) > 0
+
+
+def _first_kept_object_after(text: Any, start_range: Any, end_range: Any | None) -> tuple[Any, Any] | None:
+    """First non-paragraph body element after *start_range* and before *end_range*.
+
+    ``SwXParagraphEnumerationImpl::NextElement_Impl``
+    (``sw/source/core/unocore/unoobj2.cxx``) yields a ``TextTable`` as its own
+    element. ``SwXTextCursor::gotoNextParagraph`` (``unoobj.cxx``) then
+    ``GoNextPara`` (``sw/source/core/crsr/pam.cxx``) moves to the next content
+    node, so from the paragraph before a table the cursor lands after the
+    table. A run writes text and pictures, never a table or another such
+    object. The table anchor is not a valid body cursor position, so the
+    caller parks on the paragraph returned here. ``getAnchor()`` plus
+    ``compareRegionStarts`` locate the object between the cell and the next
+    boundary.
+    """
+    prev_para = None
+    enum = text.createEnumeration()
+    start = start_range.getStart()
+    end = None if end_range is None else end_range.getStart()
+    while enum_has_more(enum):
+        element = enum.nextElement()
+        if supports_service(element, PARAGRAPH_SERVICE):
+            prev_para = element
+            continue
+        anchor = element.getAnchor()
+        if not _region_starts_before(text, start, anchor):
+            continue
+        if end is not None and not _region_starts_before(text, anchor, end):
+            continue
+        if prev_para is None:
+            continue
+        return prev_para, element
+    return None
+
+
+def _park_before_kept_object(text: Any, end: Any, prev_para: Any) -> None:
+    """Move *end* so ``setString("")`` stops before the object after *prev_para*.
+
+    An empty paragraph immediately before that object stays, matching the
+    spacer kept before the next cell. Otherwise the selection ends at the
+    end of *prev_para*, which clears that paragraph's text and leaves the
+    object in place.
+    """
+    probe = text.createTextCursorByRange(prev_para.getStart())
+    if _is_leftover_empty_paragraph(probe) and not _paragraph_has_frame(probe):
+        end.gotoRange(prev_para.getStart(), False)
+        end.gotoStartOfParagraph(False)
+        return
+    end.gotoRange(prev_para.getEnd(), False)
+
+
+def _paragraph_is_followed_by_kept_object(text: Any, cursor: Any) -> bool:
+    """True when a table or other non-paragraph element sits right after *cursor*."""
+    found = _first_kept_object_after(text, cursor, None)
+    if found is None:
+        return False
+    prev_para, _element = found
+    prev_cursor = text.createTextCursorByRange(prev_para.getStart())
+    return _same_paragraph(cursor, prev_cursor)
+
+
 def _selection_start_range(doc: Any) -> Any | None:
     """Collapsed start of the view cursor / selection, or None if unavailable."""
 
@@ -517,6 +586,10 @@ def _collapse_leading_empty_paragraphs(doc: Any, cell: NotebookCodeCell, noteboo
             return
         if _paragraph_has_frame(nxt):
             return
+        # ``gotoNextParagraph`` steps over a table, and deleting this empty
+        # paragraph would select through that table.
+        if _paragraph_is_followed_by_kept_object(doc.getText(), nxt):
+            return
         if not _delete_paragraph_at(nxt):
             return
 
@@ -625,7 +698,8 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
     Re-anchor the point bookmark to the ▶+field paragraph first and start the
     deletion at the *next* paragraph so ``setString("")`` does not delete the
     bookmark. Still clear whitespace-only ranges so empty paragraphs do not
-    accumulate under the cell.
+    accumulate under the cell. A table, or another body object the paragraph
+    walk steps over, ends the range the same way the next cell does.
     """
     _reanchor_output_bookmark(doc, cell)
     text = doc.getText()
@@ -667,6 +741,10 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
             last_empty_before_boundary = None
     if not found_boundary:
         end.gotoEnd(False)
+    kept = _first_kept_object_after(text, range_start, end)
+    if kept is not None:
+        prev_para, _element = kept
+        _park_before_kept_object(text, end, prev_para)
     sel = text.createTextCursorByRange(range_start)
     sel.gotoStartOfParagraph(False)
     sel.gotoRange(end.getStart(), True)

@@ -458,6 +458,25 @@ class _FakeCursor:
         del self.paras[self.index : self._end_index]
 
 
+class _FakeParaElement:
+    def supportsService(self, name: str) -> bool:
+        return name == "com.sun.star.text.Paragraph"
+
+
+class _FakeEnum:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+        self._index = 0
+
+    def hasMoreElements(self) -> bool:
+        return self._index < len(self._items)
+
+    def nextElement(self) -> Any:
+        item = self._items[self._index]
+        self._index += 1
+        return item
+
+
 class _FakeXText:
     def __init__(self, paras: list[tuple[str, str]], collapsed: bool = False) -> None:
         self.paras = paras
@@ -465,6 +484,9 @@ class _FakeXText:
 
     def createTextCursorByRange(self, pos: Any) -> _FakeCursor:
         return _FakeCursor(self.paras, self, index=pos.index, collapsed=self.collapsed)
+
+    def createEnumeration(self) -> _FakeEnum:
+        return _FakeEnum([_FakeParaElement() for _ in self.paras])
 
     def deleteContents(self, *_args: Any) -> None:
         raise AssertionError("deleteContents must not be called")

@@ -1188,3 +1188,135 @@ def test_rerun_keeps_notes_typed_after_output(ctx, doc):
             ipynb.unlink()
         except OSError:
             pass
+
+
+def _insert_table_after_output(doc, output_text: str, cell_text: str):
+    """Insert a 1x1 table immediately after the paragraph that contains *output_text*."""
+    text = doc.getText()
+    enum = text.createEnumeration()
+    found = None
+    while enum_has_more(enum):
+        para = enum.nextElement()
+        if para.supportsService("com.sun.star.text.Paragraph") and output_text in str(para.getString() or ""):
+            found = para
+            break
+    assert found is not None, f"output {output_text!r} missing: {_paragraphs(doc)!r}"
+    cursor = text.createTextCursorByRange(found.getEnd())
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cursor, table, False)
+    table.getCellByName("A1").setString(cell_text)
+    return table
+
+
+def _table_cell_texts(doc) -> list[str]:
+    tables = doc.getTextTables()
+    texts: list[str] = []
+    for i in range(tables.getCount()):
+        table = tables.getByIndex(i)
+        texts.append(str(table.getCellByName("A1").getString() or ""))
+    return texts
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_clear_and_rewrite_keeps_tables_under_output(ctx, doc):
+    """Rewriting cell output keeps a table under the first cell and under the last cell."""
+    ipynb = _two_print_cells_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 2
+        first, second = state.code_cells
+        apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}, ctx=ctx)
+        apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}, ctx=ctx)
+        _insert_table_after_output(doc, "WA_NB_CELL_TWO", "Table under last.")
+        _insert_table_after_output(doc, "WA_NB_CELL_ONE", "Table under first.")
+
+        clear_cell_output(doc, first)
+        apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}, ctx=ctx)
+        clear_cell_output(doc, second)
+        apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}, ctx=ctx)
+
+        body = doc.getText().getString() or ""
+        paras = _paragraphs(doc)
+        cells = _table_cell_texts(doc)
+        assert doc.getTextTables().getCount() == 2, f"table lost after rewrite: {cells!r} paras={paras!r}"
+        assert "Table under first." in cells, f"first-cell table text lost: {cells!r}"
+        assert "Table under last." in cells, f"last-cell table text lost: {cells!r}"
+        assert body.count("WA_NB_CELL_ONE") == 1, f"first output stacked: {paras!r}"
+        assert body.count("WA_NB_CELL_TWO") == 1, f"second output stacked: {paras!r}"
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_keeps_tables_under_output(ctx, doc):
+    """Run All keeps a table under the first output and under the last output."""
+    from plugin.notebook.notebook_runner import run_all_for_doc
+
+    ipynb = _two_print_cells_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+
+        def _exec(_ctx, _doc, code):
+            if "WA_NB_CELL_ONE" in code:
+                return {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}
+            return {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}
+
+        with (
+            patch("plugin.notebook.notebook_runner.msgbox", lambda *_a, **_k: None),
+            patch("plugin.notebook.notebook_runner.execute_code", side_effect=_exec),
+        ):
+            first = run_all_for_doc(ctx, doc)
+            assert first is not None and first.status == "ok"
+            _insert_table_after_output(doc, "WA_NB_CELL_TWO", "Table under last.")
+            _insert_table_after_output(doc, "WA_NB_CELL_ONE", "Table under first.")
+            second = run_all_for_doc(ctx, doc)
+            assert second is not None and second.status == "ok"
+
+        body = doc.getText().getString() or ""
+        paras = _paragraphs(doc)
+        cells = _table_cell_texts(doc)
+        assert doc.getTextTables().getCount() == 2, f"table lost after second run: {cells!r} paras={paras!r}"
+        assert "Table under first." in cells, f"first-cell table text lost: {cells!r}"
+        assert "Table under last." in cells, f"last-cell table text lost: {cells!r}"
+        assert body.count("WA_NB_CELL_ONE") == 1, f"first output stacked: {paras!r}"
+        assert body.count("WA_NB_CELL_TWO") == 1, f"second output stacked: {paras!r}"
+        empties_after_second = _empty_paragraph_count(doc)
+
+        with (
+            patch("plugin.notebook.notebook_runner.msgbox", lambda *_a, **_k: None),
+            patch("plugin.notebook.notebook_runner.execute_code", side_effect=_exec),
+        ):
+            third = run_all_for_doc(ctx, doc)
+            assert third is not None and third.status == "ok"
+
+        body = doc.getText().getString() or ""
+        paras = _paragraphs(doc)
+        cells = _table_cell_texts(doc)
+        assert doc.getTextTables().getCount() == 2, f"third run lost a table: {cells!r} paras={paras!r}"
+        assert "Table under first." in cells, f"third run lost first-cell table: {cells!r}"
+        assert "Table under last." in cells, f"third run lost last-cell table: {cells!r}"
+        assert body.count("WA_NB_CELL_ONE") == 1, f"third run stacked first output: {paras!r}"
+        assert body.count("WA_NB_CELL_TWO") == 1, f"third run stacked second output: {paras!r}"
+        one_at = body.find("WA_NB_CELL_ONE")
+        table_one_at = body.find("Table under first.")
+        two_at = body.find("WA_NB_CELL_TWO")
+        table_two_at = body.find("Table under last.")
+        assert 0 <= one_at < table_one_at < two_at < table_two_at, f"table/output order wrong: {paras!r} cells={cells!r}"
+        empties_after_third = _empty_paragraph_count(doc)
+        assert empties_after_third == empties_after_second, (
+            f"empty paragraphs accumulated: second={empties_after_second} third={empties_after_third} paras={paras!r}"
+        )
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
