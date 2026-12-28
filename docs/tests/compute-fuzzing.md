@@ -139,7 +139,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, and nested repaints. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to both. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
 
-[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one, including a seed the sweep skips.
+[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
 ## The files
 
