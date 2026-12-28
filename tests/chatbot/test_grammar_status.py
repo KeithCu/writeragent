@@ -99,6 +99,15 @@ def test_format_grammar_status_done_matches_complete_line() -> None:
             {"phase": "failed", "preview": "Grammar check", "length": 13, "result": "ValueError"},
             "Grammar: failed 'Grammar ch…' len 13: ValueError",
         ),
+        (
+            {
+                "phase": "start_failed",
+                "preview": "Harper",
+                "length": 6,
+                "result": "couldn't download the grammar checker (no connection). It tries again while you write.",
+            },
+            "Grammar: couldn't download the grammar checker (no connection). It tries again while you write.",
+        ),
     ],
 )
 def test_format_grammar_status_request_and_failed(payload: dict, expected: str) -> None:
