@@ -3205,6 +3205,89 @@ def test_shape_align_and_distribute_on_writer_picture_point_to_image_set_propert
     rect2.setPosition.assert_not_called()
 
 
+@pytest.mark.parametrize("geom_kwargs", [{"x": 1000}, {"width": 5000}])
+def test_shape_upsert_on_writer_embedded_returns_embedded_object_error(geom_kwargs):
+    emb = MagicMock()
+    emb.Name = "Embed1"
+    emb.getShapeType.return_value = "FrameShape"
+    emb.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextEmbeddedObject"
+    emb.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = emb
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Embed1", **geom_kwargs)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_EMBEDDED_OBJECT"
+    assert res["details"]["object_name"] == "Embed1"
+    emb.getPosition.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("service", "name", "expected_code", "expected_hint"),
+    [
+        ("com.sun.star.text.TextFrame", "Frame1", "TEXT_FRAME_OBJECT", "frame_set_properties"),
+        ("com.sun.star.text.TextEmbeddedObject", "Embed1", "TEXT_EMBEDDED_OBJECT", "anchor and orientation"),
+    ],
+)
+def test_shape_align_and_distribute_on_writer_frame_and_embedded_return_pointer(
+    service, name, expected_code, expected_hint
+):
+    obj = MagicMock()
+    obj.Name = name
+    obj.getShapeType.return_value = "FrameShape"
+    obj.supportsService.side_effect = lambda s: s == service
+    obj.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    rect1 = MagicMock()
+    rect1.Name = "Rect1"
+    rect1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    rect2 = MagicMock()
+    rect2.Name = "Rect2"
+    rect2.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+
+    shapes = [obj, rect1, rect2]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.shape_is_as_character", side_effect=lambda s: s is obj),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        for alignment in ("left", "top"):
+            res = AlignShapes().execute(ctx, indices=[0, 1], alignment=alignment)
+            assert res["status"] == "error"
+            assert res["code"] == expected_code
+            assert name in res["message"]
+            assert expected_hint in res["message"]
+            assert res["details"]["parameter"] == "indices"
+
+        res_dist = DistributeShapes().execute(ctx, indices=[0, 1, 2], axis="horizontal")
+        assert res_dist["status"] == "error"
+        assert res_dist["code"] == expected_code
+        assert name in res_dist["message"]
+        assert expected_hint in res_dist["message"]
+        assert res_dist["details"]["parameter"] == "indices"
+
+    obj.getPosition.assert_not_called()
+    rect1.setPosition.assert_not_called()
+    rect2.setPosition.assert_not_called()
+
+
 def test_apply_shape_properties_reports_unsupported_props_and_ignores_empty_text():
     class _BareShape:
         def getShapeType(self) -> str:

@@ -1689,6 +1689,14 @@ def test_prep_import_html_inline_matches_block_stage_off() -> None:
     assert len(prepped.formulas) == 1
 
 
+def test_prep_import_html_records_dropped_datetimes() -> None:
+    model = MagicMock()
+    model.getBookmarks.return_value.hasByName.return_value = False
+    html = '<p><span title="date" data-fixed="true" data-datetime="2024-03-24T10:00">3/24/24</span></p>'
+    prepped = html_import.prep_import_html(html, model, blocks=False, math=False)
+    assert prepped.dropped_datetimes == ["2024-03-24T10:00"]
+
+
 @pytest.mark.parametrize(
     ("body", "keep_list", "expected"),
     [

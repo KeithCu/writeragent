@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -1028,8 +1028,11 @@ class ManageTableStructure(ToolWriterTableBase):
             if insert:
                 # While recording, SwTable::InsertRow_ (sw/source/core/doc/tblrwcl.cxx) and NewInsertCol
                 # (sw/source/core/table/swnewtable.cxx) record the new band as a tracked insertion,
-                # with a U+200D dummy character in its cells.
+                # with a U+200D dummy character in its cells. Both tracked and untracked inserts call
+                # SetFieldsDirty(true) (SwDoc::InsertRow / InsertCol, ndtbl.cxx).
+                zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
                 _unused, tracked = record_write(ctx.doc, uno_ctx, lambda: edit_table_band(band, action, idx, axis_arg))
+                formula_warnings.extend(zero_guard.warnings())
             else:
                 band_cells = [table.getCellByName(n) for n in band_names]
                 struck_before = struck_delete_count(ctx.doc, band_cells)
@@ -1073,7 +1076,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 except (RollbackFailedError, UndoContextLeakError):
                     raise
                 except ToolExecutionError as exc:
-                    zeroed = warnings_after_refused_band_delete(ctx.doc, formula_state)
+                    zeroed = warnings_after_refused_band_delete(formula_state)
                     if zeroed:
                         raise ToolExecutionError(
                             "%s %s" % (exc.message, " ".join(zeroed)),
@@ -1097,7 +1100,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 flag_tracked(result)
             if insert:
                 append_warnings(result, band_insert_formula_notes(ctx.doc, table, name, axis_arg, idx))
-            elif formula_warnings:
+            if formula_warnings:
                 append_warnings(result, formula_warnings)
             return result
         except ValueError as ve:
@@ -1167,6 +1170,7 @@ class TableMergeCells(ToolWriterTableBase):
         # createCursorByCellName raises a bare RuntimeException on a name that is not a real cell
         # (e.g. lower-case 'a1'), so both corners are resolved against getCellNames() first.
         cursor = table.createCursorByCellName(first)
+        zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
         # SwDoc::MergeTable sets RedlineFlags::Ignore (sw/source/core/docnode/ndtbl.cxx), so merges
         # are never recorded as tracked changes; this is not wrapped in record_write.
         # mergeRange returns False on a DDE table or an old-model table whose block LibreOffice rejects.
@@ -1184,6 +1188,7 @@ class TableMergeCells(ToolWriterTableBase):
             _("LibreOffice cannot record merging table cells as a tracked change, so the cells were merged directly "
               "and rejecting changes does not split them again (Ctrl+Z undoes it). Tell the user."),
         )
+        append_warnings(result, zero_guard.warnings())
         return result
 
 
@@ -1237,6 +1242,7 @@ class TableSplitCell(ToolWriterTableBase):
         if (lock := edit_lock(ctx.doc, table.getCellByName(cell_name), cells=(cell_name,), table=table)) is not None:
             return lock.error()
         cursor = table.createCursorByCellName(cell_name)
+        zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
         # Count is the number of new cells, and Horizontal=True adds horizontal dividing lines
         # (more rows): SwXTextTableCursor::splitRange passes !Horizontal as bVert to SwDoc::SplitTable.
         # While recording, a split into rows of a new-model table goes through SwTable::NewSplitRow ->
@@ -1263,6 +1269,7 @@ class TableSplitCell(ToolWriterTableBase):
                 _("LibreOffice records splitting a table cell into rows but not into columns, so this split "
                   "was made directly and rejecting changes does not undo it (Ctrl+Z does). Tell the user."),
             )
+        append_warnings(result, zero_guard.warnings())
         return result
 
 
@@ -1383,6 +1390,7 @@ class TableInsert(ToolWriterTableBase):
                 created_name = uno_read(lambda: str(table.getName()), "")
 
             uno_ctx = resolve_uno_context(ctx)
+            zero_guard = WordTotalsZeroGuard.capture(doc)
             _unused, recording = record_write(doc, uno_ctx, _apply)
 
             res: dict[str, Any] = {
@@ -1396,6 +1404,7 @@ class TableInsert(ToolWriterTableBase):
             }
             if recording:
                 flag_tracked(res)
+            append_warnings(res, zero_guard.warnings())
             return res
         except ValueError as ve:
             return self._tool_error(str(ve))
@@ -1432,6 +1441,7 @@ class TableDelete(ToolWriterTableBase):
             nesting = nesting_for(ctx.doc, table, name)
             uno_ctx = resolve_uno_context(ctx)
             struck_before = struck_delete_count(ctx.doc, [table.getCellByName(n) for n in writer_named_cells(table)])
+            zero_guard = WordTotalsZeroGuard.capture(ctx.doc, exclude_table=name)
 
             def _apply() -> bool:
                 # In review mode the wrapper below has just turned change tracking on; a user
@@ -1454,6 +1464,10 @@ class TableDelete(ToolWriterTableBase):
                     "struck through, until the user accepts the change."
                 )
                 flag_tracked(result)
+            else:
+                # Untracked DelTable calls SetFieldsDirty(true) (sw/source/core/docnode/ndtbl.cxx);
+                # a tracked delete strikes cells in place without dirtying fields.
+                append_warnings(result, zero_guard.warnings())
             return result
         except ValueError as ve:
             return self._tool_error(str(ve))
