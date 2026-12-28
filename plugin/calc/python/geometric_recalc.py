@@ -40,7 +40,6 @@ from plugin.calc.python.geometric_recalc_core import (
     compute_eval_index,
     compute_sheet_repair,
 )
-from plugin.doc import udprops
 from plugin.doc.compound_undo import UndoLock
 from plugin.doc.udprops import read_json_dict_property, set_document_property
 from plugin.framework.config import get_config
@@ -169,10 +168,10 @@ def save_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
                 if wk != workbook_key:
                     continue
                 sheets.setdefault(sheet, {})[addr] = rec.predecessor
-        payload = json.dumps({"sheets": sheets})
-        if udprops.read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
+        stored = read_json_dict_property(doc, GEOMETRIC_REGISTRY_PROP)  # {} when absent, None when the read failed
+        if stored is None or stored == {"sheets": sheets} or (not stored and not sheets):
             return
-        set_document_property(doc, GEOMETRIC_REGISTRY_PROP, payload)
+        set_document_property(doc, GEOMETRIC_REGISTRY_PROP, json.dumps({"sheets": sheets}))
     except Exception as exc:
         if is_disposal(exc):
             raise
