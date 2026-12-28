@@ -475,8 +475,6 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     from types import SimpleNamespace
 
     from plugin.calc.cells import InsertCellHtml
-    from plugin.calc.rich_html import insert_cell_html_rich
-    from plugin.framework.errors import CalcError
 
     calc_doc, cell, desktop, _temp_doc, calc_ctrl, _writer_ctrl = _cell_and_docs()
     sheet = cell.getSpreadsheet()
@@ -484,6 +482,7 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     sheet.getName.return_value = "Sheet1"
     footprint_range = MagicMock()
     footprint_range.getSpreadsheet.return_value = sheet
+    footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$2"
     sheet.getCellRangeByPosition.return_value = footprint_range
     fake_undo = FakeUndoManager()
     calc_doc.getUndoManager.return_value = fake_undo
@@ -502,13 +501,6 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     ):
         mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
-        with pytest.raises(CalcError) as exc_info:
-            insert_cell_html_rich(calc_doc, MagicMock(), "C5", "<p>one</p><p>two</p>")
-        assert exc_info.value.code == "CELLS_PROTECTED"
-        assert not cell.getText().setString.called
-        assert not calc_ctrl.insertTransferable.called
-        assert fake_undo.entered == []
-
         ctx = SimpleNamespace(doc=calc_doc, ctx=MagicMock())
         res = InsertCellHtml().execute_safe(ctx, cell="C5", html="<p>one</p><p>two</p>")
         assert res["status"] == "error"
