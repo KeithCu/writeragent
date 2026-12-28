@@ -427,7 +427,6 @@ class CellEditorSave:
         doc: Any,
         cell: Any,
         *,
-        initial_code: str,
         parsed_parts: PyFormula | None,
         code_cell: Any | None = None,
         code_ref: str | None = None,
@@ -438,7 +437,6 @@ class CellEditorSave:
         self.code_cell: Any | None = code_cell
         self.code_ref: str | None = code_ref
         self.follow: bool = is_follow(code_ref, code_cell, cell)
-        self.loaded_code: str = initial_code
         self.loaded_data: str = data_binding_display(parsed_parts)
         self._loaded: _CellEditorSnapshot = _editor_cell_snapshot(
             doc, cell, follow=self.follow, code_cell=code_cell, follow_resolves=self.follow or None
@@ -480,14 +478,16 @@ class CellEditorSave:
             cell = _cell_at_current_address(cell)
             if self.follow and code_cell is not None:
                 code_cell = _cell_at_current_address(code_cell)
-            if still_in_place:
-                current, current_parts = _editor_cell_snapshot(
-                    self.doc, cell, follow=self.follow, code_cell=code_cell
-                )
-        use_current_parts = matches or (overwrite and still_in_place and _same_py_kind(self.parsed_parts, current_parts))
+                # The formula no longer names this code cell, so status and a Data rewrite must use the cell that is written.
+                if not current.follow_resolves:
+                    code_ref = str(code_cell.AbsoluteName)
+        # A renamed sheet, or a cell cut to another sheet, changes only the sheet name.
+        # A deleted copied sheet looks the same, so the confirmed overwrite keeps the remaining formula's ranges.
+        only_sheet_differs = replace(current, sheet_name=self._loaded.sheet_name) == self._loaded
+        use_current_parts = only_sheet_differs or (still_in_place and _same_py_kind(self.parsed_parts, current_parts))
         if use_current_parts and current_parts is not None:
             parsed_parts = current_parts
-            if current_parts.code_is_ref:
+            if current.follow_resolves:
                 code_ref = current_parts.code
             if data_unchanged:
                 data_binding_text = data_binding_display(current_parts)
@@ -505,25 +505,17 @@ class CellEditorSave:
             return outcome
         self.cell = cell
         self.code_cell = code_cell
+        self.code_ref = code_ref
         self._refused = None
         # Read the written cell back so the next Save sees moved ranges and refs.
         if self.follow or not save_as_plain:
             _saved_code, saved_parts = _current_editor_parts(self.cell)
             if saved_parts is not None:
                 self.parsed_parts = saved_parts
-                if saved_parts.code_is_ref:
-                    self.code_ref = saved_parts.code
                 self.loaded_data = data_binding_display(saved_parts)
                 outcome["data_binding"] = self.loaded_data
-            if self.follow and self.code_cell is not None:
-                self.loaded_code = self.code_cell.getString()
-            elif saved_parts is not None:
-                self.loaded_code = saved_parts.code
-            else:
-                self.loaded_code = outcome.get("code", code)
         else:
             self.parsed_parts = None
-            self.loaded_code = self.cell.getString()
             self.loaded_data = ""
         self._loaded = _editor_cell_snapshot(
             self.doc, self.cell, follow=self.follow, code_cell=self.code_cell
@@ -538,7 +530,6 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
     on_save = CellEditorSave(
         doc,
         cell,
-        initial_code=initial_code,
         parsed_parts=parsed_parts,
         code_cell=code_cell,
         code_ref=code_ref,

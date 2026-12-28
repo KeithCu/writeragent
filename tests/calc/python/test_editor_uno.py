@@ -337,7 +337,6 @@ def _editor_save(doc, cell):
     save = CellEditorSave(
         doc,
         cell,
-        initial_code=code,
         parsed_parts=parts,
         code_cell=code_cell,
         code_ref=code_ref,
@@ -487,6 +486,52 @@ def test_cell_editor_save_overwrite_keeps_moved_ranges(ctx, doc):
     stored, parts = _parsed_formula(cell)
     assert parts.code == "result=2", stored
     assert parts.data_args() == ["A2:A3"], stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_overwrite_keeps_ranges_after_sheet_rename(ctx, doc):
+    """Renaming the sheet and inserting a row: confirmed Save keeps the moved ranges."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(3, 4)
+    cell.setFormula('=PY("result=1";A1:A2)')
+    save, _code, data = _editor_save(doc, cell)
+    sheet.setName("Input")
+    sheet.getRows().insertByIndex(0, 1)
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    saved = save("result=2", False, data)
+    assert saved.get("ok") is True, saved
+    stored, parts = _parsed_formula(cell)
+    assert parts.code == "result=2", stored
+    assert parts.data_args() == ["A2:A3"], stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_overwrite_points_formula_at_moved_code_cell(ctx, doc):
+    """After a row insert and a replaced formula, confirmed Save writes a ref to the code cell."""
+    from plugin.calc.python.formula_locator_cache import resolve_code_ref_cell
+
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(3, 0)
+    code_cell.setString("result=1")
+    formula_cell.setFormula("=PY($A$1;C1:C2)")
+    save, _code, _data = _editor_save(doc, formula_cell)
+    sheet.getRows().insertByIndex(0, 1)
+    formula_cell.setString("note")
+    sheet.getCellByPosition(0, 0).setString("HEADER")
+    refused = save("result=2", True, "C5:C6")
+    assert refused.get("type") == "error", refused
+    saved = save("result=2", True, "C5:C6")
+    assert saved.get("ok") is True, saved
+    stored, parts = _parsed_formula(formula_cell)
+    live_code = sheet.getCellByPosition(0, 1)
+    resolved = resolve_code_ref_cell(doc, sheet, parts.code)
+    assert live_code.getString() == "result=2", stored
+    addr = resolved.getCellAddress()
+    assert int(addr.Column) == 0 and int(addr.Row) == 1, stored
 
 
 @native_test

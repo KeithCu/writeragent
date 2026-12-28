@@ -18,7 +18,7 @@
   - `_apply_plain_text_save`: "Save without =PY()", which is `setString(code)`.
   - `_apply_followed_ref_save`: writes the referenced text cell.
 
-  One save is one undo step. Monaco and CM6 only produce *text*, so all of this is backend-independent and stays as-is. The web editor's save handler (`CellEditorSave`) keeps current formula ranges when Data was left alone, refuses the first Save when the loaded cell was moved, deleted, or changed, and reports a closed document. A confirmed overwrite of a cell that is still in place keeps that cell's current ranges.
+  One save is one undo step. Monaco and CM6 only produce *text*, so all of this is backend-independent and stays as-is. The web editor's save handler (`CellEditorSave`) keeps current formula ranges when Data was left alone, refuses the first Save when the loaded cell was moved, deleted, or changed, and reports a closed document. A confirmed overwrite keeps that cell's current ranges when the cell is still in place, or when only the sheet name changed. Follow-mode Save names the code cell that was written.
 
 ## 2. Web view options
 - The only web view is **pywebview**, always in the venv child. It's never loaded inside soffice's Python (`editor_host.py` around line 113: "LibreOffice's built-in Python cannot run the Monaco editor"). `venv_diagnostics.py` (`_UI_PACKAGE_KEYS`: webview, rocher, jedi, PyQt6/QtWebEngine, qtpy) reports the GUI backend: GTK/WebKit2 or Qt WebEngine on Linux, Edge WebView2 on Windows, WKWebView on macOS. Flatpak spawn is still open (2F in `monaco-editor-dev-plan.md`).

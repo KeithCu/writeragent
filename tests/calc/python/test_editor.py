@@ -43,7 +43,6 @@ def _editor_save(doc, cell):
     save = ed.CellEditorSave(
         doc,
         cell,
-        initial_code=code,
         parsed_parts=parts,
         code_cell=code_cell,
         code_ref=code_ref,
@@ -686,6 +685,33 @@ def test_cell_editor_save_follow_accepts_save_after_confirmed_overwrite():
     again = save("result = 3", True, data)
     assert again["type"] == "saved"
     assert code_cell.getString() == "result = 3"
+
+
+def test_cell_editor_save_follow_status_names_written_code_cell():
+    """A formula retargeted at another code cell must not make Save name that other cell."""
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    other_cell = sheet.getCellByPosition(1, 0)
+    formula_cell = sheet.getCellByPosition(3, 0)
+    code_cell.setString("result = 1")
+    other_cell.setString("other = 1")
+    formula_cell.setFormula("=PY($A$1; C1:C2)")
+    save, _code, data = _editor_save(doc, formula_cell)
+    formula_cell.setFormula("=PY($B$1; C1:C2)")
+    refused = save("result = 2", True, data)
+    assert refused["type"] == "error"
+    saved = save("result = 2", True, data)
+    assert saved["type"] == "saved"
+    assert code_cell.getString() == "result = 2"
+    assert other_cell.getString() == "other = 1"
+    assert "$A$1" in saved["status_ok_text"]
+    assert "$B$1" not in saved["status_ok_text"]
+    again = save("result = 3", True, data)
+    assert again["type"] == "saved"
+    assert code_cell.getString() == "result = 3"
+    assert "$A$1" in again["status_ok_text"]
+    assert "$B$1" not in again["status_ok_text"]
 
 
 def test_cell_editor_save_refuses_second_change_after_refusal():

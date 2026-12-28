@@ -226,8 +226,6 @@ class CalcCellStub:
         self._formula = ""
         self._kind = _CELL_EMPTY  # empty | value | text | formula
         self._props: dict[str, Any] = {"NumberFormat": 0}
-        # Live cells report 1; a deleted row or column empties the range list.
-        self._intersection_count = 1
 
     def getString(self):
         return self._string
@@ -291,7 +289,7 @@ class CalcCellStub:
         return _RangeAddress(self._col, self._row, self._col, self._row)
 
     def queryIntersection(self, _range):
-        return SimpleNamespace(getCount=lambda: self._intersection_count)
+        return SimpleNamespace(getCount=lambda: 1)
 
     def getPropertyValue(self, name):
         return self._props.get(name)
