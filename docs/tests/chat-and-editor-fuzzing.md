@@ -11,6 +11,7 @@ As in [compute fuzzing](compute-fuzzing.md), the bugs are in the *when*: Stop th
 | [Chat modes](../../tests/chatbot/test_chat_mode_orders.py) | Web Research, Edit Selection, messages from other documents, voice, pictures, `/compact`, and closing in the middle of it all |
 | [Voice](../../tests/chatbot/test_chat_mode_orders.py) ([`test_voice_orders.py`](../../tests/chatbot/test_voice_orders.py) holds the planted faults) | Record by click, by holding or hands-free, in between typing, sending, Stop and Clear, while replies are read aloud |
 | [Compaction](../../tests/chatbot/test_compaction_orders.py) | Long chats that get summarized, on their own or with `/compact`, while the person stops, clears or uses a second document |
+| [Chat failures](../../tests/chatbot/test_chat_failure_orders.py) | The same chats while saving the history, a tool, a tool call or the model goes wrong |
 | [Script editor](../../tests/scripting/test_editor_orders.py) | The person types, saves, runs, switches, creates, deletes, closes and opens something else |
 
 ## How it works
@@ -63,7 +64,7 @@ Use `.venv/bin/python`.
 
 The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
-`make chat-fuzz` takes turns between the main-thread, chat, chat-mode and compaction orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
+`make chat-fuzz` takes turns between the main-thread, chat, chat-mode, compaction and chat-failure orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
 
 Pull requests run a short share of each part. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make chat-fuzz MINUTES=15` with new seeds.
 
@@ -117,8 +118,8 @@ In the chat:
 
 - With two documents, a reply that is read aloud in one is heard by the open microphone of the other.
 - Stop while a refused recording is being transcribed drops the words.
-- A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless the size of the window is unknown; then the error stays until Clear.
-- When a recording fails to start in the same moment as Stop, the sidebar can stay busy.
+- A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless compaction is off or the size of the window is unknown; then the error stays until Clear.
+- When a recording fails to start in the same moment as Stop Rec, the sidebar can stay busy.
 - A mouse-up on the Record button while it is grey is lost, and the next key press on the button does nothing.
 
 ## Ideas for later
