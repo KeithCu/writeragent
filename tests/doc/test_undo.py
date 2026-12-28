@@ -602,13 +602,13 @@ def test_document_undo_records_are_per_document():
 
 
 def test_document_undo_refuses_when_step_count_cannot_be_measured():
-    from plugin.doc.agent_undo import record_tool_mutation, tool_undo_record
+    from plugin.doc.agent_undo import tool_undo_record, track_tool_undo
     from plugin.doc.undo import Undo
 
     doc, um, key = _undo_doc("own-unmeasured", titles=["x", "y"])
     with key:
-        record_tool_mutation(doc, ("x", "y"), ("p", "q"))
-        um.titles = ["p", "q"]
+        with track_tool_undo(doc):
+            um.titles = ["p", "q"]
         assert tool_undo_record(doc) is None
         refused = Undo().execute(ToolContext(doc, MagicMock(), "writer", _undo_registry()))
         assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
@@ -699,7 +699,7 @@ def test_mutating_tool_on_closed_document_returns_document_disposed():
 
 
 def test_nested_tracking_keeps_earlier_agent_steps():
-    from plugin.doc.agent_undo import record_tool_mutation, tool_undo_record
+    from plugin.doc.agent_undo import tool_undo_record, track_tool_undo
 
     class _TwoStep(ToolBase):
         name = "two_step"
@@ -708,8 +708,9 @@ def test_nested_tracking_keeps_earlier_agent_steps():
         is_mutation = True
 
         def execute(self, ctx, **kwargs):
-            ctx.doc.getUndoManager().titles.insert(0, "B1")
-            record_tool_mutation(ctx.doc, ("A", "old"), ("B1", "A", "old"))
+            with track_tool_undo(ctx.doc):
+                ctx.doc.getUndoManager().titles.insert(0, "B1")
+            ctx.doc.getUndoManager().titles.insert(0, "B2")
             return {"status": "ok"}
 
     doc, um, key = _undo_doc("own-nested-track", titles=["old"])
@@ -719,7 +720,26 @@ def test_nested_tracking_keeps_earlier_agent_steps():
         ctx = ToolContext(doc, MagicMock(), "writer", reg)
         assert reg.execute("push_undo_title", ctx, title="A")["status"] == "ok"
         assert reg.execute("two_step", ctx)["status"] == "ok"
-        assert tool_undo_record(doc) == (("B1", "A", "old"), 2)
+        assert tool_undo_record(doc) == (("B2", "B1", "A", "old"), 3)
+
+
+def test_same_titled_user_edit_is_not_counted_as_the_agents():
+    from plugin.doc.undo import Undo
+
+    doc, um, key = _undo_doc("own-same-title", titles=["old"])
+    with key:
+        reg = _undo_registry()
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        assert reg.execute("push_undo_title", ctx, title="Same")["status"] == "ok"
+        assert reg.execute("push_undo_title", ctx, title="Same")["status"] == "ok"
+        um.undo()
+        um.undo()
+        um._redo.clear()
+        um.titles.insert(0, "Same")
+        assert reg.execute("push_undo_title", ctx, title="Same")["status"] == "ok"
+        result = Undo().execute(ctx, steps=2)
+        assert result["status"] == "ok" and result["undone"] == 1
+        assert um.titles == ["Same", "old"]
 
 
 def test_document_undo_takes_back_sub_agent_edit():

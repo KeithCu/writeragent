@@ -104,7 +104,7 @@ def _undo_steps(kwargs: dict[str, Any]) -> int:
 
 
 _UNDO_USER_EDIT = (
-    "The user changed the document after your last edit, so nothing was undone. "
+    "The document changed after your last recorded edit, maybe by the user, so nothing was undone. "
     "Fix your edit with another edit, or ask the user."
 )
 _UNDO_NO_OWN_STEPS = (

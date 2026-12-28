@@ -641,6 +641,20 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     return PreparedToolCall(kwargs, ignored, common_details, None)
 
 
+def tracks_tool_undo(tool: ToolBase, ctx: Any, tool_name: str, kwargs: dict[str, Any]) -> bool:
+    """True when this sync call's undo titles should be recorded for ``document_undo``.
+
+    ``document_undo`` and ``document_redo`` move the stack themselves and must
+    not be counted as agent edits. Callers skip async tools: those record only
+    the UI-thread edit hop, so a user edit made while they run is not counted.
+    """
+    return (
+        ctx.doc is not None
+        and tool.detects_mutation(kwargs)
+        and tool_name not in ("document_undo", "document_redo")
+    )
+
+
 class SchemaFilterContext(NamedTuple):
     """Inputs for application-registered ``ToolRegistry.schema_filters``."""
 
@@ -1061,15 +1075,9 @@ class ToolRegistry:
             runner = tool.execute if bypass_thread_guard else tool.execute_safe
             timeout = float(tool.timeout or 0.0)
 
-            # document_undo / document_redo move the stack themselves and must not
-            # be counted as agent edits. Async tools record only the UI-thread
-            # edit hop, so a user edit made while they run is not counted.
-            track_undo = (
-                ctx.doc is not None
-                and not tool.is_async()
-                and tool.detects_mutation(kwargs)
-                and tool_name not in ("document_undo", "document_redo")
-            )
+            # Async tools record only the UI-thread edit hop, so a user edit
+            # made while they run is not counted.
+            track_undo = not tool.is_async() and tracks_tool_undo(tool, ctx, tool_name, kwargs)
 
             # Invoking runner via a zero-argument closure prevents keyword parameter collisions with caller kwargs.
             def _run_tool() -> Any:

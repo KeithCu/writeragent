@@ -1477,20 +1477,13 @@ def _make_unstarted_test_recorders():
 
 
 def _called_tool_name(fn) -> str | None:
-    """Read the tool name from the callable SmolToolAdapter marshals to the main thread."""
+    """Read the tool name from the bound method wrapped by SmolToolAdapter's functools.partial."""
     import functools
+    import inspect
 
+    fn = inspect.unwrap(fn)
     target = fn.func if isinstance(fn, functools.partial) else fn
-    bound = getattr(target, "__self__", None)
-    if bound is not None:
-        return getattr(bound, "name", None)
-    # Sync adapters marshal a closure that records undo titles around the bound execute method.
-    for cell in getattr(target, "__closure__", None) or ():
-        val = cell.cell_contents
-        name = getattr(getattr(val, "__self__", None), "name", None)
-        if isinstance(name, str):
-            return name
-    return None
+    return getattr(getattr(target, "__self__", None), "name", None)
 
 
 def test_inner_call_recorder_unstarted_call_fails_delegation():

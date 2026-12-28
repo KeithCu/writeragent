@@ -79,16 +79,18 @@ def record_tool_mutation(
     doc: Any,
     before: tuple[str, ...] | None,
     after: tuple[str, ...] | None,
+    prev: tuple[tuple[str, ...], int] | None,
 ) -> None:
     """Remember the undo list after a mutating tool and how many top steps are the agent's.
 
-    When *before* equals the remembered list, the new steps add to the count.
-    When it does not, the user changed the document in between, so the count
-    starts again with the new steps. An unchanged list keeps the record,
-    because a tool that changed nothing must not cost the agent its earlier
-    steps. When the remembered titles already equal *after*, a nested outer
-    bracket leaves the inner record alone. Unreadable titles, or a stack
-    change ``compute_undo_steps`` cannot measure, drop the record so
+    *prev* is the record read when this tracking bracket started. When *before*
+    equals that record's titles, the new steps add to the count. When it does
+    not, the document changed in between, so the count starts again with the
+    new steps. An unchanged list keeps the record, because a tool that changed
+    nothing must not cost the agent its earlier steps. Counting from the entry
+    record lets an outer bracket keep steps a nested bracket already wrote,
+    even when a later user edit reused the same titles. Unreadable titles, or a
+    stack change ``compute_undo_steps`` cannot measure, drop the record so
     ``document_undo`` refuses.
     """
     key = compute_doc_key(doc)
@@ -99,14 +101,11 @@ def record_tool_mutation(
         return
     if after == before:
         return
-    prev = _tool_records.get(key)
-    if prev is not None and prev.titles == after:
-        return
     new_steps = compute_undo_steps(before, after)
     if new_steps <= 0:
         _tool_records.pop(key, None)
         return
-    own = prev.steps + new_steps if prev is not None and before == prev.titles else new_steps
+    own = prev[1] + new_steps if prev is not None and before == prev[0] else new_steps
     _tool_records[key] = _ToolUndoRecord(titles=after, steps=min(own, len(after)))
 
 
@@ -114,12 +113,14 @@ def _undo_titles_or_unknown(doc: Any) -> tuple[str, ...] | None:
     """Undo titles, or None when the read fails, including a closed document.
 
     Tracking must never decide a tool's result, so disposal is treated as
-    unknown titles and the runner reports the closed document.
+    unknown titles and the runner reports the closed document. ``undo_titles``
+    already logs an ordinary read failure and returns None; only a closed
+    document reaches this except.
     """
     try:
         return undo_titles(doc)
     except Exception:
-        log.exception("Could not read undo titles for document_undo tracking")
+        log.debug("Could not read undo titles for document_undo tracking")
         return None
 
 
@@ -129,14 +130,17 @@ def track_tool_undo(doc: Any) -> Generator[None]:
 
     Never raises and never replaces the tool's result. Call this only around
     work that holds the UI thread; wrapping an async tool as a whole would
-    count the user's edits made while it ran.
+    count the user's edits made while it ran. The record is read on entry
+    with *before*, so an outer bracket counts from what was known before it
+    started even if a nested bracket writes a record of its own.
     """
     before = _undo_titles_or_unknown(doc)
+    prev = tool_undo_record(doc)
     try:
         yield
     finally:
         try:
-            record_tool_mutation(doc, before, _undo_titles_or_unknown(doc))
+            record_tool_mutation(doc, before, _undo_titles_or_unknown(doc), prev)
         except Exception:
             log.exception("Could not record undo titles after a mutating tool")
 
