@@ -28,12 +28,11 @@ A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
 (`plugin/testing_runner.py`) instead, as `tests/edit_checks` does. A file whose tests are all
 marked one by one fails in PR CI until it is listed there.
 
-`make test-bot` defaults to the `pr` tier for both halves and no longer forces
-`WRITERAGENT_ROUNDTRIP_FULL=1` (`nightly-uno.yml`'s `roundtrip-full` job runs both
-`test_roundtrip_uno.py` and the `@roundtrip` tests in other files with
-`WRITERAGENT_ROUNDTRIP_FULL=1` and `--tier all`): `PYTEST_TIER=all|nightly` overrides only pytest,
-and `WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests. Because `make test` calls
-`test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh` and `make test-uno-full`
+`make test-bot` uses the `pr` tier for both halves and skips the full round-trip pass, which the
+nightly `roundtrip-full` job runs. Run one matrix op directly with
+`WRITERAGENT_ROUNDTRIP_FULL=1 uno-probe.sh test_roundtrip_uno.py::<test>`. `PYTEST_TIER=all|nightly`
+overrides only pytest, and `WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests.
+Because `make test` calls `test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh` and `make test-uno-full`
 runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest` uses both unless
 `PYTEST_TIER` is set.
 Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.

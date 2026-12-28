@@ -176,18 +176,9 @@ jobs:
           if [ "$WRITERAGENT_CI_DEBUG" = "1" ]; then
             mkdir -p "$WRITERAGENT_CI_DEBUG_DIR"
           fi
-          # Run outside test_roundtrip_uno.py so its unrecorded matrix duration does not
-          # skew packing. --tier all also covers @roundtrip tests marked nightly=True.
-          mapfile -t rt_files < <(git grep -l -E '^@roundtrip([^[:alnum:]_]|$)' -- 'tests/**/test_*_uno.py' | grep -v '^tests/writer/test_roundtrip_uno\.py$' | sort)
-          if [ "${#rt_files[@]}" -eq 0 ]; then
-            echo "::error::No @roundtrip test files found"
-            exit 1
-          fi
           # Three workers share the runner, so allow each test at least 180s. End before the 35m
           # step limit so uno_parallel.py can still print the worker logs.
-          WRITERAGENT_UNO_TEST_TIMEOUT=180 timeout -k 60 32m .venv/bin/python scripts/uno_parallel.py \
-            --lo-python "$(.venv/bin/python scripts/lo_paths.py find lo-python)" \
-            --tier all --workers 3 "${rt_files[@]}"
+          WRITERAGENT_UNO_TEST_TIMEOUT=180 timeout -k 60 32m make test-roundtrip-suites
 
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}

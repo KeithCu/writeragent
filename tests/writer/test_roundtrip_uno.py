@@ -1436,10 +1436,6 @@ _REJECT_LIST_JOIN = Xfail(
     "after an ODT save, Reject All of a recorded list write renumbers adjacent lists",
     "ListLabelString",
 )
-_REJECT_HEADING_NUMBER = Xfail(
-    "Reject All of a recorded write after a numbered heading drops the heading's number",
-    "ListLabelString",
-)
 
 # Known Reject All failures on record_* ops, checked on an ODT-reloaded copy. The same
 # mark covers live Reject All after the harness's ODT save (`SESSION_REJECT_XFAILS`)
@@ -1514,10 +1510,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         )
     },
     ("start_value", "record_paragraph"): _REJECT_START_VALUE,
-    ("corpus_contract_docx", "record_paragraph"): Xfail(
-        "Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
-        "ListLabelString",
-    ),
     # --- Record mode: edit3 ---
     ("word_contract_docx", "record_edit3"): Xfail(_REJECT_XREF, "Clause Error: Reference source not found of this"),
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
@@ -1528,7 +1520,6 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("word_lists_docx", "record_edit3"): _REJECT_ODT_LIST,
     ("word_shared_abstract_docx", "record_edit3"): _REJECT_ODT_LIST,
     ("auto_list_alpha", "record_edit3"): _REJECT_ODT_LIST,
-    ("list_numbered_headings", "record_edit3"): _REJECT_HEADING_NUMBER,
     # --- Record mode: list ---
     ("adjacent_list_ids", "record_list"): _REJECT_LIST_JOIN,
     ("new_list_next_to_existing", "record_list"): _REJECT_LIST_JOIN,
@@ -1569,7 +1560,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     ("new_list_next_to_existing", "record_span"): _REJECT_ODT_LIST,
     ("interrupted_list", "record_span"): _REJECT_ODT_LIST,
     ("apply_content_ol", "record_span"): _REJECT_ODT_LIST,
-    ("list_numbered_headings", "record_span"): _REJECT_HEADING_NUMBER,
+    ("list_numbered_headings", "record_span"): _REJECT_ODT_LIST,
     # --- Record mode: header ---
     ("letter_docx", "record_header"): Xfail(
         "Reject All cannot remove the new header table because a cell holds the picture "
@@ -1589,6 +1580,10 @@ SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
 SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
+SESSION_REJECT_XFAILS[("corpus_contract_docx", "record_paragraph")] = Xfail(
+    "after an ODT save, live Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
+    "ListLabelString",
+)
 
 # These rows compare live Reject All on a never-saved fresh copy with live Reject All on a
 # never-saved copy with no write. Every other row passes with no save.
@@ -1601,14 +1596,11 @@ UNSAVED_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
         ("table_nested_and_multipar", "record_full"),
         ("word_contract_docx", "record_edit3"),
         ("range_bookmark_xref", "record_edit3"),
-        ("list_numbered_headings", "record_edit3"),
         ("word_contract_docx", "record_paragraph"),
         ("range_bookmark_xref", "record_paragraph"),
         ("corpus_notes_docx", "record_paragraph"),
-        ("corpus_contract_docx", "record_paragraph"),
         ("word_bidi_docx", "record_span"),
         ("table_nested_and_multipar", "record_span"),
-        ("list_numbered_headings", "record_span"),
         ("letter_docx", "record_header"),
     )
 }

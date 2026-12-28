@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -250,6 +250,7 @@ help:
 	@echo "  make test-uno-shard         Run one CI shard across parallel isolated workers (SHARD=N WORKERS=W TIER=pr)"
 	@echo "  make test-uno-nightly       UNO tests that PR CI leaves to the nightly run"
 	@echo "  make test-roundtrip         Full Writer read-then-write fixture matrix (WRITERAGENT_ROUNDTRIP_FULL=1)"
+	@echo "  make test-roundtrip-suites  Other UNO suites using @roundtrip with WRITERAGENT_ROUNDTRIP_FULL=1 (--tier all, 3 workers)"
 	@echo "  make test-uno-soak          Repeat Draw UNO (or FILTER=/PAIR=) in one soffice; REPEAT=20"
 	@echo "  make test-mock-sidebar      Packet F+B+C+D+E+G+O+P+K+T+R mock-LLM sidebar (visible soffice, your user profile)"
 	@echo "  make test-mock-sidebar FILTER=E   Packet letter (B/C/D/E/F/G/O/P/K/T/R), case id (e12 / g17 / p1 / k1 / t1), or test_* name"
@@ -790,6 +791,13 @@ test-uno-nightly: proxy-stubs _check-lo-python
 # Default CI skips the identity matrix; this target runs every Case.
 test-roundtrip:
 	WRITERAGENT_ROUNDTRIP_FULL=1 $(MAKE) test-uno-full FILTER=tests/writer/test_roundtrip_uno.py
+
+# Other UNO suites using @roundtrip (test_roundtrip_uno.py runs separately in test-roundtrip so its
+# unrecorded matrix duration does not skew packing). --tier all also covers @roundtrip tests marked nightly=True.
+# Explicit --workers 3 because the timeouts in .github/workflows/nightly-uno.yml assume 3 workers.
+ROUNDTRIP_SUITES = $(shell git grep -lw '^@roundtrip' -- 'tests/**/test_*_uno.py' ':!tests/writer/test_roundtrip_uno.py')
+test-roundtrip-suites: proxy-stubs _check-lo-python
+	$(if $(strip $(ROUNDTRIP_SUITES)),WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --tier all --workers 3 $(ROUNDTRIP_SUITES),$(error No @roundtrip test files found))
 
 test-uno: proxy-stubs _check-lo-python
 ifneq ($(strip $(FILTER)),)
