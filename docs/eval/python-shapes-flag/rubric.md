@@ -1,12 +1,13 @@
-# rubric.eval2 — python domain + shapes American flag (v1)
+# rubric — python domain + shapes American flag (v1)
 
-WriterAgent-native. There is no gold rubric. The Ask is the one line in
-[`prompt.writeragent.txt`](prompt.writeragent.txt). This variant scores
-the **saved Writer document** (`.odt`) and the run-stamp
-`writeragent_debug.log`. Eval-1 task `python_shapes_flag` reuses these
+WriterAgent-native eval-1 task (`python_shapes_flag`, `backend=lo`).
+There is no gold rubric. The Ask is the one line in
+[`prompt.writeragent.txt`](prompt.writeragent.txt). Eval-1 runs these
 checks on the harness tool trace plus a headless `storeToURL` `.odt`
-(`log_missing` stays false). Do **not** score a Draw `.odg` or an images
-PNG. Chat Ready / STREAM_DONE is ignored.
+(`log_missing` stays false). The standalone oracle CLI can also score a
+**saved Writer document** (`.odt`) plus `writeragent_debug.log`. Do
+**not** score a Draw `.odg` or an images PNG. Chat Ready / STREAM_DONE
+is ignored.
 
 OpenRouter-only `--backend string` cannot run this Ask (no honest
 `run_venv_python_script` / `domain=python`). The mixed pack uses
@@ -110,8 +111,7 @@ Zero or few stars on an otherwise page-scale striped flag still pass.
 - A Draw `.odg` or an Impress deck.
 - An images-domain PNG of a flag.
 - A flag few-shot in `smol_examples`.
-- Raising the everyday `chatbot.max_tool_rounds` default (15). Headed
-  helper writes **50** for this task. Schema **max is 200**.
+- Raising the everyday `chatbot.max_tool_rounds` default (15). Eval-1
+  sets **50** (`FLAG_MAX_TOOL_ROUNDS`) for this task. Schema **max is 200**.
 
-CLI: `scripts/eval_2_python_shapes_flag_oracle.py` or
-`scripts/eval_2_headed.py --task python-shapes-flag --score`.
+CLI: `scripts/prompt_optimization/python_shapes_flag_oracle.py`.

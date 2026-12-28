@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# WriterAgent - eval-2 / python domain → shapes American flag oracle
+# WriterAgent - eval-1 / python domain → shapes American flag oracle
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Soft structural scorer for the eval-2 python-shapes flag.
+"""Soft structural scorer for the eval-1 python-shapes flag task.
 
 The Ask is one line: use the python domain to make an American flag using
 shapes. Pass/fail is the saved Writer document plus the run-stamp
@@ -45,9 +45,8 @@ the debug log (``Tool-calling loop START`` / ``Tool loop round N``) are
 recorded on the result and do not change pass/fail.
 
 Usage:
-  .venv/bin/python scripts/eval_2_python_shapes_flag_oracle.py path/to/final_flag.odt
-  .venv/bin/python scripts/eval_2_python_shapes_flag_oracle.py path/to/runs/<stamp>/
-  .venv/bin/python scripts/eval_2_headed.py --task python-shapes-flag --score path/to/runs/<stamp>/
+  .venv/bin/python scripts/prompt_optimization/python_shapes_flag_oracle.py path/to/final_flag.odt
+  .venv/bin/python scripts/prompt_optimization/python_shapes_flag_oracle.py path/to/runs/<stamp>/
 """
 from __future__ import annotations
 
@@ -59,8 +58,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from eval_2_debug_log import DEBUG_LOG_FILENAME
-from eval_2_headed import PYTHON_SHAPES_ODT_NAME, PYTHON_SHAPES_STAMP_ODT
+# Keep in lockstep with plugin.framework.logging.DEBUG_LOG_FILENAME.
+DEBUG_LOG_FILENAME = "writeragent_debug.log"
+PYTHON_SHAPES_ODT_NAME = "American Flag.odt"
+PYTHON_SHAPES_STAMP_ODT = "final_flag.odt"
 
 _DRAW_NS = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 _SVG_NS = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"

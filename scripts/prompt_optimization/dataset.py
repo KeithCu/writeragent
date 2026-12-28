@@ -561,7 +561,7 @@ PY_NO_BULK_READ = {
 }
 
 # American flag via python domain → shapes. Blank Writer page. The Ask is the
-# one line in docs/eval/eval-2/python-shapes-flag/prompt.writeragent.txt.
+# one line in docs/eval/python-shapes-flag/prompt.writeragent.txt.
 # backend=lo: headless UNO. Do not add a string-world script for this row.
 PYTHON_SHAPES_FLAG_ASK = "use the python domain to make an American flag using shapes"
 PYTHON_SHAPES_FLAG = {

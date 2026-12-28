@@ -1,4 +1,4 @@
-# WriterAgent tests for scripts/eval_2_python_shapes_flag_oracle.py
+# WriterAgent tests for scripts/prompt_optimization/python_shapes_flag_oracle.py
 from __future__ import annotations
 
 import sys
@@ -8,18 +8,17 @@ from typing import Any
 
 import pytest
 
-_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-if str(_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS))
+_PO = Path(__file__).resolve().parents[2] / "scripts" / "prompt_optimization"
+if str(_PO) not in sys.path:
+    sys.path.insert(0, str(_PO))
 
-from eval_2_debug_log import DEBUG_LOG_FILENAME  # noqa: E402
-from eval_2_headed import PYTHON_SHAPES_ODT_NAME  # noqa: E402
-from eval_2_headed import main as headed_main  # noqa: E402
-from eval_2_python_shapes_flag_oracle import (  # noqa: E402
+from python_shapes_flag_oracle import (  # noqa: E402
     CHECK_COUNT,
+    DEBUG_LOG_FILENAME,
     MIN_MAX_WIDTH_HMM,
     MIN_STRIPE_RECTS,
     PREVIEW_PNG_NAME,
+    PYTHON_SHAPES_ODT_NAME,
     SOFT_STAR_FIELD,
     FlagGeometry,
     evidence_from_eval_trace,
@@ -472,14 +471,6 @@ def test_resolve_prefers_final_flag_and_sibling_log(tmp_path: Path) -> None:
     named.write_bytes(preferred.read_bytes())
     # final_flag stays preferred when both names exist.
     assert resolve_flag_artifact(tmp_path)[0] == preferred
-
-
-def test_headed_score_routes_to_flag_oracle(tmp_path: Path) -> None:
-    run = _run(tmp_path / "stamp", _PASS_LOG)
-    assert headed_main(["--task", "python-shapes-flag", "--score", str(run)]) == 0
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert headed_main(["--task", "python-shapes-flag", "--score", str(empty)]) == 1
 
 
 def test_venv_args_wa_shape_upsert_is_bonus() -> None:
