@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, cast
 import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
@@ -28,7 +28,9 @@ from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 from plugin.calc.address_utils import format_address, format_range, parse_address, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
-from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, uno_read
+from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
+from plugin.framework.i18n import _
+from plugin.framework.uno_listeners import BaseStatusListener
 
 log = logging.getLogger(__name__)
 
@@ -147,6 +149,60 @@ class PreserveCalcView:
             best_effort(lambda: ctrl.setActiveSheet(self._sheet), "restore active sheet")
         if self._selection is not None:
             best_effort(lambda: ctrl.select(self._selection), "restore selection")
+
+
+class _FeatureEnabled(BaseStatusListener):
+    """Records whether a dispatched feature is enabled."""
+
+    enabled: bool = False
+
+    def on_status_changed(self, Event: Any) -> None:
+        self.enabled = bool(Event.IsEnabled)
+
+
+def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
+    """Raise for a step that would end the cell entry the user is typing.
+
+    LibreOffice has no property for an open cell entry. ``.uno:InsertMode``
+    (``SID_ATTR_INSERT``) is enabled only while ``ScEditShell`` has an edit
+    view; ``ScEditShell::GetState`` disables every slot when
+    ``!rViewData.HasEditView`` (``sc/source/ui/view/editsh.cxx``).
+    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
+    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
+    calls ``QueryState`` and delivers ``statusChanged`` synchronously
+    (``sfx2/source/control/unoctitm.cxx``). No controller or no dispatch means
+    nobody is typing.
+    """
+    ctrl = uno_read(lambda: doc.getCurrentController(), None)
+    if ctrl is None:
+        return
+    frame = uno_read(lambda: ctrl.getFrame(), None)
+    if frame is None:
+        return
+
+    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
+    url.Complete = ".uno:InsertMode"
+    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.URLTransformer", uno_ctx
+    )
+    parsed, url = transformer.parseStrict(url)
+    if not parsed:
+        return
+    dispatch = frame.queryDispatch(url, "", 0)
+    if dispatch is None:
+        return
+
+    listener = _FeatureEnabled()
+    dispatch.addStatusListener(listener, url)
+    try:
+        typing = listener.enabled
+    finally:
+        dispatch.removeStatusListener(listener, url)
+    if typing:
+        raise CalcError(
+            _("The user is typing in a cell. Nothing was changed; try again in a moment."),
+            code="USER_IS_TYPING",
+        )
 
 
 def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:

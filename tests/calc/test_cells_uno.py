@@ -12,11 +12,14 @@ from pathlib import Path
 import tempfile
 import zipfile
 
+import pytest
+
 from plugin.calc.bridge import CalcBridge
+from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.calc.cells import _mutate_ranges
 from plugin.calc.manipulator import CellManipulator
-from plugin.framework.errors import ToolExecutionError
-from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.framework.errors import CalcError, ToolExecutionError
+from plugin.framework.uno_context import create_property_value, execute_dispatch, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from com.sun.star.awt import FontWeight
@@ -2094,3 +2097,36 @@ def test_write_range_copy_formatting_only_with_undo_locked_succeeds_uno(ctx, doc
         assert sheet.getCellRangeByName("D1").CharWeight == 150.0
     finally:
         undo_mgr.unlock()
+
+
+def _end_calc_cell_entry(doc):
+    """Select another cell so an open entry is committed and closed."""
+    controller = doc.getCurrentController()
+    sheet = controller.getActiveSheet()
+    controller.select(sheet.getCellRangeByName("A1"))
+
+
+@native_test
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_insert_html_refuses_while_user_types_uno(ctx, doc):
+    """insert_html leaves an open cell entry alone and answers USER_IS_TYPING."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A3").setString("keep-a3")
+    sheet.getCellRangeByName("B2").setString("keep-b2")
+    controller = doc.getCurrentController()
+    controller.select(sheet.getCellRangeByName("A3"))
+    try:
+        execute_dispatch(ctx, controller, ".uno:SetInputMode")
+        refused = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B2", "html": "<b>pasted</b>"})
+        assert refused.get("status") == "error" and refused.get("code") == "USER_IS_TYPING", refused
+        with pytest.raises(CalcError) as raised:
+            refuse_while_user_types(ctx, doc)
+        assert raised.value.code == "USER_IS_TYPING"
+        assert sheet.getCellRangeByName("B2").getString() == "keep-b2"
+        assert sheet.getCellRangeByName("A3").getString() == "keep-a3"
+    finally:
+        _end_calc_cell_entry(doc)
+
+    pasted = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B2", "html": "<b>pasted</b>"})
+    assert pasted.get("status") == "ok", pasted
+    assert "pasted" in sheet.getCellRangeByName("B2").getString()

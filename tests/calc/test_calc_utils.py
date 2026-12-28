@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,12 +20,13 @@ from plugin.calc.calc_utils import (
     elapsed_format_key,
     get_cell_geometry,
     query_interface,
+    refuse_while_user_types,
     resolve_document_locale,
     resolve_sheet_and_cell,
     selection_top_left_cell,
     standard_temporal_format_keys,
 )
-from plugin.framework.errors import DocumentDisposedError
+from plugin.framework.errors import CalcError, DocumentDisposedError
 from plugin.tests.testing_utils import CalcDocStub, DisposedException, mark_calc
 
 
@@ -314,3 +316,52 @@ def test_preserve_calc_view_tolerates_controller_without_sheet_or_selection():
     with PreserveCalcView(doc):
         ran = True
     assert ran is True
+
+
+def _insert_mode_ctx(*, enabled: bool, dispatch: object | None = True) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Mock UNO context, document, and InsertMode dispatch for refuse_while_user_types."""
+    url = SimpleNamespace(Complete="")
+    transformer = MagicMock()
+    transformer.parseStrict.side_effect = lambda _url: (True, url)
+    uno_ctx = MagicMock()
+    uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = transformer
+
+    frame = MagicMock()
+    listener_dispatch = MagicMock()
+    if dispatch is None:
+        frame.queryDispatch.return_value = None
+    else:
+        def _add(listener: Any, _url: Any) -> None:
+            listener.statusChanged(SimpleNamespace(IsEnabled=enabled))
+
+        listener_dispatch.addStatusListener.side_effect = _add
+        frame.queryDispatch.return_value = listener_dispatch
+
+    controller = MagicMock()
+    controller.getFrame.return_value = frame
+    doc = MagicMock()
+    doc.getCurrentController.return_value = controller
+    return uno_ctx, doc, listener_dispatch
+
+
+def test_refuse_while_user_types_raises_when_insert_mode_is_enabled():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(enabled=True)
+    with pytest.raises(CalcError) as raised:
+        refuse_while_user_types(uno_ctx, doc)
+    assert raised.value.code == "USER_IS_TYPING"
+    dispatch.removeStatusListener.assert_called_once()
+
+
+def test_refuse_while_user_types_allows_when_insert_mode_is_disabled():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(enabled=False)
+    refuse_while_user_types(uno_ctx, doc)
+    dispatch.removeStatusListener.assert_called_once()
+
+
+def test_refuse_while_user_types_allows_when_nobody_can_be_asked():
+    uno_ctx, doc, _dispatch = _insert_mode_ctx(enabled=True)
+    doc.getCurrentController.return_value = None
+    refuse_while_user_types(uno_ctx, doc)
+
+    uno_ctx, doc, _dispatch = _insert_mode_ctx(enabled=True, dispatch=None)
+    refuse_while_user_types(uno_ctx, doc)
