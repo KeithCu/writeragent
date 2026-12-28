@@ -6,8 +6,9 @@
 """Random thread-order runs of the other sidebar modes and entry points.
 
 Covers Web Research mode, direct Image mode, async voice transcription,
-``/compact``, Edit Selection, peer messaging between documents, panel
-disposal, and nested VCL repaints on :mod:`tests.harness.chat_sim`.
+recording with a pretend microphone, ``/compact``, Edit Selection, peer
+messaging between documents, panel disposal, and nested VCL repaints on
+:mod:`tests.harness.chat_sim`.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from plugin.chatbot.panel_voice import PanelVoiceController
 from plugin.framework import async_drain_guard, async_stream, vcl_pumping
 from tests.harness.chat_sim import run_chat_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, planted, run_orders
-from tests.harness.voice_sim import run_voice_order, voice_seed_skipped
+from tests.harness.voice_sim import run_voice_scenario
 
 _DEFAULT_ORDERS = 60
 
@@ -58,44 +59,33 @@ def test_voice_two_orders() -> None:
     _run_scenario("voice_two", _DEFAULT_ORDERS, respect_env=True)
 
 
-def _run_voice_scenario(scenario: str) -> None:
-    run_orders(
-        lambda run: run_voice_order(run, scenario),
-        _DEFAULT_ORDERS,
-        respect_env=True,
-        seed_env=CHAT_SEED_ENV,
-        orders_env=CHAT_ORDERS_ENV,
-        replay=f".venv/bin/python -m pytest tests/chatbot/test_voice_orders.py::test_{scenario}_orders",
-        skip=lambda seed, scenario=scenario: voice_seed_skipped(scenario, seed),
-    )
-
-
+# scripts/fuzz_orders.py chat_order_scenarios reads test_*_orders from this module only.
 def test_voice_rec_one_orders() -> None:
-    _run_voice_scenario("voice_rec_one")
+    run_voice_scenario("voice_rec_one", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_two_orders() -> None:
-    _run_voice_scenario("voice_rec_two")
+    run_voice_scenario("voice_rec_two", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_local_orders() -> None:
-    _run_voice_scenario("voice_rec_local")
+    run_voice_scenario("voice_rec_local", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_endpoint_orders() -> None:
-    _run_voice_scenario("voice_rec_endpoint")
+    run_voice_scenario("voice_rec_endpoint", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_native_orders() -> None:
-    _run_voice_scenario("voice_rec_native")
+    run_voice_scenario("voice_rec_native", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_refused_orders() -> None:
-    _run_voice_scenario("voice_rec_refused")
+    run_voice_scenario("voice_rec_refused", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_voice_rec_unknown_orders() -> None:
-    _run_voice_scenario("voice_rec_unknown")
+    run_voice_scenario("voice_rec_unknown", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_compact_orders() -> None:

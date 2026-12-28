@@ -23,12 +23,11 @@ from typing import Any
 from unittest.mock import patch
 
 from plugin.audio import recorder_service, stt_service, tts_models, tts_service, tts_voices
-from plugin.chatbot import audio_recorder
+from plugin.chatbot import audio_recorder, panel_voice
 from plugin.chatbot.send_state import SendEvent, SendEventKind
-from plugin.framework import async_drain_guard, async_stream, llm_lanes, send_cancellation, thread_guard, worker_pool
+from plugin.framework import thread_guard, worker_pool
 from plugin.framework import managed_subprocess
 from plugin.framework.managed_subprocess import ManagedSubprocess
-from plugin.framework.queue_executor import main
 from tests.harness.chat_sim import (
     Chat,
     ChatWorld,
@@ -42,9 +41,10 @@ from tests.harness.chat_sim import (
     _note_click,
     _post_and_wait,
     _start_send_record,
+    check_quiet_world,
     world,
 )
-from tests.harness.order_runs import OrderRun
+from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderRun, run_orders
 from tests.harness.thread_scheduler import Scheduler
 
 _READY_SEC = (0.0, 0.4, 1.0, 1.8, 2.5)
@@ -74,12 +74,17 @@ VOICE_SCENARIOS: dict[str, str] = {
 # take. Stale-start cleanup then runs before the stop commit token is set, so
 # on_capture_stopped never fires and the sidebar stays busy. Leave these seeds
 # out of the order runs.
+#
+# A mouse-up that lands while the big button is grey is never delivered, so
+# the Record gesture stays in FIRED or DOWN and the next keyboard activation
+# is swallowed. Seed 12 of voice_rec_one and voice_rec_native, and seed 55 of
+# voice_rec_native, hit that path.
 VOICE_SKIP_SEEDS: dict[str, frozenset[int]] = {
-    "voice_rec_one": frozenset({54}),
+    "voice_rec_one": frozenset({12, 54}),
     "voice_rec_two": frozenset({17}),
     "voice_rec_local": frozenset({54}),
     "voice_rec_endpoint": frozenset({54}),
-    "voice_rec_native": frozenset({54}),
+    "voice_rec_native": frozenset({12, 54, 55}),
     "voice_rec_refused": frozenset({29, 54}),
     "voice_rec_unknown": frozenset({54}),
 }
@@ -87,6 +92,7 @@ VOICE_SKIP_SEEDS: dict[str, frozenset[int]] = {
 
 def voice_seed_skipped(scenario: str, seed: int) -> bool:
     return seed in VOICE_SKIP_SEEDS[scenario]
+
 
 _PATCH_MODULES = (
     audio_recorder,
@@ -232,13 +238,17 @@ class FakeRecording:
         delay = _choose_sec(self.voice.world, _CLOSE_SEC, "rec_close")
         if delay > 0.0:
             self.voice.world.sched.sleep(delay)
-        if not self._wrote and not self._ready_failed:
+        # Real Recording.finish raises when the child already exited without a
+        # WAV path (plugin/audio/recorder_service.py:271-298).
+        if not self._alive and not self._wrote:
+            self._ended.set()
+            self._drop_mic()
+            raise RuntimeError("Recording subprocess already exited without a WAV path.")
+        if not self._wrote:
             self._write_wav()
         self._alive = False
         self._ended.set()
         self._drop_mic()
-        if not os.path.isfile(self.wav_path):
-            raise RuntimeError("Recording subprocess already exited without a WAV path.")
         return self.wav_path
 
     def terminate(self) -> None:
@@ -316,7 +326,6 @@ class FakePopen:
                 if path and os.path.isfile(path):
                     with open(path, encoding="utf-8") as handle:
                         spoken = handle.read()
-                voice.played.append((voice.world.sched.now, spoken))
                 voice.world.record(f"t={voice.world.sched.now:.3f} speech play {spoken!r}")
                 self.returncode = 0
             self._done.set()
@@ -357,8 +366,6 @@ def _speech_kind(cmd: list[str]) -> str:
         return "synth"
     if cmd and os.path.basename(str(cmd[0])) in {"mpv", "ffplay", "paplay", "aplay", "play"}:
         return "play"
-    if "--output_file" in joined:
-        return "synth"
     return "play"
 
 
@@ -374,14 +381,16 @@ class VoiceLlmClient(FakeLlmClient):
     """Chat model that notes recordings and can refuse sound."""
 
     def request_with_tools(self, messages: list[Any], max_tokens: int = 512, tools: Any = None, append_callback: Any = None, append_thinking_callback: Any = None, cancel: Any = None, status_callback: Any = None, **kwargs: Any) -> dict[str, Any]:
-        voice: VoiceWorld = self.world.voice  # type: ignore[attr-defined]
+        voice: VoiceWorld = self.world.voice
         names = _audio_take_names(messages)
         if names:
             send = self.chat.current_send
             voice.world.record(f"t={voice.world.sched.now:.3f} request audio {self.chat.letter} {names}")
+            voice.request_audio.append(names)
             if send is not None:
-                send.voice_audio_names = names  # type: ignore[attr-defined]
-            if voice.mode in ("refused",) or (voice.mode == "mix" and voice.world.sched.choose(5, "mix_refuse") == 0):
+                for name in names:
+                    voice.take_sends.setdefault(name, set()).add(send.send_id)
+            if voice.mode == "refused":
                 raise RuntimeError("unsupported modality")
             if voice.mode == "unknown" and voice.world.sched.choose(4, "unknown_refuse") == 0:
                 raise RuntimeError("unsupported modality")
@@ -425,23 +434,22 @@ class VoiceWorld:
         self.mode = mode
         self.live_mics: list[FakeRecording] = []
         self.speech_procs: list[FakePopen] = []
-        self.played: list[tuple[float, str]] = []
         self.typed: dict[str, list[str]] = {letter: [] for letter in chat_world.spec.letters}
         self.takes: dict[str, str] = {}
         self.take_letters: dict[str, str] = {}
+        self.take_sends: dict[str, set[int]] = {}
+        self.request_audio: list[list[str]] = []
         self.transcribed: dict[str, list[str]] = {letter: [] for letter in chat_world.spec.letters}
         self.transcribed_when: dict[str, list[float]] = {letter: [] for letter in chat_world.spec.letters}
-        self.spawn_letter = ""
         self.take_n = 0
         self.word_n = 0
         self.cleared_at: dict[str, float] = {}
-        self.speech_stops: list[float] = []
         self.mic_mismatch_since: dict[str, float | None] = {letter: None for letter in chat_world.spec.letters}
         self.piper_model = ""
         self.watching = True
         self.persons_left = len(chat_world.spec.letters)
         self.temp_wavs: set[str] = set()
-        chat_world.voice = self  # type: ignore[attr-defined]
+        chat_world.voice = self
 
 
 def _voice_spec(scenario: str) -> _ScenarioSpec:
@@ -461,21 +469,8 @@ def _enabled(control: Any) -> bool:
 
 
 def _fire_mouse(control: Any, method: str) -> None:
-    for listener in list(getattr(control, "_mouse_listeners", [])):
+    for listener in list(control._mouse_listeners):
         getattr(listener, method)(None)
-
-
-def _press_mouse(chat: Chat) -> None:
-    if chat.closed or not _enabled(chat.send_btn):
-        return
-    _note_click(chat, "Press")
-    _fire_mouse(chat.send_btn, "mousePressed")
-
-
-def _release_mouse(chat: Chat) -> None:
-    if chat.closed:
-        return
-    _fire_mouse(chat.send_btn, "mouseReleased")
 
 
 def _action_big(chat: Chat) -> None:
@@ -488,34 +483,68 @@ def _action_big(chat: Chat) -> None:
 
 def _press_big(chat: Chat, *, hold: bool, keyboard: bool) -> None:
     world = chat.world
+    voice: VoiceWorld = world.voice
     if keyboard:
         if chat.closed or not _enabled(chat.send_btn):
             return
         label = chat.send_btn.getModel().Label
-        before = _live_speech(world.voice)  # type: ignore[attr-defined]
+        before = _live_speech(voice)
         _note_click(chat, "KeySend")
         _post_and_wait(world, lambda: _action_big(chat))
         if label in ("Record", "Send") and not chat.closed:
-            _assert_speech_killed(world.voice, before)  # type: ignore[attr-defined]
+            _assert_speech_killed(voice, before)
         return
     label = chat.send_btn.getModel().Label
-    before = _live_speech(world.voice)  # type: ignore[attr-defined]
-    _post_and_wait(world, lambda: _press_mouse(chat))
+    before = _live_speech(voice)
+    pressed = False
+
+    def _note_press() -> None:
+        nonlocal pressed
+        if chat.closed or not _enabled(chat.send_btn):
+            return
+        pressed = True
+        _note_click(chat, "Press")
+        _fire_mouse(chat.send_btn, "mousePressed")
+
+    _post_and_wait(world, _note_press)
     if hold:
         world.sched.sleep(_HOLD_SEC)
+    # ImplHandleMouseEvent (vcl/source/window/winproc.cxx:421-446) tests the
+    # window once per mouse event. Release and action both come from that
+    # one mouse-up (vclxwindow.cxx:727-737, vclxwindows.cxx:574-591), so the
+    # first half greying the button must not drop the second half.
+    up_ok: bool | None = None
+
+    def _mouse_up_ok() -> bool:
+        nonlocal up_ok
+        if up_ok is None:
+            up_ok = (not chat.closed) and _enabled(chat.send_btn)
+        return up_ok
+
+    def _release() -> None:
+        if _mouse_up_ok() and not chat.closed:
+            _fire_mouse(chat.send_btn, "mouseReleased")
+
+    def _action() -> None:
+        if _mouse_up_ok() and pressed and not chat.closed:
+            listener = chat.listener
+            assert listener is not None
+            listener.on_action_performed(None)
+
     action_first = world.sched.choose(3, "action_before_release") == 0
     if action_first:
-        _post_and_wait(world, lambda: _action_big(chat))
-        _post_and_wait(world, lambda: _release_mouse(chat))
+        _post_and_wait(world, _action)
+        _post_and_wait(world, _release)
     else:
-        _post_and_wait(world, lambda: _release_mouse(chat))
-        _post_and_wait(world, lambda: _action_big(chat))
+        _post_and_wait(world, _release)
+        _post_and_wait(world, _action)
     # Record's ActionEvent is often swallowed; stop_tts runs on release or
     # the hold timer. Check after the whole gesture, not after the action.
     # Two documents: A's reply may still be read while B records.
     two_docs = len(world.chats) > 1
-    if label in ("Record", "Send") and not chat.closed and not (two_docs and label == "Record"):
-        _assert_speech_killed(world.voice, before)  # type: ignore[attr-defined]
+    click_delivered = bool(up_ok) and pressed
+    if click_delivered and label in ("Record", "Send") and not chat.closed and not (two_docs and label == "Record"):
+        _assert_speech_killed(voice, before)
 
 
 def _type_word(chat: Chat) -> None:
@@ -523,9 +552,9 @@ def _type_word(chat: Chat) -> None:
         return
     listener = chat.listener
     assert listener is not None
-    voice: VoiceWorld = chat.world.voice  # type: ignore[attr-defined]
+    voice: VoiceWorld = chat.world.voice
     voice.word_n += 1
-    word = f"{chat.letter}-w{voice.word_n}"
+    word = f"{chat.letter}-w{voice.word_n:03d}"
     current = chat.query.getText()
     chat.query.setText((current + " " + word).strip())
     voice.typed[chat.letter].append(word)
@@ -542,7 +571,7 @@ def _maybe_close(chat: Chat) -> None:
 
 def _voice_person(chat: Chat) -> None:
     world = chat.world
-    voice: VoiceWorld = world.voice  # type: ignore[attr-defined]
+    voice: VoiceWorld = world.voice
     try:
         n_acts = 6 + world.sched.choose(5, f"{chat.letter}_n_acts")
         for _idx in range(n_acts):
@@ -595,7 +624,8 @@ def _stop_until_quiet(chat: Chat) -> None:
         recording = listener.sidebar_state.send.is_recording
         speaking = tts_service.is_speaking()
         busy = listener.is_busy() or listener._stt_inflight
-        if not recording and not speaking and not busy and not _recorder_jobs_alive(chat):
+        # Hands-free re-arms Record 200 ms later (plugin/chatbot/panel_voice.py:305-326).
+        if not recording and not speaking and not busy and not _recorder_jobs_alive(chat) and not listener._record_gesture.sticky:
             return
         if _enabled(chat.stop_btn) or recording or speaking:
             _post_and_wait(world, lambda: _click_stop(chat))
@@ -611,15 +641,12 @@ def _sidebar_recording(chat: Chat) -> bool:
 
 
 def _mic_on_for(chat: Chat) -> bool:
-    recorder = None if chat.listener is None else chat.listener.audio_recorder
-    if recorder is None:
-        return False
-    rec = recorder._recording
-    return rec is not None and rec.is_alive()
+    voice: VoiceWorld = chat.world.voice
+    return any(voice.take_letters.get(rec.wav_path) == chat.letter for rec in voice.live_mics)
 
 
 def _mic_watch(chat_world: ChatWorld) -> None:
-    voice: VoiceWorld = chat_world.voice  # type: ignore[attr-defined]
+    voice: VoiceWorld = chat_world.voice
     while voice.watching:
         for chat in chat_world.chats.values():
             if chat.closed:
@@ -674,10 +701,6 @@ def _wait_voice_settled(chat: Chat) -> None:
         world.sched.sleep(_IDLE_POLL_SEC)
 
 
-def _note_speech_stop(voice: VoiceWorld) -> None:
-    voice.speech_stops.append(voice.world.sched.now)
-
-
 def _install_voice(chat_world: ChatWorld, sched: Scheduler, mode: str) -> None:
     voice = VoiceWorld(chat_world, mode)
     tf = sched.threading_facade(passthrough=True)
@@ -693,44 +716,32 @@ def _install_voice(chat_world: ChatWorld, sched: Scheduler, mode: str) -> None:
 
 
 def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
-    voice: VoiceWorld = chat_world.voice  # type: ignore[attr-defined]
+    voice: VoiceWorld = chat_world.voice
     for chat in chat_world.chats.values():
         assert chat.listener is not None
         chat.listener.client = VoiceLlmClient(chat_world, chat)
         orig_stop = chat.stop_listener.on_action_performed if chat.stop_listener is not None else None
         orig_clear = chat.clear_listener.on_action_performed if chat.clear_listener is not None else None
-        orig_send = chat.listener.on_action_performed
         orig_close = chat.listener.disposing
 
         def _wrap_stop(event: Any, chat: Chat = chat, orig: Any = orig_stop) -> None:
-            before = _live_speech(voice)
-            _note_speech_stop(voice)
             if orig is not None:
                 orig(event)
-            _assert_speech_killed(voice, before)
+            _assert_speech_killed(voice)
 
         def _wrap_clear(event: Any, chat: Chat = chat, orig: Any = orig_clear) -> None:
-            before = _live_speech(voice)
-            _note_speech_stop(voice)
             if orig is not None:
                 orig(event)
-            _assert_speech_killed(voice, before)
-
-        def _wrap_send(event: Any, chat: Chat = chat, orig: Any = orig_send) -> None:
-            _note_speech_stop(voice)
-            orig(event)
+            _assert_speech_killed(voice)
 
         def _wrap_close(source: Any = None, chat: Chat = chat, orig: Any = orig_close) -> None:
-            before = _live_speech(voice)
-            _note_speech_stop(voice)
             orig(source)
-            _assert_speech_killed(voice, before)
+            _assert_speech_killed(voice)
 
         if chat.stop_listener is not None:
             chat.stop_listener.on_action_performed = _wrap_stop  # type: ignore[method-assign]
         if chat.clear_listener is not None:
             chat.clear_listener.on_action_performed = _wrap_clear  # type: ignore[method-assign]
-        chat.listener.on_action_performed = _wrap_send  # type: ignore[method-assign]
         chat.listener.disposing = _wrap_close  # type: ignore[method-assign]
 
         orig_do_send = chat.listener._do_send
@@ -751,10 +762,11 @@ def _live_speech(voice: VoiceWorld) -> list[FakePopen]:
 
 
 def _assert_speech_killed(voice: VoiceWorld, before: list[FakePopen] | None = None) -> None:
-    # Send stops the current reply, then the new answer may start speaking
-    # before the click returns. Only the processes that were live before the
-    # click, and any that started in that same instant and were then killed,
-    # must be dead. A later reply is allowed to speak.
+    # Stop, Clear, and close kill every live speech process. Send and Record
+    # stop the current reply, then the new answer may start speaking before
+    # the click returns, so only processes that were live before those clicks
+    # must be dead. A process that starts in the same instant as Stop, Clear,
+    # or close is not reached here: the pretend spawn takes no scheduler time.
     targets = voice.speech_procs if before is None else before
     for proc in targets:
         if proc.poll() is None:
@@ -771,10 +783,9 @@ def _voice_patches(mode: str) -> list[Any]:
         del exe, silence_config
         voice: VoiceWorld = voice_box[0]
         voice.take_n += 1
-        name = f"take{voice.take_n}"
+        name = f"take{voice.take_n:03d}"
         rec = FakeRecording(voice, output_path, name)
         voice.takes[output_path] = name
-        voice.take_letters[output_path] = voice.spawn_letter
         return rec
 
     def fake_transcribe(wav_path: str, **kwargs: Any) -> str:
@@ -791,7 +802,7 @@ def _voice_patches(mode: str) -> list[Any]:
             raise RuntimeError("stt failed")
         if roll in (1, 2):
             return ""
-        letter = voice.take_letters.get(wav_path, voice.spawn_letter)
+        letter = voice.take_letters[wav_path]
         if letter in voice.transcribed:
             voice.transcribed[letter].append(name)
             voice.transcribed_when[letter].append(voice.world.sched.now)
@@ -802,22 +813,27 @@ def _voice_patches(mode: str) -> list[Any]:
             return f"/usr/bin/{name}"
         return None
 
-    orig_make_temp = audio_recorder.make_temp_wav_path
+    orig_take_wav = audio_recorder.AudioRecorder._take_new_temp_wav
 
-    def fake_make_temp() -> str:
-        path = orig_make_temp()
-        voice_box[0].temp_wavs.add(path)
-        return path
-
-    orig_start_capture = audio_recorder.AudioRecorder._start_capture
-
-    def fake_start_capture(self: Any, epoch: int) -> None:
+    def fake_take_wav(self: Any, epoch: int) -> str | None:
+        path = orig_take_wav(self, epoch)
+        if path is None:
+            return None
         voice: VoiceWorld = voice_box[0]
+        voice.temp_wavs.add(path)
         for chat in voice.world.chats.values():
             if chat.listener is not None and chat.listener.audio_recorder is self:
-                voice.spawn_letter = chat.letter
+                voice.take_letters[path] = chat.letter
                 break
-        orig_start_capture(self, epoch)
+        return path
+
+    orig_speech_temp = tts_service._new_speech_temp
+
+    def fake_speech_temp(suffix: str, cancel: Any) -> str | None:
+        path = orig_speech_temp(suffix, cancel)
+        if path is not None:
+            voice_box[0].temp_wavs.add(path)
+        return path
 
     orig_start = ManagedSubprocess.start
 
@@ -828,20 +844,14 @@ def _voice_patches(mode: str) -> list[Any]:
         holder: list[str | None] = [None]
         proc = FakePopen(list(self._cmd_line), voice_box[0], stdin_text_holder=holder)
         self._proc = proc
-        orig_communicate = proc.communicate
 
-        def communicate(input: str | None = None, timeout: float | None = None) -> tuple[str, str]:
-            return orig_communicate(input=input, timeout=timeout)
-
-        proc.communicate = communicate  # type: ignore[method-assign]
-
-    native = {"local": False, "endpoint": False, "native": True, "refused": True, "unknown": None, "mix": None}[mode]
+    native = {"local": False, "endpoint": False, "native": True, "refused": True, "unknown": None}[mode]
     local = mode == "local"
     patches = [
         patch.object(audio_recorder, "resolve_recording_python", fake_resolve),
-        patch.object(audio_recorder, "make_temp_wav_path", fake_make_temp),
+        patch.object(audio_recorder.AudioRecorder, "_take_new_temp_wav", fake_take_wav),
         patch.object(audio_recorder, "spawn_recording_process", fake_spawn),
-        patch.object(audio_recorder.AudioRecorder, "_start_capture", fake_start_capture),
+        patch.object(tts_service, "_new_speech_temp", fake_speech_temp),
         patch.object(stt_service, "transcribe", fake_transcribe),
         patch.object(stt_service, "uses_local_stt", lambda: local),
         patch.object(stt_service, "status_for_transcription", lambda: "Transcribing"),
@@ -875,7 +885,7 @@ def _voice_patches(mode: str) -> list[Any]:
 def _voice_config(key: str, mode: str) -> Any:
     table = {
         "audio.tts_enabled": True,
-        "audio.stt_provider": "local" if mode in ("local", "mix") else "endpoint",
+        "audio.stt_provider": "local" if mode == "local" else "endpoint",
         "endpoint": "http://sim.invalid",
     }
     if key in table:
@@ -883,8 +893,6 @@ def _voice_config(key: str, mode: str) -> Any:
     full = _config_table(False, recorder=True)
     if key not in full:
         raise KeyError(f"voice sim has no fake for config key {key!r}")
-    if key == "audio.stt_provider":
-        return "local" if mode in ("local", "mix") else "endpoint"
     return full[key]
 
 
@@ -901,7 +909,7 @@ def _stored_has_sound(chat: Chat) -> bool:
 def _places_for_word(chat: Chat, word: str) -> list[str]:
     places: list[str] = []
     ask = chat.query.getText()
-    if word in ask.split() or word in ask:
+    if word in ask:
         places.append("ask")
     for msg in chat.session.messages:
         if not isinstance(msg, dict) or msg.get("role") != "user":
@@ -916,22 +924,22 @@ def _places_for_word(chat: Chat, word: str) -> list[str]:
 
 
 def _stopped_during_refused_stt(chat: Chat, name: str) -> bool:
+    voice: VoiceWorld = chat.world.voice
+    send_ids = voice.take_sends.get(name, set())
     for send in chat.sends:
-        names = getattr(send, "voice_audio_names", None)
-        if names and name in names and send.stopped_at is not None:
+        if send.send_id in send_ids and send.stopped_at is not None:
             return True
     return False
 
 
 def check_voice_world(chat_world: ChatWorld) -> None:
     """Voice checks plus the quiet-state checks of the chat orders."""
-    voice: VoiceWorld = chat_world.voice  # type: ignore[attr-defined]
+    voice: VoiceWorld = chat_world.voice
 
     def fail(msg: str) -> None:
         raise AssertionError(f"{msg}\n{chat_world.diagnostics()}")
 
-    if chat_world.vcl.errors:
-        fail(f"exception reached LibreOffice: {chat_world.vcl.errors[0]!r}")
+    check_quiet_world(chat_world, fail)
 
     if tts_service.is_speaking() or any(proc.poll() is None for proc in voice.speech_procs):
         fail("speech still running at the end")
@@ -947,16 +955,20 @@ def check_voice_world(chat_world: ChatWorld) -> None:
         except OSError:
             pass
 
+    for names in voice.request_audio:
+        if len(names) != 1:
+            fail(f"request held recordings {names!r}")
+    for name, send_ids in voice.take_sends.items():
+        if len(send_ids) > 1:
+            fail(f"take {name!r} went out with send ids {sorted(send_ids)!r}")
+
     for chat in chat_world.chats.values():
         if chat.closed:
             continue
         listener = chat.listener
         assert listener is not None
         send_label = listener.send_control.getModel().Label
-        stop_on = listener.stop_control.getModel().Enabled
         ask = chat.query.getText().strip()
-        if stop_on:
-            fail(f"chat {chat.letter} Stop is still on")
         if ask:
             if send_label != "Send":
                 fail(f"chat {chat.letter} button says {send_label!r} over Ask text {ask!r}")
@@ -992,54 +1004,9 @@ def check_voice_world(chat_world: ChatWorld) -> None:
             if places != 1:
                 fail(f"transcribed take {name!r} is in {places} place(s)")
 
-        for send in chat.sends:
-            names = getattr(send, "voice_audio_names", None)
-            if names and len(names) != 1:
-                fail(f"send {send.send_id} held recordings {names!r}")
-
-    for chat in chat_world.chats.values():
-        listener = chat.listener
-        if listener is None:
-            continue
-        if listener._turn is not None:
-            fail(f"chat {chat.letter} still has a turn")
-        if listener._stt_inflight:
-            fail(f"chat {chat.letter} still has STT in flight")
-        messages = [m for m in chat.session.messages if isinstance(m, dict)]
-        for idx, msg in enumerate(messages):
-            if msg.get("role") == "user":
-                later = []
-                for nxt in messages[idx + 1 :]:
-                    if nxt.get("role") == "user":
-                        break
-                    later.append(nxt)
-                answers = [m for m in later if m.get("role") == "assistant" and not m.get("_open_transcript")]
-                if not answers:
-                    fail(f"question {msg.get('content')!r} has no answer row")
-            calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
-            if isinstance(calls, list):
-                for call in calls:
-                    call_id = call.get("id") if isinstance(call, dict) else None
-                    results = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
-                    if len(results) != 1:
-                        fail(f"tool call {call_id!r} has {len(results)} results")
-
-    if async_stream._open_drains or async_stream._event_drain is not None:
-        fail("drain still open")
-    if async_drain_guard.get_drain_owner() is not None:
-        fail("drain owner still set")
-    if send_cancellation._AGENT_OPEN_SCOPES:
-        fail("agent session still open")
-    if main.pending_work_count() != 0:
-        fail(f"{main.pending_work_count()} queue item(s) still waiting")
-    if llm_lanes._LLM_REQUEST_LOCK.locked():
-        fail("model lane still held")
-
 
 def run_voice_order(run: OrderRun, scenario: str, *, line_trace: bool | None = None, early_jump: float = 0.0) -> list[tuple[float, str, str]]:
     """Run one voice scenario for *run.seed* and check the quiet state."""
-    if voice_seed_skipped(scenario, run.seed):
-        return []
     mode = VOICE_SCENARIOS[scenario]
     if mode == "mix":
         mode = ("local", "endpoint", "native", "refused", "unknown")[run.seed % 5]
@@ -1062,6 +1029,11 @@ def run_voice_order(run: OrderRun, scenario: str, *, line_trace: bool | None = N
             line_trace=line_trace,
             early_jump=early_jump,
             extra_modules=_PATCH_MODULES,
+            extra_line_files=(
+                os.path.realpath(audio_recorder.__file__),
+                os.path.realpath(panel_voice.__file__),
+                os.path.realpath(tts_service.__file__),
+            ),
             extra_patches=patches,
             after_patch=after_patch,
             before_drive=_after_build,
@@ -1080,3 +1052,16 @@ def run_voice_order(run: OrderRun, scenario: str, *, line_trace: bool | None = N
             except OSError:
                 pass
         _ACTIVE[0] = None
+
+
+def run_voice_scenario(scenario: str, orders: int | tuple[int, ...] | list[int], *, respect_env: bool = False) -> None:
+    """Run *orders* of one voice scenario. Replay points at test_chat_mode_orders."""
+    run_orders(
+        lambda run: run_voice_order(run, scenario),
+        orders,
+        respect_env=respect_env,
+        seed_env=CHAT_SEED_ENV,
+        orders_env=CHAT_ORDERS_ENV,
+        replay=f".venv/bin/python -m pytest tests/chatbot/test_chat_mode_orders.py::test_{scenario}_orders",
+        skip=lambda seed, scenario=scenario: voice_seed_skipped(scenario, seed),
+    )

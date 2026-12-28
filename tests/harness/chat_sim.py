@@ -30,7 +30,13 @@ from plugin.audio import stt_service
 from plugin.chatbot import compaction
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, ChatSession
 from plugin.chatbot.compaction import CompactResult
-from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
+from plugin.chatbot.panel import (
+    ClearButtonListener,
+    SendButtonListener,
+    StopButtonListener,
+    attach_record_mouse_listener,
+    attach_stop_mouse_listener,
+)
 from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
 from plugin.chatbot.send_state import SendEvent, SendEventKind
@@ -92,6 +98,7 @@ class FakeControl:
     def __init__(self, *, label: str = "", text: str = "", enabled: bool = True) -> None:
         self._model = _ControlModel(label=label, text=text, enabled=enabled)
         self._text = text
+        self._mouse_listeners: list[Any] = []
 
     def getModel(self) -> _ControlModel:
         return self._model
@@ -113,13 +120,11 @@ class FakeControl:
         return None
 
     def addMouseListener(self, listener: Any) -> None:
-        self._mouse_listeners = getattr(self, "_mouse_listeners", [])
         self._mouse_listeners.append(listener)
 
     def removeMouseListener(self, listener: Any) -> None:
-        listeners = getattr(self, "_mouse_listeners", [])
-        if listener in listeners:
-            listeners.remove(listener)
+        if listener in self._mouse_listeners:
+            self._mouse_listeners.remove(listener)
 
 
 class FakeRichTextWidget:
@@ -711,6 +716,7 @@ class ChatWorld:
         self.selection_tasks: dict[str, SelectionTaskRecord] = {}
         self.peer_messages: list[str] = []
         self.voice_takes: dict[str, tuple[SendRecord, str]] = {}
+        self.voice: Any = None
         self.registry = _sim_registry()
         # The loop needs this world, so it is built here rather than passed in.
         # It uses the scheduler facade, not the later module patches.
@@ -1069,8 +1075,6 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
     chat.stop_listener = StopButtonListener(listener)
     chat.clear_listener = ClearButtonListener(chat.session, chat.status, listener, greeting="")
     if recorder:
-        from plugin.chatbot.panel import attach_record_mouse_listener, attach_stop_mouse_listener
-
         attach_record_mouse_listener(chat.send_btn, listener)
         attach_stop_mouse_listener(chat.stop_btn, listener)
     world.chats[letter] = chat
@@ -1440,12 +1444,8 @@ def _count_piece(haystack: str, piece: str) -> int:
         pos = found + len(token)
 
 
-def check_world(world: ChatWorld) -> None:
-    """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
-
-    def fail(msg: str) -> None:
-        raise AssertionError(f"{msg}\n{world.diagnostics()}")
-
+def check_quiet_world(world: ChatWorld, fail: Callable[[str], None]) -> None:
+    """Shared quiet-state, answer-row, and leftover checks for chat and voice orders."""
     if world.vcl.errors:
         fail(f"exception reached LibreOffice: {world.vcl.errors[0]!r}")
 
@@ -1483,15 +1483,67 @@ def check_world(world: ChatWorld) -> None:
                 fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
         if chat.closed:
             continue
+        if listener.stop_control.getModel().Enabled:
+            fail(f"chat {chat.letter} Stop is still on")
+        if listener._send_cancellation is not None:
+            fail(f"chat {chat.letter} still has a send scope")
+
+        messages = [m for m in chat.session.messages if isinstance(m, dict)]
+        for idx, msg in enumerate(messages):
+            if msg.get("role") == "user":
+                later = []
+                for nxt in messages[idx + 1 :]:
+                    if nxt.get("role") == "user":
+                        break
+                    later.append(nxt)
+                answers = [m for m in later if m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT)]
+                if not answers:
+                    fail(f"question {msg.get('content')!r} has no answer row")
+            calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
+            if isinstance(calls, list):
+                for call in calls:
+                    call_id = call.get("id") if isinstance(call, dict) else None
+                    results = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
+                    if len(results) != 1:
+                        fail(f"tool call {call_id!r} has {len(results)} results")
+                    content = results[0].get("content")
+                    if isinstance(content, str) and "SendCancelled" in content:
+                        fail(f"tool {call_id!r} failed with SendCancelled")
+
+    if len(peer_queue) != 0:
+        fail(f"{len(peer_queue)} peer turn(s) still queued")
+    if async_stream._open_drains or async_stream._event_drain is not None:
+        fail("drain still open")
+    if async_drain_guard.get_drain_owner() is not None:
+        fail("drain owner still set")
+    if send_cancellation._AGENT_OPEN_SCOPES:
+        fail("agent session still open")
+    if main.pending_work_count() != 0:
+        fail(f"{main.pending_work_count()} queue item(s) still waiting")
+    if llm_lanes._LLM_REQUEST_LOCK.locked():
+        fail("model lane still held")
+    if world.vcl.callbacks or world.vcl.clicks:
+        fail("VCL still has callbacks or clicks")
+
+
+def check_world(world: ChatWorld) -> None:
+    """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
+
+    def fail(msg: str) -> None:
+        raise AssertionError(f"{msg}\n{world.diagnostics()}")
+
+    check_quiet_world(world, fail)
+
+    for chat in world.chats.values():
+        listener = chat.listener
+        assert listener is not None
+        if chat.closed:
+            continue
         send_model = listener.send_control.getModel()
         stop_model = listener.stop_control.getModel()
         clear_model = listener.clear_control.getModel()
-        if stop_model.Enabled:
-            fail(f"chat {chat.letter} Stop is still on")
         if (send_model.Label, stop_model.Label, clear_model.Label) != ("Send", "Stop", "Clear"):
             fail(f"chat {chat.letter} buttons still read {send_model.Label!r}/{stop_model.Label!r}/{clear_model.Label!r}")
-        if listener._send_cancellation is not None:
-            fail(f"chat {chat.letter} still has a send scope")
 
         stored = _stored_text(chat)
         painted = chat.response.getText()
@@ -1574,25 +1626,6 @@ def check_world(world: ChatWorld) -> None:
 
         messages = [m for m in chat.session.messages if isinstance(m, dict)]
         for idx, msg in enumerate(messages):
-            if msg.get("role") == "user":
-                later = []
-                for nxt in messages[idx + 1 :]:
-                    if nxt.get("role") == "user":
-                        break
-                    later.append(nxt)
-                answers = [m for m in later if m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT)]
-                if not answers:
-                    fail(f"question {msg.get('content')!r} has no answer row")
-            calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
-            if isinstance(calls, list):
-                for call in calls:
-                    call_id = call.get("id") if isinstance(call, dict) else None
-                    results = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
-                    if len(results) != 1:
-                        fail(f"tool call {call_id!r} has {len(results)} results")
-                    content = results[0].get("content")
-                    if isinstance(content, str) and "SendCancelled" in content:
-                        fail(f"tool {call_id!r} failed with SendCancelled")
             # Tool lines stay as open rows in history. Only a leftover last
             # open row means the turn never closed (except when the latest voice take stopped or failed).
             if msg.get(OPEN_TRANSCRIPT) and idx == len(messages) - 1:
@@ -1712,21 +1745,6 @@ def check_world(world: ChatWorld) -> None:
         if world.mcp_results != expected:
             fail(f"MCP calls returned {world.mcp_results!r}")
 
-    if len(peer_queue) != 0:
-        fail(f"{len(peer_queue)} peer turn(s) still queued")
-    if async_stream._open_drains or async_stream._event_drain is not None:
-        fail("drain still open")
-    if async_drain_guard.get_drain_owner() is not None:
-        fail("drain owner still set")
-    if send_cancellation._AGENT_OPEN_SCOPES:
-        fail("agent session still open")
-    if main.pending_work_count() != 0:
-        fail(f"{main.pending_work_count()} queue item(s) still waiting")
-    if llm_lanes._LLM_REQUEST_LOCK.locked():
-        fail("model lane still held")
-    if world.vcl.callbacks or world.vcl.clicks:
-        fail("VCL still has callbacks or clicks")
-
 
 @dataclass(frozen=True)
 class _ScenarioSpec:
@@ -1803,6 +1821,7 @@ def world(
     early_jump: float = 0.0,
     spec: _ScenarioSpec | None = None,
     extra_modules: tuple[Any, ...] = (),
+    extra_line_files: tuple[str, ...] = (),
     extra_patches: list[Any] | None = None,
     after_patch: Callable[[ChatWorld, Scheduler], None] | None = None,
     before_drive: Callable[[ChatWorld, FakeContext], None] | None = None,
@@ -1812,7 +1831,7 @@ def world(
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
     use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
     choose = random_chooser(seed)
-    line_files = _LINE_FILES if use_line else ()
+    line_files = (_LINE_FILES + extra_line_files) if use_line else ()
     line_share = 0.03 if use_line else 0.0
 
     orig_policy = MainThread._policy
@@ -1918,6 +1937,7 @@ def world(
 
 def run_chat_order(run: OrderRun, scenario: str, *, line_trace: bool | None = None, early_jump: float = 0.0) -> list[tuple[float, str, str]]:
     """Run one scenario for *run.seed* and check the quiet state."""
+    # Cycle: voice_sim imports chat_sim for the shared world and quiet checks.
     from tests.harness.voice_sim import VOICE_SCENARIOS, run_voice_order
 
     if scenario in VOICE_SCENARIOS:
