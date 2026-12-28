@@ -74,6 +74,7 @@ class MockDummyToolCallingClass(ToolCallingMixin):
         self.get_document_model = MagicMock(return_value=None)
         self.responses = []
         self.statuses = []
+        self.restored_queries = []
         self._orphan_send_outcome = None
         self.rich_text_widget = None
         self.response_control = None
@@ -86,6 +87,9 @@ class MockDummyToolCallingClass(ToolCallingMixin):
 
     def _set_status(self, text):
         self.statuses.append(text)
+
+    def _restore_query_text(self, text):
+        self.restored_queries.append(text)
 
     def rerender_rich_text_session(self) -> bool:
         return False
@@ -1983,3 +1987,48 @@ def test_stop_during_unlock_prompt_ends_turn_stopped(test_instance, mock_get_too
         items.append(q.get_nowait())
     assert items == [(StreamQueueKind.STOPPED,)]
     assert client.stream_request_with_tools.call_count == 0
+
+
+def test_early_setup_errors_restore_query_unless_peer(test_instance, mock_get_tools):
+    from plugin.framework.errors import UnoObjectError
+
+    # 1. Bad API settings
+    with patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(False, "Missing API key")):
+        test_instance._do_send_chat_with_tools("my question", MagicMock(), "writer")
+    assert test_instance.restored_queries == ["my question"]
+
+    # 2. Failed tool schema fetch (slash command restores command text, not expanded prompt)
+    test_instance.restored_queries.clear()
+    mock_get_tools.get_schemas.side_effect = RuntimeError("boom")
+    test_instance._do_send_chat_with_tools(
+        "expanded prompt",
+        MagicMock(),
+        "writer",
+        user_transcript_text="/summarize",
+    )
+    assert test_instance.restored_queries == ["/summarize"]
+
+    # 3. Document closed (UnoObjectError)
+    test_instance.restored_queries.clear()
+    mock_get_tools.get_schemas.side_effect = None
+    mock_get_tools.get_schemas.return_value = [{"name": "test_tool"}]
+    with patch.object(test_instance.session, "refresh_document_context", side_effect=UnoObjectError("closed")):
+        test_instance._do_send_chat_with_tools("read me", MagicMock(), "writer")
+    assert test_instance.restored_queries == ["read me"]
+
+    # 4. Generic document read error
+    test_instance.restored_queries.clear()
+    with patch.object(test_instance.session, "refresh_document_context", side_effect=RuntimeError("disk err")):
+        test_instance._do_send_chat_with_tools("read me too", MagicMock(), "writer")
+    assert test_instance.restored_queries == ["read me too"]
+
+    # Peer sends (skip_append_user=True) never cleared Ask, so must not restore into it.
+    test_instance.restored_queries.clear()
+    with patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(False, "Missing API key")):
+        test_instance._do_send_chat_with_tools(
+            "peer body",
+            MagicMock(),
+            "writer",
+            skip_append_user=True,
+        )
+    assert test_instance.restored_queries == []

@@ -130,17 +130,15 @@ def test_planted_vcl_pump_without_send_scope() -> None:
             _run_scenario("repaint_two", 400)
 
 
-@pytest.mark.parametrize(
-    ("scenario", "seeds", "failure"),
-    [("image_and_chat", (88, 240), "neither an answer nor a chosen tool failure"), ("selection_and_chat", (117, 237), "errored unexpectedly")],
-)
-def test_planted_late_drain_owner_release(scenario: str, seeds: tuple[int, ...], failure: str) -> None:
-    # The other chat's send has closed but still owns the pump, so the refusal is a fault.
+def test_planted_late_drain_owner_release() -> None:
+    # The other chat's send has closed but still owns the pump, so image_and_chat
+    # refuses with a fault. Edit Selection waits for drain idle on task 0 too
+    # (plugin/chatbot/selection.py), so it no longer errors on a late release.
     with planted(
         async_stream._EventDrain,
         "_finish",
         "release_drain_owner()",
         "main.post(release_drain_owner, bound_scope=None)",
     ):
-        with pytest.raises(OrderFailure, match=failure):
-            _run_scenario(scenario, seeds)
+        with pytest.raises(OrderFailure, match="neither an answer nor a chosen tool failure"):
+            _run_scenario("image_and_chat", (88, 240))

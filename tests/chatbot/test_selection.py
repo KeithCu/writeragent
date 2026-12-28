@@ -294,6 +294,70 @@ def test_stream_completion_tasks_waits_for_existing_owner():
         _drain_idle_callbacks.extend(original_callbacks)
 
 
+def test_stream_completion_tasks_waits_for_existing_owner_before_first_task():
+    from plugin.framework.async_drain_guard import _notify_drain_idle
+
+    client = MagicMock()
+    ctx = MagicMock()
+    tasks = [StreamCompletionTask("first", "sys", 10)]
+    errors = []
+    completed_prompts = []
+
+    original_callbacks = list(_drain_idle_callbacks)
+    _drain_idle_callbacks.clear()
+    reset_sentry_state()
+
+    try:
+        def fake_stream_completion(
+            ctx_arg,
+            client_arg,
+            prompt,
+            sys_prompt,
+            max_tokens,
+            apply_chunk,
+            on_done,
+            on_error,
+            **kwargs,
+        ):
+            if get_drain_owner() is not None:
+                on_error(RuntimeError(f"nested drain: {get_drain_owner()}"))
+                return
+            acquire_drain_owner("stream")
+
+            def finish():
+                completed_prompts.append(prompt)
+                release_drain_owner()
+                on_done()
+
+            ctx_arg.finish_callbacks.append(finish)
+
+        ctx.finish_callbacks = []
+        acquire_drain_owner("stream")
+
+        with (
+            patch("plugin.chatbot.selection.stream_completion", side_effect=fake_stream_completion),
+            patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+        ):
+            stream_completion_tasks(ctx, client, tasks, lambda t: (MagicMock(), errors.append))
+            assert ctx.finish_callbacks == []
+            assert errors == []
+
+            release_drain_owner()
+            _notify_drain_idle()
+
+            assert len(ctx.finish_callbacks) == 1
+            ctx.finish_callbacks.pop(0)()
+            _notify_drain_idle()
+
+        assert not errors
+        assert completed_prompts == ["first"]
+        assert list(_drain_idle_callbacks) == []
+    finally:
+        reset_sentry_state()
+        _drain_idle_callbacks.clear()
+        _drain_idle_callbacks.extend(original_callbacks)
+
+
 def test_prompt_for_edit_instructions_long_error_does_not_raise_contract_error():
     from plugin.chatbot.selection import prompt_for_edit_instructions
     from plugin.framework.deal_shim import DEAL_MAX_MSGID

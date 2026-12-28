@@ -94,6 +94,7 @@ from plugin.chatbot.chat_sidebar_mode import (
 from plugin.chatbot.panel_events import PanelEventsController, relabel_button
 from plugin.chatbot.panel_voice import (
     PanelVoiceController,
+    is_tts_speaking,
     join_voice_text,
     stop_tts,
     stop_playback_if_speaking,
@@ -307,7 +308,7 @@ def _continue_do_send(
         log.exception("_do_send: agent backend check failed")
         host._fail_send(
             _("[Agent backend error: {0}]").format(exc),
-            restore_query=query_text,
+            restore_query=slash_transcript_line or query_text,
         )
         return
 
@@ -948,7 +949,11 @@ class SendButtonListener(BaseActionListener):
                 # back to Send (disabled).
                 if self._approval_event is None:
                     self._button_action = _LABEL_ACTION_MAP[effect.send_label]
-                    self._set_button_states(effect.send_enabled, effect.stop_enabled)
+                    # Keep Stop enabled while TTS reads aloud so typing in Ask
+                    # does not drop the playback-only Stop button (TTS is not
+                    # part of SendButtonState).
+                    stop_enabled = effect.stop_enabled or is_tts_speaking()
+                    self._set_button_states(effect.send_enabled, stop_enabled)
 
                     if self.send_control and self.send_control.getModel():
                         with suppress_disposed("relabel send_control", logger=log):
@@ -1031,6 +1036,11 @@ class SendButtonListener(BaseActionListener):
                 if session is not None:
                     session.note_user_wants_query()
                     session.restore_focus()
+
+                # Clear any pending inline approval card and global
+                # waiting_for_user flag before the following UpdateUIEffect
+                # updates Send/Stop (matches disposing()).
+                self._events.finish_inline_web_approval(False)
 
                 # Drop later worker callbacks. The drain still closes this
                 # turn: the stop line is written onto the session, then the
@@ -1496,7 +1506,7 @@ class SendButtonListener(BaseActionListener):
 
             turn = current_turn(self)
             if turn is None or not turn.stored_user_row():
-                self._restore_query_text(query_text)
+                self._restore_query_text(slash_transcript_line or query_text)
             raise
 
     # PeerListener (plugin/doc/peer_message.py)

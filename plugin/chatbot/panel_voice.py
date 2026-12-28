@@ -50,6 +50,14 @@ def stop_tts() -> None:
         log.debug("stop_speech failed", exc_info=True)
 
 
+def is_tts_speaking() -> bool:
+    """Return True when TTS speech synthesis or playback is active."""
+    # Lazy: heavy/optional TTS backend.
+    from plugin.audio.tts_service import is_speaking
+
+    return bool(is_speaking())
+
+
 def stop_playback_if_speaking(host: Any) -> bool:
     """Stop speech if it is playing. True means this click is used up.
 

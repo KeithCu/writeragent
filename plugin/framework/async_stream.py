@@ -59,6 +59,7 @@ from plugin.framework.stream_batch import (
 )
 from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.errors import format_error_payload
+from plugin.framework.i18n import _
 from plugin.framework.async_drain_guard import (
     NestedDrainOwnerError,
     acquire_drain_owner,
@@ -1222,7 +1223,8 @@ def run_async_worker_with_drain(
     existing_owner = get_drain_owner()
     if existing_owner is not None:
         clear_drain_capture()
-        nested = NestedDrainOwnerError(f"Nested stream drain while {existing_owner!r} already owns the UI pump")
+        log.warning("Nested stream drain rejected while %r already owns the UI pump", existing_owner)
+        nested = NestedDrainOwnerError(_("Another request is already running. Wait for it to finish and try again."))
         if on_error_fn:
             try:
                 on_error_fn(format_error_payload(nested))

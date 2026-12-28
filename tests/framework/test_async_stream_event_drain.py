@@ -1095,3 +1095,28 @@ def test_event_drain_ends_on_listener_boundary_from_slice_stop() -> None:
         assert rearm.pending == []
     finally:
         _clear_event_drain()
+
+
+def test_run_async_worker_with_drain_busy_owner_reports_friendly_message() -> None:
+    from plugin.framework.async_drain_guard import acquire_drain_owner, release_drain_owner
+    from plugin.framework.async_stream import run_async_worker_with_drain
+
+    _clear_event_drain()
+    errors: list[Any] = []
+    acquire_drain_owner("stream")
+    try:
+        run_async_worker_with_drain(
+            None,
+            lambda _q: None,
+            None,
+            None,
+            errors.append,
+            name="test-nested",
+        )
+    finally:
+        release_drain_owner()
+        _clear_event_drain()
+
+    assert len(errors) == 1
+    assert errors[0]["message"] == "Another request is already running. Wait for it to finish and try again."
+    assert "Nested stream drain" not in errors[0]["message"]

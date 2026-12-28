@@ -903,6 +903,34 @@ def test_run_slash_compact_sync_invalid_api_key_401():
     assert outcome == "error"
 
 
+def test_run_slash_compact_sync_blocking_wait_stopped_returns_cancelled():
+    from contextlib import contextmanager
+
+    from plugin.chatbot.slash_commands import run_slash_compact_sync
+    from plugin.framework.errors import BlockingWaitStopped
+    from plugin.framework.send_cancellation import SendCancellation
+
+    @contextmanager
+    def _stopped_lane(**_kwargs):
+        raise BlockingWaitStopped("stopped")
+        yield  # pragma: no cover
+
+    client = SimpleNamespace(config={"api_key": "", "model": "llama3", "endpoint": "http://127.0.0.1:11434/v1"})
+    with (
+        patch("plugin.framework.config.get_config", return_value=True),
+        patch("plugin.framework.llm_lanes.llm_request_lane", _stopped_lane),
+    ):
+        line, outcome = run_slash_compact_sync(
+            focus="",
+            session=SimpleNamespace(messages=[{"role": "user", "content": "hi"}]),
+            cancel=SendCancellation(),
+            client=client,
+            tools=[],
+        )
+    assert line.strip() == "Compaction cancelled."
+    assert outcome == "stopped"
+
+
 def test_run_remember_writes_user_md(tmp_path, monkeypatch):
     from plugin.chatbot.memory import MemoryStore
 

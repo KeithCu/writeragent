@@ -388,6 +388,39 @@ class TestSendDispose:
         assert ev.is_set()
         assert ev.approved is False
 
+    def test_stop_send_effect_closes_pending_inline_approval(self) -> None:
+        import threading
+        import plugin.framework.logging as logging_mod
+
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        stop_model = MagicMock()
+        clear_model = MagicMock()
+        listener.send_control.getModel.return_value = send_model
+        listener.stop_control.getModel.return_value = stop_model
+        listener.clear_control = MagicMock()
+        listener.clear_control.getModel.return_value = clear_model
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        ev = threading.Event()
+        listener._events.begin_inline_web_approval("search query", ev)
+        assert listener._approval_event is ev
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+
+        listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+
+        assert listener._approval_event is None
+        assert listener._approval_ui_backup is None
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert ev.is_set()
+        assert ev.approved is False
+        assert listener._stop_button_action == ButtonAction.IGNORE
+        assert listener._clear_button_action == ButtonAction.IGNORE
+        assert send_model.Enabled is False
+        assert stop_model.Enabled is True
+
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
         listener = _make_send_listener()
         listener._panel_teardown = True
@@ -3673,3 +3706,61 @@ class TestStopDuringSetup:
         assert status.getText() == "Ready"
         assert appended == []
         assert listener.sidebar_state.send.has_text is True
+
+
+def test_text_updated_while_speaking_keeps_stop_enabled() -> None:
+    listener = _make_send_listener()
+    stop_model = MagicMock()
+    stop_model.Enabled = True
+    listener.send_control.getModel.return_value = MagicMock()
+    listener.stop_control.getModel.return_value = stop_model
+    listener.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.IDLE, False, False, True),
+        tool_loop=None,
+    )
+
+    with patch("plugin.audio.tts_service.is_speaking", return_value=True):
+        listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+
+    assert stop_model.Enabled is True
+
+
+def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> None:
+    from plugin.chatbot.panel import _continue_do_send
+    from plugin.chatbot.slash_commands import SlashRun, parse_slash_text
+
+    listener = _make_send_listener()
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.cached_doc_type = "writer"
+    listener.query_control = MagicMock()
+    listener.query_control.getModel.return_value = MagicMock()
+    listener.query_control.getModel().Text = "/summarize"
+    listener.frame_session = MagicMock()
+    restored: list[str] = []
+    listener._restore_query_text = restored.append  # type: ignore[assignment]
+    parsed = parse_slash_text("/summarize")
+    assert parsed is not None
+    cmd, _arg = parsed
+
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.chatbot.panel.slash_answer_is_local_only", return_value=False),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model", side_effect=RuntimeError("boom")),
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    restored.clear()
+    with (
+        patch("plugin.chatbot.panel.dispatch_sidebar_send", return_value=False),
+        patch("plugin.acp.registry.normalize_backend_id", side_effect=RuntimeError("acp boom")),
+    ):
+        _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
+
+    assert restored == ["/summarize"]

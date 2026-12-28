@@ -252,11 +252,11 @@ def stream_completion_tasks(
         if cancel is not None and cancel.is_cancelled():
             finish_once()
             return
-        if task_index > 0 and get_drain_owner() is not None:
-            schedule_next_when_idle()
-            return
         if task_index >= len(tasks):
             finish_once()
+            return
+        if get_drain_owner() is not None:
+            schedule_next_when_idle()
             return
         task = tasks[task_index]
         task_index += 1

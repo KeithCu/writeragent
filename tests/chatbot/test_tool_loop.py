@@ -69,6 +69,7 @@ class FakePanel(ToolCallingMixin):
         self.image_model_selector = Mock()
         self._append_response = Mock()
         self._set_status = Mock()
+        self._restore_query_text = Mock()
         self.spawn_llm_worker = Mock()
         self.spawn_final_stream = Mock()
         self.get_document_model = Mock(return_value=None)

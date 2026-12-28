@@ -780,8 +780,8 @@ def inline_approval_callback(turn: TurnController | None, cancel: SendCancellati
         event = threading.Event()
         if not put_for_turn(turn, (StreamQueueKind.APPROVAL_REQUIRED, query_for_engine, tool_name, event)):
             return (False, None)
-        # wait_for_approval also wakes on Stop: the Stop button cancels the scope
-        # without setting the event.
+        # wait_for_approval also wakes if the scope is cancelled without setting
+        # the event.
         if not wait_for_approval(event, cancel) or not getattr(event, "approved", False):
             put_for_turn(turn, (StreamQueueKind.STOPPED,))
             return (False, None)
