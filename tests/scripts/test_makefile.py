@@ -197,6 +197,20 @@ def test_make_test_bot_defaults_to_pr_tier_and_skips_roundtrip_full() -> None:
     out_pytest = _make_dry_run("pytest")
     assert "not nightly" not in out_pytest
     assert "and nightly" not in out_pytest
+    assert "--cov" not in out_pytest
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_make_coverage_runs_unit_pytest_with_html_report_and_no_fail_under() -> None:
+    """Local and CI coverage must collect plugin/compute_service HTML without a percentage gate."""
+    out = _make_dry_run("coverage")
+    assert "--cov" in out
+    assert "--cov-report=html" in out
+    assert "--cov-report=term-missing:skip-covered" in out
+    assert "--cov-fail-under" not in out
+    assert "not slow and not integration" in out
+    assert "--ignore-glob=" in out
+    assert "*_uno.py" in out
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
