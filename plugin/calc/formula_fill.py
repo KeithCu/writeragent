@@ -238,7 +238,9 @@ def _read_row(s: str, i: int) -> tuple[int, int] | None:
     if i == start:
         return None
     row_num = int(s[start:i])
-    if row_num < 1:
+    # Digits past the last row are a name, not a cell
+    # (sc/source/core/tool/address.cxx:lcl_ScAddress_Parse_OOo).
+    if row_num < 1 or row_num > MAX_ROW + 1:
         return None
     return i, row_num - 1
 

@@ -34,7 +34,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range, index_to_column, parse_address, quote_sheet_name, split_sheet_prefix
+from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
@@ -669,9 +669,8 @@ class InsertCellHtml(ToolBase):
         if not addr:
             return self._tool_error("cell is required", code="INVALID_PARAM")
         # Check the address here so a bad one answers INVALID_PARAM; insert_cell_html_rich resolves it through the bridge.
-        _prefix, local = split_sheet_prefix(addr)
         try:
-            parse_address(local)
+            CalcBridge(ctx.doc).get_cell_by_address(addr)
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 

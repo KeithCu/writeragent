@@ -150,12 +150,14 @@ def match_known_sheet_prefix(ref: str, sheet_names: Sequence[str]) -> tuple[str,
     Used when :func:`split_sheet_prefix` cannot read the text, typically because
     the sheet name contains an apostrophe written without doubling
     (``Bob's list.B1``, ``'Bob's list'.B1``). Accepts an optional leading ``$``
-    and optional outer quotes. The longest matching sheet name wins.
+    and optional outer quotes. The longest matching sheet name wins. A cell or
+    database-range name that equals a sheet name (``Q1``, ``Sales``) has no
+    separator after the name, so it is not treated as a prefix.
     """
     s = ref.strip()
-    if not s or not sheet_names:
+    if not s:
         return None
-    ranked = sorted((n for n in sheet_names if n), key=len, reverse=True)
+    ranked = sorted(sheet_names, key=len, reverse=True)
     for name in ranked:
         quoted = f"'{name}'"
         for spelling in (f"${quoted}", quoted, f"${name}", name):
@@ -163,28 +165,27 @@ def match_known_sheet_prefix(ref: str, sheet_names: Sequence[str]) -> tuple[str,
             if len(s) < n or s[:n].casefold() != spelling.casefold():
                 continue
             rest = s[n:].lstrip()
-            if rest[:1] not in ".!":
+            # Empty rest is a bare name that equals the sheet; require '.' or '!'
+            # and a cell or range after it. ``"" in ".!"`` is true in Python.
+            if not rest or rest[0] not in ".!" or not rest[1:].strip():
                 continue
             return name, rest[1:].lstrip()
     return None
 
 
-def unreadable_range_message(ref: str, sheet_names: Sequence[str]) -> str:
-    """Error text when a range string cannot be parsed, with a quoted sheet example."""
-    visible = [n for n in sheet_names if n and not str(n).startswith("_")]
-    example_sheet = next((n for n in visible if quote_sheet_name(n) != n), None)
+def unreadable_range_message(ref: str, sheet_names: Sequence[str], reason: str | None = None) -> str:
+    """Error text when a range string cannot be parsed, with a quoted sheet example.
+
+    *sheet_names* is already the agent-visible list. The example always uses
+    ``B1`` so a mistyped tail is not repeated as the suggested spelling.
+    """
+    example_sheet = next((n for n in sheet_names if quote_sheet_name(n) != n), None)
     if example_sheet is None:
-        example_sheet = visible[0] if visible else "Sheet1"
-    rest = "B1"
-    stripped = ref.strip()
-    for sep in (".", "!"):
-        if sep in stripped:
-            tail = stripped.rsplit(sep, 1)[1].strip()
-            if tail:
-                rest = tail
-                break
-    example = qualify_a1(example_sheet, rest)
-    return "Could not read range %s. Use a sheet prefix such as %s." % (ref, example)
+        example_sheet = sheet_names[0]
+    example = qualify_a1(example_sheet, "B1")
+    if reason:
+        return "Could not read range %s: %s. A sheet name is written like %s." % (ref, reason, example)
+    return "Could not read range %s. A sheet name is written like %s." % (ref, example)
 
 
 def _is_bare_sheet_name(name: str) -> bool:

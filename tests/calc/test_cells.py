@@ -2401,6 +2401,18 @@ def test_insert_cell_html_execution_and_validation():
     assert "Invalid cell address" in res_inv["message"]
 
 
+def test_insert_html_reaches_apostrophe_sheet() -> None:
+    from plugin.calc.cells import InsertCellHtml
+
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services=None)
+    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich:
+        res = InsertCellHtml().execute(ctx, cell="Bob's list.B1", html="<b>bold</b>")
+    assert res["status"] == "ok"
+    mock_rich.assert_called_once_with(doc, ctx.ctx, "Bob's list.B1", "<b>bold</b>")
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
 def test_insert_cell_html_reports_replaced_text():
     from plugin.calc.cells import InsertCellHtml
 
@@ -2851,3 +2863,4 @@ def test_unreadable_range_message_shows_quoted_sheet_spelling() -> None:
     assert res["status"] == "error"
     assert "Could not read range" in res["message"]
     assert "'Bob''s list'.B1" in res["message"]
+    assert "A sheet name is written like" in res["message"]

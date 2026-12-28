@@ -12,6 +12,8 @@
 
 import pytest
 
+from plugin.calc.address_utils import match_known_sheet_prefix
+
 
 def test_address_utils():
     from plugin.calc.address_utils import (
@@ -72,13 +74,14 @@ def test_address_utils():
     assert split_sheet_prefix("'Q1 Sales''s'.A1:B2") == ("Q1 Sales's", "A1:B2")
     assert split_sheet_prefix("''''.A1") == ("'", "A1")
     assert split_sheet_prefix("'O'Brien'.C5:D6") == (None, "'O'Brien'.C5:D6")
-    from plugin.calc.address_utils import match_known_sheet_prefix
-
     names = ("Sheet1", "Bob's list")
     assert match_known_sheet_prefix("Bob's list.B1", names) == ("Bob's list", "B1")
     assert match_known_sheet_prefix("'Bob's list'.B1", names) == ("Bob's list", "B1")
     assert match_known_sheet_prefix("Bob's list!B1", names) == ("Bob's list", "B1")
     assert match_known_sheet_prefix("$Bob's list.B1", names) == ("Bob's list", "B1")
+    assert match_known_sheet_prefix("Q1", ("Q1",)) is None
+    assert match_known_sheet_prefix("Other.B1", names) is None
+    assert match_known_sheet_prefix("Bob's list.B1", ("Bob's", "Bob's list")) == ("Bob's list", "B1")
     assert parse_range_string(split_sheet_prefix("Sheet1.A1:C5")[1]) == ((0, 0), (2, 4))
 
     try:

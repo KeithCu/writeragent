@@ -47,6 +47,7 @@ from plugin.calc.base import ToolCalcChartBase
 from plugin.calc.bridge import CalcBridge
 from plugin.framework.doc_type import DOCUMENT_SERVICES, DocumentType, get_document_type
 from plugin.framework.errors import (
+    CalcError,
     ToolExecutionError,
     WriterAgentException,
     document_is_disposed,
@@ -950,7 +951,7 @@ def _resolve_chart_data_range(bridge: CalcBridge, data_range: str, sheet_name: s
     try:
         cell_range = bridge.resolve_range_or_address(data_range, sheet_name)
     except Exception as exc:
-        if is_disposal(exc) or isinstance(exc, WriterAgentException):
+        if is_disposal(exc) or (isinstance(exc, WriterAgentException) and not isinstance(exc, CalcError)):
             raise
         raise ToolExecutionError(
             f"Invalid data_range '{data_range}': {_format_chart_exception_msg(exc)}",

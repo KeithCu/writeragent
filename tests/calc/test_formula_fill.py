@@ -169,6 +169,7 @@ def test_quoted_doubled_apostrophe_prefix_fill_down() -> None:
         pytest.param("=SUM(H1Total)+B3", "=SUM(H1Total)+B4", id="h1total_name"),
         pytest.param("=SUM(Größe1)+B3", "=SUM(Größe1)+B4", id="groesse1_name"),
         pytest.param("=SUM(Año2)+B3", "=SUM(Año2)+B4", id="ano2_name"),
+        pytest.param("=FY20240101+B3", "=FY20240101+B4", id="fy20240101_name"),
     ],
 )
 def test_fill_down_leaves_names_that_look_like_cells(formula: str, filled: str) -> None:
