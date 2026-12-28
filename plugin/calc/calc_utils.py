@@ -25,7 +25,7 @@ import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 
-from plugin.calc.address_utils import format_address, format_range, index_to_column, parse_address, split_sheet_prefix_with_names
+from plugin.calc.address_utils import format_address, format_range, index_to_column, parse_address
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
@@ -77,10 +77,10 @@ def resolve_sheet_and_cell(doc: Any, address: str) -> tuple[Any, int, int] | Non
     text = address.strip()
     if not text or doc is None:
         return None
-    names = ()
-    if "." in text or "!" in text:
-        names = tuple(doc.getSheets().getElementNames())
-    sheet_name, cell_part = split_sheet_prefix_with_names(text, names)
+    split = uno_read(lambda: CalcBridge(doc).split_prefix(text), None)
+    if split is None:
+        return None
+    sheet_name, cell_part = split
     try:
         col, row = parse_address(cell_part)
     except ValueError:

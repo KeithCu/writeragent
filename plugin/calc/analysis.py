@@ -323,7 +323,7 @@ def run_calc_data_tool(
     return args, result
 
 
-def parse_output_anchor(output_range: str, sheet_names: tuple[str, ...] = ()) -> tuple[str | None, int, int]:
+def parse_output_anchor(output_range: str, sheet_names: tuple[str, ...]) -> tuple[str | None, int, int]:
     """Sheet name (if any), column, and row where a generated report should start.
 
     ``split_sheet_prefix_with_names`` keeps quoted names, dots inside quotes,

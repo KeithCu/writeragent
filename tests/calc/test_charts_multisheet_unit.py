@@ -20,6 +20,7 @@ from plugin.framework.errors import name_miss_details
 from plugin.tests.testing_utils import mark_calc
 from tests.harness.strip_bundle import skip_if_release_build
 
+from plugin.calc.address_utils import split_sheet_prefix, split_sheet_prefix_with_names
 from plugin.calc.charts import (
     ChartRef,
     DrawPage,
@@ -228,6 +229,13 @@ def _calc_chart_create_parts():
     bridge = MagicMock()
     bridge.sheet_or_active.return_value = sheet
     bridge.resolve_range_or_address.return_value = cell_range
+
+    def _split_prefix(ref: str):
+        if "." not in ref and "!" not in ref:
+            return split_sheet_prefix(ref)
+        return split_sheet_prefix_with_names(ref, tuple(ctx.doc.getSheets().getElementNames()))
+
+    bridge.split_prefix.side_effect = _split_prefix
     chart_doc = MagicMock()
     chart_doc.HasLegend = True
     return _tool("chart_upsert"), ctx, charts, chart_doc, bridge

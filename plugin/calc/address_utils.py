@@ -178,13 +178,10 @@ def _drop_repeated_end_sheet(sheet: str, rest: str, sheet_names: Sequence[str]) 
     if not sep or not end.strip():
         return rest
     end_text = end.strip()
-    end_sheet, end_cell = split_sheet_prefix(end_text)
-    if end_sheet is None:
-        hit = match_known_sheet_prefix(end_text, sheet_names) or match_known_sheet_prefix(end_text, (sheet,))
-        if hit is None:
-            return rest
-        end_sheet, end_cell = hit
-    if end_sheet.casefold() != sheet.casefold():
+    # Known names first, same order as the start cell, so ``v1.2.B5`` is not
+    # read as sheet ``v1`` by the regex.
+    end_sheet, end_cell = match_known_sheet_prefix(end_text, sheet_names) or split_sheet_prefix(end_text)
+    if end_sheet is None or end_sheet.casefold() != sheet.casefold():
         return rest
     return f"{start}:{end_cell}"
 

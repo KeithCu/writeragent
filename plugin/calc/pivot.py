@@ -225,7 +225,7 @@ def _resolve_qualified_ref(
     """
     ref = bridge.ref_with_known_sheet(ref)
     prefix = split_sheet_prefix(ref)[0]
-    if prefix is not None and sheet_arg and prefix != sheet_arg:
+    if prefix is not None and sheet_arg and prefix.casefold() != str(sheet_arg).casefold():
         raise ToolExecutionError(
             f"{ref_label} names sheet '{prefix}' but {sheet_label} says '{sheet_arg}' — pass one or the other.",
             code="INVALID_PARAM",

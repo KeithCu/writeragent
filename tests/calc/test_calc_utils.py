@@ -136,6 +136,12 @@ class TestSheetAndCellResolution:
         assert resolve_sheet_and_cell(doc, "InvalidAddress") is None
         assert resolve_sheet_and_cell(None, "A1") is None
 
+    def test_resolve_sheet_and_cell_document_without_sheets_returns_none(self):
+        class _NoSheets:
+            pass
+
+        assert resolve_sheet_and_cell(_NoSheets(), "Sheet1.B2") is None
+
     def test_resolve_sheet_and_cell_disposal_propagates(self):
         doc = mark_calc(MagicMock())
         doc.getCurrentController.side_effect = DisposedException("disposed")

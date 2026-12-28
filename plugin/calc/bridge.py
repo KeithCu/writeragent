@@ -28,12 +28,12 @@ from plugin.calc.address_utils import (
     MAX_COL,
     format_range_address,
     is_cell_token,
-    match_known_sheet_prefix,
     parse_address,
     parse_range_string,
     qualify_a1,
     split_sheet_and_name,
     split_sheet_prefix,
+    split_sheet_prefix_with_names,
     unreadable_range_message,
 )
 from plugin.framework.doc_type import is_calc
@@ -134,22 +134,34 @@ class CalcBridge:
     def _sheet_names(self) -> tuple[str, ...]:
         return tuple(self.doc.getSheets().getElementNames())
 
+    def split_prefix(self, ref: str) -> tuple[str | None, str]:
+        """Split *ref* into ``(sheet, rest)`` using this document's sheet names.
+
+        A token with neither ``.`` nor ``!`` cannot be a sheet prefix, so the
+        sheet list is not read. Known names are tried first so an apostrophe
+        written without doubling (``Bob's list.B1``), an unquoted dotted name
+        (``v1.2.B1``), and a range that repeats the sheet on the end cell
+        (``Sheet1.A1:Sheet1.B5``) resolve when those sheets exist.
+        """
+        if "." not in ref and "!" not in ref:
+            return split_sheet_prefix(ref)
+        return split_sheet_prefix_with_names(ref, self._sheet_names())
+
     def ref_with_known_sheet(self, ref: str) -> str:
         """Rewrite *ref* to Calc's quoted prefix when it names a document sheet.
 
         ``split_sheet_prefix`` needs a doubled apostrophe (``'Bob''s list'.B1``).
-        Models write ``Bob's list.B1`` and ``'Bob's list'.B1``; matching the
-        document's sheet names recovers those spellings. A token with neither
-        ``.`` nor ``!`` cannot be a sheet prefix, so the sheet list is not read.
+        Models write ``Bob's list.B1``, ``'Bob's list'.B1``, an unquoted dotted
+        sheet (``v1.2.B1``), and a range that repeats the sheet on the end cell
+        (``Sheet1.A1:Sheet1.B5``). :meth:`split_prefix` recovers those spellings
+        and this rewrite quotes the sheet so later parsers can read it. A token
+        with neither ``.`` nor ``!`` cannot be a sheet prefix, so the sheet
+        list is not read.
         """
-        if "." not in ref and "!" not in ref:
+        sheet, rest = self.split_prefix(ref)
+        if sheet is None:
             return ref
-        if split_sheet_prefix(ref)[0] is not None:
-            return ref
-        hit = match_known_sheet_prefix(ref, self._sheet_names())
-        if hit is None:
-            return ref
-        return qualify_a1(hit[0], hit[1])
+        return qualify_a1(sheet, rest)
 
     def resolve(self, ref: str, sheet_name: str | None = None) -> tuple[Any, str]:
         """Resolve a possibly sheet-qualified reference.
@@ -316,8 +328,9 @@ class CalcBridge:
     def _unreadable_range(self, original: str, reason: str | None = None) -> CalcError:
         """Build the INVALID_PARAM error for a range string that could not be read.
 
-        Sheet names are listed only here, so a successful A1 or A1:B2 lookup
-        does not enumerate the workbook.
+        The error lists agent-visible sheet names and a quoted example. A
+        successful lookup of a prefixed ref already read the workbook's sheet
+        names to recover the prefix.
         """
         visible = filter_agent_sheet_names(self._sheet_names())
         return CalcError(unreadable_range_message(original, visible, reason), code="INVALID_PARAM")
