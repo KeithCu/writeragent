@@ -973,6 +973,22 @@ def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:
     assert any('make test-uno-nightly' in cmd for cmd in run_steps)
 
 
+def test_nightly_uno_workflow_runs_full_roundtrip_pass() -> None:
+    """Nightly workflow runs the full round-trip matrix and all other @roundtrip suites."""
+    skip_if_release_build(".github/ not in stripped release tree")
+    yaml = pytest.importorskip("yaml")
+    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly-uno.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    job = data["jobs"]["roundtrip-full"]
+    assert str(job["env"]["WRITERAGENT_ROUNDTRIP_FULL"]) == "1"
+    run_steps = [step.get("run", "") for step in job["steps"]]
+    assert any("make test-roundtrip" in cmd for cmd in run_steps)
+    assert any(
+        "scripts/uno_parallel.py" in cmd and "--tier all" in cmd and "@roundtrip" in cmd
+        for cmd in run_steps
+    )
+
+
 def test_uno_shard_durations_excludes_nightly_dirs() -> None:
     """Nightly-only directory weights must not distort PR shard packing."""
     durations = tr._load_uno_shard_durations()

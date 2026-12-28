@@ -239,7 +239,7 @@ help:
 	@echo "  make check-ext              Verify extension is registered"
 	@echo "  make set-config             List all config keys"
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
-	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (sets WRITERAGENT_ROUNDTRIP_FULL=1; UNO skipped if probe absent)"
+	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (UNO skipped if probe absent)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
@@ -748,7 +748,7 @@ test-bot: proxy-stubs
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest PYTEST_TIER="$(PYTEST_TIER)"; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
-	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
+	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
 
 # Dev-only OpenAI-compatible stub (not MCP: 18766, not 8765/18765). See docs/chat/rich-text-control-sidebar.md
 mock-llm:

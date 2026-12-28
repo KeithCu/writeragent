@@ -11,7 +11,7 @@ One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, 
 check text, paragraph style, list label and comments after Accept All and Reject All on
 ODT-reloaded copies, after Reject All in the same session after an ODT save, and after
 Reject All on a never-saved fresh copy.
-Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
+Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``nightly-uno.yml``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
 Known master gaps carry ``Xfail`` marks in ``XFAILS`` keyed by ``(fixture, op)``
