@@ -3,6 +3,7 @@ import json
 import logging
 import socket
 import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +14,7 @@ from plugin.framework.client.response_normalizers import normalize_message_conte
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
 from plugin.framework.errors import NetworkError
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
+from plugin.framework.send_cancellation import SendCancellation
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
 
@@ -1745,3 +1747,125 @@ class TestStreamStopAndTail:
         assert result["content"] == "Recovered"
         assert result["finish_reason"] == "stop"
         assert len(srv.requests) == 2
+
+    @pytest.mark.parametrize("status", [200, 500])
+    @pytest.mark.parametrize("mode", ["connection_close", "content_length", "chunked"])
+    def test_non_streaming_stop_on_silent_body_returns_stop(self, status: int, mode: str, caplog):
+        headers_sent = threading.Event()
+        outcome: dict[str, object] = {}
+        status_line = b"HTTP/1.1 200 OK\r\n" if status == 200 else b"HTTP/1.1 500 Internal Server Error\r\n"
+        framing_headers = {
+            "connection_close": b"Connection: close\r\n\r\n",
+            "content_length": b"Content-Length: 50\r\n\r\n",
+            "chunked": b"Transfer-Encoding: chunked\r\n\r\n",
+        }
+
+        def handler(conn, _idx, stop_event):
+            conn.sendall(status_line + b"Content-Type: application/json\r\n" + framing_headers[mode])
+            headers_sent.set()
+            conn.settimeout(0.2)
+            while not stop_event.is_set():
+                try:
+                    if conn.recv(4096) == b"":
+                        return
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            cancel = SendCancellation()
+            client = LlmClient(
+                {"endpoint": srv.endpoint, "model": "test", "request_timeout": 30},
+                MagicMock(),
+                cancel=cancel,
+            )
+
+            def run():
+                try:
+                    outcome["result"] = client.request_with_tools(
+                        [{"role": "user", "content": "hi"}],
+                        max_tokens=100,
+                        stream=False,
+                        cancel=cancel,
+                    )
+                except BaseException as exc:
+                    outcome["error"] = exc
+
+            with caplog.at_level(logging.ERROR, logger="plugin.framework.client"):
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                try:
+                    assert headers_sent.wait(timeout=5), f"server never sent headers ({status} {mode})"
+                    time.sleep(0.05)
+                    cancel.cancel()
+                    thread.join(timeout=5)
+                    assert not thread.is_alive(), f"non-streaming Stop stayed blocked ({status} {mode})"
+                finally:
+                    cancel.cancel()
+                    client.close_connection()
+                    thread.join(timeout=5)
+
+        assert "error" not in outcome, f"unexpected error on non-streaming Stop ({status} {mode}): {outcome.get('error')!r}"
+        result = outcome["result"]
+        assert isinstance(result, dict)
+        assert result["finish_reason"] == "stop"
+        assert result["tool_calls"] is None
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    @pytest.mark.parametrize("finish_reason", ["tool_calls", "length"])
+    def test_stop_after_tool_calls_or_length_clears_tool_calls(self, finish_reason: str, monkeypatch):
+        cancel = SendCancellation()
+        client = LlmClient(
+            {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 30},
+            MagicMock(),
+            cancel=cancel,
+            register_with_send=False,
+        )
+        tool = {"id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}}
+        envelope = {
+            "id": "chatcmpl-1",
+            "model": "test",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Text", "tool_calls": [tool]},
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+
+        def fake_exchange(*_args, **_kwargs):
+            cancel.cancel()
+            return envelope
+
+        monkeypatch.setattr(client, "_exchange_json", fake_exchange)
+        result = client.request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            stream=False,
+            cancel=cancel,
+        )
+
+        assert result["finish_reason"] == "stop"
+        assert result["tool_calls"] is None
+
+    def test_stop_on_truncated_sse_payload_does_not_log_json_error(self, monkeypatch, caplog):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+
+        def truncated_after_stop(_response):
+            yield json.dumps(_make_chat_chunk(content="hi"))
+            client.stop()
+            yield '{"choices":[{"delta":'
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", truncated_after_stop)
+        with caplog.at_level(logging.ERROR, logger="plugin.framework.client.llm_client"):
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["finish_reason"] == "stop"
+        assert result["content"] == "hi"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

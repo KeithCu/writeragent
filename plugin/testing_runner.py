@@ -1051,27 +1051,25 @@ def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
     return False
 
 
-def _unmatched_path_filter_error(
+def _unmatched_filter_error(
     filters: Sequence[str], candidates: Sequence[str]
 ) -> str | None:
-    """Return an error when any path filter matches no file in *candidates*.
+    """Return an error when any filter token matches no suite or test in *candidates*.
 
-    A path that selects nothing fails the run; otherwise a typo beside a
-    matching path reads as a pass. Takes the full discovered set, because a
-    path may belong to another shard.
+    Every token is checked so a typo beside a matching selector fails instead
+    of reading as a pass. Takes the full discovered set, because a matching
+    suite or test may belong to another shard.
     """
-    func_filters = _test_function_filters(filters)
-    path_filters = [f for f in filters if f not in func_filters]
     unmatched = [
         token
-        for token in path_filters
+        for token in filters
         if not any(_module_matches_filters(path, [token]) for path in candidates)
     ]
     if not unmatched:
         return None
     return (
-        "No native test suites matched path filter(s) %r "
-        "(to run one test, use path/test_file.test_name)" % (unmatched,)
+        "No native test suites or tests matched filter(s) %r (tier=%r) "
+        "(to run one test, use path/test_file.test_name)" % (unmatched, _office.options.tier)
     )
 
 
@@ -2104,7 +2102,11 @@ def run_module_suite(
     )
     name_filters = _test_function_filters(options.filters)
     dotted_funcs = _dotted_functions_for(str(getattr(module, "__file__", "") or ""), options.filters)
+    missing: list[str] = []
     if dotted_funcs is not None:
+        # Check names before the tier filter so a nightly test named under --tier pr is only skipped.
+        defined_names = {tf.__name__ for tf in test_funcs}
+        missing = [fn for fn in dotted_funcs if fn not in defined_names]
         exact_dotted = set(dotted_funcs)
         selected = [tf for tf in test_funcs if tf.__name__ in exact_dotted]
     elif options.exact_function_names:
@@ -2122,9 +2124,10 @@ def run_module_suite(
             _progress(
                 f"SUITE skipping {len(dropped)} test(s) outside tier={options.tier} in {name}: {', '.join(dropped)}"
             )
-    if (dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected:
-        msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} (tier={options.tier!r}) in {name}"
-        _progress(f"SUITE filter miss {name}: {name_filters} tier={options.tier}")
+    if missing or ((dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected):
+        reported = missing or dotted_funcs or name_filters
+        msg = f"No tests matched filters {reported!r} (tier={options.tier!r}) in {name}"
+        _progress(f"SUITE filter miss {name}: {reported} tier={options.tier}")
         set_windows_notebook_host(False)
         _progress(f"SUITE end {name} passed=0 failed=1")
         return 0, 1, [msg]
@@ -2455,7 +2458,7 @@ def run_all_tests(ctx: Any) -> str:
                 )
                 if not filter_err:
                     options.filters = expanded
-                    filter_err = _unmatched_path_filter_error(expanded, test_candidates)
+                    filter_err = _unmatched_filter_error(expanded, test_candidates)
                 if filter_err:
                     test_candidates = []
 
@@ -2546,7 +2549,10 @@ def run_all_tests(ctx: Any) -> str:
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not
                         # run here — ``'_uno.py' in filename`` matches it, but it has no
                         # ``@native_test`` and the generic fallback name would not map to those runners.
-                        if getattr(test_module, "SKIP_NATIVE_RUN_ALL", False):
+                        if (
+                            getattr(test_module, "SKIP_NATIVE_RUN_ALL", False)
+                            and _dotted_functions_for(module_path, options.filters) is None
+                        ):
                             continue
 
                         suite_name = sys_module_name.replace("plugin.tests.", "")
