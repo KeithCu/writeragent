@@ -105,7 +105,12 @@ _PY_PLACEMENT_SCAN_COLS = 26
 _BORDER_LINE_WIDTH = 50  # 1/100 mm
 # com.sun.star.util.NumberFormat type constants (offapi/com/sun/star/util/NumberFormat.idl).
 _NUMBER_FORMAT_PRESETS: dict[str, int] = {"general": 16, "currency": 8, "percent": 128}
+_NUMBER_FORMAT_DEFINED = 1
+_NUMBER_FORMAT_NUMBER = 16
 _NUMBER_FORMAT_TEXT = 256
+_NUMBER_FORMAT_LOGICAL = 1024
+# include/svl/zforlist.hxx:39 — each language's formats occupy one block of this size.
+_SV_COUNTRY_LANGUAGE_OFFSET = 10000
 
 # Calc declares VertJustify as a long (sc/source/ui/unoobj/cellsuno.cxx,
 # SC_UNONAME_CELLVJUS). SvxVerJustifyItem::PutValue
@@ -833,6 +838,153 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
     )
 
 
+def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, CellRect]]:
+    """Return ``(name, output rectangle)`` for each pivot on *sheet*.
+
+    An empty name list skips ``getByName`` so a write or sort on a sheet with no
+    pivot table does no further DataPilot work.
+    """
+    tables = sheet.getDataPilotTables()
+    names = tables.getElementNames()
+    if not names:
+        return []
+    out: list[tuple[str, CellRect]] = []
+    for name in names:
+        ora = tables.getByName(name).getOutputRange()
+        out.append(
+            (
+                str(name),
+                CellRect(int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow)),
+            )
+        )
+    return out
+
+
+def _pivot_overlapping_range(
+    sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int
+) -> tuple[str, str] | None:
+    """Return ``(name, A1 block)`` of the first pivot whose output overlaps the rectangle."""
+    for name, rect in _sheet_pivot_outputs(sheet):
+        if not (
+            end_col < rect.left
+            or rect.right < start_col
+            or end_row < rect.top
+            or rect.bottom < start_row
+        ):
+            return name, format_range(rect.left, rect.top, rect.right, rect.bottom)
+    return None
+
+
+def _pivot_blocking_structure(
+    sheet: Any, structure_type: str, index: int, count: int, *, insert: bool
+) -> tuple[str, CellRect] | None:
+    """Return the pivot a row/column insert or delete would cut, matching LibreOffice.
+
+    ``canInsertCellsByPivot`` / ``canDeleteCellsByPivot``
+    (``sc/source/ui/docshell/docfunc.cxx``) refuse a full-row insert when the row
+    above the insert sits in a pivot output (so the table's first row still
+    inserts and moves it, while the row immediately below is refused), and refuse
+    a delete of any row or column that overlaps the output.
+    """
+    last = index + count - 1
+    for name, rect in _sheet_pivot_outputs(sheet):
+        if structure_type == "rows":
+            blocked = (
+                (index > 0 and rect.top <= index - 1 <= rect.bottom)
+                if insert
+                else not (last < rect.top or index > rect.bottom)
+            )
+        else:
+            blocked = (
+                (index > 0 and rect.left <= index - 1 <= rect.right)
+                if insert
+                else not (last < rect.left or index > rect.right)
+            )
+        if blocked:
+            return name, rect
+    return None
+
+
+def _pivot_structure_message(
+    *,
+    insert: bool,
+    count: int,
+    kind: str,
+    where: Any,
+    sheet_name: str,
+    pivot_name: str,
+    pivot_rect: CellRect,
+) -> str:
+    action = "insert" if insert else "delete"
+    first, end = (
+        (pivot_rect.top, pivot_rect.bottom) if kind == "row" else (pivot_rect.left, pivot_rect.right)
+    )
+    pivot_range = format_range(pivot_rect.left, pivot_rect.top, pivot_rect.right, pivot_rect.bottom)
+    if insert:
+        if kind == "row":
+            place = (
+                f"Insert rows above row {first + 1}, or starting at row {end + 3}, "
+                "or delete the pivot table first with pivot_table_delete."
+            )
+        else:
+            place = (
+                f"Insert columns left of column {index_to_column(first)}, or starting at "
+                f"column {index_to_column(end + 2)}, or delete the pivot table first with pivot_table_delete."
+            )
+    elif kind == "row":
+        # A pivot that starts on row 1 has no row above it to delete.
+        if first == 0:
+            place = (
+                f"Delete rows below row {end + 1}, "
+                "or delete the pivot table first with pivot_table_delete."
+            )
+        else:
+            place = (
+                f"Delete rows above row {first + 1} or below row {end + 1}, "
+                "or delete the pivot table first with pivot_table_delete."
+            )
+    elif first == 0:
+        # A pivot that starts in column A has no column to its left to delete.
+        place = (
+            f"Delete columns right of column {index_to_column(end)}, "
+            "or delete the pivot table first with pivot_table_delete."
+        )
+    else:
+        place = (
+            f"Delete columns left of column {index_to_column(first)} or right of "
+            f"column {index_to_column(end)}, or delete the pivot table first with pivot_table_delete."
+        )
+    return (
+        f"Cannot {action} {count} {kind}(s) starting at {kind} {where} on sheet {sheet_name}: "
+        f"pivot table '{pivot_name}' occupies {pivot_range}. {place}"
+    )
+
+
+def _pivot_write_warning(sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int) -> Diagnostic | None:
+    """Warn when a write landed in a pivot output; a later refresh overwrites those cells."""
+    hit = _pivot_overlapping_range(sheet, start_col, start_row, end_col, end_row)
+    if hit is None:
+        return None
+    name, block = hit
+    return {
+        "code": "PIVOT_TABLE_OVERWRITE",
+        "message": (
+            f"Changed cells in pivot table '{name}' ({block}). "
+            "pivot_table_refresh will overwrite those cells."
+        ),
+    }
+
+
+def _attach_pivot_write_warning(
+    result: dict[str, Any], sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int
+) -> dict[str, Any]:
+    warning = _pivot_write_warning(sheet, start_col, start_row, end_col, end_row)
+    if warning is None:
+        return result
+    result["warnings"] = [*result.get("warnings", []), warning]
+    return result
+
+
 def _formula_text_for_refs(text: str) -> str | None:
     """Return formula text to parse, or None when *text* is not a formula.
 
@@ -1249,8 +1401,10 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
         return sent is None or sent == ""
 
     if cell_type == "value":
+        # Reads report TRUE as 1.0, so a number equal to the stored one stays
+        # unchanged, while a bool can only be a request for TRUE/FALSE.
         if isinstance(sent, bool):
-            return (1.0 if sent else 0.0) == current_value
+            return False
         if isinstance(sent, (int, float)):
             return float(sent) == current_value
         if isinstance(sent, str) and not sent.startswith(("=", "'")):
@@ -1463,6 +1617,36 @@ def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]
                 for col in range(addr.StartColumn, addr.EndColumn + 1):
                     keys[(col, row)] = key
     return keys
+
+
+def _cached_number_format_type(formats: Any, key: int, cache: dict[int, int]) -> int:
+    cached = cache.get(key)
+    if cached is None:
+        cached = int(formats.getByKey(key).getPropertyValue("Type"))
+        cache[key] = cached
+    return cached
+
+
+def format_is_logical(formats: Any, key: int, cache: dict[int, int] | None = None) -> bool:
+    """True when *key* is a LOGICAL / BOOLEAN number format."""
+    types = cache if cache is not None else {}
+    return bool(_cached_number_format_type(formats, int(key), types) & _NUMBER_FORMAT_LOGICAL)
+
+
+def _format_is_general(formats: Any, key: int, cache: dict[int, int] | None = None) -> bool:
+    """True when *key* is Calc's General format.
+
+    General is the NUMBER format whose index is a multiple of
+    ``SV_COUNTRY_LANGUAGE_OFFSET`` (``include/svl/zforlist.hxx:39``;
+    ``sc/source/ui/view/formatsh.cxx:1869-1871``). The format code ``0``
+    is NUMBER too but is not General, so a boolean write leaves it alone.
+    """
+    key = int(key)
+    if key % _SV_COUNTRY_LANGUAGE_OFFSET != 0:
+        return False
+    types = cache if cache is not None else {}
+    fmt_type = _cached_number_format_type(formats, key, types)
+    return (fmt_type & ~_NUMBER_FORMAT_DEFINED) == _NUMBER_FORMAT_NUMBER
 
 
 def _occupied_cells(
@@ -2132,11 +2316,14 @@ class CellManipulator:
 
     # ── Range operations ───────────────────────────────────────────────
 
-    def clear_range(self, range_str: str) -> None:
+    def clear_range(self, range_str: str) -> tuple[Any, Any]:
         """Clear all content in a cell range.
 
         Args:
             range_str: Cell range (e.g. "A1:D10").
+
+        Returns:
+            The sheet and range address of the cleared cells.
         """
         cell_range, addr, sheet = self._resolve_range_sheet(range_str)
         # clearContents on part of an array formula silently does nothing, so
@@ -2144,6 +2331,7 @@ class CellManipulator:
         self.raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
         cell_range.clearContents(CELL_CONTENT_FLAGS)
         log.info("Range %s cleared.", range_str.upper())
+        return sheet, addr
 
     def merge_cells(self, range_str: str, center: bool = True, *, unmerge: bool = False) -> MergeOutcome:
         """Merge or unmerge a cell range.
@@ -2288,11 +2476,37 @@ class CellManipulator:
                     [],
                 )
             log.info("Range %s: key columns unchanged by the sort (keys=%s); no rows moved.", range_str.upper(), keys)
-            return SortOutcome(sort_unchanged_message(range_str, keys), [])
+            message = sort_unchanged_message(range_str, keys)
+            # LibreOffice sorts pivot output like ordinary cells
+            # (ScDBDocFunc::Sort, sc/source/ui/docshell/dbdocfun.cxx has no pivot check).
+            # The header row is not moved, so the overlap uses the same top as the merge check.
+            pivot_hit = _pivot_overlapping_range(sheet, sc, merge_top, ec, er)
+            if pivot_hit is not None:
+                pivot_name, pivot_range = pivot_hit
+                message += (
+                    f" The range overlaps pivot table '{pivot_name}' ({pivot_range}); "
+                    "pivot_table_refresh overwrites any reordering of it."
+                )
+            return SortOutcome(message, [])
         log.info("Range %s sorted with keys=%s.", range_str.upper(), keys)
         message = sort_done_message(range_str, keys)
+        pivot_warnings: list[Diagnostic] = []
+        # The header row stays put, so a pivot that only touches that row was not rearranged.
+        pivot_hit = _pivot_overlapping_range(sheet, sc, data_top, ec, er)
+        if pivot_hit is not None:
+            pivot_name, pivot_range = pivot_hit
+            pivot_warnings.append(
+                {
+                    "code": "PIVOT_TABLE_SORTED",
+                    "message": (
+                        f"Range {range_str} overlaps pivot table '{pivot_name}' ({pivot_range}). "
+                        "The sort rearranged that block as ordinary cells; "
+                        "pivot_table_refresh restores the pivot output."
+                    ),
+                }
+            )
         if not has_formulas:
-            return SortOutcome(message, [])
+            return SortOutcome(message, pivot_warnings)
         after_formulas = sheet.getCellRangeByPosition(sc, data_top, ec, er).getFormulaArray()
         now = sort_cross_row_formula_cells(
             before_formulas,
@@ -2304,7 +2518,7 @@ class CellManipulator:
             bottom=er,
         )
         if not now:
-            return SortOutcome(message, [])
+            return SortOutcome(message, pivot_warnings)
         sheet_name = str(sheet.getName())
         sample = [qualify_a1(sheet_name, format_address(c, r)) for c, r in now[:_MAX_REPORTED_CELLS]]
         warning = Diagnostic(
@@ -2316,7 +2530,7 @@ class CellManipulator:
                 "otherwise rewrite them for the new order."
             ),
         )
-        return SortOutcome(message, [warning])
+        return SortOutcome(message, [*pivot_warnings, warning])
 
     def _make_number_formatter(self, doc: Any) -> Any:
         """Attach a NumberFormatter to *doc* once per write invocation.
@@ -2346,8 +2560,9 @@ class CellManipulator:
             return _CellWrite("", "", "empty", None, None)
 
         # bool is a subclass of int; store 1.0/0.0, not the text "True"/"False".
+        # input_category "boolean" tells commit to apply the LOGICAL format on General cells.
         if isinstance(value, bool):
-            return _CellWrite(1.0 if value else 0.0, "", "number", None, None)
+            return _CellWrite(1.0 if value else 0.0, "", "number", "boolean", None)
 
         if isinstance(value, (int, float)):
             return _CellWrite(value, "", "number", None, None)
@@ -2454,9 +2669,10 @@ class CellManipulator:
     def _set_number_formats(self, sheet: Any, cells: list[tuple[int, int, int]]) -> None:
         """Apply NumberFormat keys in batches, one SheetCellRanges write per distinct key.
 
-        Used both to record the ``@`` text format in the write's undo group before writing
-        ordinary text or numeric/``=`` forced-text cells and to put snapshot keys back after
-        a text commit (S29). Cells are grouped by key into one SheetCellRanges each so a
+        Used to record the ``@`` text format in the write's undo group before writing
+        ordinary text or numeric/``=`` forced-text cells, to put snapshot keys back after
+        a text commit (S29), and to switch General and BOOLEAN around number, formula,
+        and boolean writes. Cells are grouped by key into one SheetCellRanges each so a
         3000-cell write is a few UNO calls, not two per cell.
         """
         if not cells:
@@ -2664,8 +2880,9 @@ class CellManipulator:
         sub-display precision stay intact; comment-free unchanged plain numbers and blanks may
         still be bridged inside a coalesced ``setDataArray`` rectangle to avoid scattered UNO
         calls (``lcl_PutDataArray`` writes nothing for ``""``, ``cellsuno.cxx:1119``). The format
-        snapshot is one native format-group read of the box, taken only when the write has changed
-        text, forced-text, or temporal cells; each format pass is one NumberFormat write per distinct key.
+        snapshot is one native format-group read of the box, taken when the write has changed
+        text, forced-text, temporal, number, or formula cells; each format pass is one NumberFormat
+        write per distinct key.
         """
         data_array: list[list[Any]] = []
         formula_cells: list[tuple[int, int, str]] = []  # (col, row, formula)
@@ -2679,8 +2896,10 @@ class CellManipulator:
         num_cols = end[0] - start[0] + 1
         num_rows = end[1] - start[1] + 1
 
-        needs_keys = any(m.kind in ("text", "temporal", "forced_text") for m in cell_metas)
+        needs_keys = any(m.kind in ("text", "temporal", "forced_text", "number", "formula") for m in cell_metas)
         prior_keys: dict[tuple[int, int], int] = uno_read(lambda: _number_format_keys(sheet, start, end), {}) if needs_keys else {}
+        format_types: dict[int, int] = {}
+        value_cells: list[tuple[int, int, int, _CellWrite]] = []
 
         changed_cells: list[tuple[int, int, int, int]] = []  # (r_idx, c_idx, col, row)
         for r_idx in range(num_rows):
@@ -2719,6 +2938,10 @@ class CellManipulator:
                         dest_categories[(col, row)] = dest_cat
                         if dest_cat is None and col not in cols_needing:
                             cols_needing[col] = cell_write.input_category or ""
+                elif cell_write.kind in ("number", "formula"):
+                    key = prior_keys.get((col, row))
+                    if key is not None:
+                        value_cells.append((col, row, key, cell_write))
             data_array.append(data_row)
 
         if not changed_cells:
@@ -2728,6 +2951,31 @@ class CellManipulator:
         # One getFormulaArray read locates both existing array formulas ({=...) and blank cells ("").
         formula_array = cell_range.getFormulaArray()
         self._clear_existing_arrays(sheet, start, end, formula_array, changed_cells)
+
+        if value_cells:
+            # BOOLEAN shows every non-zero number as TRUE, and a 1/0 on General
+            # shows 1/0 rather than TRUE/FALSE. A formula over LOGICAL resets
+            # General of the same language (viewfunc.cxx:587-603). A typed
+            # number or TRUE overwrites only the default format of NUMBER, DATE,
+            # TIME, or LOGICAL (column3.cxx:2256-2276). A formula that returns
+            # TRUE/FALSE gets BOOLEAN again from ScFormulaCell::InterpretTail
+            # (formulacell.cxx:2060-2079). Dates, percent, currency, and other
+            # NUMBER formats such as ``0`` stay as they are.
+            logical_keys: dict[int, int] = {}
+            format_changes: list[tuple[int, int, int]] = []
+            for col, row, prior_key, cell_write in value_cells:
+                if cell_write.input_category == "boolean":
+                    if _format_is_general(formats, prior_key, format_types):
+                        logical_key = logical_keys.get(prior_key)
+                        if logical_key is None:
+                            format_locale = formats.getByKey(prior_key).getPropertyValue("Locale")
+                            logical_key = int(formats.getStandardFormat(_NUMBER_FORMAT_LOGICAL, format_locale))
+                            logical_keys[prior_key] = logical_key
+                        format_changes.append((col, row, logical_key))
+                elif format_is_logical(formats, prior_key, format_types):
+                    general_key = prior_key - prior_key % _SV_COUNTRY_LANGUAGE_OFFSET
+                    format_changes.append((col, row, general_key))
+            self._set_number_formats(sheet, format_changes)
 
         if forced_text_candidates or s29_snapshots:
             # ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx:992) and
@@ -3105,16 +3353,25 @@ class CellManipulator:
         """Execute a ``WritePlan`` produced by ``plan_write``."""
         with self._write_errors(plan.range_str):
             if plan.kind == "clear":
-                self.clear_range(plan.range_str)
-                return {"message": f"Range {plan.range_str} cleared."}
+                sheet, addr = self.clear_range(plan.range_str)
+                return _attach_pivot_write_warning(
+                    {"message": f"Range {plan.range_str} cleared."},
+                    sheet,
+                    int(addr.StartColumn),
+                    int(addr.StartRow),
+                    int(addr.EndColumn),
+                    int(addr.EndRow),
+                )
             if plan.kind == "array":
-                return self._write_array_formula(
+                result = self._write_array_formula(
                     plan.sheet,
                     plan.values,
                     plan.start,
                     plan.end,
                     premeasured_array_size=plan.array_size,
                 )
+                (sc, sr), (ec, er) = parse_range_string(result["array_range"])
+                return _attach_pivot_write_warning(result, plan.sheet, sc, sr, ec, er)
 
             range_str = plan.range_str
             sheet = plan.sheet
@@ -3186,19 +3443,26 @@ class CellManipulator:
             )
 
             log.info("%s", msg)
-            return _with_notes(
-                {
-                    "message": msg,
-                    **_write_report(
-                        sheet,
-                        start,
-                        end,
-                        values,
-                        cell_metas,
-                        scan_text=not data_text,
-                    ),
-                },
-                plan.notes,
+            return _attach_pivot_write_warning(
+                _with_notes(
+                    {
+                        "message": msg,
+                        **_write_report(
+                            sheet,
+                            start,
+                            end,
+                            values,
+                            cell_metas,
+                            scan_text=not data_text,
+                        ),
+                    },
+                    plan.notes,
+                ),
+                sheet,
+                start[0],
+                start[1],
+                end[0],
+                end[1],
             )
 
     def write_formula_range(
@@ -3495,10 +3759,10 @@ class CellManipulator:
                 # (sc/source/core/data/document10.cxx) before skipping filtered rows,
                 # so a filtered one-row source copies unless the clip doc has extra
                 # tables or the source is merged. Calc blanks the row before pasting.
-                dest_row = dest_sheet.getCellRangeByPosition(
+                pasted_row = dest_sheet.getCellRangeByPosition(
                     dest_ra.StartColumn, dest_ra.StartRow, dest_ra.StartColumn + cols - 1, dest_ra.StartRow
                 )
-                if any(dest_row.getFormulaArray()[0]):
+                if any(pasted_row.getFormulaArray()[0]):
                     filtered = 0
 
             copied_rows = rows - filtered
@@ -3508,7 +3772,16 @@ class CellManipulator:
                 result["message"] = msg + filtered_copy_note(filtered, cleared_first_row=copied_rows == 0)
                 result["rows_filtered_out"] = filtered
             log.info("%s", result["message"])
-            return result
+            # A fully hidden source still blanks the first destination row
+            # (ScDocument::GetClipArea, sc/source/core/data/document.cxx).
+            return _attach_pivot_write_warning(
+                result,
+                dest_sheet,
+                dest_col,
+                dest_row,
+                dest_col + cols - 1,
+                dest_row + max(1, copied_rows) - 1,
+            )
         except Exception as e:
             if is_disposal(e) or isinstance(e, WriterAgentException):
                 raise
@@ -3578,6 +3851,23 @@ class CellManipulator:
                         "so this edit would still be refused after unprotecting."
                     )
                 raise CalcError(msg, code="CELLS_PROTECTED") from exc
+            pivot_hit = _pivot_blocking_structure(
+                target, structure_type, resolved_index, count, insert=insert
+            )
+            if pivot_hit is not None:
+                pivot_name, pivot_rect = pivot_hit
+                raise CalcError(
+                    _pivot_structure_message(
+                        insert=insert,
+                        count=count,
+                        kind=kind,
+                        where=where,
+                        sheet_name=name,
+                        pivot_name=pivot_name,
+                        pivot_rect=pivot_rect,
+                    ),
+                    code="PIVOT_TABLE",
+                ) from exc
             if hit is not None:
                 cell_name, arr_name = hit
                 action = "insert" if insert else "delete"

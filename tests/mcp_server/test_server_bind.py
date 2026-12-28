@@ -538,18 +538,43 @@ def test_start_server_emits_events_after_assign_and_outside_lock(monkeypatch):
 def test_mcp_start_failure_messages(monkeypatch):
     import plugin.mcp_server as mcp_mod
 
-    assert mcp_mod.mcp_start_failure() == ""
+    assert mcp_mod.mcp_trouble() == ""
 
     mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     mod._last_start_failure = None
-    assert mcp_mod.mcp_start_failure() == ""
+    mod.tunnel = None
+    assert mcp_mod.mcp_trouble() == ""
 
     mod._last_start_failure = ("localhost", 18765, OSError(errno.EADDRINUSE, "Address already in use"))
-    assert mcp_mod.mcp_start_failure() == "MCP server is off: port 18765 is in use"
+    assert mcp_mod.mcp_trouble() == "MCP server is off: port 18765 is in use"
 
     mod._last_start_failure = ("localhost", 18765, OSError(errno.EACCES, "Permission denied"))
-    assert mcp_mod.mcp_start_failure() == "MCP server failed to start"
+    assert mcp_mod.mcp_trouble() == "MCP server failed to start"
+
+
+def test_mcp_trouble_tunnel_failed_uses_status_first_line(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+    from plugin.mcp_server.tunnel import TunnelManager
+
+    mgr = TunnelManager()
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    monkeypatch.setattr("plugin.mcp_server.tunnel.binary_available", lambda _p: "bore binary not found on PATH")
+    assert mgr.start(18765, "bore") is False
+
+    mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
+    monkeypatch.setattr(mcp_mod, "_current_module", mod)
+    monkeypatch.setattr(
+        mcp_mod,
+        "get_config",
+        lambda k: {"mcp.tunnel_provider": "bore", "mcp.tunnel_enabled": True}.get(k),
+    )
+    mod._last_start_failure = None
+    mod.tunnel = mgr
+    text = mcp_mod.mcp_trouble()
+    assert text.startswith("Public tunnel via Bore failed:")
+    mgr.stop()
+    assert mcp_mod.mcp_trouble() == ""
 
 
 def test_failed_start_emits_server_failed_once_outside_lock(monkeypatch):
@@ -573,7 +598,7 @@ def test_failed_start_emits_server_failed_once_outside_lock(monkeypatch):
     mod._services.events.emit.side_effect = _on_emit
     assert mod._start_server(mod._services) is False
     assert seen == [("http:server_failed", True)]
-    assert mcp_mod.mcp_start_failure() == "MCP server is off: port 18765 is in use"
+    assert mcp_mod.mcp_trouble() == "MCP server is off: port 18765 is in use"
 
 
 def test_good_start_does_not_emit_server_failed(monkeypatch):
@@ -588,7 +613,7 @@ def test_good_start_does_not_emit_server_failed(monkeypatch):
     mod._services.events.emit.side_effect = lambda event, **_kwargs: emitted.append(event)
     assert mod._start_server(mod._services) is True
     assert "http:server_failed" not in emitted
-    assert mcp_mod.mcp_start_failure() == ""
+    assert mcp_mod.mcp_trouble() == ""
 
 
 def test_mcp_disable_clears_start_failure(monkeypatch):
@@ -602,10 +627,10 @@ def test_mcp_disable_clears_start_failure(monkeypatch):
         fail_start=boom,
     )
     assert mod._start_server(mod._services) is False
-    assert mcp_mod.mcp_start_failure() == "MCP server is off: port 18765 is in use"
+    assert mcp_mod.mcp_trouble() == "MCP server is off: port 18765 is in use"
     cfg.values["mcp_enabled"] = False
     mod._on_config_changed(key="mcp.mcp_enabled", value=False)
-    assert mcp_mod.mcp_start_failure() == ""
+    assert mcp_mod.mcp_trouble() == ""
 
 
 def test_on_config_changed_enable_syncs_tunnel_once(monkeypatch):

@@ -256,6 +256,79 @@ def test_cf_partial_overlap_checks_added_rule_operator_and_formula() -> None:
     assert not call.landed(v, _after_with({"type": 0, "operator": 2, "formula1": "3", "formula2": "0", "style": "Bad"}))
 
 
+def test_cf_partial_overlap_requires_rule_order_and_copies() -> None:
+    """The new rule goes last, and every earlier rule keeps its place and its number of copies."""
+    first: dict[str, object] = {"type": 0, "operator": 2, "formula1": "5", "formula2": "0", "style": "Good"}
+    second: dict[str, object] = {**first, "formula1": "9"}
+    new: dict[str, object] = {"type": 0, "operator": 1, "formula1": "3", "formula2": "0", "style": "Bad"}
+
+    def outcome(prior: list[dict[str, object]], sub: list[dict[str, object]], tail: list[dict[str, object]]) -> tuple[bool, bool]:
+        v = calc.sample_calc_snapshot()
+        v["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["B2:B4"], "rules": prior}]
+        call = ca.CF_ADD_PARTIAL_OVERLAP.make(v, _rng())
+        assert call is not None
+        after = copy.deepcopy(v)
+        after["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["B4"], "rules": tail}, {"ranges": ["B2:B3"], "rules": sub}]
+        return call.landed(v, after), calc.calc_differences(v, after, call.allowed) == []
+
+    both = [first, second]
+    assert outcome(both, [first, second, new], both) == (True, True)
+    assert outcome(both, [second, first, new], both) == (False, True)
+    assert outcome(both, [new, first, second], both) == (False, True)
+    assert outcome([first, first], [first, new], [first, first]) == (False, True)
+    # The rule is already there, so an edit that does nothing has not landed.
+    assert outcome([first, new], [first, new], [first, new]) == (False, True)
+    # The last row is outside the edited range: the neighbour check reports it.
+    assert outcome(both, [first, second, new], [second, first]) == (True, False)
+
+
+def test_cf_remove_one_lands_on_split_ranges() -> None:
+    """Removing a rule from one range of a format lands there and must leave the format's other range alone."""
+    v = calc.sample_calc_snapshot()
+    rule0 = {"type": 0, "operator": 24, "formula1": "B2>3", "formula2": "", "style": "Bad"}
+    rule1 = {"type": 0, "operator": 24, "formula1": "B2<9", "formula2": "", "style": "Good"}
+    v["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B5:B7", "B2:B3"], "rules": [copy.deepcopy(rule0), copy.deepcopy(rule1)]},
+    ]
+    call = ca.CF_REMOVE_ONE.make(v, _rng())
+    assert call is not None
+    correct = copy.deepcopy(v)
+    correct["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B2:B3"], "rules": [copy.deepcopy(rule0), copy.deepcopy(rule1)]},
+        {"ranges": ["B5:B7"], "rules": [{**rule1, "formula1": "B5<9"}]},
+    ]
+    assert call.landed(v, correct)
+    assert calc.calc_differences(v, correct, call.allowed) == []
+    assert not call.landed(v, v)
+
+    lost_on_both = copy.deepcopy(v)
+    lost_on_both["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B5:B7", "B2:B3"], "rules": [copy.deepcopy(rule1)]},
+    ]
+    assert calc.calc_differences(v, lost_on_both, call.allowed) != []
+
+
+def test_cf_remove_one_lands_when_a_stale_entry_overlaps() -> None:
+    """A leftover overlapping entry does not hide a correct removal of the first rule."""
+    v = calc.sample_calc_snapshot()
+    stale = {"type": 0, "operator": 24, "formula1": "B3>3", "formula2": "", "style": "Bad"}
+    live0 = {"type": 0, "operator": 24, "formula1": "B2>3", "formula2": "", "style": "Bad"}
+    live1 = {"type": 0, "operator": 1, "formula1": "3", "formula2": "0", "style": "Bad"}
+    v["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["A3:A4"], "rules": [copy.deepcopy(stale)]},
+        {"ranges": ["A2:A3"], "rules": [copy.deepcopy(live0), copy.deepcopy(live1)]},
+    ]
+    call = ca.CF_REMOVE_ONE.make(v, _rng())
+    assert call is not None
+    correct = copy.deepcopy(v)
+    correct["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["A3:A4"], "rules": [copy.deepcopy(stale)]},
+        {"ranges": ["A2:A3"], "rules": [copy.deepcopy(live1)]},
+    ]
+    assert call.landed(v, correct)
+    assert not call.landed(v, v)
+
+
 @pytest.mark.parametrize(
     ("action", "field", "expected_val"),
     [

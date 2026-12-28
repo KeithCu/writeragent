@@ -260,7 +260,7 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
 
             def end_state_error() -> str:
                 live = world.running_programs()
-                state, err = tm.classify_tunnel_status(tunnel, tunnel.mcp_public_url())
+                state, err, _hint = tm.classify_tunnel_status(tunnel, tunnel.mcp_public_url())
                 cache = dict(mcp_ui._tested_provider_tunnel_urls)
                 if not want_running:
                     if live:
