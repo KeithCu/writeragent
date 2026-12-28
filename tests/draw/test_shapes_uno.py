@@ -5524,6 +5524,17 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
 
+    assert (
+        UpsertShape().execute(
+            tctx, action="create", shape_type="rectangle", name="Rect1", x=1000, y=1000, width=2000, height=2000
+        )["status"]
+        == "ok"
+    )
+    res_align = AlignShapes().execute(tctx, indices=["Frame1", "Rect1"], alignment="left")
+    assert res_align["status"] == "error", res_align
+    assert res_align["code"] == "TEXT_FRAME_OBJECT", res_align
+    assert "frame_set_properties" in res_align["message"], res_align
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

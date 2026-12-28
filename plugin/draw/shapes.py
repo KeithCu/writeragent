@@ -2014,14 +2014,12 @@ def _run_upsert_shape(
         shape_type = shape.getShapeType()
         is_line = _is_line_shape_type(shape_type)
         writer = is_writer(ctx.doc)
-        is_text_frame = shape_type == "FrameShape" and uno_read(
-            lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False
-        )
+        is_text_frame = shape_type == "FrameShape" and _is_writer_text_frame(shape)
 
         if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape_type == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
-            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame and SwXTextGraphicObject
-            # inherit SwXFrame and are edited through their own tools rather than draw-shape geometry.
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame, SwXTextGraphicObject,
+            # and SwXTextEmbeddedObject inherit SwXFrame and are not draw-shape geometry targets.
             if is_text_frame:
                 frame_label = old_name or str(shape_idx)
                 return make_tool_error(
@@ -2039,6 +2037,14 @@ def _run_upsert_shape(
                     "anchor_type, hori_orient, vert_orient).",
                     code="TEXT_GRAPHIC_OBJECT",
                     image_name=old_name or None,
+                )
+            if (has_pos or has_size) and _is_writer_embedded(shape):
+                emb_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{emb_label}' is a Writer embedded object, not a drawing shape, so shape_upsert cannot move or resize it. "
+                    "Its position is set only through its anchor and orientation.",
+                    code="TEXT_EMBEDDED_OBJECT",
+                    object_name=old_name or None,
                 )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
@@ -2534,20 +2540,37 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     dup_err = _reject_duplicate_shapes(resolved_indices)
     if dup_err is not None:
         return dup_err
-    # Check Writer pictures before _x_follows_text so inline pictures also point to image_set_properties.
-    pictures = [
-        _child_name(shape) or str(addr)
-        for addr, shape in zip(resolved_indices, shapes)
-        if shape.getShapeType() == "FrameShape" and _is_writer_graphic(shape)
-    ]
-    if pictures:
-        return make_tool_error(
+    # SwXFrame::getPosition throws on every Writer frame subclass (sw/source/core/unocore/unoframe.cxx:3123-3126).
+    # Check before _x_follows_text so inline pictures, frames, and embedded objects also return their own pointer.
+    for pred, code, msg_fmt in (
+        (
+            _is_writer_graphic,
+            "TEXT_GRAPHIC_OBJECT",
             "Writer pictures are not drawing shapes and cannot be aligned or distributed: %s. "
             "Leave them out of indices; place them with image_set_properties "
-            "(images toolset; anchor_type, hori_orient, vert_orient)." % ", ".join(pictures),
-            code="TEXT_GRAPHIC_OBJECT",
-            parameter="indices",
-        )
+            "(images toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_text_frame,
+            "TEXT_FRAME_OBJECT",
+            "Writer text frames are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; place them with frame_set_properties "
+            "(textframes toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_embedded,
+            "TEXT_EMBEDDED_OBJECT",
+            "Writer embedded objects are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; their position is set only through anchor and orientation.",
+        ),
+    ):
+        found = [
+            _child_name(shape) or str(addr)
+            for addr, shape in zip(resolved_indices, shapes)
+            if shape.getShapeType() == "FrameShape" and pred(shape)
+        ]
+        if found:
+            return make_tool_error(msg_fmt % ", ".join(found), code=code, parameter="indices")
     # An inline shape's X reads 0, not its place on the page, so it would also give the other shapes a wrong edge: refuse before moving any.
     inline = [addr for addr, shape in zip(resolved_indices, shapes) if _x_follows_text(addr, shape)] if moves_x else []
     if inline:
@@ -3109,6 +3132,14 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
 
 def _is_writer_graphic(shape: Any) -> bool:
     return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
+
+
+def _is_writer_text_frame(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False))
+
+
+def _is_writer_embedded(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextEmbeddedObject"), False))
 
 
 def _child_name(shape: Any) -> str:
