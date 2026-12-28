@@ -905,4 +905,4 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
             assert res["status"] == "error" and shown == "0", (label, res, shown)
             assert "Mixed" + label in res["message"] and "$1,500.50" in res["message"], (label, res)
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
