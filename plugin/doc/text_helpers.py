@@ -2443,3 +2443,9 @@ def writer_copied_masters(
         if uno_read(lambda: str(m.getName() or ""), "") == name
         and uno_read(lambda: str(m.getShapeType()), "") == shape_type
     ]
+
+
+def is_writer_layout_copy(shape: Any, cache: list[tuple[Any, list[Any]]]) -> bool:
+    """True when *shape* is a Writer ``SwDrawVirtObj`` per-page layout copy."""
+    anchor_text = writer_copy_anchor_text(shape)
+    return anchor_text is not None and bool(writer_copied_masters(shape, anchor_text, cache))

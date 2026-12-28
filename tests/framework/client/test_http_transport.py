@@ -1,10 +1,14 @@
 import http.client
+import socket
 import ssl
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from plugin.framework.client.http_transport import _ERROR_BODY_MAX_BYTES, LlmHttpTransport
+from plugin.framework.client.requests import sync_request
 from plugin.framework.send_cancellation import SendCancellation
 
 from plugin.framework.client.request_controls import (
@@ -17,6 +21,7 @@ from plugin.framework.client.request_controls import (
     wait_host_gap,
 )
 from plugin.framework.errors import NetworkError
+from plugin.framework.worker_pool import run_in_background
 from plugin.tests.testing_utils import cancelled_scope
 
 
@@ -246,9 +251,6 @@ def test_transport_send_stop_already_set_does_not_open_or_send():
 
 def test_transport_stop_during_connect_does_not_wait_or_send():
     """Stop during DNS/connect must abort the caller. Waiting out connect is a no-op Stop."""
-    import threading
-    import time
-
     transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 120)
     mock_conn = MagicMock()
     mock_conn.sock = None
@@ -288,9 +290,6 @@ def test_transport_stop_during_connect_does_not_wait_or_send():
 
 def test_transport_connect_timeout_does_not_wait_for_read_budget():
     """A hung connect must use the connect budget, not Settings request_timeout."""
-    import threading
-    import time
-
     transport = LlmHttpTransport(lambda: "https://api.openai.com", lambda: 30, connect_timeout=0.2)
     mock_conn = MagicMock()
     mock_conn.sock = None
@@ -704,8 +703,6 @@ def test_exchange_connection_error_before_status_still_costs_one_retry():
 
 def _open_socket():
     """A real socket so send() treats the connection as an already-open keep-alive."""
-    import socket
-
     return socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
 
@@ -1072,12 +1069,6 @@ def test_exchange_with_max_bytes_stop_during_body_raises_stopped():
 
 
 def test_exchange_with_max_bytes_survives_body_pause_under_read_timeout():
-    import socket
-    import threading
-    import time
-
-    from plugin.framework.client.requests import sync_request
-
     payload = b'{"ok": true, "items": [1, 2, 3]}'
     split_at = 10
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1117,7 +1108,6 @@ def test_exchange_with_max_bytes_survives_body_pause_under_read_timeout():
 
 def test_transport_send_refused_connect_preserves_type_and_errno():
     import errno
-    import socket
 
     # Pick an unbound loopback port so connect() fails deterministically with ECONNREFUSED.
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1248,3 +1238,129 @@ def test_drop_stopped_connection_non_current_keeps_saved_socket():
     transport.close()
 
     saved.shutdown.assert_called_once()
+
+
+def test_exchange_stop_during_unbounded_read_checks_stop_before_parsing_json():
+    transport = LlmHttpTransport(lambda: "https://example.invalid", lambda: 5)
+    cancel = SendCancellation()
+    response = MagicMock()
+    response.status = 200
+    response.reason = "OK"
+    response.getheader.return_value = None
+
+    def read_body() -> bytes:
+        cancel.cancel()
+        return b""
+
+    response.read.side_effect = read_body
+
+    with pytest.raises(NetworkError) as err:
+        transport.exchange(
+            "POST",
+            "/v1/chat/completions",
+            b"{}",
+            {},
+            sender=lambda *_a, **_kw: response,
+            parse_json=True,
+            cancel=cancel,
+        )
+
+    assert err.value.code == "STOPPED"
+
+
+def test_sync_request_stop_on_stalled_500_content_length_raises_stopped():
+    headers_sent = threading.Event()
+    release_server = threading.Event()
+    outcome: dict[str, BaseException | object] = {}
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    srv.settimeout(5.0)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _addr = srv.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(5.0)
+            try:
+                conn.recv(4096)
+                conn.sendall(
+                    b"HTTP/1.1 500 Internal Server Error\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 50\r\n\r\n"
+                )
+            except OSError:
+                return
+            finally:
+                headers_sent.set()
+            release_server.wait(timeout=30.0)
+
+    cancel = SendCancellation()
+
+    def run_request() -> None:
+        try:
+            outcome["value"] = sync_request(
+                f"http://127.0.0.1:{port}/v1/models",
+                timeout=30,
+                connect_timeout=5,
+                cancel=cancel,
+                shared=False,
+            )
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    server_thread = threading.Thread(target=serve, daemon=True)
+    worker_thread = threading.Thread(target=run_request, daemon=True)
+    server_thread.start()
+    worker_thread.start()
+    try:
+        assert headers_sent.wait(timeout=5.0), "server never sent 500 headers"
+        time.sleep(0.05)
+        cancel.cancel()
+        worker_thread.join(timeout=5.0)
+        assert not worker_thread.is_alive(), "sync_request stayed blocked on stalled 500 body after Stop"
+    finally:
+        cancel.cancel()
+        release_server.set()
+        srv.close()
+        worker_thread.join(timeout=5.0)
+        server_thread.join(timeout=5.0)
+
+    err = outcome.get("error")
+    assert isinstance(err, NetworkError), f"expected NetworkError(STOPPED), got {outcome!r}"
+    assert err.code == "STOPPED"
+
+
+def test_stopped_read_without_connection_leaves_later_connection_open():
+    """A stopped read that began after Stop closed the connection must not close the next request's connection."""
+    transport = LlmHttpTransport(lambda: "http://127.0.0.1:9", lambda: 30)
+    release_read = threading.Event()
+    workers = []
+
+    def start_worker(*args, **kwargs):
+        workers.append(run_in_background(*args, **kwargs))
+        return workers[-1]
+
+    def read() -> bytes:
+        release_read.wait(timeout=5)
+        return b""
+
+    try:
+        with (
+            patch("plugin.framework.client.http_transport.run_in_background", side_effect=start_worker),
+            pytest.raises(NetworkError) as err,
+        ):
+            transport._read_abortable(read, cancelled_scope())
+        later = transport.get_connection()
+    finally:
+        release_read.set()
+        for worker in workers:
+            worker.join(timeout=5)
+
+    assert err.value.code == "STOPPED"
+    assert transport._persistent_conn is later

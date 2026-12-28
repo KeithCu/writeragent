@@ -35,7 +35,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_xtext_paragraphs,
 )
-from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
+from plugin.framework.errors import CalcError, ToolExecutionError, WriterAgentException, best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import (
     clear_writer_body,
@@ -62,6 +62,7 @@ log = logging.getLogger(__name__)
 # after it is deleted on reuse and joins into that clean guard paragraph, whereas
 # setString("") keeps the first pasted paragraph's attributes.
 _GUARD_TEXT = "x"
+_PASTE_MARKER = "\ue000wa-paste\ue000"
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
 _LINE_BREAK = 1  # com.sun.star.text.ControlCharacter.LINE_BREAK
 _RTF_MIME_TYPES = ("text/rtf", "text/richtext")
@@ -437,7 +438,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
 
     # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
     cell = CalcBridge(doc).get_cell_by_address(cell_address.strip())
-    # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
+    # Check the anchor before importing HTML; protected sheets also check the paste footprint below.
     check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
     look = _look_of(cell)
@@ -486,10 +487,19 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                     _write_paragraph_into_cell(doc, target_cell, para, wanted)
             return replaced
 
-        step = "find merged ranges"
         cols, rows = _paste_footprint(elements)
         end_col = min(addr.Column + cols - 1, max_col)
         end_row = min(addr.Row + rows - 1, max_row)
+        # Refuse before clearing the anchor or calling insertTransferable:
+        # ScImportExport::StartPaste (sc/source/ui/docshell/impex.cxx:230) rejects
+        # any range containing a locked cell with a dialog and returns false, which
+        # ScTabViewObj::insertTransferable discards.
+        if is_protected:
+            check_editable(
+                doc,
+                cell_range=sheet.getCellRangeByPosition(addr.Column, addr.Row, end_col, end_row),
+            )
+        step = "find merged ranges"
         # Do not unmerge on a protected sheet: ScDocFunc::UnmergeCells has no protection
         # test (sc/source/ui/docshell/docfunc.cxx), so it would unmerge locked cells whose
         # paste and re-merge are then refused; when the paste does run on a protected sheet
@@ -512,16 +522,20 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         # the Windows OLE clipboard thread and a later desktop enum can block.
         # Release-if-ours below is the only clipboard touch.
 
-        # Group the clear and the paste into one Ctrl+Z step; if the paste raises,
-        # UndoStepOrRollback undoes the clear so the cell keeps its previous text.
-        # Restore the user's active sheet and selection afterwards because
-        # insertTransferable requires selecting the target cell first.
+        # Group the marker write and the paste into one Ctrl+Z step; if the paste
+        # raises or is silently refused, UndoStepOrRollback rolls back so the cell
+        # keeps its previous content and attributes. Restore the user's active sheet
+        # and selection afterwards because insertTransferable requires selecting the
+        # target cell first.
         with PreserveCalcView(doc):
             with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
                 if merged:
                     step = "unmerge ranges"
                     _unmerge_ranges(sheet, merged)
-                cell.getText().setString("")
+                before = cell.getFormula()
+                # insertTransferable returns nothing, and a paste that runs always
+                # replaces the anchor; write a marker so a silent refusal is detected.
+                cell.getText().setString(_PASTE_MARKER)
 
                 c_ctrl = doc.getCurrentController()
                 step = "select cell"
@@ -529,13 +543,26 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 step = "insert transferable"
                 # The Calc view (ScTabViewObj) is an XTransferableSupplier.
                 c_ctrl.insertTransferable(_CleanRtfTransferable(transferable))
+                if cell.getString() == _PASTE_MARKER:
+                    # Restore explicitly so the marker cannot remain when undo is locked.
+                    cell.setFormula(before)
+                    if is_protected:
+                        name = sheet.getName()
+                        raise CalcError(
+                            f"Sheet '{name}' is protected; the HTML fills more cells than the estimated range "
+                            "and some of them are locked. Ask the user before unprotecting it with sheet_protect.",
+                            code="CELLS_PROTECTED",
+                        )
+                    raise ToolExecutionError(
+                        "LibreOffice refused the paste (for example, it would change part of an array formula)."
+                    )
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report which other cells got text.
                 _restore_cell_look(cell, look, kept)
                 if merged:
                     step = "restore merged ranges"
                     _restore_merged_ranges(sheet, merged)
-    except ToolExecutionError:
+    except WriterAgentException:
         raise
     except Exception as e:
         reraise_if_disposed(e)

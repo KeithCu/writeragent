@@ -14,18 +14,18 @@ Module-level entries are tiny and are not pruned when a document closes.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.document_helpers import compute_doc_key, is_cacheable_doc_key
 from plugin.framework.doc_type import is_impress
-from plugin.framework.errors import best_effort, reraise_if_disposed
+from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
 log = logging.getLogger(__name__)
 
@@ -101,19 +101,16 @@ def undo_last_agent_edit(doc: Any) -> str:
     if current != record.after:
         return _("The document was edited since the last agent edit.")
     try:
-        restore_view: Callable[[], None] | None = None
+        um = doc.getUndoManager()
+        guard: AbstractContextManager[Any] = nullcontext()
         if is_impress(doc):
             # lazy: weight, only Impress needs the draw bridge.
-            from plugin.draw.bridge import restore_slide_in_sorter, show_first_slide_in_sorter
+            from plugin.draw.bridge import SlideSorterGuard
 
-            restore_view = partial(restore_slide_in_sorter, doc, show_first_slide_in_sorter(doc))
-        um = doc.getUndoManager()
-        try:
+            guard = SlideSorterGuard(doc, "agent_undo: could not restore the Slide Sorter page")
+        with guard:
             for _unused in range(record.steps):
                 um.undo()
-        finally:
-            if restore_view is not None:
-                best_effort(restore_view, "agent_undo: could not restore the Slide Sorter page")
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("agent_undo: undo failed")

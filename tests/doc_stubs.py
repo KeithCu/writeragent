@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+from plugin.calc.address_utils import index_to_column, quote_sheet_name
+
 
 def _register_doc_stubs_aliases() -> None:
     this = sys.modules[__name__]
@@ -193,6 +195,13 @@ class _CellAddress:
         self.Sheet = sheet
 
 
+def _stub_absolute_name(sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int) -> str:
+    start = f"${index_to_column(start_col)}${start_row + 1}"
+    span = start if (start_col, start_row) == (end_col, end_row) else f"{start}:${index_to_column(end_col)}${end_row + 1}"
+    prefix = f"${quote_sheet_name(sheet.getName())}." if sheet is not None else ""
+    return prefix + span
+
+
 def _stub_data_entry(cell: Any) -> Any:
     if cell.getType() == _CELL_VALUE:
         return cell.getValue()
@@ -283,6 +292,10 @@ class CalcCellStub:
 
     def getSpreadsheet(self):
         return self._sheet
+
+    @property
+    def AbsoluteName(self) -> str:
+        return _stub_absolute_name(self._sheet, self._col, self._row, self._col, self._row)
 
 
 class CalcRangeStub:
@@ -389,6 +402,10 @@ class CalcRangeStub:
 
     def getSpreadsheet(self):
         return self._sheet
+
+    @property
+    def AbsoluteName(self) -> str:
+        return _stub_absolute_name(self._sheet, self._start_col, self._start_row, self._end_col, self._end_row)
 
 
 class CalcSheetStub:

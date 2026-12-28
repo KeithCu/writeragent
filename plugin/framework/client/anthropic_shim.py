@@ -290,13 +290,22 @@ def _map_anthropic_finish_reason(reason: Any) -> str | None:
     return _ANTHROPIC_FINISH_REASONS.get(reason, reason)
 
 
-def _tool_calls_from_content_blocks(content_parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _tool_calls_from_content_blocks(
+    content_parts: list[dict[str, Any]],
+    finish_reason: str | None = None,
+) -> list[dict[str, Any]]:
     """Sync ``tool_use`` blocks as OpenAI tool calls. Unpairable blocks are skipped.
 
-    Tool use id must be a non-empty string.
+    Tool use id must be a non-empty string. When ``finish_reason`` is ``"length"`` or
+    ``"content_filter"`` and the last content block is a ``tool_use``, emit ``""`` as its
+    arguments so the caller's cut-off check refuses it regardless of what partial ``input``
+    the API returned.
+    https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
     """
     tool_calls: list[dict[str, Any]] = []
-    for part in content_parts:
+    last_index = len(content_parts) - 1
+    truncated = finish_reason in ("length", "content_filter")
+    for idx, part in enumerate(content_parts):
         if part.get("type") != "tool_use":
             continue
         name = part.get("name")
@@ -306,13 +315,17 @@ def _tool_calls_from_content_blocks(content_parts: list[dict[str, Any]]) -> list
         if not isinstance(tc_id, str) or not tc_id:
             log.warning("Anthropic tool_use has no id; omitting it")
             continue
-        raw_input = part.get("input")
-        if raw_input is None:
-            raw_input = {}
-        elif not isinstance(raw_input, dict):
-            log.warning("Anthropic tool_use input was not an object; omitting it")
-            continue
-        tool_calls.append({"id": tc_id, "type": "function", "function": {"name": name, "arguments": json.dumps(raw_input)}})
+        if truncated and idx == last_index:
+            arguments = ""
+        else:
+            raw_input = part.get("input")
+            if raw_input is None:
+                raw_input = {}
+            elif not isinstance(raw_input, dict):
+                log.warning("Anthropic tool_use input was not an object; omitting it")
+                continue
+            arguments = json.dumps(raw_input)
+        tool_calls.append({"id": tc_id, "type": "function", "function": {"name": name, "arguments": arguments}})
     return tool_calls
 
 
@@ -455,7 +468,7 @@ class AnthropicShim(BaseProviderShim):
             content = "".join([p.get("text", "") for p in content_parts if p.get("type") == "text"])
             thinking = _thinking_text(content_parts)
             finish_reason = _map_anthropic_finish_reason(chunk.get("stop_reason"))
-            tool_calls = _tool_calls_from_content_blocks(content_parts)
+            tool_calls = _tool_calls_from_content_blocks(content_parts, finish_reason)
             delta = {"role": "assistant", "content": content}
             # Surface thinking under reasoning matching the stream path.
             if thinking:

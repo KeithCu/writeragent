@@ -11,12 +11,17 @@ so the descriptions steer the model to undo only its own last action and to tell
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import commit_or_rollback
+from plugin.framework.doc_type import is_impress
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, reraise_if_disposed
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 # Undo title of WriterAgent's own review popup when it groups several Accept or Reject
 # dispatches into one step (inline_review._grouped_resolve_undo).
@@ -106,21 +111,29 @@ def _step_undo_manager(
         count = 0
         possible_fn = um.isRedoPossible if action_key == "redone" else um.isUndoPossible
         step_fn = um.redo if action_key == "redone" else um.undo
-        for _unused in range(steps):
-            if not possible_fn():
-                break
-            if action_key == "undone" and is_resolve_undo_title(um.getCurrentUndoActionTitle()):
-                # Undoing a Reject would put a rejected agent change back as pending. tracking_manage
-                # dispatches the native command too, so its own resolve carries the same title.
-                return make_tool_error(
-                    "The next undo step is an Accept or Reject of a tracked change (the user's, or one "
-                    "made through tracking_manage), so it was not undone. Ask the user before changing "
-                    "that review decision.",
-                    code="UNDO_USER_REVIEW",
-                    top_level={action_key: count},
-                )
-            step_fn()
-            count += 1
+        guard: AbstractContextManager[Any] = nullcontext()
+        if is_impress(ctx.doc):
+            # lazy: weight, only Impress needs the draw bridge.
+            from plugin.draw.bridge import SlideSorterGuard
+
+            tool = "document_redo" if action_key == "redone" else "document_undo"
+            guard = SlideSorterGuard(ctx.doc, f"{tool}: could not restore the Slide Sorter page")
+        with guard:
+            for _unused in range(steps):
+                if not possible_fn():
+                    break
+                if action_key == "undone" and is_resolve_undo_title(um.getCurrentUndoActionTitle()):
+                    # Undoing a Reject would put a rejected agent change back as pending. tracking_manage
+                    # dispatches the native command too, so its own resolve carries the same title.
+                    return make_tool_error(
+                        "The next undo step is an Accept or Reject of a tracked change (the user's, or one "
+                        "made through tracking_manage), so it was not undone. Ask the user before changing "
+                        "that review decision.",
+                        code="UNDO_USER_REVIEW",
+                        top_level={action_key: count},
+                    )
+                step_fn()
+                count += 1
         return {"status": "ok", action_key: count, "can_undo": um.isUndoPossible(), "can_redo": um.isRedoPossible()}
     except Exception as e:
         reraise_if_disposed(e)
