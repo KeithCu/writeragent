@@ -1,0 +1,1480 @@
+# WriterAgent - AI Writing Assistant for LibreOffice
+# Copyright (c) 2026 KeithCu
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Pretend ACP agent for sidebar thread-order runs.
+
+Send, Stop, Clear, the drain, ``ACPBackend``, and ``ACPConnection`` stay real.
+The CLI is a scheduler process with 64 KB pipes. The sidebar host is
+:mod:`tests.harness.chat_sim`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import contextvars
+import json
+import os
+import subprocess
+import types
+from typing import Any
+from unittest.mock import patch
+
+from plugin.acp import acp_backend, acp_connection
+from plugin.acp.registry import AGENT_BACKEND_REGISTRY
+from plugin.chatbot import send_handlers
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT
+from plugin.framework import config as config_mod
+from plugin.framework.i18n import _
+from tests.harness.chat_sim import (
+    Chat,
+    ChatWorld,
+    FakeContext,
+    _ScenarioSpec,
+    _click_clear,
+    _click_send,
+    _click_stop,
+    _close_panel,
+    _closer_actor,
+    _config_table,
+    _post_and_wait,
+    _wait_idle,
+    check_quiet_world,
+    world,
+)
+from tests.harness.order_runs import OrderRun
+from tests.harness.thread_scheduler import Scheduler
+
+_PIPE_CAP = 64 * 1024
+_LINE_MAX = 4096
+_INIT_SEC = 5.0
+_SESSION_SEC = 8.0
+_PROMPT_SILENCE_SEC = 30.0
+_STOP_END_SEC = 1.0
+_DEAD_NOTICE_SEC = 3.0
+_CLOSE_GONE_SEC = 6.0
+_AWAY_BOX_SEC = 45.0
+_IDLE_POLL_SEC = 0.020
+_SEND_LIMIT_SEC = 60.0
+_MANUAL = "ACP-SIM-MANUAL"
+_APPROVAL_TITLE = "Agent requests approval"
+_BACKENDS = ("hermes", "grok", "antigravity")
+_MODELS = ("sim-a", "sim-b", "")
+_DOC_URLS = (
+    "file:///tmp/acp-docs/one.odt",
+    "file:///tmp/acp-docs/two.odt",
+    "file:///tmp/acp-docs/three.odt",
+)
+_AFTER_SEND_SEC = (0.0, 0.4, 1.0, 2.0, 3.0, 4.0)
+_PAUSE_SEC = (0.0, 0.050, 0.150, 0.400, 1.000)
+_SLOW_SEC = (0.200, 0.600, 1.200)
+_CANCEL_LATE_SEC = (0.200, 1.000, 2.000, 3.000)
+_LONG_TAIL = '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"LONG-TAIL-LEAK"}}}}'
+_EMOJI_HI = "\ud83d"
+_EMOJI_LO = "\ude00"
+_EMOJI = "😀"
+_ACP_MODULES = (acp_backend, acp_connection)
+_ACP_LINE_FILES = (os.path.realpath(acp_backend.__file__), os.path.realpath(acp_connection.__file__))
+_ACTIVE: list[AcpWorld | None] = [None]
+_NEXT_PID = 4000
+
+
+def _acp() -> AcpWorld:
+    held = _ACTIVE[0]
+    assert held is not None
+    return held
+
+
+class _BytePipe:
+    """A 64 KB byte pipe. A full write or an empty read waits on the scheduler."""
+
+    def __init__(self, sched: Scheduler, name: str) -> None:
+        self._sched = sched
+        self._name = name
+        self._buf = bytearray()
+        self._wclosed = False
+        self._rclosed = False
+
+    def _wake_ready(self) -> bool:
+        return bool(self._buf) or self._wclosed or self._rclosed
+
+    def write(self, data: bytes) -> int:
+        if self._wclosed or self._rclosed:
+            raise ValueError("I/O operation on closed file")
+        view = memoryview(data)
+        written = 0
+        while written < len(data):
+            self._sched.block(lambda: len(self._buf) < _PIPE_CAP or self._wclosed or self._rclosed, None, f"{self._name}.write")
+            if self._wclosed or self._rclosed:
+                raise ValueError("I/O operation on closed file")
+            room = _PIPE_CAP - len(self._buf)
+            take = min(room, len(data) - written)
+            self._buf.extend(view[written : written + take])
+            written += take
+        return written
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self._wclosed = True
+        self._rclosed = True
+
+    def readline(self, limit: int = -1) -> bytes:
+        cap = None if limit is None or limit < 0 else int(limit)
+        out = bytearray()
+        while True:
+            self._sched.block(self._wake_ready, None, f"{self._name}.readline")
+            if not self._buf:
+                return bytes(out)
+            if cap is not None and len(out) >= cap:
+                return bytes(out)
+            byte = self._buf[0:1]
+            del self._buf[0]
+            out.extend(byte)
+            if byte == b"\n":
+                return bytes(out)
+            if cap is not None and len(out) >= cap:
+                return bytes(out)
+
+
+class _FakePopen:
+    """``Popen`` stand-in: pipes, ``poll``, ``wait``, and ``kill``."""
+
+    def __init__(self, agent: PretendAgent) -> None:
+        self.agent = agent
+        self.stdin = agent.stdin
+        self.stdout = agent.stdout
+        self.stderr = agent.stderr
+        self.pid = agent.pid
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = None if timeout is None else self.agent.sched.now + max(0.0, float(timeout))
+        ok = self.agent.sched.block(lambda: self.returncode is not None, deadline, f"wait({self.pid})")
+        if not ok:
+            raise subprocess.TimeoutExpired(cmd=self.agent.cmd_line, timeout=timeout or 0)
+        assert self.returncode is not None
+        return self.returncode
+
+    def kill(self) -> None:
+        self.agent.die(9)
+
+
+class _EmptyTail:
+    def text(self) -> str:
+        return ""
+
+    def finish_text(self, timeout: float = 1.0) -> str:
+        del timeout
+        return ""
+
+
+class FakeManagedSubprocess:
+    """``ManagedSubprocess`` stand-in that starts a :class:`PretendAgent`."""
+
+    def __init__(self, cmd_line: list[str], env: dict[str, str] | None = None, cwd: str | None = None, command_wrapper: Any = None, **kwargs: Any) -> None:
+        del env, cwd, command_wrapper, kwargs
+        self._cmd_line = list(cmd_line)
+        self._proc: _FakePopen | None = None
+        self.stderr_tail = _EmptyTail()
+
+    @property
+    def popen(self) -> _FakePopen | None:
+        return self._proc
+
+    @property
+    def pid(self) -> int | None:
+        return None if self._proc is None else self._proc.pid
+
+    def start(self) -> None:
+        if self._proc is not None:
+            raise RuntimeError("ManagedSubprocess is single-use")
+        world = _acp()
+        agent = PretendAgent(world, self._cmd_line)
+        world.agents.append(agent)
+        self._proc = agent.popen
+        agent.start()
+
+    def unregister(self) -> None:
+        return None
+
+
+@dataclass
+class PromptRecord:
+    """One ``session/prompt`` the pretend agent saw."""
+
+    agent: PretendAgent
+    session_id: str
+    question: str
+    prompt_text: str
+    backend_id: str
+    model: str
+    document_url: str
+    mcp_on: bool
+    had_manual: bool
+    texts: list[str] = field(default_factory=list)
+    ended: str = ""
+    cancel_count: int = 0
+    started_at: float = 0.0
+    ended_at: float | None = None
+    ignored_cancel: bool = False
+
+
+@dataclass
+class PermissionRecord:
+    req_id: Any
+    title: str
+    agent: PretendAgent
+    answers: list[Any] = field(default_factory=list)
+    asked: bool = True
+    asked_at: float = 0.0
+
+
+class PretendAgent:
+    """JSON-RPC agent on scheduler pipes. Each prompt runs on its own thread."""
+
+    def __init__(self, world: AcpWorld, cmd_line: list[str]) -> None:
+        global _NEXT_PID
+        self.world = world
+        self.sched = world.sched
+        self.cmd_line = cmd_line
+        self.pid = _NEXT_PID
+        _NEXT_PID += 1
+        self.stdin = _BytePipe(self.sched, f"stdin-{self.pid}")
+        self.stdout = _BytePipe(self.sched, f"stdout-{self.pid}")
+        self.stderr = _BytePipe(self.sched, f"stderr-{self.pid}")
+        self.popen = _FakePopen(self)
+        self.alive = True
+        self.backend_id = _backend_from_cmd(cmd_line)
+        self.session_n = 0
+        self.session_id = ""
+        self.model = ""
+        self.models: list[dict[str, str]] = []
+        self.pending_client: dict[Any, dict[str, Any]] = {}
+        self.next_agent_id = 1000
+        self.prompts: list[PromptRecord] = []
+        self.current_prompt: PromptRecord | None = None
+        self.cancel_plan = "obeys"
+        self.start_plan = "ok"
+        self.init_plan = "ok"
+        self.session_plan = "ok"
+        self.model_plan = "ok"
+        self.msg_n = 0
+        self._choose_plans()
+
+    def _choose_plans(self) -> None:
+        if self.world.calm:
+            self.start_plan = "slow" if self.sched.choose(4, "start") == 0 else "ok"
+            return
+        start_roll = self.sched.choose(8, "start")
+        self.start_plan = ("ok", "slow", "exit", "silent")[start_roll] if start_roll < 4 else "ok"
+        self.init_plan = _handshake_plan(self.sched, "init")
+        self.session_plan = _handshake_plan(self.sched, "session")
+        self.model_plan = _handshake_plan(self.sched, "model")
+        self.cancel_plan = ("obeys", "late", "ignores", "more_text", "error", "hangs")[self.sched.choose(6, "cancel")]
+
+    def start(self) -> None:
+        self.sched.spawn(self._run, f"acp-agent-{self.pid}")
+
+    def die(self, code: int = 1) -> None:
+        if not self.alive:
+            return
+        self.alive = False
+        self.popen.returncode = code
+        self.world.deaths.append((self.sched.now, self.pid))
+        self.stdin.close()
+        self.stdout.close()
+        self.stderr.close()
+        for waiter in self.pending_client.values():
+            waiter["event"].set()
+        self.world.chat_world.record(f"t={self.sched.now:.3f} agent {self.pid} died code={code}")
+
+    def _write_stdout(self, data: bytes) -> None:
+        if not self.alive:
+            return
+        try:
+            self.stdout.write(data)
+        except ValueError:
+            return
+
+    def _write_msg(self, msg: dict[str, Any]) -> None:
+        raw = (json.dumps(msg, ensure_ascii=True) + "\n").encode("utf-8")
+        self.msg_n += 1
+        if self.sched.choose(12, "split_msg") == 0 and len(raw) > 4:
+            cut = 1 + self.sched.choose(len(raw) - 2, "split_at")
+            self._write_stdout(raw[:cut])
+            pause = _PAUSE_SEC[self.sched.choose(len(_PAUSE_SEC), "split_pause")]
+            if pause > 0.0:
+                self.sched.sleep(pause)
+            self._write_stdout(raw[cut:])
+            return
+        self._write_stdout(raw)
+
+    def _reply(self, req_id: Any, result: Any = None, error: Any = None) -> None:
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id}
+        if error is not None:
+            msg["error"] = error
+        else:
+            msg["result"] = result if result is not None else {}
+        self._write_msg(msg)
+
+    def _run(self) -> None:
+        if self.start_plan == "slow":
+            self.sched.sleep(_SLOW_SEC[self.sched.choose(len(_SLOW_SEC), "start_slow")])
+        if self.start_plan == "exit":
+            self.die(1)
+            return
+        if self.start_plan == "silent":
+            while self.alive:
+                raw = self.stdin.readline()
+                if not raw:
+                    return
+            return
+        while self.alive:
+            raw = self.stdin.readline()
+            if not raw:
+                return
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            self._dispatch(msg)
+
+    def _dispatch(self, msg: dict[str, Any]) -> None:
+        method = msg.get("method")
+        req_id = msg.get("id")
+        if method is None and req_id is not None:
+            waiter = self.pending_client.pop(req_id, None)
+            if waiter is not None:
+                waiter["msg"] = msg
+                waiter["event"].set()
+            rec = self.world.permissions.get((self.pid, req_id))
+            payload = msg.get("result") if "result" in msg else msg.get("error")
+            if rec is not None:
+                rec.answers.append(payload)
+            self.world.client_answers.setdefault((self.pid, req_id), []).append(payload)
+            return
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method == "initialize":
+            self._handle_initialize(req_id)
+            return
+        if method == "session/new":
+            self._handle_session_new(req_id, params)
+            return
+        if method in ("session/set_model", "session/set_config_option"):
+            self._handle_set_model(req_id, params)
+            return
+        if method == "session/prompt":
+            self.sched.spawn(lambda: self._handle_prompt(req_id, params), f"acp-prompt-{self.pid}-{req_id}")
+            return
+        if method == "session/cancel":
+            self._handle_cancel(params)
+            return
+
+    def _handshake_fault(self, plan: str, req_id: Any, method: str) -> bool:
+        """Apply a handshake fault. True when the caller must not send a normal reply."""
+        if plan == "ok":
+            return False
+        if plan == "slow":
+            self.sched.sleep(_SLOW_SEC[self.sched.choose(len(_SLOW_SEC), f"{method}_slow")])
+            return False
+        if plan == "silent":
+            return True
+        if plan == "error":
+            self._reply(req_id, error={"code": -32000, "message": f"{method} failed"})
+            return True
+        if plan == "crash":
+            self.die(1)
+            return True
+        if plan == "blank" and method == "session":
+            self._reply(req_id, {"sessionId": ""})
+            return True
+        if plan == "update":
+            self._notify_text("pre-answer")
+            return False
+        if plan == "permission":
+            self._ask_permission(wait=False, title=f"{method}-perm")
+            return False
+        if plan == "odd_models":
+            return False
+        return False
+
+    def _handle_initialize(self, req_id: Any) -> None:
+        if self._handshake_fault(self.init_plan, req_id, "initialize"):
+            return
+        self._reply(req_id, {"protocolVersion": 1, "agentCapabilities": {}})
+
+    def _session_models(self) -> dict[str, Any]:
+        kind = 0 if self.world.calm else self.sched.choose(5, "model_list")
+        if self.session_plan == "odd_models":
+            kind = 1 + self.sched.choose(4, "odd_models")
+        if kind == 0:
+            self.models = [{"modelId": "sim-a", "name": "Sim A"}, {"modelId": "sim-b", "name": "Sim B"}]
+            return {"availableModels": self.models, "currentModelId": "sim-a"}
+        if kind == 1:
+            self.models = []
+            return {"availableModels": [], "currentModelId": ""}
+        if kind == 2:
+            self.models = [{"modelId": "sim-a", "name": "Sim A"}]
+            return {"availableModels": "nope"}
+        if kind == 3:
+            self.models = [{"name": "no-id"}, {"modelId": "sim-b", "name": "Sim B"}]
+            return {"availableModels": self.models, "currentModelId": "sim-b"}
+        self.models = [{"modelId": "sim-a", "name": "Sim A"}, {"modelId": "sim-a", "name": "Dup"}]
+        return {"availableModels": self.models, "currentModelId": "sim-a"}
+
+    def _handle_session_new(self, req_id: Any, params: dict[str, Any]) -> None:
+        self.world.session_news.append(
+            {
+                "pid": self.pid,
+                "cwd": params.get("cwd"),
+                "mcp": params.get("mcpServers"),
+                "t": self.sched.now,
+            }
+        )
+        if self._handshake_fault(self.session_plan, req_id, "session"):
+            return
+        self.session_n += 1
+        self.session_id = f"sess-{self.pid}-{self.session_n}"
+        models = self._session_models()
+        offered = []
+        available = models.get("availableModels")
+        if isinstance(available, list):
+            offered = [str(item.get("modelId") or "") for item in available if isinstance(item, dict)]
+        for item in reversed(self.world.session_news):
+            if item.get("pid") == self.pid and "session_id" not in item:
+                item["session_id"] = self.session_id
+                item["offered"] = offered
+                break
+        self.model = str(models.get("currentModelId") or "")
+        self._reply(req_id, {"sessionId": self.session_id, "models": models})
+
+    def _handle_set_model(self, req_id: Any, params: dict[str, Any]) -> None:
+        if self._handshake_fault(self.model_plan, req_id, "set_model"):
+            return
+        chosen = str(params.get("modelId") or params.get("value") or "")
+        if chosen:
+            self.model = chosen
+        self.world.set_models.append({"pid": self.pid, "session_id": self.session_id, "model": self.model, "t": self.sched.now})
+        self._reply(req_id, {})
+
+    def _prompt_text(self, params: dict[str, Any]) -> str:
+        parts: list[str] = []
+        prompt = params.get("prompt")
+        if isinstance(prompt, list):
+            for block in prompt:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+        return "".join(parts)
+
+    def _question_from_prompt(self, text: str) -> str:
+        for token in text.replace("\n", " ").split():
+            if "-q" in token and token[0] in "AB":
+                return token.strip()
+        return ""
+
+    def _handle_prompt(self, req_id: Any, params: dict[str, Any]) -> None:
+        text = self._prompt_text(params)
+        question = self._question_from_prompt(text)
+        settings = self.world.settings
+        rec = PromptRecord(
+            agent=self,
+            session_id=str(params.get("sessionId") or ""),
+            question=question,
+            prompt_text=text,
+            backend_id=self.backend_id,
+            model=self.model,
+            document_url=self.world.url_for_question(question),
+            mcp_on=bool(settings.get("mcp.mcp_enabled")),
+            had_manual=_MANUAL in text,
+            started_at=self.sched.now,
+        )
+        self.prompts.append(rec)
+        self.current_prompt = rec
+        self.world.prompts.append(rec)
+        self.world.chat_world.record(f"t={self.sched.now:.3f} prompt {self.pid} {question!r} backend={self.backend_id} model={self.model}")
+        n_steps = 1 + (0 if self.world.calm else self.sched.choose(5, "n_steps"))
+        piece_i = 0
+        cancelled = False
+        for _step in range(n_steps):
+            if not self.alive:
+                rec.ended = "crash"
+                rec.ended_at = self.sched.now
+                return
+            if rec.cancel_count and not cancelled:
+                cancelled = True
+                if self._after_cancel(req_id, rec):
+                    return
+            kind = self.sched.choose(9, "step_kind")
+            if self.world.calm and kind not in (0, 4):
+                kind = 0
+            if kind == 0:
+                piece = f"{question}.{piece_i}" if question else f"anon.{piece_i}"
+                piece_i += 1
+                rec.texts.append(piece)
+                self._notify_text(piece)
+            elif kind == 1:
+                self._notify_thought(f"think-{question}-{piece_i}")
+            elif kind == 2:
+                self._notify_tool(question, piece_i)
+            elif kind == 3:
+                rec.texts.append(_EMOJI)
+                self._notify_text(_EMOJI_HI)
+                self._notify_text(_EMOJI_LO)
+            elif kind == 4:
+                self._ask_permission(wait=self.sched.choose(2, "perm_wait") == 0, title=f"perm-{question}-{piece_i}")
+            elif kind == 5:
+                self._ask_fs()
+            elif kind == 6:
+                self._write_junk()
+            else:
+                pause = _PAUSE_SEC[self.sched.choose(len(_PAUSE_SEC), "prompt_pause")]
+                if pause > 0.0:
+                    self.sched.sleep(pause)
+        if rec.cancel_count:
+            if self._after_cancel(req_id, rec):
+                return
+        end = "done" if self.world.calm else ("done", "error", "refusal", "tokens", "crash", "stdout", "silence", "blocks", "done_exit", "two", "banner")[self.sched.choose(11, "prompt_end")]
+        self._finish_prompt(req_id, rec, end, piece_i)
+
+    def _after_cancel(self, req_id: Any, rec: PromptRecord) -> bool:
+        plan = "obeys" if self.world.calm else self.cancel_plan
+        rec.ignored_cancel = plan in ("ignores", "hangs")
+        if plan == "obeys":
+            self._reply(req_id, {"stopReason": "cancelled"})
+            rec.ended = "cancelled"
+            rec.ended_at = self.sched.now
+            return True
+        if plan == "late":
+            self.sched.sleep(_CANCEL_LATE_SEC[self.sched.choose(len(_CANCEL_LATE_SEC), "cancel_late")])
+            self._reply(req_id, {"stopReason": "cancelled"})
+            rec.ended = "cancelled"
+            rec.ended_at = self.sched.now
+            return True
+        if plan == "more_text":
+            extra = f"{rec.question}.late"
+            rec.texts.append(extra)
+            self._notify_text(extra)
+            self._reply(req_id, {"stopReason": "cancelled"})
+            rec.ended = "cancelled"
+            rec.ended_at = self.sched.now
+            return True
+        if plan == "error":
+            self._reply(req_id, error={"code": -32000, "message": "cancelled with error"})
+            rec.ended = "error"
+            rec.ended_at = self.sched.now
+            return True
+        if plan == "hangs":
+            rec.ended = "hangs"
+            while self.alive:
+                self.sched.sleep(0.5)
+            rec.ended_at = self.sched.now
+            return True
+        return False
+
+    def _finish_prompt(self, req_id: Any, rec: PromptRecord, end: str, piece_i: int) -> None:
+        if end == "done":
+            if not rec.texts:
+                piece = f"{rec.question}.{piece_i}" if rec.question else "anon.0"
+                rec.texts.append(piece)
+                self._notify_text(piece)
+            self._reply(req_id, {"stopReason": "end_turn"})
+        elif end == "error":
+            self._reply(req_id, error={"code": -32000, "message": "prompt failed"})
+        elif end == "refusal":
+            self._reply(req_id, {"stopReason": "refusal"})
+        elif end == "tokens":
+            self._reply(req_id, {"stopReason": "max_tokens"})
+        elif end == "crash":
+            rec.ended = "crash"
+            rec.ended_at = self.sched.now
+            self.die(1)
+            return
+        elif end == "stdout":
+            rec.ended = "stdout"
+            rec.ended_at = self.sched.now
+            self.stdout.close()
+            return
+        elif end == "silence":
+            rec.ended = "silence"
+            while self.alive:
+                self.sched.sleep(1.0)
+            rec.ended_at = self.sched.now
+            return
+        elif end == "blocks":
+            piece = f"{rec.question}.blk" if rec.question else "anon.blk"
+            rec.texts.append(piece)
+            self._reply(req_id, {"stopReason": "end_turn", "contentBlocks": [{"type": "text", "text": piece}]})
+        elif end == "done_exit":
+            if not rec.texts:
+                piece = f"{rec.question}.0"
+                rec.texts.append(piece)
+                self._notify_text(piece)
+            self._reply(req_id, {"stopReason": "end_turn"})
+            rec.ended = "done_exit"
+            rec.ended_at = self.sched.now
+            self.die(0)
+            return
+        elif end == "two":
+            self._reply(req_id, {"stopReason": "end_turn"})
+            self._reply(req_id, {"stopReason": "end_turn"})
+        else:
+            banner = acp_backend._AGENT_TERMINATED
+            rec.texts.append(banner)
+            self._notify_text(banner)
+            self._reply(req_id, {"stopReason": "end_turn"})
+            end = "banner"
+        rec.ended = end
+        rec.ended_at = self.sched.now
+
+    def _handle_cancel(self, params: dict[str, Any]) -> None:
+        del params
+        rec = self.current_prompt
+        if rec is not None:
+            rec.cancel_count += 1
+            self.world.chat_world.record(f"t={self.sched.now:.3f} cancel {self.pid} n={rec.cancel_count}")
+
+    def _notify_text(self, text: str) -> None:
+        self._write_msg(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": self.session_id, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}},
+            }
+        )
+
+    def _notify_thought(self, text: str) -> None:
+        self._write_msg(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": self.session_id, "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}},
+            }
+        )
+
+    def _notify_tool(self, question: str, idx: int) -> None:
+        call_id = f"tool-{self.pid}-{idx}"
+        self._write_msg(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": self.session_id,
+                    "update": {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"lookup-{question}", "kind": "read", "status": "pending", "rawInput": {"q": question}},
+                },
+            }
+        )
+        self._write_msg(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": self.session_id,
+                    "update": {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed", "content": {"type": "text", "text": f"tool-result-{question}"}},
+                },
+            }
+        )
+
+    def _ask_permission(self, *, wait: bool, title: str) -> None:
+        req_id = self.next_agent_id
+        self.next_agent_id += 1
+        rec = PermissionRecord(
+            req_id=req_id,
+            title=title,
+            agent=self,
+            asked=bool(self.world.settings.get("agent_backend.prompt_for_permission")),
+            asked_at=self.sched.now,
+        )
+        self.world.permissions[(self.pid, req_id)] = rec
+        event = self.sched.threading_facade(passthrough=True).Event()
+        self.pending_client[req_id] = {"event": event, "msg": None}
+        self._write_msg(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": self.session_id,
+                    "toolCall": {"toolCallId": f"tc-{req_id}", "title": title, "kind": "edit"},
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                    ],
+                },
+            }
+        )
+        if wait:
+            while self.alive and not event.is_set():
+                if self.current_prompt is not None and self.current_prompt.cancel_count:
+                    break
+                event.wait(0.2)
+
+    def _ask_fs(self) -> None:
+        req_id = self.next_agent_id
+        self.next_agent_id += 1
+        event = self.sched.threading_facade(passthrough=True).Event()
+        self.pending_client[req_id] = {"event": event, "msg": None}
+        self.world.fs_requests.append((self.pid, req_id, self))
+        self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": "fs/read_text_file", "params": {"path": "/tmp/nope"}})
+        while self.alive and not event.is_set():
+            if self.current_prompt is not None and self.current_prompt.cancel_count:
+                break
+            event.wait(0.2)
+
+    def _write_junk(self) -> None:
+        kind = self.sched.choose(7, "junk")
+        if kind == 0:
+            self._write_stdout(b"log line from the agent\n")
+        elif kind == 1:
+            self._write_stdout(b"12\n")
+        elif kind == 2:
+            self._write_stdout(b'{"jsonrpc":"2.0","method":"session/update"')
+        elif kind == 3:
+            self._write_stdout(b"\xff\xfe not utf8\n")
+        elif kind == 4:
+            self._write_msg({"jsonrpc": "2.0", "id": 99999, "result": {}})
+        else:
+            blob = b"x" * (_LINE_MAX + 8) + _LONG_TAIL.encode("utf-8") + b"\n"
+            self._write_stdout(blob)
+
+
+def _handshake_plan(sched: Scheduler, kind: str) -> str:
+    roll = sched.choose(10, f"{kind}_plan")
+    if roll == 0:
+        return "slow"
+    if roll == 1:
+        return "silent"
+    if roll == 2:
+        return "error"
+    if roll == 3:
+        return "crash"
+    if roll == 4 and kind == "session":
+        return "blank"
+    if roll == 5:
+        return "update"
+    if roll == 6:
+        return "permission"
+    if roll == 7 and kind == "session":
+        return "odd_models"
+    return "ok"
+
+
+def _backend_from_cmd(cmd_line: list[str]) -> str:
+    blob = " ".join(cmd_line).lower()
+    for backend_id, cls in AGENT_BACKEND_REGISTRY.items():
+        name = getattr(cls, "binary_name", "")
+        if name and name in blob:
+            return backend_id
+    return "hermes"
+
+
+def _growing_time(sched: Scheduler) -> types.SimpleNamespace:
+    ticks = [0]
+
+    def monotonic() -> float:
+        ticks[0] += 1
+        return sched.now + ticks[0] * 1e-9
+
+    return types.SimpleNamespace(
+        monotonic=monotonic,
+        perf_counter=monotonic,
+        time=lambda: 1_700_000_000.0 + monotonic(),
+        sleep=sched.sleep,
+    )
+
+
+def _kill_tree(proc: Any) -> None:
+    proc.kill()
+
+
+class AcpWorld:
+    """ACP state for one chat-sim run: settings, agents, boxes, and prompts."""
+
+    def __init__(self, chat_world: ChatWorld, scenario: str) -> None:
+        self.chat_world = chat_world
+        self.sched = chat_world.sched
+        self.scenario = scenario
+        self.calm = scenario == "calm"
+        self.settings = _config_table(False)
+        self.settings.update(
+            {
+                "agent_backend.backend_id": "hermes",
+                "agent_backend.path": "",
+                "agent_backend.args": "",
+                "agent_backend.model": "",
+                "agent_backend.prompt_for_permission": True,
+                "mcp.mcp_enabled": False,
+            }
+        )
+        self.agents: list[PretendAgent] = []
+        self.prompts: list[PromptRecord] = []
+        self.session_news: list[dict[str, Any]] = []
+        self.permissions: dict[tuple[int, Any], PermissionRecord] = {}
+        self.fs_requests: list[tuple[int, Any, PretendAgent]] = []
+        self.client_answers: dict[tuple[int, Any], list[Any]] = {}
+        self.set_models: list[dict[str, Any]] = []
+        self.clears: list[tuple[float, str]] = []
+        self.deaths: list[tuple[float, int]] = []
+        self.boxes: list[dict[str, Any]] = []
+        self.open_box: dict[str, Any] | None = None
+        self.question_urls: dict[str, str] = {}
+        self.question_settings: dict[str, dict[str, Any]] = {}
+
+    def url_for_question(self, question: str) -> str:
+        return self.question_urls.get(question, "")
+
+    def live_agents(self) -> list[PretendAgent]:
+        return [agent for agent in self.agents if agent.alive]
+
+    def diagnostics(self) -> str:
+        prompts = "\n".join(
+            f"  {p.question!r} backend={p.backend_id} model={p.model} url={p.document_url} mcp={p.mcp_on} manual={p.had_manual} texts={p.texts} end={p.ended} cancel={p.cancel_count}"
+            for p in self.prompts
+        ) or "  (none)"
+        agents = "\n".join(f"  pid={a.pid} backend={a.backend_id} alive={a.alive} start={a.start_plan}" for a in self.agents) or "  (none)"
+        return f"{self.chat_world.diagnostics()}\nACP prompts:\n{prompts}\nAgents:\n{agents}"
+
+
+def _fake_get_config(key: str) -> Any:
+    table = _acp().settings
+    if key not in table:
+        raise KeyError(f"acp sim has no fake for config key {key!r}")
+    return table[key]
+
+
+def _fake_manual(doc_type: str | None = "writer") -> str:
+    del doc_type
+    return _MANUAL
+
+
+def _fake_mcp_running() -> bool:
+    return bool(_acp().settings.get("mcp.mcp_enabled"))
+
+
+def _fake_find_binary(self: Any) -> str:
+    return f"/fake/bin/{self.binary_name}"
+
+
+def _fake_env(self: Any) -> dict[str, str]:
+    del self
+    return {}
+
+
+def _fake_agy_log(self: Any) -> tuple[str | None, bool]:
+    del self
+    return None, False
+
+
+def _show_approval(ctx: Any, description: str, tool_name: str = "", parent_frame: Any = None) -> bool:
+    del ctx, parent_frame
+    acp = _acp()
+    title = _(_APPROVAL_TITLE)
+    box = {"title": title, "description": description, "tool_name": tool_name, "answer": None, "opened_at": acp.sched.now, "closed_at": None}
+    acp.open_box = box
+    acp.boxes.append(box)
+    acp.chat_world.record(f"t={acp.sched.now:.3f} box open {title!r} {description!r}")
+    try:
+        while box["answer"] is None:
+            # A nested Send must not inherit this drain's send scope: posting
+            # its drain under a cancelled scope drops the drain and leaves
+            # the other sidebar busy.
+            contextvars.Context().run(acp.chat_world.vcl.pump_to_idle)
+            if box["answer"] is not None:
+                break
+            closed = all(chat.closed for chat in acp.chat_world.chats.values())
+            stopped = any(chat.listener is not None and chat.listener.stop_requested for chat in acp.chat_world.chats.values() if not chat.closed)
+            if closed or stopped:
+                box["answer"] = False
+                break
+            acp.sched.sleep(_IDLE_POLL_SEC)
+        return bool(box["answer"])
+    finally:
+        box["closed_at"] = acp.sched.now
+        if acp.open_box is box:
+            acp.open_box = None
+        acp.chat_world.record(f"t={acp.sched.now:.3f} box close answer={box['answer']}")
+
+
+def _install_doc_urls(chat_world: ChatWorld) -> None:
+    for letter, chat in chat_world.chats.items():
+        chat.doc._url = _DOC_URLS[0] if letter == "A" else _DOC_URLS[1]  # type: ignore[attr-defined]
+        chat.doc.getURL = lambda c=chat: c.doc._url  # type: ignore[attr-defined, method-assign]
+
+
+def _after_patch(chat_world: ChatWorld, sched: Scheduler) -> None:
+    del chat_world
+    acp_connection.time = _growing_time(sched)
+    acp_connection.ManagedSubprocess = FakeManagedSubprocess  # type: ignore[misc, assignment]
+    acp_connection.kill_process_tree = _kill_tree  # type: ignore[assignment]
+    acp_connection._STDOUT_LINE_MAX = _LINE_MAX
+    acp_backend._INITIALIZE_TIMEOUT_SEC = _INIT_SEC
+    acp_backend._SESSION_NEW_TIMEOUT_SEC = _SESSION_SEC
+    acp_backend._PROMPT_IDLE_SEC = _PROMPT_SILENCE_SEC
+    acp_backend.ACPBackend._find_binary = _fake_find_binary  # type: ignore[method-assign]
+    acp_backend.ACPBackend.get_env_vars = _fake_env  # type: ignore[method-assign]
+    acp_backend.ACPBackend._resolve_agy_log_path = _fake_agy_log  # type: ignore[method-assign]
+
+
+def _before_drive(chat_world: ChatWorld, _ctx: FakeContext) -> None:
+    _install_doc_urls(chat_world)
+
+
+def _acp_mock_patches() -> list[Any]:
+    """Config and dialog fakes. ``world`` starts these after chat_sim's patches and stops them first."""
+    return [
+        patch.object(config_mod, "get_config", _fake_get_config),
+        patch("plugin.framework.config.get_config", _fake_get_config),
+        patch.object(send_handlers, "get_config", _fake_get_config),
+        patch.object(send_handlers, "full_manual", _fake_manual),
+        patch.object(send_handlers, "show_approval_dialog", _show_approval),
+        patch("plugin.mcp_server.is_mcp_server_running", _fake_mcp_running),
+        patch("plugin.chatbot.agent_manual.full_manual", _fake_manual),
+    ]
+
+
+def _stop_acp_patches(acp: AcpWorld) -> None:
+    for agent in acp.agents:
+        if agent.alive:
+            agent.die(0)
+
+
+def _answer_box(acp: AcpWorld, yes: bool) -> None:
+    box = acp.open_box
+    if box is None:
+        return
+    box["answer"] = yes
+    acp.chat_world.record(f"t={acp.sched.now:.3f} person {'Yes' if yes else 'No'}")
+
+
+def _wait_box_or_idle(chat: Chat) -> str:
+    acp = _acp()
+    limit = 90.0 if acp.scenario == "away" else _SEND_LIMIT_SEC
+    deadline = acp.sched.now + limit
+    while True:
+        if acp.open_box is not None:
+            return "box"
+        if chat.idle():
+            return "idle"
+        if acp.sched.now >= deadline:
+            raise AssertionError(f"chat {chat.letter} neither idle nor showing a box\n{acp.diagnostics()}")
+        acp.sched.sleep(_IDLE_POLL_SEC)
+
+
+def _change_between(chat: Chat, *, address_only: bool) -> None:
+    acp = _acp()
+    if address_only:
+        chat.doc._url = _DOC_URLS[acp.sched.choose(len(_DOC_URLS), "addr")]  # type: ignore[attr-defined]
+        return
+    kind = acp.sched.choose(7, "between")
+    if kind == 0:
+        acp.settings["agent_backend.backend_id"] = _BACKENDS[acp.sched.choose(len(_BACKENDS), "backend")]
+    elif kind == 1:
+        acp.settings["agent_backend.model"] = _MODELS[acp.sched.choose(len(_MODELS), "model")]
+    elif kind == 2:
+        chat.doc._url = _DOC_URLS[acp.sched.choose(len(_DOC_URLS), "addr")]  # type: ignore[attr-defined]
+    elif kind == 3:
+        acp.settings["mcp.mcp_enabled"] = not bool(acp.settings["mcp.mcp_enabled"])
+    elif kind == 4:
+        acp.settings["agent_backend.prompt_for_permission"] = not bool(acp.settings["agent_backend.prompt_for_permission"])
+    elif kind == 5:
+        live = acp.live_agents()
+        if live:
+            live[acp.sched.choose(len(live), "kill_idle")].die(9)
+
+
+def _snapshot_send(chat: Chat) -> None:
+    # Clear wipes session.messages, so a later snapshot would hide the answer
+    # this send already stored. Keep the copy taken before Clear.
+    if not chat.sends:
+        return
+    send = chat.sends[-1]
+    if send.cleared:
+        return
+    send.acp_answer = _answer_after(chat, send.question)  # type: ignore[attr-defined]
+    send.acp_painted = chat.response.getText()  # type: ignore[attr-defined]
+    send.acp_stored = _stored_text(chat)  # type: ignore[attr-defined]
+
+
+def _person(chat: Chat, *, address_only: bool) -> None:
+    acp = _acp()
+    n_questions = 2 + acp.sched.choose(3, f"{chat.letter}_n_questions")
+    for q_idx in range(n_questions):
+        if chat.closed:
+            break
+        if q_idx > 0:
+            _change_between(chat, address_only=address_only)
+        if chat.closed:
+            break
+        question = f"{chat.letter}-q{q_idx}"
+        acp.question_urls[question] = str(chat.doc.getURL())  # type: ignore[attr-defined]
+        acp.question_settings[question] = {
+            "backend": acp.settings["agent_backend.backend_id"],
+            "model": acp.settings["agent_backend.model"],
+            "url": acp.question_urls[question],
+            "mcp": bool(acp.settings["mcp.mcp_enabled"]),
+            "ask": bool(acp.settings["agent_backend.prompt_for_permission"]),
+        }
+        sent = [False]
+
+        def _try_send(q: str = question, out: list[bool] = sent) -> None:
+            out[0] = _click_send(chat, q)
+
+        _post_and_wait(acp.chat_world, _try_send)
+        if not sent[0] or chat.closed:
+            if not chat.closed:
+                _wait_idle(chat)
+            continue
+        delay = _AFTER_SEND_SEC[acp.sched.choose(len(_AFTER_SEND_SEC), "after_send")]
+        action = acp.sched.choose(5, "after_action")
+        delay_until = acp.sched.now + delay
+        while not chat.closed and acp.sched.now < delay_until:
+            if acp.open_box is not None:
+                if acp.scenario == "away" and acp.sched.choose(4, "away_box") == 0:
+                    acp.sched.sleep(_AWAY_BOX_SEC)
+                yes = acp.sched.choose(2, "box_yes") == 0
+                _post_and_wait(acp.chat_world, lambda y=yes: _answer_box(acp, y))
+                continue
+            step = min(_IDLE_POLL_SEC, delay_until - acp.sched.now)
+            if step > 0.0:
+                acp.sched.sleep(step)
+        if action in (1, 2) and not chat.closed:
+            _post_and_wait(acp.chat_world, lambda: _click_stop(chat))
+            if action == 2:
+                acp.sched.sleep(_AFTER_SEND_SEC[acp.sched.choose(len(_AFTER_SEND_SEC), "stop_twice")])
+                _post_and_wait(acp.chat_world, lambda: _click_stop(chat))
+        elif action == 3 and not chat.closed:
+            _snapshot_send(chat)
+            _post_and_wait(acp.chat_world, lambda c=chat: (_click_clear(c), acp.clears.append((acp.sched.now, c.letter))))
+        while not chat.closed and not chat.idle():
+            state = _wait_box_or_idle(chat)
+            if state == "idle" or chat.closed:
+                break
+            if acp.scenario == "away" and acp.sched.choose(4, "away_box") == 0:
+                acp.sched.sleep(_AWAY_BOX_SEC)
+            yes = acp.sched.choose(2, "box_yes") == 0
+            _post_and_wait(acp.chat_world, lambda y=yes: _answer_box(acp, y))
+        if not chat.closed:
+            _wait_idle(chat)
+            _snapshot_send(chat)
+    # The CLI stays up while the sidebar is open. Close it so the reader,
+    # writer, and agent threads can finish and the scheduler can return.
+    if not chat.closed:
+        _post_and_wait(acp.chat_world, lambda: _close_panel(chat))
+    acp.sched.sleep(_CLOSE_GONE_SEC)
+
+
+def _killer(chat_world: ChatWorld, _ctx: FakeContext) -> None:
+    acp = _acp()
+    n_kills = 1 + acp.sched.choose(3, "n_kills")
+    for _idx in range(n_kills):
+        acp.sched.sleep(_AFTER_SEND_SEC[acp.sched.choose(len(_AFTER_SEND_SEC), "kill_at")])
+        live = acp.live_agents()
+        if live:
+            live[acp.sched.choose(len(live), "kill_pid")].die(9)
+
+
+def _person_actor(letter: str, *, address_only: bool = False) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
+    return (f"acp-person-{letter}", lambda chat_world, _ctx: _person(chat_world.chats[letter], address_only=address_only))
+
+
+_KILLER_ACTOR: tuple[str, Callable[[ChatWorld, FakeContext], None]] = ("acp-killer", _killer)
+
+ACP_SCENARIOS: dict[str, _ScenarioSpec] = {
+    "calm": _ScenarioSpec(actors=(_person_actor("A"),)),
+    "faults": _ScenarioSpec(actors=(_person_actor("A"),)),
+    "killed": _ScenarioSpec(actors=(_person_actor("A"), _KILLER_ACTOR)),
+    "two": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B", address_only=True))),
+    "close": _ScenarioSpec(settle=True, actors=(_person_actor("A"), _closer_actor("A"))),
+    "away": _ScenarioSpec(actors=(_person_actor("A"),)),
+}
+
+
+def _stored_text(chat: Chat) -> str:
+    parts: list[str] = []
+    for msg in chat.session.messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+    return "\n".join(parts)
+
+
+def _answer_after(chat: Chat, question: str) -> str:
+    messages = [m for m in chat.session.messages if isinstance(m, dict)]
+    for idx, msg in enumerate(messages):
+        if msg.get("role") == "user" and msg.get("content") == question:
+            later: list[str] = []
+            for nxt in messages[idx + 1 :]:
+                if nxt.get("role") == "user":
+                    break
+                if nxt.get("role") == "assistant" and not nxt.get(OPEN_TRANSCRIPT):
+                    later.append(str(nxt.get("content") or ""))
+            return "\n".join(later)
+    return ""
+
+
+def _send_in_flight_at(acp: AcpWorld, when: float, pid: int) -> Any:
+    """The send that was waiting on *pid* at *when*, if one is recorded."""
+    prompt = next(
+        (
+            item
+            for item in acp.prompts
+            if item.agent.pid == pid and item.started_at <= when + 1e-9 and (item.ended_at is None or item.ended_at + 1e-9 >= when)
+        ),
+        None,
+    )
+    if prompt is not None:
+        found = next((send for send in acp.chat_world.sends if send.question == prompt.question), None)
+        if found is not None:
+            return found
+    hits = [
+        send
+        for send in acp.chat_world.sends
+        if send.started_at - 1e-9 <= when <= (send.ended_at if send.ended_at is not None else when) + 1e-9
+    ]
+    if len(hits) == 1:
+        return hits[0]
+    return hits[-1] if hits else None
+
+
+def _looks_error(text: str) -> bool:
+    lowered = text.lower()
+    return any(token in lowered for token in ("error", "failed", "refused", "timed out", "not available", "operation failed", "cannot start", "session creation"))
+
+
+def check_acp_world(acp: AcpWorld) -> None:
+    """ACP-order checks on top of the shared quiet-world checks."""
+
+    def fail(msg: str) -> None:
+        raise AssertionError(f"{msg}\n{acp.diagnostics()}")
+
+    def quiet_fail(msg: str) -> None:
+        # Away can hold a permission box for 45 s and then hit the 30 s silence
+        # limit, so a send may last longer than the chat fuzzer's 60 s budget.
+        if acp.scenario == "away" and " took " in msg:
+            return
+        fail(msg)
+
+    check_quiet_world(acp.chat_world, quiet_fail)
+
+    send_limit = 90.0 if acp.scenario == "away" else _SEND_LIMIT_SEC
+    for send in acp.chat_world.sends:
+        if send.ended_at is None:
+            fail(f"send {send.send_id} never ended")
+        if send.ended_at - send.started_at > send_limit + 1e-6:
+            fail(f"send {send.send_id} took {send.ended_at - send.started_at:.3f}s")
+        if send.stopped_at is not None:
+            box_open = any(box["opened_at"] <= send.stopped_at and (box["closed_at"] is None or box["closed_at"] >= send.stopped_at) for box in acp.boxes)
+            prompt = next((p for p in acp.prompts if p.question == send.question), None)
+            limit = _STOP_END_SEC
+            if prompt is not None and prompt.ignored_cancel:
+                limit = 4.0
+            if not box_open and send.ended_at - send.stopped_at > limit + 1e-6:
+                fail(f"send {send.send_id} still running {send.ended_at - send.stopped_at:.3f}s after Stop")
+
+    live_prompts = 0
+    for prompt in acp.prompts:
+        if prompt.ended_at is None and prompt.ended not in ("silence", "hangs"):
+            live_prompts += 1
+    if live_prompts:
+        fail(f"{live_prompts} prompt(s) still running")
+
+    for chat in acp.chat_world.chats.values():
+        stored = _stored_text(chat)
+        painted = chat.response.getText()
+        blob = stored + "\n" + painted
+        for send in chat.sends:
+            blob += "\n" + str(getattr(send, "acp_answer", "") or "") + "\n" + str(getattr(send, "acp_painted", "") or "") + "\n" + str(getattr(send, "acp_stored", "") or "")
+        if "LONG-TAIL-LEAK" in blob:
+            fail("tail of a line that was too long reached the chat")
+        if _EMOJI_HI in blob or _EMOJI_LO in blob:
+            fail("half emoji reached the chat")
+        for send in chat.sends:
+            answer = str(getattr(send, "acp_answer", "") or _answer_after(chat, send.question))
+            stored_send = str(getattr(send, "acp_stored", "") or "")
+            if '"sessionUpdate"' in answer or '"toolCallId"' in answer or '"rawInput"' in answer:
+                fail("tool JSON reached a stored answer")
+            if '"sessionUpdate"' in stored_send or '"toolCallId"' in stored_send:
+                fail("tool JSON reached a stored answer")
+            prompt = next((p for p in acp.prompts if p.question == send.question), None)
+            wanted = acp.question_settings.get(send.question, {})
+            if prompt is not None:
+                if wanted:
+                    if prompt.backend_id != wanted["backend"]:
+                        fail(f"prompt {send.question!r} went to {prompt.backend_id} not {wanted['backend']}")
+                    if wanted["url"] and wanted["url"] not in prompt.prompt_text:
+                        fail(f"prompt {send.question!r} missed address {wanted['url']}")
+                    offered = set(next((sn.get("offered") or [] for sn in acp.session_news if sn.get("session_id") == prompt.session_id), []))
+                    applied = [row["model"] for row in acp.set_models if row.get("session_id") == prompt.session_id and row.get("t", 0) <= prompt.started_at + 1e-9]
+                    if wanted["model"] and wanted["model"] in offered and applied and applied[-1] != wanted["model"]:
+                        fail(f"prompt {send.question!r} used model {applied[-1]!r} not {wanted['model']!r}")
+                    session_mcp = next((sn.get("mcp") for sn in acp.session_news if sn.get("session_id") == prompt.session_id), None)
+                    if wanted["mcp"] and not session_mcp:
+                        fail(f"prompt {send.question!r} missed the MCP setting")
+                    if not wanted["mcp"] and session_mcp:
+                        fail(f"prompt {send.question!r} sent MCP servers while MCP was off")
+                if send.stopped_at is not None:
+                    in_flight = prompt.ended_at is None or prompt.ended_at > send.stopped_at + 1e-9
+                    died_at = next((when for when, pid in acp.deaths if pid == prompt.agent.pid), None)
+                    died_before_stop = died_at is not None and died_at <= send.stopped_at + 1e-9
+                    if in_flight and not died_before_stop and prompt.ended not in ("crash", "stdout") and prompt.agent.start_plan != "silent":
+                        if prompt.cancel_count != 1:
+                            fail(f"stopped prompt {send.question!r} got {prompt.cancel_count} session/cancel")
+                elif prompt.cancel_count and not send.chat.closed:
+                    fail(f"unstopped prompt {send.question!r} got session/cancel")
+            if send.stopped_at is not None:
+                continue
+            painted_send = str(getattr(send, "acp_painted", "") or painted)
+            if acp.calm:
+                token = f"{send.question}."
+                if token not in answer and _EMOJI not in answer:
+                    fail(f"calm question {send.question!r} missing its answer (got {answer!r})")
+                if _looks_error(answer):
+                    fail(f"calm question {send.question!r} stored an error line (got {answer!r})")
+            if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence") and send.stopped_at is None and not send.chat.closed:
+                if not _looks_error(answer) and not _looks_error(painted_send):
+                    fail(f"failed question {send.question!r} shows no error (got {answer!r})")
+            if send.stopped_at is None and answer:
+                pieces = [] if prompt is None else [p for p in prompt.texts if p and p != acp_backend._AGENT_TERMINATED]
+                pos = 0
+                for piece in pieces:
+                    found = answer.find(piece, pos)
+                    if found < 0:
+                        if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence", "banner"):
+                            continue
+                        if acp.calm:
+                            fail(f"answer for {send.question!r} missing piece {piece!r} in order")
+                    else:
+                        if answer.count(piece) != 1 and acp.calm:
+                            fail(f"answer for {send.question!r} stored piece {piece!r} {answer.count(piece)} times")
+                        pos = found + len(piece)
+
+        questions = [send.question for send in chat.sends if not send.cleared]
+        for question in questions:
+            if questions.count(question) != 1:
+                fail(f"question {question!r} asked more than once")
+
+    # First prompt of a session carries the manual; later ones on that session do not.
+    seen_sessions: dict[tuple[int, str], int] = {}
+    for prompt in acp.prompts:
+        key = (prompt.agent.pid, prompt.session_id)
+        seen_sessions[key] = seen_sessions.get(key, 0) + 1
+        if seen_sessions[key] == 1 and prompt.session_id and not prompt.had_manual:
+            fail(f"first prompt of session {prompt.session_id} has no manual")
+        # session/prompt marks the manual delivered only after a successful reply.
+        prior_ok = any(
+            earlier.agent.pid == prompt.agent.pid
+            and earlier.session_id == prompt.session_id
+            and earlier.started_at < prompt.started_at
+            and earlier.ended in ("done", "blocks", "done_exit", "two", "banner", "tokens", "refusal")
+            for earlier in acp.prompts
+        )
+        if seen_sessions[key] > 1 and prompt.had_manual and prior_ok:
+            fail(f"later prompt of session {prompt.session_id} still has the manual")
+
+    for (_pid, req_id), rec in acp.permissions.items():
+        if len(rec.answers) != 1:
+            died_at = next((when for when, pid in acp.deaths if pid == rec.agent.pid), None)
+            related = _send_in_flight_at(acp, rec.asked_at, rec.agent.pid)
+            # Stop while the CLI is still up must cancel the request. A death
+            # that lands first (close, killer, crash) can leave the reply unread.
+            stopped_while_alive = (
+                related is not None
+                and related.stopped_at is not None
+                and died_at is not None
+                and related.stopped_at + 1e-9 < died_at
+            )
+            box_closed_while_alive = died_at is not None and any(
+                box["opened_at"] + 1e-9 >= rec.asked_at
+                and box["closed_at"] is not None
+                and box["closed_at"] + 1e-9 < died_at
+                for box in acp.boxes
+            )
+            box_open_at_death = died_at is not None and any(
+                box["opened_at"] + 1e-9 >= rec.asked_at
+                and box["opened_at"] <= died_at + 1e-9
+                and (box["closed_at"] is None or box["closed_at"] + 1e-9 >= died_at)
+                for box in acp.boxes
+            )
+            box_never_opened = rec.asked and not any(box["opened_at"] + 1e-9 >= rec.asked_at for box in acp.boxes)
+            died_before_reply = (
+                died_at is not None
+                and not stopped_while_alive
+                and not box_closed_while_alive
+                and (died_at <= rec.asked_at + 0.05 or box_open_at_death or box_never_opened)
+            )
+            if rec.answers or rec.agent.alive or not died_before_reply:
+                fail(f"permission {req_id} got {len(rec.answers)} answers")
+            continue
+        result = rec.answers[0]
+        allowed = isinstance(result, dict) and result.get("outcome", {}).get("optionId") == "allow"
+        yes_boxes = [box for box in acp.boxes if box.get("answer") is True and box.get("title") == _(_APPROVAL_TITLE)]
+        if allowed and rec.asked and not yes_boxes:
+            fail(f"permission {req_id} allowed without a Yes in the approval box")
+        if allowed and rec.asked:
+            # A Yes arrives as allow: at least one Yes was clicked for a box.
+            if not any(box.get("answer") is True for box in acp.boxes):
+                fail(f"permission {req_id} allowed but no Yes was clicked")
+
+    for pid, req_id, agent in acp.fs_requests:
+        answers = acp.client_answers.get((pid, req_id), [])
+        died_at = next((when for when, dead_pid in acp.deaths if dead_pid == pid), None)
+        prompt = next((p for p in acp.prompts if p.agent.pid == pid), None)
+        send = None if prompt is None else next((s for s in acp.chat_world.sends if s.question == prompt.question), None)
+        send_end = None if send is None else send.ended_at
+        send_dur = None if send is None or send.ended_at is None else send.ended_at - send.started_at
+        # A killer or crash ends the wait within the dead-agent notice. A
+        # missing Method-not-found reply sits until the silence limit.
+        killed_mid_wait = (
+            died_at is not None
+            and send_end is not None
+            and 0.0 <= send_end - died_at <= _DEAD_NOTICE_SEC + 1e-6
+            and send_dur is not None
+            and send_dur < _PROMPT_SILENCE_SEC - 1.0
+        )
+        if len(answers) != 1 and (answers or agent.alive or not killed_mid_wait):
+            fail(f"request {req_id} got {len(answers)} answers")
+
+    for agent in acp.agents:
+        prev_end = -1.0
+        prev_session = ""
+        prev_url = ""
+        prev_mcp: bool | None = None
+        prev_started = -1.0
+        for prompt in agent.prompts:
+            if prompt.started_at + 1e-9 < prev_end:
+                fail(f"agent {agent.pid} got a prompt while another one ran")
+            if prompt.ended_at is not None:
+                prev_end = prompt.ended_at
+            if prev_session and prompt.session_id:
+                url_changed = bool(prev_url and prompt.document_url and prev_url != prompt.document_url)
+                mcp_changed = prev_mcp is not None and prev_mcp != prompt.mcp_on
+                letter = prompt.question[:1]
+                cleared_since = any(letter == clear_letter and prev_started < when <= prompt.started_at + 1e-9 for when, clear_letter in acp.clears)
+                if (url_changed or mcp_changed or cleared_since) and prompt.session_id == prev_session:
+                    why = "address" if url_changed else ("MCP" if mcp_changed else "Clear")
+                    fail(f"prompt {prompt.question!r} reused session {prompt.session_id} after a {why} change")
+            if prompt.session_id:
+                prev_session = prompt.session_id
+                prev_url = prompt.document_url
+                prev_mcp = prompt.mcp_on
+            prev_started = prompt.started_at
+
+    open_sidebars = sum(1 for chat in acp.chat_world.chats.values() if not chat.closed)
+    live = acp.live_agents()
+    if len(live) > open_sidebars:
+        fail(f"{len(live)} live agents for {open_sidebars} open sidebar(s)")
+    if open_sidebars == 0 and live:
+        fail(f"{len(live)} agent(s) still alive after every sidebar closed")
+
+    for death_at, pid in acp.deaths:
+        send_pids: dict[int, set[int]] = {}
+        for prompt in acp.prompts:
+            send = next((s for s in acp.chat_world.sends if s.question == prompt.question), None)
+            if send is not None:
+                send_pids.setdefault(send.send_id, set()).add(prompt.agent.pid)
+        for item in acp.session_news:
+            for send in acp.chat_world.sends:
+                ended = send.ended_at if send.ended_at is not None else acp.sched.now
+                if send.started_at - 1e-6 <= item["t"] <= ended + 1e-6:
+                    send_pids.setdefault(send.send_id, set()).add(int(item["pid"]))
+        for send in acp.chat_world.sends:
+            if pid not in send_pids.get(send.send_id, set()):
+                continue
+            if send.started_at <= death_at and (send.ended_at is None or send.ended_at >= death_at):
+                prompt = next((p for p in acp.prompts if p.question == send.question and p.agent.pid == pid), None)
+                waiting_on_agent = prompt is None or prompt.ended_at is None or prompt.ended_at > death_at + 1e-9
+                if waiting_on_agent and send.ended_at is not None and send.ended_at - death_at > _DEAD_NOTICE_SEC + 1e-6:
+                    fail(f"dead agent {pid} was not noticed within {_DEAD_NOTICE_SEC}s")
+
+    # Silence timeout must not fire while a permission box is open.
+    for box in acp.boxes:
+        opened = box["opened_at"]
+        closed = box["closed_at"] if box["closed_at"] is not None else acp.sched.now
+        if closed - opened > _PROMPT_SILENCE_SEC:
+            for send in acp.chat_world.sends:
+                if send.started_at <= opened and send.ended_at is not None and opened < send.ended_at < closed:
+                    fail("silence limit ended a turn while a permission box was open")
+
+
+@contextmanager
+def acp_world(seed: int, run: OrderRun, scenario: str) -> Generator[AcpWorld, None, None]:
+    spec = ACP_SCENARIOS[scenario]
+    global _NEXT_PID
+    _NEXT_PID = 4000
+    acp_holder: list[AcpWorld] = []
+
+    def after_patch(chat_world: ChatWorld, sched: Scheduler) -> None:
+        acp = AcpWorld(chat_world, scenario)
+        acp_holder.append(acp)
+        _ACTIVE[0] = acp
+        _after_patch(chat_world, sched)
+
+    def before_drive(chat_world: ChatWorld, ctx: FakeContext) -> None:
+        _before_drive(chat_world, ctx)
+
+    try:
+        with world(
+            seed,
+            run,
+            spec=spec,
+            extra_modules=_ACP_MODULES,
+            extra_line_files=_ACP_LINE_FILES,
+            extra_patches=_acp_mock_patches(),
+            after_patch=after_patch,
+            before_drive=before_drive,
+        ) as chat_world:
+            acp = acp_holder[0]
+            if any(chat.closed for chat in chat_world.chats.values()):
+                chat_world.sched.sleep(_CLOSE_GONE_SEC)
+            yield acp
+    finally:
+        if acp_holder:
+            _stop_acp_patches(acp_holder[0])
+        _ACTIVE[0] = None
+        acp_backend.ACPBackend._find_binary = _ORIG_FIND  # type: ignore[method-assign]
+        acp_backend.ACPBackend.get_env_vars = _ORIG_ENV  # type: ignore[method-assign]
+        acp_backend.ACPBackend._resolve_agy_log_path = _ORIG_AGY  # type: ignore[method-assign]
+        acp_connection.ManagedSubprocess = _ORIG_MANAGED  # type: ignore[misc]
+        acp_connection.kill_process_tree = _ORIG_KILL
+        acp_connection._STDOUT_LINE_MAX = _ORIG_LINE
+        acp_backend._INITIALIZE_TIMEOUT_SEC = _ORIG_INIT
+        acp_backend._SESSION_NEW_TIMEOUT_SEC = _ORIG_SESSION
+        acp_backend._PROMPT_IDLE_SEC = _ORIG_PROMPT
+        acp_connection.time = _ORIG_TIME
+
+
+_ORIG_FIND = acp_backend.ACPBackend._find_binary
+_ORIG_ENV = acp_backend.ACPBackend.get_env_vars
+_ORIG_AGY = acp_backend.ACPBackend._resolve_agy_log_path
+_ORIG_MANAGED = acp_connection.ManagedSubprocess
+_ORIG_KILL = acp_connection.kill_process_tree
+_ORIG_LINE = acp_connection._STDOUT_LINE_MAX
+_ORIG_INIT = acp_backend._INITIALIZE_TIMEOUT_SEC
+_ORIG_SESSION = acp_backend._SESSION_NEW_TIMEOUT_SEC
+_ORIG_PROMPT = acp_backend._PROMPT_IDLE_SEC
+_ORIG_TIME = acp_connection.time
+
+
+def run_acp_order(run: OrderRun, scenario: str) -> list[tuple[float, str, str]]:
+    """Run one ACP scenario for *run.seed* and check the quiet state."""
+    with acp_world(run.seed, run, scenario) as acp:
+        check_acp_world(acp)
+        return list(acp.sched.trace)
