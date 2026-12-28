@@ -88,7 +88,7 @@ External agent binaries (Hermes, Claude, Grok, OpenCode, Antigravity, …) speak
 
 The core chatbot interaction relies heavily on threads to handle streaming LLM responses and asynchronous tool executions.
 
-*   **`send_handlers.py`:** When a user sends a message, handlers (like `run_agent`, `run_search`, `run_direct_image`) run off the UI thread via `run_in_background` so external APIs do not block LibreOffice.
+*   **`send_handlers.py`:** When a user sends a message, handlers (like `run_agent`, `run_search`, `run_direct_image`) run off the UI thread via `run_in_background` so external APIs do not block LibreOffice. An agent-backend send holds `llm_request_lane` for the turn. While an ACP permission box is open, that hold is paused so chats in other documents can take the lane; after the answer, a dedicated background job retakes the lane and then submits the approval. A newer box cancels an older retake so the lane stays free while that later box is open. An outdated retake stops waiting and its answer is submitted at once. If Stop ends the retake wait, the job returns without submitting because Stop already cancelled the pending request. If the retake times out, the job still submits so an approved turn is not dropped. The same sidebar session stays ordered by the panel busy flag and the ACP `_send_lock`.
 *   **`tool_loop.py`:** Manages the ReAct (Reasoning and Acting) loop.
     *   **Threads:** `run_in_background(..., dedicated=True)` for `llm-worker-*`, `llm-worker-final`, and async tools (`tool-async-*`). Those streams can last minutes and must not pin a pool slot.
     *   This architecture allows the UI to stay responsive while the system generates text chunk-by-chunk or waits for API responses.
