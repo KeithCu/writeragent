@@ -917,6 +917,27 @@ def test_insert_html_array_footprint_and_one_cell_array_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_insert_html_nested_table_refuses_array_below_uno(ctx, doc):
+    """A nested-table paste refuses an array in the extra rows that nested table occupies."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("A3:A4").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before = sheet.getCellRangeByName("A3:A4").getFormulaArray()
+    html = (
+        "<table><tr><td>"
+        "<table><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>"
+        "</td></tr></table>"
+    )
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+    assert res.get("status") == "error", res
+    assert "A3 is part of array A3:A4" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("A3:A4").getFormulaArray() == before
+
+
+@native_test
+@with_native_doc("calc")
 def test_insert_cell_html_keeps_validation_comment_and_conditional_format_uno(ctx, doc):
     """Paragraph HTML keeps a cell's dropdown, comment, and conditional format, including across Undo."""
     sheet = doc.getSheets().getByIndex(0)
