@@ -904,6 +904,60 @@ def test_writer_image_crop_undo_after_delete_uno(ctx, doc):
         um.undo()
         assert _writer_crop_left(doc, name) == 0, name
 
+    um.redo()  # the crop
+    um.redo()  # the delete
+    um.undo()  # DrawPic is back
+    pic = _writer_shape(doc, "DrawPic")
+    before = pic.getSize()
+    um.clear()
+    _call(ctx, doc, "writer", "image_set_properties", {"name": "DrawPic", "width_mm": 50, "height_mm": 40})
+    assert (pic.getSize().Width, pic.getSize().Height) != (before.Width, before.Height)
+    assert len(undo_titles(doc)) == 1
+    um.undo()
+    assert (pic.getSize().Width, pic.getSize().Height) == (before.Width, before.Height)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_grouped_picture_replace_undo_uno(ctx, doc):
+    """Undo of a replaced grouped picture restores it, not a top-level picture with the same name."""
+    from plugin.writer.images.image_tools import replace_graphic_source
+
+    with tempfile.TemporaryDirectory() as directory:
+        path_a = _picture(directory, "a.png", 40, 20)
+        path_b = _picture(directory, "b.png", 30, 30)
+        fly = _call(ctx, doc, "writer", "image_insert", {"path": path_a, "width_mm": 30, "height_mm": 15, "paragraph": 0})["image_name"]
+        graphic = doc.getGraphicObjects().getByName(fly).getPropertyValue("Graphic")
+        page = doc.getDrawPage()
+        pics = []
+        for name in ("Picture 1", "Mate", "Picture 1"):
+            pic = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+            pic.Name = name
+            pic.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            pic.setPropertyValue("Graphic", graphic)
+            pic.setSize(Size(3000, 1500))
+            page.add(pic)
+            pics.append(pic)
+        member, mate, other = pics
+        collection = ctx.ServiceManager.createInstanceWithContext("com.sun.star.drawing.ShapeCollection", ctx)
+        collection.add(member)
+        collection.add(mate)
+        page.group(collection)
+
+        def state(pic: Any) -> tuple[Any, ...]:
+            size = pic.getSize()
+            return (pic.getPropertyValue("Graphic").getPropertyValue("SizePixel").Width, size.Width, size.Height)
+
+        um = doc.getUndoManager()
+        um.clear()
+        before = state(member)
+        other_before = state(other)
+        assert replace_graphic_source(ctx, doc, member, path_b, width_units=5000, height_units=6000) is True
+        assert state(member) != before
+        um.undo()
+        assert state(member) == before
+        assert state(other) == other_before
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -1042,7 +1096,10 @@ def test_writer_image_crop_undo_after_rename_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_duplicate_draw_picture_replace_undo_uno(ctx, doc):
-    """One undo step restores the picture, size, crop and title of a replaced Writer draw-page picture."""
+    """One undo step restores the picture, size, crop and title of a replaced Writer draw-page picture.
+
+    Two pictures share a name, so a name lookup is ambiguous and Undo must use the held object.
+    """
     from plugin.writer.images.image_tools import replace_graphic_source
 
     with tempfile.TemporaryDirectory() as directory:
