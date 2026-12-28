@@ -2,6 +2,7 @@ import ast
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -2895,3 +2896,128 @@ def test_char_value_compares_by_identity(name, value, expected):
     from plugin.doc.text_helpers import char_value_compares_by_identity
 
     assert char_value_compares_by_identity(name, value) is expected
+
+
+def test_writer_layout_master_returns_shape_when_not_a_copy():
+    from plugin.doc.text_helpers import writer_layout_master
+
+    shape = MagicMock()
+    shape.getPropertyValue.side_effect = KeyError("AnchorType")
+    assert writer_layout_master(shape, None) is shape
+
+
+class _CopyEnum:
+    def __init__(self, items):
+        self._items = list(items)
+
+    def hasMoreElements(self):
+        return bool(self._items)
+
+    def nextElement(self):
+        return self._items.pop(0)
+
+
+class _CopyPara:
+    def __init__(self, objects):
+        self._objects = objects
+
+    def supportsService(self, service):
+        return service == "com.sun.star.text.Paragraph"
+
+    def createContentEnumeration(self, _svc):
+        return _CopyEnum(self._objects)
+
+    def createEnumeration(self):
+        return _CopyEnum([])
+
+
+class _CopyAnchorText:
+    def __init__(self):
+        self.paragraphs = []
+
+    def getImplementationName(self):
+        return "SwXHeadFootText"
+
+    def createEnumeration(self):
+        return _CopyEnum(self.paragraphs)
+
+
+class _CopyAnchor:
+    def __init__(self, text):
+        self._text = text
+
+    def getText(self):
+        return self._text
+
+
+class _CopyPos:
+    def __init__(self, x, y):
+        self.X, self.Y = x, y
+
+
+class _CopySize:
+    def __init__(self, width, height):
+        self.Width, self.Height = width, height
+
+
+class _CopyShape:
+    def __init__(self, name, anchor_text, pos=(0, 0), size=(100, 100)):
+        self._name = name
+        self._anchor = _CopyAnchor(anchor_text)
+        self._position = _CopyPos(*pos)
+        self._size = _CopySize(*size)
+
+    def getName(self):
+        return self._name
+
+    def getShapeType(self):
+        return "com.sun.star.drawing.GraphicObjectShape"
+
+    def getPropertyValue(self, name):
+        if name == "AnchorType":
+            return SimpleNamespace(value="AT_PARAGRAPH")
+        raise KeyError(name)
+
+    def getAnchor(self):
+        return self._anchor
+
+    def getPosition(self):
+        return self._position
+
+    def getSize(self):
+        return self._size
+
+
+class _CopyDrawPage:
+    def __init__(self, items):
+        self._items = items
+
+    def getCount(self):
+        return len(self._items)
+
+    def getByIndex(self, idx):
+        return self._items[idx]
+
+
+class _CopyDoc:
+    def __init__(self, page):
+        self._page = page
+
+    def getDrawPage(self):
+        return self._page
+
+
+def test_writer_layout_master_picks_second_of_two_same_geometry_masters():
+    """Two header pictures with one name, position, and size: a copy of the second maps to the second."""
+    from plugin.doc.text_helpers import writer_layout_master
+
+    header = _CopyAnchorText()
+    first_copy = _CopyShape("Picture 1", header)
+    first_master = _CopyShape("Picture 1", header)
+    second_copy = _CopyShape("Picture 1", header)
+    second_master = _CopyShape("Picture 1", header)
+    header.paragraphs = [_CopyPara([first_master, second_master])]
+    doc = _CopyDoc(_CopyDrawPage([first_copy, first_master, second_copy, second_master]))
+
+    assert writer_layout_master(second_copy, doc) is second_master
+    assert writer_layout_master(first_copy, doc) is first_master
