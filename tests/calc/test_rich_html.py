@@ -27,7 +27,7 @@ def _reset_idle_writers(monkeypatch):
 
 def _make_hidden_writer(uid: str = "901"):
     writer_ctrl = MagicMock()
-    writer_ctrl.getTransferable.return_value = object()
+    writer_ctrl.getTransferable.return_value = MagicMock(getTransferDataFlavors=MagicMock(return_value=()))
     text_state = [""]
     body = MagicMock()
     body.getString.side_effect = lambda: text_state[0]
@@ -51,12 +51,17 @@ def _cell_and_docs():
     cell = MagicMock()
     cell.getText.return_value = MagicMock()
     cell.getPropertyValues.side_effect = lambda names: ("",) * len(names)
+    cell.getCellAddress.return_value.Column = 0
+    cell.getCellAddress.return_value.Row = 0
 
     calc_ctrl = MagicMock()
     active_sheet = MagicMock()
     active_sheet.isProtected.return_value = False
     active_sheet.NamedRanges.hasByName.return_value = False
     active_sheet.getCellByPosition.return_value = cell
+    active_sheet.getColumns.return_value.getCount.return_value = 1024
+    active_sheet.getRows.return_value.getCount.return_value = 1048576
+    active_sheet.createCursorByRange.return_value.getIsMerged.return_value = False
     cell.getSpreadsheet.return_value = active_sheet
     calc_ctrl.getActiveSheet.return_value = active_sheet
     calc_doc = mark_calc(MagicMock())
@@ -131,7 +136,7 @@ def test_failed_paste_keeps_the_writer_for_the_next_one():
             insert_cell_html_rich(calc_doc, MagicMock(), "Z99", "<b>x</b>")
 
         writer_ctrl.getTransferable.side_effect = None
-        writer_ctrl.getTransferable.return_value = object()
+        writer_ctrl.getTransferable.return_value = MagicMock(getTransferDataFlavors=MagicMock(return_value=()))
         insert_cell_html_rich(calc_doc, MagicMock(), "Z99", "<b>y</b>")
 
         assert desktop.loadComponentFromURL.call_count == 1
@@ -287,7 +292,7 @@ def test_insert_cell_html_rich_releases_clipboard_and_keeps_writer():
     from plugin.calc.rich_html import insert_cell_html_rich
 
     calc_doc, cell, desktop, temp_doc, _calc_ctrl, writer_ctrl = _cell_and_docs()
-    xfer = object()
+    xfer = MagicMock(getTransferDataFlavors=MagicMock(return_value=()))
     writer_ctrl.getTransferable.return_value = xfer
     order: list[str] = []
     temp_doc.close.side_effect = lambda *_a, **_k: order.append("close")
@@ -416,3 +421,51 @@ def test_insert_cell_html_rich_restores_active_sheet_and_selection():
 
     calc_ctrl.setActiveSheet.assert_called_once_with(prior_sheet)
     assert calc_ctrl.select.call_args_list[-1].args == (prior_sel,)
+
+
+def test_clean_rtf_transferable_strips_falt_and_drops_embed_source():
+    from types import SimpleNamespace
+
+    from plugin.calc.rich_html import _CleanRtfTransferable
+
+    embed = SimpleNamespace(MimeType='application/x-openoffice-embed-source-xml;windows_formatname="Star Embed Source (XML)"')
+    rtf = SimpleNamespace(MimeType="text/rtf")
+    richtext = SimpleNamespace(MimeType="text/richtext")
+    html = SimpleNamespace(MimeType="text/html")
+    sample = (
+        rb"{\rtf1{\fonttbl{\f4\fswiss\fprq2\fcharset0 Liberation Sans{\*\falt Arial};}"
+        rb"{\f3\froman\fprq2\fcharset0 Liberation Serif{\*\falt Times New Roman};}}hello}"
+    )
+
+    inner = MagicMock()
+    inner.getTransferDataFlavors.return_value = (embed, rtf, richtext, html)
+    inner.getTransferData.return_value = SimpleNamespace(value=sample)
+
+    with patch("plugin.calc.rich_html.uno.ByteSequence", side_effect=lambda b: SimpleNamespace(value=b)):
+        wrapped = _CleanRtfTransferable(inner)
+        assert [f.MimeType for f in wrapped.getTransferDataFlavors()] == ["text/rtf", "text/richtext"]
+        assert wrapped.isDataFlavorSupported(rtf) is True
+        assert wrapped.isDataFlavorSupported(embed) is False
+        cleaned = wrapped.getTransferData(rtf).value
+    assert b"Liberation Sans;" in cleaned
+    assert b"Liberation Serif;" in cleaned
+    assert rb"\falt" not in cleaned
+
+
+def test_paste_footprint_counts_paragraphs_and_leading_table():
+    from plugin.calc.rich_html import _paste_footprint
+
+    para1, para2, tbl = MagicMock(), MagicMock(), MagicMock()
+    row_first, row_wide, row_mid = MagicMock(), MagicMock(), MagicMock()
+    row_first.getPropertyValue.return_value = ()
+    row_wide.getPropertyValue.return_value = (object(), object(), object())
+    row_mid.getPropertyValue.return_value = (object(),)
+    rows = [row_first, row_wide, row_mid]
+    tbl.getRows.return_value.getCount.return_value = len(rows)
+    tbl.getRows.return_value.getByIndex.side_effect = lambda i: rows[i]
+
+    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: el is tbl):
+        assert _paste_footprint([]) == (1, 1)
+        assert _paste_footprint([para1, para2]) == (1, 2)
+        assert _paste_footprint([tbl]) == (4, 4)
+        assert _paste_footprint([para1, tbl]) == (4, 4)
