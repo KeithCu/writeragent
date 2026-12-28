@@ -1038,8 +1038,14 @@ class LlmClient:
                 # iterate_sse already reads to EOF on a clean finish. Only reuse
                 # the keep-alive socket when both clean_finish holds and the
                 # tail completed intact; every other exit (stream errors,
-                # broken or timed-out tail, Stop) closes the connection.
+                # broken or timed-out tail, Stop) closes the connection, because
+                # reading the rest would wait out the generation (up to
+                # request_timeout) while holding llm_request_lane.
                 if clean_finish and not tail_broken:
+                    # Before CPython 3.11.8 / 3.12.2, readline leaves a finished
+                    # Content-Length response open, and the next getresponse() on
+                    # this connection would raise ResponseNotReady.
+                    response.close()
                     # Honor Connection: close so we don't try to reuse when the server closed.
                     self._close_if_connection_close(response)
                 else:

@@ -3256,6 +3256,7 @@ def test_clean_stream_keeps_connection_open(client):
         conns = _https_steps(mock_https, resp)
         result = client.stream_request_with_tools(messages=[{"role": "user", "content": "Hi"}], max_tokens=10)
     assert result["content"] == "Hello"
+    resp.close.assert_called_once()
     resp.read.assert_not_called()
     conns[0].close.assert_not_called()
 
