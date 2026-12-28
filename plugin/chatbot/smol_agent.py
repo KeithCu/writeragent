@@ -650,6 +650,8 @@ def run_smol_side_turn(
     )
     if isinstance(res, dict) and res.get("status") == "error":
         return res
+    if res is None or not str(res).strip():
+        return make_tool_error(_("The agent stopped without an answer."))
     if mode is not None and mode.leave_status is not None:
         return interpret_sticky_final_answer(res, leave_status=mode.leave_status)
     return {"status": "ok", "result": str(res)}

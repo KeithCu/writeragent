@@ -42,7 +42,7 @@ Keith's premise: even when calls run serially, letting the model return several 
 
 `plugin/chatbot/tool_loop_state.py` is pure; effects run in `plugin/chatbot/tool_loop_actions.py`.
 
-- `STREAM_DONE` with tool calls (`tool_loop_state.py:394-421`): missing ids are filled as `call_<round>_<index>` (`with_tool_call_ids`, `:73-83`), one assistant message with **all** calls is added, each call gets its pre-parsed arguments, and the whole list is appended to `pending_tools`.
+- `STREAM_DONE` with tool calls (`tool_loop_state.py`): missing ids are filled with `call_<uuid4 hex>` and blank names become `unnamed_tool` (`with_tool_call_ids`), one assistant message with **all** calls is added, each call gets its pre-parsed arguments, and the whole list is appended to `pending_tools`.
 - `NEXT_TOOL` (`:423-490`): if `pending_tools` is empty, start the next LLM round (or the final no-tools stream when the round budget is spent). Otherwise pop the **first** pending call and emit one `SpawnToolWorkerEffect`.
 - `TOOL_RESULT` (`:492-531`): add one `tool` row with the call id, refresh the document snapshot if the call mutated and succeeded, then `TriggerNextToolEffect`, which queues `NEXT_TOOL`.
 

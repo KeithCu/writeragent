@@ -24,7 +24,7 @@ from plugin.chatbot.sticky_reply import StickyReplyToUserTool
 from plugin.chatbot.memory import MemoryTool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
-from plugin.contrib.smolagents.models import ChatMessage, MessageRole
+from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model
 from plugin.contrib.smolagents.monitoring import Timing
 from plugin.contrib.smolagents.tools import Tool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
@@ -666,6 +666,37 @@ def test_run_smol_side_turn_without_document_opens_keeps_the_default_handler():
     assert out == {"status": "ok", "result": "notes"}
     assert executor.execute_safe.call_args.kwargs["tool_call_handler"] is None
     ctx.status_callback.assert_called_once_with("Deep research...")
+
+
+def test_run_smol_side_turn_empty_replies_returns_error():
+    from plugin.chatbot.smol_agent import run_smol_side_turn
+
+    class _EmptyModel(Model):
+        def generate(self, messages, **kwargs):
+            return ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=None)
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    ctx.append_thinking_callback = None
+    ctx.status_callback = None
+    with (
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_EmptyModel(model_id="test")),
+        patch("plugin.chatbot.smol_agent.get_config", return_value=1),
+    ):
+        out = run_smol_side_turn(
+            ctx,
+            query="topic",
+            history_text=None,
+            tools=[],
+            instructions="inst",
+            examples_key="deep_research",
+            status_message="Deep research...",
+            stop_message="Deep research stopped by user.",
+            error_prefix="Deep research failed",
+        )
+
+    assert out["status"] == "error"
+    assert isinstance(out.get("message"), str) and out["message"].strip()
 
 
 def test_run_inner_tool_agent():
