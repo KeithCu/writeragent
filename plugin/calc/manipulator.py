@@ -131,6 +131,7 @@ class MergeOutcome(NamedTuple):
     merged: bool
     hidden_count: int
     hidden_cells: list[str]
+    warnings: tuple[Diagnostic, ...] = ()
 
 
 class _UndoAddedWatch(unohelper.Base, XUndoManagerListener):
@@ -835,6 +836,23 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
         f"Range {range_str}: no rows moved. The range has merged cells ({merged_range}), "
         "which can stop LibreOffice from sorting; if the rows are not already in order, "
         "unmerge with merge_cells unmerge=true, then sort again."
+    )
+
+
+def sort_array_message(range_str: str, array_range: str) -> str:
+    """Return the no-op sort message when the range has a multi-cell array formula.
+
+    ``ScDBDocFunc::Sort`` refuses a matrix in the block
+    (``sc/source/ui/docshell/dbdocfun.cxx``) except a 1x1 array
+    (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
+    The matrix check runs before trailing blank rows are clipped, so an array
+    in those rows can still stop the sort. The text therefore reports that no
+    rows moved and makes clearing the array conditional.
+    """
+    return (
+        f"Range {range_str}: no rows moved. The range has an array formula ({array_range}), "
+        "which can stop LibreOffice from sorting; if the rows are not already in order, "
+        "clear or move the array formula, then sort again."
     )
 
 
@@ -2342,20 +2360,21 @@ class CellManipulator:
             unmerge: When true, split the range instead of merging (center is skipped).
         """
         cell_range = self.bridge.resolve_range_or_address(range_str)
+        addr = cell_range.getRangeAddress()
+        sc, sr, ec, er = int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow)
+        sheet = cell_range.getSpreadsheet()
         if unmerge:
             # merge(False) splits the range, so unmerge=True passes False.
             cell_range.merge(False)
             log.info("Range %s unmerged.", range_str.upper())
-            return MergeOutcome(True, 0, [])
+            warning = _pivot_write_warning(sheet, sc, sr, ec, er)
+            return MergeOutcome(True, 0, [], (warning,) if warning is not None else ())
 
-        addr = cell_range.getRangeAddress()
-        sc, sr, ec, er = int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow)
         if sc == ec and sr == er:
             raise CalcError(
                 f"Cannot merge {range_str}: a merge needs at least two cells.",
                 code="INVALID_PARAM",
             )
-        sheet = cell_range.getSpreadsheet()
         occupied = _occupied_cells(sheet, sc, sr, ec, er, skip=[(sc, sr, sc, sr)])
 
         # ScCellRangeObj::merge (sc/source/ui/unoobj/cellsuno.cxx) passes bContents=false
@@ -2385,7 +2404,43 @@ class CellManipulator:
 
         sheet_name = str(sheet.getName())
         hidden_cells = [qualify_a1(sheet_name, format_address(c, r)) for c, r in occupied[:_MAX_REPORTED_CELLS]]
-        return MergeOutcome(True, len(occupied), hidden_cells)
+        warning = _pivot_write_warning(sheet, sc, sr, ec, er)
+        return MergeOutcome(True, len(occupied), hidden_cells, (warning,) if warning is not None else ())
+
+    def _sort_blocking_array(
+        self,
+        sheet: Any,
+        formulas: Sequence[Sequence[str]],
+        start_col: int,
+        start_row: int,
+    ) -> str | None:
+        """A1 range of the first multi-cell array formula in *formulas*, or None.
+
+        *formulas* is ``getFormulaArray`` of the sort data block, which already
+        skips the header. A 1x1 array does not stop LibreOffice from sorting
+        (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
+        """
+        seen: set[tuple[int, int, int, int]] = set()
+        for r_off, row in enumerate(formulas):
+            for c_off, text in enumerate(row):
+                if not text.startswith("{="):
+                    continue
+                block = self._array_block(sheet, start_col + c_off, start_row + r_off)
+                if not block:
+                    continue
+                box = (
+                    int(block.StartColumn),
+                    int(block.StartRow),
+                    int(block.EndColumn),
+                    int(block.EndRow),
+                )
+                if box in seen:
+                    continue
+                seen.add(box)
+                if box[0] == box[2] and box[1] == box[3]:
+                    continue
+                return format_range(*box)
+        return None
 
     def plan_sort(self, range_str: str, keys: Sequence[SortKey]) -> SortPlan:
         """Resolve *range_str* and validate *keys* against its width before any sort runs."""
@@ -2473,6 +2528,13 @@ class CellManipulator:
                 log.info("Range %s: no rows moved; range has merged cells in %s.", range_str.upper(), merged_a1)
                 return SortOutcome(
                     sort_merged_message(range_str, qualify_a1(str(sheet.getName()), merged_a1)),
+                    [],
+                )
+            array_a1 = self._sort_blocking_array(sheet, before_formulas, sc, data_top)
+            if array_a1 is not None:
+                log.info("Range %s: no rows moved; range has array formula %s.", range_str.upper(), array_a1)
+                return SortOutcome(
+                    sort_array_message(range_str, qualify_a1(str(sheet.getName()), array_a1)),
                     [],
                 )
             log.info("Range %s: key columns unchanged by the sort (keys=%s); no rows moved.", range_str.upper(), keys)

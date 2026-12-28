@@ -861,7 +861,10 @@ class MergeCells(ToolBase):
         def _apply_merge(r: Any) -> dict[str, Any]:
             outcome = manipulator.merge_cells(r, center=center, unmerge=unmerge)
             if unmerge:
-                return {"message": f"Unmerged cells {r}"}
+                res_unmerge: dict[str, Any] = {"message": f"Unmerged cells {r}"}
+                if outcome.warnings:
+                    res_unmerge["warnings"] = list(outcome.warnings)
+                return res_unmerge
             if not outcome.merged:
                 raise CalcError(
                     f"Calc did not merge {r}: it overlaps an existing merged area. "
@@ -872,6 +875,8 @@ class MergeCells(ToolBase):
             if outcome.hidden_count:
                 res["hidden_count"] = outcome.hidden_count
                 res["hidden_cells"] = outcome.hidden_cells
+            if outcome.warnings:
+                res["warnings"] = list(outcome.warnings)
             return res
 
         def _format_merge(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -882,10 +887,13 @@ class MergeCells(ToolBase):
             )
             hidden_count = sum(r.get("hidden_count", 0) for r in results)
             hidden_cells: list[str] = []
-            for r in results:
-                hidden_cells.extend(r.get("hidden_cells", ()))
             fields: dict[str, Any] = {"message": msg}
             warnings: list[Diagnostic] = []
+            for r in results:
+                hidden_cells.extend(r.get("hidden_cells", ()))
+                for warn in r.get("warnings", ()):
+                    if warn not in warnings:
+                        warnings.append(warn)
             if hidden_count:
                 fields["hidden_count"] = hidden_count
                 fields["hidden_cells"] = hidden_cells
