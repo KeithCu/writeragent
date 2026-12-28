@@ -139,6 +139,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, and nested repaints. [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py) runs automatic compaction and `/compact` with the real `compact_session`, a small context window, and Stop or Clear landing while a summary is being written. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to all three. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
 
+[`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) runs the real script-editor host, child, and page on the same scheduler with a pretend LibreOffice, pipes, and window. A pretend person types, saves, runs, switches scripts, and opens cells or Run Python Script on three documents. After the last action the harness waits for the editor to go quiet and fails if it never does. A clean window must match its own stored script, and shown text is recorded only for the session the page is showing. Set `WRITERAGENT_EDITOR_ORDERS=200` to run more seeds, or `WRITERAGENT_EDITOR_SEED=17` to repeat one. Known failures leave a few seeds out of the default counts; a named seed still replays one. Planted-fault tests use that same filtered seed list.
+
 [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
 ## The files
@@ -148,6 +150,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
 | [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
+| [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
+| [`editor_sim.py`](../../tests/harness/editor_sim.py) | the pretend LibreOffice, pipes, and window for script-editor order runs |
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |
