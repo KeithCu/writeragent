@@ -43,6 +43,14 @@ The real mix can't choose the order, so it writes down everything that happened 
 
 When it fails, `--replay` runs one workbook's requests from the record on the scheduler, in up to 500 orders, to find one that repeats.
 
+### Many sheets at once
+
+The storm asks a different question: does the service cope when far more cells wait than it can run? It sends what Collabora sends. Each document has up to 8 cells under way, or one when its cells share a session, with a new connection per cell and no second try. Most cells only sleep, so the length of the queue doesn't depend on the machine.
+
+- **Every value is right**, also in documents whose cells add to a shared running total.
+- **`/health` answers within 2 seconds**, the limit of the image's own health check.
+- **An overloaded service fails cells only for now.** Collabora keeps an HTTP 200 as the cell's result, errors included, so a cell that ran out of time because of the queue must get another status. The next cell has to work.
+
 ## Running it
 
 | To run | Command |
@@ -64,7 +72,7 @@ Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, 
 
 `make chat-fuzz` uses the same runner. It takes turns between every scenario named by a `test_*_orders` function in [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py), [`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py), [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py), [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py) and [`test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py), with new seeds. One order in four runs with line switching; one in ten also uses `early_jump=0.03`. A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number.
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm runs only by hand.
 
 ## What was run
 
@@ -89,7 +97,33 @@ What it found shows what it's good for:
 
 Both are fixed.
 
-Everything else that failed was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
+Everything else that failed in those runs was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
+
+### Recalculation storms
+
+On December 28, 2026, with throwaway scripts around the same client, on 4 cores with 2 workers:
+
+| Run | Size |
+|---|---|
+| Quick cells | 4 to 100 documents at once, up to 20,000 cells in one run |
+| Cells of 50 ms to 3 s, so that the queue gets long | 6 to 20 documents |
+| Cells that read 20,000 rows | 10 documents, JSON and multipart |
+| Shared sessions with running totals | 12 and 60 documents |
+| Synced sheets and their results | 10 sheets of 500 cells, 1 of 5,000, 45 of 100 |
+
+None of the more than 60,000 cells got a wrong value, and the service was back to normal as soon as a storm ended. What the storms did find was cells that failed without need, and all of it is fixed:
+
+- **Refused while waiting.** A cell that waited 30 seconds for a thread was turned away, though it had 60.
+- **A health check that waits in line.** From 6 busy documents on, `/health` queued behind the cells, so a working service looked dead.
+- **Errors that stay.** A cell that started late and ran out of time got an answer that Collabora keeps.
+- **Dropped connections**, once about 60 documents recalculated at the same moment.
+- **Workers replaced too often.** A new worker needs seconds to load its libraries, and in a storm of quick cells that took most of the time.
+
+What a storm still does, by design:
+
+- **The time limit includes the wait.** Cells fail once documents × 8 × seconds per cell ÷ workers passes 60. With 2 workers that is 8 documents of 2 second cells. Collabora shows `#VALUE!` until the next recalculation. More workers move the limit.
+- **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
+- **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
 ## What isn't covered
 
@@ -97,7 +131,8 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - **OCR workers.** They use the same pool, but no run gives them work.
 - **Cells that read a cell below them.** The clients only read upward.
 - **Two known limits of the service.** Only the first caller after a loss is told that a workbook's names are gone. If a direct `/v1/execute` on the same session gets there first, the recalculation doesn't start over. And a recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
-- **Days of uptime:** memory, and speed under load.
+- **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
+- **Days of uptime.** The longest run against the real server was 20 minutes.
 
 ## Ideas for later
 
@@ -110,7 +145,13 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
 - `[eng S few]` Let each reply say which set of names it ran in. Then a sheet would notice every loss itself, and the event pairs left out today could run.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
-- `[eng M few]` A run of many hours that watches memory and speed.
+- `[eng S few]` Run the recalculation storm in the nightly workflow.
+- `[eng M few]` Run a storm through Collabora Online with the Docker image, and see what the sheets show during and after it.
+- `[eng S many]` Load the libraries when a worker starts. Now the first cell does it, and waits 3 to 4 seconds.
+- `[eng M many]` Take turns between documents, so that a small sheet doesn't wait behind big ones. Isolated cells carry no document id today, so Collabora would have to send one.
+- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. Then an overloaded sheet would fill in without another recalculation.
+- `[eng M few]` Find out what limits quick cells to about 750 a second.
+- `[eng M few]` Keep a busy worker's shared sessions from taking every permit while another worker is idle. It matters once Collabora sends shared sessions.
 
 ## Extending it
 
