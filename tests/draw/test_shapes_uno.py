@@ -16,7 +16,7 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
@@ -5258,6 +5258,156 @@ def test_writer_shape_group_refuses_two_headers_uno(ctx, doc):
 
     assert res["status"] == "error", res
     assert re.search(r"One \(\d+\), Two \(\d+\) are in different headers", res["message"]), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_refuse_unrendered_header_footer_uno(ctx, doc):
+    """Unused page-style headers/footers and unshown left headers crash SwDoc::ChgAnchor on group and ungroup."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+
+    # 1. Unused page style header and footer.
+    unused = doc.createInstance("com.sun.star.style.PageStyle")
+    styles.insertByName("UnusedHF", unused)
+    unused.setPropertyValue("HeaderIsOn", True)
+    unused.setPropertyValue("FooterIsOn", True)
+    for region, names in [("HeaderText", ("UH1", "UH2")), ("FooterText", ("UF1", "UF2"))]:
+        text = unused.getPropertyValue(region)
+        _anchored_rectangle(doc, text, names[0], 1000)
+        _anchored_rectangle(doc, text, names[1], 5000)
+        undo_before = undo_titles(doc)
+        res = GroupShapes().execute(tctx, indices=list(names))
+        assert res["status"] == "error", (region, res)
+        assert res["code"] == "INVALID_PARAM", (region, res)
+        assert "not shown on any page" in res["message"], (region, res)
+        assert undo_titles(doc) == undo_before
+
+    # 2. Unshown left header on an in-use page style (one-page document shows only the right page).
+    std = styles.getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    std.setPropertyValue("HeaderIsShared", False)
+    left_header = std.getPropertyValue("HeaderTextLeft")
+    _anchored_rectangle(doc, left_header, "LH1", 1000)
+    _anchored_rectangle(doc, left_header, "LH2", 5000)
+    undo_before = undo_titles(doc)
+    res = GroupShapes().execute(tctx, indices=["LH1", "LH2"])
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    assert "not shown on any page" in res["message"], res
+    assert undo_titles(doc) == undo_before
+
+    # 3. Ungroup a group created while a page style was in use, after switching the page away.
+    temp = doc.createInstance("com.sun.star.style.PageStyle")
+    styles.insertByName("TempHF", temp)
+    temp.setPropertyValue("HeaderIsOn", True)
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.setPropertyValue("PageDescName", "TempHF")
+    temp_header = temp.getPropertyValue("HeaderText")
+    _anchored_rectangle(doc, temp_header, "TH1", 1000)
+    _anchored_rectangle(doc, temp_header, "TH2", 5000)
+    grouped = GroupShapes().execute(tctx, indices=["TH1", "TH2"], name="TempGrp")
+    assert grouped["status"] == "ok", grouped
+    cur.gotoStart(False)
+    cur.setPropertyValue("PageDescName", "Standard")
+    undo_before = undo_titles(doc)
+    res = UngroupShape().execute(tctx, name="TempGrp")
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    assert "TempGrp" in res["message"] and "not shown on any page" in res["message"], res
+    assert undo_titles(doc) == undo_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_hidden_tracked_changes_uno(ctx, doc):
+    """Hidden tracked deletions disconnect anchors via IsAnchoredObjShown; only the lowest member triggers ChgAnchor."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    body = doc.getText()
+    cur = body.createTextCursor()
+    for i, text in enumerate(("one", "two deleted here", "three")):
+        if i:
+            body.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        body.insertString(cur, text, False)
+    paragraphs = list(iter_elements(body.createEnumeration()))
+    second = paragraphs[1]
+
+    def _add_at_char(name, x, para, offset):
+        cur = body.createTextCursorByRange(para.getStart())
+        cur.goRight(offset, False)
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        rect.setSize(Size(2000, 1000))
+        rect.setPosition(Point(x, 0))
+        rect.Name = name
+        rect.setPropertyValue("AnchorType", AT_CHARACTER)
+        body.insertTextContent(cur, rect, False)
+
+    # Order on draw page (lowest to upper): HiddenLow (0), Visible (1), Struck1 (2), Struck2 (3), Struck3 (4).
+    _add_at_char("HiddenLow", 500, paragraphs[0], 1)
+    doc.getDrawPage().getByIndex(0).Visible = False
+    _add_at_char("Visible", 1000, paragraphs[0], 1)
+    _add_at_char("Struck1", 3000, second, 5)
+    _add_at_char("Struck2", 6000, second, 5)
+    _add_at_char("Struck3", 9000, second, 5)
+
+    doc.setPropertyValue("RecordChanges", True)
+    del_cur = body.createTextCursorByRange(second.getStart())
+    del_cur.goRight(4, False)
+    del_cur.goRight(8, True)
+    del_cur.setString("")
+
+    helper = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
+    frame = doc.getCurrentController().getFrame()
+
+    def _set_show_tracked_changes(visible):
+        pv = PropertyValue()
+        pv.Name = "ShowTrackedChanges"
+        pv.Value = visible
+        helper.executeDispatch(frame, ".uno:ShowTrackedChanges", "", 0, (pv,))
+
+    _set_show_tracked_changes(False)
+
+    # Lowest member inside hidden struck words -> refused.
+    res_refused = GroupShapes().execute(tctx, indices=["Struck1", "Struck2"], name="StruckGrp")
+    assert res_refused["status"] == "error", res_refused
+    assert res_refused["code"] == "INVALID_PARAM", res_refused
+    assert "not shown on any page" in res_refused["message"], res_refused
+
+    # Hidden lowest member in shown text is skipped by IsObjMarkable, so Struck1 decides -> refused.
+    res_hidden_low = GroupShapes().execute(tctx, indices=["HiddenLow", "Struck1", "Struck2"], name="HiddenLowGrp")
+    assert res_hidden_low["status"] == "error", res_hidden_low
+    assert res_hidden_low["code"] == "INVALID_PARAM", res_hidden_low
+    assert "Struck1" in res_hidden_low["message"] and "not shown on any page" in res_hidden_low["message"], res_hidden_low
+
+    # Only the upper member inside hidden struck words -> allowed.
+    res_mixed = GroupShapes().execute(tctx, indices=["Visible", "Struck3"], name="MixedGrp")
+    assert res_mixed["status"] == "ok", res_mixed
+
+    # Once tracked changes are shown again, the refused pair groups cleanly.
+    _set_show_tracked_changes(True)
+    res_shown = GroupShapes().execute(tctx, indices=["Struck1", "Struck2"], name="ShownGrp")
+    assert res_shown["status"] == "ok", res_shown
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_media_shape_uno(ctx, doc):
+    """MediaShape has no Visible property, so _is_markable defaults it to True instead of failing."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    body = doc.getText()
+    media = doc.createInstance("com.sun.star.drawing.MediaShape")
+    media.setSize(Size(2000, 1000))
+    media.setPosition(Point(1000, 0))
+    media.Name = "Media1"
+    media.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    body.insertTextContent(body.getStart(), media, False)
+    _anchored_rectangle(doc, body, "Rect1", 5000)
+
+    grouped = GroupShapes().execute(tctx, indices=[0, 1], name="MediaGrp")
+    assert grouped["status"] == "ok", grouped
+    ungrouped = UngroupShape().execute(tctx, name="MediaGrp")
+    assert ungrouped["status"] == "ok", ungrouped
 
 
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."

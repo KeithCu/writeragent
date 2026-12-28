@@ -29,7 +29,7 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
-from com.sun.star.text.TextContentAnchorType import AT_PAGE
+from com.sun.star.text.TextContentAnchorType import AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import (
@@ -53,6 +53,7 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
+from plugin.writer.record_changes import redline_kinds_covering, redline_spans
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -2313,28 +2314,77 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
-def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
-    """Refuse to group or ungroup Writer shapes that are, or hold at any depth, a Word text box.
+def _is_markable(shape: Any) -> bool:
+    """True when SdrPageView::IsObjMarkable (svx/source/svdraw/svdpagv.cxx:687) accepts *shape*.
 
-    LibreOffice's undo step for grouping (SwUndoDrawGroup / SwUndoDrawUnGroup,
-    sw/source/core/undo/undraw.cxx) keeps the old shape formats, which still list the boxes'
-    hidden TextFrames. Dropping the step deletes those frames while the document uses them, so
-    LibreOffice crashes when the undo list is next emptied or the document closed (seen on 26.8.3).
-    Locking the undo manager does not avoid it.
+    Hidden shapes are skipped; a group is markable when empty or when any child is markable.
+    """
+    # Media shapes have no Visible property (ImplGetSvxMediaShapePropertyMap, svx/source/unodraw/unoprov.cxx:703).
+    if not uno_read(lambda: shape.getPropertyValue("Visible"), True):
+        return False
+    children = [child for _idx, child in iter_children(shape)] if is_group(shape) else []
+    return not children or any(_is_markable(child) for child in children)
+
+
+def _anchor_without_layout(doc: Any, shape: Any) -> bool:
+    """True when a Writer shape is not connected to an anchor frame.
+
+    SwFmDrawPage::group and SwFmDrawPage::ungroup (sw/source/core/unocore/unodraw.cxx:843,868)
+    both call SwDoc::ChgAnchor (sw/source/core/doc/docfly.cxx:805), which dereferences
+    pOldAnchorFrame without a null check for AT_PARAGRAPH and AT_CHARACTER anchors.
+    Two signals catch the disconnected states: GetCurPageStyle
+    (sw/source/core/unocore/unocrsrhelper.cxx:966-983) returns an empty PageStyleName when
+    the anchor's content node has no layout frame (for example, in an unused page style's
+    header or footer or an unshown left/right/first region), and a shape placed on an
+    Invisible* layer whose anchor is covered by a Delete redline is not connected to the
+    merged frame when tracked changes are hidden (IsAnchoredObjShown,
+    sw/source/core/layout/frmtool.cxx:1347).
+    """
+    if shape.getPropertyValue("AnchorType") not in (AT_PARAGRAPH, AT_CHARACTER):
+        return False
+    anchor = shape.getAnchor()
+    if anchor.getPropertyValue("PageStyleName") == "":
+        return True
+    # Read redlines only for shapes already moved onto an invisible layer.
+    layer = shape.getPropertyValue("LayerName")
+    return layer.startswith("Invisible") and "Delete" in redline_kinds_covering(redline_spans(doc), anchor)
+
+
+def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
+    """Refuse to group or ungroup Writer shapes that crash LibreOffice.
+
+    Word text boxes: SwUndoDrawGroup / SwUndoDrawUnGroup (sw/source/core/undo/undraw.cxx) keep
+    the old shape formats, which still list the boxes' hidden TextFrames. Dropping the step
+    deletes those frames while the document uses them, crashing LibreOffice when the undo list
+    is next emptied or the document closed (seen on 26.8.3). Locking undo does not avoid it.
+
+    Disconnected anchors: SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:202-207) gives
+    the group the anchor of GetMark(0), and SdrPageView::IsObjMarkable
+    (svx/source/svdraw/svdpagv.cxx:687) skips hidden shapes, so only the anchor of the lowest
+    member LibreOffice can mark is checked here (see _anchor_without_layout).
     """
     boxes = [
         f"{shape_name(box)} ({address})"
         for addr, shape in addressed
         for address, box, _frame in shape_text_boxes(int(addr), shape)
     ]
-    if not boxes:
-        return None
-    return make_tool_error(
-        f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
-        "so move, align or edit the shapes one by one instead.",
-        code="INVALID_PARAM",
-        **details,
-    )
+    if boxes:
+        return make_tool_error(
+            f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
+            "so move, align or edit the shapes one by one instead.",
+            code="INVALID_PARAM",
+            **details,
+        )
+    markable = [item for item in addressed if _is_markable(item[1])]
+    lowest_addr, lowest_shape = min(markable, key=lambda item: int(item[0]), default=(None, None))
+    if lowest_shape is not None and _anchor_without_layout(doc, lowest_shape):
+        return make_tool_error(
+            f"Cannot {action}: the anchor text of shape {shape_name(lowest_shape)} ({lowest_addr}) is not shown on any page, "
+            "which would crash LibreOffice. Show it first (show tracked changes, unfold the heading, or use the header or footer's page style).",
+            code="INVALID_PARAM",
+            **details,
+        )
+    return None
 
 
 class GroupShapes(_AnyDocumentShapeTool):
@@ -2421,11 +2471,10 @@ class GroupShapes(_AnyDocumentShapeTool):
                 parameter="indices",
             )
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
-            if refusal is not None:
-                return refusal
             # A group takes one anchor, so members from other places would move there: a body shape
             # would repeat on every page, or a header shape would leave all pages but one.
+            # Check this before _group_crash_refusal so mixed-region errors keep their clearer message
+            # (for example, a first-page header and an unshown default header on a one-page document).
             lookup = WriterHeaderFooterLookup(ctx.doc)
             places = [lookup.region(shape) for shape in resolved_shapes]
             # A place is None for the body. Two page styles each have their own header text.
@@ -2444,6 +2493,9 @@ class GroupShapes(_AnyDocumentShapeTool):
                     code="INVALID_PARAM",
                     parameter="indices",
                 )
+            refusal = _group_crash_refusal(ctx.doc, "group", list(zip(addresses, resolved_shapes)), parameter="indices")
+            if refusal is not None:
+                return refusal
         for shape in resolved_shapes:
             shape_collection.add(shape)
         # Grouping, the group's Name and Writer's connector style changes are one undo step.
@@ -3325,7 +3377,7 @@ class UngroupShape(_AnyDocumentShapeTool):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("ungroup", [(addr, shape)])
+            refusal = _group_crash_refusal(ctx.doc, "ungroup", [(addr, shape)])
             if refusal is not None:
                 return refusal
         names = [_child_name(child) for _idx, child in iter_children(shape)]
