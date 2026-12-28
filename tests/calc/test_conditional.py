@@ -565,11 +565,16 @@ def _cf_format(
     return fmt
 
 
-def _legacy_formats(*styles: str) -> MagicMock:
+def _legacy_formats(*rules: tuple[str, str] | str) -> MagicMock:
     entries = []
-    for style in styles:
+    for item in rules:
+        formula1, style = ("10", item) if isinstance(item, str) else item
         entry = MagicMock()
+        entry.getFormula1.return_value = formula1
         entry.getStyleName.return_value = style
+        entry.getConditionOperator.return_value = 3
+        entry.getFormula2.return_value = ""
+        entry.getSourcePosition.return_value = SimpleNamespace(Sheet=0, Column=0, Row=0)
         entries.append(entry)
     formats = MagicMock()
     formats.getCount.return_value = len(entries)
@@ -582,7 +587,7 @@ def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet
     doc.isReadonly.return_value = False
     ctx = SimpleNamespace(doc=doc)
 
-    formats = _legacy_formats("Good")
+    formats = _legacy_formats(("10", "Good"))
 
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = _cf_addr(0, 3, 0, 5)  # A4:A6 (3 cells)
@@ -630,7 +635,7 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
     doc.isReadonly.return_value = False
     ctx = SimpleNamespace(doc=doc)
 
-    formats = _legacy_formats("Good")
+    formats = _legacy_formats(("10", "Good"))
 
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = _cf_addr(0, 3, 0, 5)  # A4:A6 (3 cells)
@@ -665,9 +670,24 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
         formats.addNew.assert_called_once()
         cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)
 
+        # Localized UI: ConditionalFormatLocal returns programmatic style names (Good/Bad)
+        # while sheet entries return display names (Gut/Schlecht); equal Formula1 matches the live entry.
+        formats.addNew.reset_mock()
+        cell_range.setPropertyValue.reset_mock()
+        localized_live = _legacy_formats(("10", "Good"), ("20", "Bad"))
+        cell_range.getPropertyValue.return_value = localized_live
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "5", "0", "Gut"),)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "10", "0", "Gut"), (2, "20", "0", "Schlecht"))),
+        ]
+        res_loc = tool.execute_safe(ctx, range=["A4:A6"], operator="EQUAL", formula1="7", bg_color="#FF0000")
+        assert res_loc["status"] == "ok"
+        localized_live.addNew.assert_called_once()
+
         # s2: DEFAULT_VALUE range with stale covering entries must not block add.
         formats.addNew.reset_mock()
         cell_range.setPropertyValue.reset_mock()
+        cell_range.getPropertyValue.return_value = formats
         cell_range.getPropertyState.return_value.value = "DEFAULT_VALUE"
         cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
             _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
@@ -677,14 +697,43 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
         assert res_default["status"] == "ok"
         formats.addNew.assert_called_once()
 
-        # Mixed range refuses DUPLICATE / NOT_DUPLICATE before creating an inline style.
+        # Mixed range with two distinct rule groups refuses DUPLICATE / NOT_DUPLICATE
+        # before creating an inline style.
         formats.addNew.reset_mock()
         doc.createInstance.reset_mock()
+        empty = _legacy_formats()
+        grp_a_fmt = _legacy_formats(("10", "Good"))
+        grp_b_fmt = _legacy_formats(("20", "Bad"))
+
+        def _mock_group(addr: SimpleNamespace, fmt_obj: MagicMock, sheet_fmt: MagicMock) -> MagicMock:
+            sub = MagicMock()
+            sub.getRangeAddress.return_value = addr
+            sub.getPropertyValue.return_value = fmt_obj
+            sub.getPropertyState.return_value.value = "DIRECT_VALUE"
+            sub.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [sheet_fmt]
+            sub.getCellByPosition.return_value.getPropertyValue.return_value = fmt_obj
+            grp = MagicMock()
+            grp.getCount.return_value = 1
+            grp.getByIndex.return_value = sub
+            grp.getRangeAddresses.return_value = (addr,)
+            return grp
+
+        grp_a = _mock_group(_cf_addr(0, 0, 0, 2), grp_a_fmt, _cf_format(_cf_addr(0, 0, 0, 2), fmt_id=1, rules=((2, "10", "0", "Good"),)))
+        grp_b = _mock_group(_cf_addr(0, 3, 0, 5), grp_b_fmt, _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "20", "0", "Bad"),)))
         cell_range.getPropertyState.return_value.value = "AMBIGUOUS_VALUE"
-        cell_range.getPropertyValue.return_value = _legacy_formats()
+        cell_range.getPropertyValue.return_value = empty
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 0, 0, 2), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "20", "0", "Bad"),)),
+        ]
         for op in ("DUPLICATE", "NOT_DUPLICATE"):
-            res_dup = tool.execute_safe(ctx, range=["A4:A6"], operator=op, bg_color="#FF0000")
+            enum = MagicMock()
+            enum.hasMoreElements.side_effect = [True, True, False]
+            enum.nextElement.side_effect = [grp_a, grp_b]
+            cell_range.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+            res_dup = tool.execute_safe(ctx, range=["A1:A6"], operator=op, bg_color="#FF0000")
             assert res_dup["status"] == "error"
             assert res_dup["code"] == "INVALID_PARAM"
-        doc.createInstance.assert_not_called()
-        formats.addNew.assert_not_called()
+        assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
+        grp_a_fmt.addNew.assert_not_called()
+        grp_b_fmt.addNew.assert_not_called()

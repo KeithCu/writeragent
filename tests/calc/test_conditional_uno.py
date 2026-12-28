@@ -434,6 +434,19 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
     entry_s.setPropertyValue("Formula1", "5")
     entry_s.setPropertyValue("StyleName", "Bad")
 
+    # p3: color scale + classic "Good" overlapping another classic "Good" must not drop the first format.
+    fmt_p3a = _create_sheet_format(doc, sheet, "D1:D6", 1)  # ConditionEntryType.COLORSCALE
+    fmt_p3a.createEntry(0, 1)
+    p3a_entry = fmt_p3a.getByIndex(1)
+    p3a_entry.setPropertyValue("Operator", 2)  # ConditionFormatOperator.GREATER
+    p3a_entry.setPropertyValue("Formula1", "10")
+    p3a_entry.setPropertyValue("StyleName", "Good")
+    fmt_p3b = _create_sheet_format(doc, sheet, "D1:D6", 0)
+    p3b_entry = fmt_p3b.getByIndex(0)
+    p3b_entry.setPropertyValue("Operator", 2)
+    p3b_entry.setPropertyValue("Formula1", "5")
+    p3b_entry.setPropertyValue("StyleName", "Good")
+
     with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
         loaded_sheet = loaded.getSheets().getByIndex(0)
         assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
@@ -468,6 +481,15 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         )
         assert res_add_whole.get("status") == "error" and res_add_whole.get("code") == "INVALID_PARAM", res_add_whole
         assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
+
+        res_add_p3 = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["D1:D6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+        )
+        assert res_add_p3.get("status") == "error" and res_add_p3.get("code") == "INVALID_PARAM", res_add_p3
+        assert len(_touching_sheet_formats(loaded_sheet, "D1:D6")) == 2
 
 
 @native_test
@@ -600,3 +622,58 @@ def test_conditional_formatting_add_stale_and_mixed_ranges_uno(ctx, doc):
     assert _cell_styles(2) == before_s4
     doc.getUndoManager().redo()
     assert _cell_styles(2) == after_s4
+
+    # Same style name re-added on a cleared top sub-range with two-argument FORMULA rules
+    # (Formula1 from ConditionalFormatLocal distinguishes stale from live entry).
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D1:D6"], "operator": "FORMULA", "formula1": "AND($D1>1;$D1<5)", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["D1:D3"]}).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D1:D3"], "operator": "FORMULA", "formula1": "AND($D1>2;$D1<8)", "style": "Good"},
+    ).get("status") == "ok"
+    res_p1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D2:D3"], "operator": "EQUAL", "formula1": "7", "style": "Neutral"},
+    )
+    assert res_p1.get("status") == "ok", res_p1
+    assert _cell_styles(3) == [
+        ["Good"],
+        ["Good", "Neutral"],
+        ["Good", "Neutral"],
+        ["Good"],
+        ["Good"],
+        ["Good"],
+    ]
+
+    # A differently formatted (bold) cell inside a DUPLICATE rule must not split that rule
+    # when adding a rule across a larger range.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["E1:E6"], "operator": "DUPLICATE", "style": "Bad"},
+    ).get("status") == "ok"
+    sheet.getCellByPosition(4, 2).CharWeight = FontWeight.BOLD
+    res_bold = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["E1:E8"], "operator": "GREATER", "formula1": "100", "style": "Neutral"},
+    )
+    assert res_bold.get("status") == "ok", res_bold
+    e_formats = _touching_sheet_formats(sheet, "E1:E6")
+    assert len(e_formats) == 1
+    e_range = e_formats[0].getPropertyValue("Range")
+    e_addr = sheet.getCellRangeByName("E1:E6").getRangeAddress()
+    e_inter = e_range.queryIntersection(e_addr)
+    covered_cells = sum((a.EndColumn - a.StartColumn + 1) * (a.EndRow - a.StartRow + 1) for a in e_inter.getRangeAddresses())
+    assert covered_cells == 6, e_range.getRangeAddressesAsString()
