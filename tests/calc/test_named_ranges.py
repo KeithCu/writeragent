@@ -17,9 +17,11 @@
 
 import sys
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
 
+from com.sun.star.table.CellContentType import EMPTY
 from com.sun.star.uno import RuntimeException
 
 from plugin.framework.errors import UnoObjectError
@@ -30,7 +32,10 @@ from plugin.calc.named_ranges import (
     _format_flags,
     _parse_base_address,
     _parse_flags,
+    _part_begins_like_sheet_name,
+    _quoted_sheet_spelling,
     _resolve_container,
+    _unreadable_formula_parts,
 )
 from plugin.framework.tool import prepare_tool_call
 from tests.calc.tool_lookup import calc_tool
@@ -347,10 +352,50 @@ def _named_container(items: dict[str, MagicMock]) -> MagicMock:
     return container
 
 
+def _probe_cell() -> MagicMock:
+    cell = MagicMock()
+    cell.getType.return_value = EMPTY
+    cell.getError.return_value = 0
+    cell.getFormula.return_value = ""
+    cell.getString.return_value = ""
+    cell.getValue.return_value = 0.0
+    return cell
+
+
+def _attach_formula_parser(doc: MagicMock, unread: dict[str, list[str]] | None = None) -> None:
+    """Stand-in FormulaParser: ``???`` yields the bad opcode, *unread* maps content to bad parts."""
+    unread = unread or {}
+    parser = MagicMock()
+
+    def parse_formula(text: str, _pos: Any) -> list[MagicMock]:
+        if text == "???":
+            token = MagicMock()
+            token.OpCode = 14
+            token.Data = "???"
+            return [token]
+        parts = unread.get(text)
+        if parts:
+            tokens = []
+            for part in parts:
+                token = MagicMock()
+                token.OpCode = 14
+                token.Data = part
+                tokens.append(token)
+            return tokens
+        token = MagicMock()
+        token.OpCode = 0
+        token.Data = None
+        return [token]
+
+    parser.parseFormula.side_effect = parse_formula
+    doc.createInstance.side_effect = lambda service: parser if service == "com.sun.star.sheet.FormulaParser" else MagicMock()
+
+
 def _sheet(name: str, items: dict[str, MagicMock]) -> MagicMock:
     sheet = MagicMock()
     sheet.getName.return_value = name
     sheet.NamedRanges = _named_container(items)
+    sheet.getCellByPosition.return_value = _probe_cell()
     return sheet
 
 
@@ -363,9 +408,11 @@ def _workbook(active_name: str, sheets: list[MagicMock], global_items: dict[str,
     sheets_obj.getByIndex.side_effect = lambda i: sheets[i]
     sheets_obj.hasByName.side_effect = lambda n: n in by_name
     sheets_obj.getByName.side_effect = lambda n: by_name[n]
+    sheets_obj.getElementNames.return_value = tuple(by_name)
     doc.getSheets.return_value = sheets_obj
     doc.getCurrentController.return_value.getActiveSheet.return_value = by_name[active_name]
     doc.getUndoManager.return_value = FakeUndoManager()
+    _attach_formula_parser(doc)
     ctx = MagicMock()
     ctx.doc = doc
     return ctx
@@ -718,3 +765,63 @@ def test_edit_allows_case_only_rename():
     res_target_spelling = tool.execute_safe(ctx_fresh, name="QTY", new_name="QTY", scope="global")
     assert res_target_spelling["status"] == "ok"
     fresh_qty.setName.assert_called_once_with("QTY")
+
+
+def test_unreadable_named_range_content_is_refused():
+    """Bad formula tokens refuse add/edit, name the unread part, and leave the workbook unchanged."""
+    sheet1 = _sheet("Sheet1", {})
+    budget = _sheet("Budget", {})
+    bobs = _sheet("Bob's list", {})
+    ctx = _workbook("Sheet1", [sheet1, budget, bobs], {"TaxRate": _nr("TaxRate", "$Sheet1.$A$1")})
+    _attach_formula_parser(
+        ctx.doc,
+        {
+            "Bugdet.B2": ["bugdet.b2"],
+            "$Bob's list.$B$2:$B$3": ["$bob", "'s list.$b$2:$b$3"],
+            "$Budget.$A$1:$A$3x": ["$a$3x"],
+        },
+    )
+    add = calc_tool("named_range_add")
+
+    miss = add.execute_safe(ctx, name="Sales", content="Bugdet.B2", scope="global", base_cell="A1")
+    assert miss["status"] == "error"
+    assert miss["code"] == "INVALID_PARAM"
+    assert "bugdet.b2" in miss["message"]
+    assert "Available: Sheet1, Budget, Bob's list" in miss["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    quoted = add.execute_safe(ctx, name="Sales", content="$Bob's list.$B$2:$B$3", scope="global", base_cell="A1")
+    assert quoted["code"] == "INVALID_PARAM"
+    assert "$bob" in quoted["message"]
+    assert "Available: Sheet1, Budget, Bob's list" in quoted["message"]
+    assert "$'Bob''s list'.$B$2:$B$3" in quoted["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    trailing = add.execute_safe(ctx, name="Sales", content="$Budget.$A$1:$A$3x", scope="global", base_cell="A1")
+    assert trailing["code"] == "INVALID_PARAM"
+    assert "$a$3x" in trailing["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    nr = ctx.doc.NamedRanges.getByName("TaxRate")
+    edit = calc_tool("named_range_edit").execute_safe(ctx, name="TaxRate", content="Bugdet.B2")
+    assert edit["code"] == "INVALID_PARAM"
+    assert "bugdet.b2" in edit["message"]
+    nr.setContent.assert_not_called()
+    assert nr.getContent() == "$Sheet1.$A$1"
+
+
+def test_sheet_like_unread_parts_and_quoted_spelling():
+    assert _part_begins_like_sheet_name("bugdet.b2")
+    assert _part_begins_like_sheet_name("$bob")
+    assert _part_begins_like_sheet_name("'s list.$b$2:$b$3")
+    assert not _part_begins_like_sheet_name("$a$3x")
+    assert not _part_begins_like_sheet_name("nosuch")
+    assert _quoted_sheet_spelling("$Bob's list.$B$2:$B$3", ["Sheet1", "Bob's list"]) == "$'Bob''s list'.$B$2:$B$3"
+
+
+def test_unreadable_formula_parts_reads_bad_opcode_from_parser():
+    doc = MagicMock()
+    _attach_formula_parser(doc, {"Bugdet.B2": ["bugdet.b2"]})
+    pos = MagicMock()
+    assert _unreadable_formula_parts(doc, "Bugdet.B2", pos) == ["bugdet.b2"]
+    assert _unreadable_formula_parts(doc, "$Sheet1.$B$2:$B$3", pos) == []

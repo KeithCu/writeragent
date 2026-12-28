@@ -602,3 +602,84 @@ def test_named_range_rename_refuses_other_scope_spelling_conflicts_uno(ctx):
         assert res_local.get("status") == "error" and res_local.get("code") == "INVALID_PARAM", res_local
         assert "shadow" in res_local.get("message", "").lower()
         assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("Rate")
+
+
+@native_test
+@with_native_doc("calc")
+def test_named_range_content_must_parse_uno(ctx, doc):
+    sheets = doc.getSheets()
+    if not sheets.hasByName("Budget"):
+        sheets.insertNewByName("Budget", sheets.getCount())
+    if not sheets.hasByName("Bob's list"):
+        sheets.insertNewByName("Bob's list", sheets.getCount())
+    named = doc.NamedRanges
+    names = (
+        "BadSheet",
+        "BadQuote",
+        "BadTail",
+        "GoodRange",
+        "GoodQuoted",
+        "GoodCol",
+        "good",
+        "GoodSum",
+        "GoodNum",
+        "GoodText",
+        "GoodOffset",
+        "GoodDiv",
+        "GoodBroken",
+        "EditTarget",
+    )
+    for name in names:
+        if named.hasByName(name):
+            named.removeByName(name)
+
+    try:
+        miss = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadSheet", "content": "Bugdet.B2"})
+        assert miss.get("status") == "error" and miss.get("code") == "INVALID_PARAM", miss
+        assert "bugdet.b2" in miss.get("message", "").lower()
+        assert "Available:" in miss.get("message", "")
+        assert not named.hasByName("BadSheet")
+
+        quoted = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadQuote", "content": "$Bob's list.$B$2:$B$3"})
+        assert quoted.get("status") == "error" and quoted.get("code") == "INVALID_PARAM", quoted
+        assert "$bob" in quoted.get("message", "").lower()
+        assert "$'Bob''s list'.$B$2:$B$3" in quoted.get("message", "")
+        assert not named.hasByName("BadQuote")
+
+        trailing = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadTail", "content": "$Budget.$A$1:$A$3x"})
+        assert trailing.get("status") == "error" and trailing.get("code") == "INVALID_PARAM", trailing
+        assert "$a$3x" in trailing.get("message", "").lower()
+        assert not named.hasByName("BadTail")
+
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "EditTarget", "content": "$Sheet1.$A$1"}).get("status") == "ok"
+        old = named.getByName("EditTarget").getContent()
+        refused_edit = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "EditTarget", "content": "Bugdet.B2"})
+        assert refused_edit.get("status") == "error" and refused_edit.get("code") == "INVALID_PARAM", refused_edit
+        assert named.getByName("EditTarget").getContent() == old
+
+        goods = (
+            ("GoodRange", "$Sheet1.$B$2:$B$3"),
+            ("GoodQuoted", "$'Bob''s list'.$B$2"),
+            ("GoodCol", "$Sheet1.$A:$A"),
+            ("good", "$Sheet1.$A$1"),
+            ("GoodSum", "SUM(good)*2"),
+            ("GoodNum", "0.19"),
+            ("GoodText", '"text"'),
+            ("GoodOffset", "OFFSET($Sheet1.$A$1;0;0;1;1)"),
+            ("GoodDiv", "1/0"),
+        )
+        for name, content in goods:
+            res = _execute_calc_tool(doc, ctx, "named_range_add", {"name": name, "content": content})
+            assert res.get("status") == "ok", res
+            assert named.hasByName(name)
+            assert not res.get("warnings"), res
+
+        broken = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodBroken", "content": "=B2+"})
+        assert broken.get("status") == "ok", broken
+        assert named.hasByName("GoodBroken")
+        warnings = broken.get("warnings") or []
+        assert warnings and "Err:" in str(warnings[0]), broken
+    finally:
+        for name in names:
+            if named.hasByName(name):
+                named.removeByName(name)
