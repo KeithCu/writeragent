@@ -331,26 +331,32 @@ def _shows_slides(controller: Any) -> bool:
     return _draw_view_mode_name(controller) not in ("NOTES", "HANDOUT")
 
 
-def show_first_slide_in_sorter(doc: Any) -> Any | None:
+def show_first_slide_in_sorter(doc: Any, *, only_on_last: bool = False) -> Any | None:
     """Make slide 0 current in Slide Sorter before removing slides via UNO.
 
     UI undo installs ``KeepSlideSorterInSyncWithPageChanges``
-    (``sd/source/ui/view/viewshel.cxx:ViewShell::ImpSidUndo``); ``XUndoManager.undo``
-    and ``XDrawPages.remove`` do not, so removing slides while the sorter's current
-    slide is the last slide leaves ``CurrentSlideManager::mpCurrentSlide`` null and
-    aborts LibreOffice in ``SdUnoSlideView::getCurrentPage``
+    (``sd/source/ui/view/viewshel.cxx:ViewShell::ImpSidUndo``); ``XUndoManager.undo``,
+    ``XUndoManager.redo``, and ``XDrawPages.remove`` do not, so removing slides while
+    the sorter's current slide is the last slide leaves ``CurrentSlideManager::mpCurrentSlide``
+    null and aborts LibreOffice in ``SdUnoSlideView::getCurrentPage``
     (``sd/source/ui/unoidl/SdUnoSlideView.cxx:129-133``).
+    With ``only_on_last=True``, switches only when the current slide is the last slide.
     Returns the previous current slide so callers can restore it with
     ``restore_slide_in_sorter`` if it remains in the deck, or None when not in
-    Slide Sorter.
+    Slide Sorter (or when ``only_on_last`` skips the switch).
     """
     controller = uno_read(lambda: doc.getCurrentController(), None)
     if controller is None or not _is_slide_sorter(controller):
         return None
     pages = uno_read(lambda: doc.getDrawPages(), None)
-    if pages is None or int(uno_read(lambda: pages.getCount(), 0)) < 1:
+    if pages is None:
+        return None
+    count = int(uno_read(lambda: pages.getCount(), 0))
+    if count < 1:
         return None
     prev = uno_read(lambda: controller.getCurrentPage(), None)
+    if only_on_last and not uno_same(prev, pages.getByIndex(count - 1)):
+        return None
     controller.setCurrentPage(pages.getByIndex(0))
     return prev
 
@@ -368,6 +374,37 @@ def restore_slide_in_sorter(doc: Any, page: Any | None) -> None:
     count = int(uno_read(lambda: pages.getCount(), 0))
     if any(uno_same(pages.getByIndex(i), page) for i in range(count)):
         controller.setCurrentPage(page)
+
+
+class SlideSorterGuard:
+    """Move Slide Sorter to slide 0 around a UNO edit and restore the saved slide.
+
+    Removing any slide through UNO while the sorter is on the last slide otherwise
+    aborts LibreOffice; see ``show_first_slide_in_sorter``.
+    Class, not generator (docs/framework/exception-policy.md), so UNO exceptions
+    unwind untouched. Restores via ``best_effort`` unless the document was disposed.
+    With ``only_on_last=True``, switches only when Slide Sorter is parked on the last
+    slide; callers may reassign ``restore_page`` before exit.
+    """
+
+    _doc: Any
+    _what: str
+    _only_on_last: bool
+
+    def __init__(self, doc: Any, what: str, *, only_on_last: bool = False) -> None:
+        self._doc = doc
+        self._what = what
+        self._only_on_last = only_on_last
+        self.restore_page: Any | None = None
+
+    def __enter__(self) -> SlideSorterGuard:
+        self.restore_page = show_first_slide_in_sorter(self._doc, only_on_last=self._only_on_last)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: BaseException | None, tb: Any) -> None:
+        if self.restore_page is None or (exc is not None and is_disposal(exc)):
+            return
+        best_effort(partial(restore_slide_in_sorter, self._doc, self.restore_page), self._what)
 
 
 def _select_only_slide(controller: Any, page: Any, pages: Any, *, in_sorter: bool) -> None:
@@ -566,21 +603,16 @@ class DrawBridge:
         # (sd/source/ui/unoidl/SdUnoSlideView.cxx:129-133) dereferences it with
         # no null check. Move off the last slide before removing any slide when
         # the sorter is parked on the last slide.
-        prev: Any | None = None
-        controller = uno_read(lambda: self.doc.getCurrentController(), None)
-        if controller is not None and _is_slide_sorter(controller) and uno_same(controller.getCurrentPage(), pages.getByIndex(last)):
-            prev = show_first_slide_in_sorter(self.doc)
-        try:
+        with SlideSorterGuard(
+            self.doc,
+            "delete_slide: could not restore the Slide Sorter page",
+            only_on_last=True,
+        ) as guard:
             pages.remove(page)
-        except Exception as exc:
-            if not is_disposal(exc):
-                best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
-            raise
-        if prev is not None and index == last:
-            # The slide the sorter was on is gone. Select the new last slide; a
-            # 2-slide deck is already on slide 0 from show_first_slide_in_sorter.
-            prev = pages.getByIndex(last - 1) if last > 1 else None
-        best_effort(partial(restore_slide_in_sorter, self.doc, prev), "delete_slide: could not restore the Slide Sorter page")
+            if guard.restore_page is not None and index == last:
+                # The slide the sorter was on is gone. Select the new last slide; a
+                # 2-slide deck is already on slide 0 from show_first_slide_in_sorter.
+                guard.restore_page = pages.getByIndex(last - 1) if last > 1 else None
 
     def duplicate_slide(self, index: int, switch: bool = True) -> Any:
         """Duplicate the slide via UNO ``XDrawPageDuplicator.duplicate`` (full shape copy)."""
