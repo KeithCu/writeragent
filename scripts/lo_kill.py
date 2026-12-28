@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +34,11 @@ if PROJECT_ROOT not in sys.path:
 from scripts.lo_paths import profile_url  # noqa: E402
 
 _NAMES = frozenset({"soffice", "soffice.bin", "soffice.exe", "oosplash"})
+# Match an absolute executable path ending in an office binary name when the path contains spaces.
+# Requiring a flag, absolute path, URL, or end of line after the match avoids misreading a parent
+# directory like "/tmp/my soffice dir/python3" as "/tmp/my soffice".
+_NAMES_ALT = "|".join(sorted(map(re.escape, _NAMES), key=len, reverse=True))
+_PS_OFFICE_RE = re.compile(rf"^(/(?:[^\s]|\s(?![/-]))*/(?:{_NAMES_ALT}))(?=\s+(?:[-/]|[A-Za-z]+://)|\s*$)")
 
 _PS_ARGS = ["ps", "-axww", "-o", "pid=", "-o", "args="]
 _PS_PPID_ARGS = ["ps", "-axww", "-o", "ppid=", "-o", "pid=", "-o", "args="]
@@ -44,9 +50,17 @@ def _parse_ps(text: str) -> list[tuple[int, str, list[str]]]:
     """``ps -o pid= -o args=`` lines -> (pid, name, args). Name is argv[0]'s basename."""
     procs: list[tuple[int, str, list[str]]] = []
     for line in text.splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and fields[0].isdigit():
-            procs.append((int(fields[0]), os.path.basename(fields[1]), fields[1:]))
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid, cmd = int(parts[0]), parts[1]
+        fields = cmd.split()
+        name = os.path.basename(fields[0])
+        if name not in _NAMES and (match := _PS_OFFICE_RE.match(cmd)):
+            exe = match.group(1)
+            procs.append((pid, os.path.basename(exe), [exe, *cmd[match.end() :].split()]))
+        else:
+            procs.append((pid, name, fields))
     return procs
 
 

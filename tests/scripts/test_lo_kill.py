@@ -104,6 +104,27 @@ def test_parse_ps() -> None:
     assert lo_kill._parse_ps(text) == [(101, "soffice.bin", ["/usr/lib/libreoffice/program/soffice.bin", "-env:UserInstallation=file:///t/a", "--headless"]), (7, "init", ["init"])]
 
 
+def test_parse_ps_path_with_spaces() -> None:
+    text = "\n".join([
+        "  101 /Applications/LibreOffice 24.8.app/Contents/MacOS/soffice.bin -env:UserInstallation=file:///t/a%20b --headless",
+        "  102 /opt/a  b/program/oosplash",
+        "  103 /Applications/My LibreOffice.app/Contents/MacOS/soffice /tmp/doc.odt",
+        "  104 /Applications/My LibreOffice.app/Contents/MacOS/soffice.bin file:///tmp/doc.odt",
+        "  201 /usr/bin/python3 /Applications/My LibreOffice.app/Contents/MacOS/soffice.bin",
+        "  202 /usr/bin/python3 -c foo /usr/lib/libreoffice/program/soffice",
+        "  203 /tmp/my soffice dir/python3 -c foo",
+        "  204 vim program/soffice",
+    ])
+    parsed = lo_kill._parse_ps(text)
+    assert parsed[:4] == [
+        (101, "soffice.bin", ["/Applications/LibreOffice 24.8.app/Contents/MacOS/soffice.bin", "-env:UserInstallation=file:///t/a%20b", "--headless"]),
+        (102, "oosplash", ["/opt/a  b/program/oosplash"]),
+        (103, "soffice", ["/Applications/My LibreOffice.app/Contents/MacOS/soffice", "/tmp/doc.odt"]),
+        (104, "soffice.bin", ["/Applications/My LibreOffice.app/Contents/MacOS/soffice.bin", "file:///tmp/doc.odt"]),
+    ]
+    assert [name for _pid, name, _args in parsed[4:]] == ["python3", "python3", "my", "vim"]
+
+
 def test_parse_cim() -> None:
     text = '4242\tsoffice.bin\t"C:\\Program Files\\LibreOffice\\program\\soffice.bin" "-env:UserInstallation=file:///C:/T/a%20b" --headless\r\n4\tSystem\t\r\n'
     procs = lo_kill._parse_cim(text)
