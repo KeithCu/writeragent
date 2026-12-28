@@ -2001,8 +2001,9 @@ def test_run_execution_alarm_budget(
     try:
         clock = make_deadline()
         assert clock.usable() is not None
-        pool._run_execution(worker, {}, clock, "t")
+        result = pool._run_execution(worker, {}, clock, "t")
         assert seen["alarm"] == expected_alarm
+        assert result["alarm_sec"] == expected_alarm
         assert seen["host"] == expected_alarm + HOST_IPC_READ_GRACE_SEC
     finally:
         pool.shutdown()

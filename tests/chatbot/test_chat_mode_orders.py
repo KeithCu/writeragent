@@ -6,8 +6,9 @@
 """Random thread-order runs of the other sidebar modes and entry points.
 
 Covers Web Research mode, direct Image mode, async voice transcription,
-``/compact``, Edit Selection, peer messaging between documents, panel
-disposal, and nested VCL repaints on :mod:`tests.harness.chat_sim`.
+recording with a pretend microphone, ``/compact``, Edit Selection, peer
+messaging between documents, panel disposal, and nested VCL repaints on
+:mod:`tests.harness.chat_sim`.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from plugin.chatbot.panel_voice import PanelVoiceController
 from plugin.framework import async_drain_guard, async_stream, vcl_pumping
 from tests.harness.chat_sim import run_chat_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, planted, run_orders
+from tests.harness.voice_sim import run_voice_scenario
 
 _DEFAULT_ORDERS = 60
 
@@ -55,6 +57,35 @@ def test_voice_orders() -> None:
 
 def test_voice_two_orders() -> None:
     _run_scenario("voice_two", _DEFAULT_ORDERS, respect_env=True)
+
+
+# scripts/fuzz_orders.py chat_order_scenarios reads test_*_orders from this module only.
+def test_voice_rec_one_orders() -> None:
+    run_voice_scenario("voice_rec_one", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_two_orders() -> None:
+    run_voice_scenario("voice_rec_two", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_local_orders() -> None:
+    run_voice_scenario("voice_rec_local", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_endpoint_orders() -> None:
+    run_voice_scenario("voice_rec_endpoint", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_native_orders() -> None:
+    run_voice_scenario("voice_rec_native", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_refused_orders() -> None:
+    run_voice_scenario("voice_rec_refused", _DEFAULT_ORDERS, respect_env=True)
+
+
+def test_voice_rec_unknown_orders() -> None:
+    run_voice_scenario("voice_rec_unknown", _DEFAULT_ORDERS, respect_env=True)
 
 
 def test_compact_orders() -> None:
