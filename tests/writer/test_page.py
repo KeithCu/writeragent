@@ -6,6 +6,7 @@ import pytest
 
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _ as tr
+from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import write_report
 
@@ -20,6 +21,7 @@ from plugin.writer.page import (
     _disable_blocked_by_content,
     _region_graphics_report,
     _region_holds_content,
+    default_page_style_name,
     flag_page_style_undo_cleared,
     mirrored_region_message,
     region_mirrors_shared,
@@ -1924,7 +1926,7 @@ def test_page_set_style_properties_refuses_header_footer_props_when_off() -> Non
     assert res_first_ok["updated"] == ["first_is_shared"]
 
 
-def _page_style_choice_doc(*, standard_in_use: bool, first_page_style: str, in_use: dict[str, bool]):
+def _page_style_choice_doc(*, first_page_style: str, in_use: dict[str, bool]):
     styles = {}
     for name, used in in_use.items():
         style = MagicMock()
@@ -1938,21 +1940,18 @@ def _page_style_choice_doc(*, standard_in_use: bool, first_page_style: str, in_u
     families.getByName.return_value = family
     doc = MagicMock()
     doc.getStyleFamilies.return_value = families
-    cursor = MagicMock()
-    cursor.getPropertyValue.side_effect = lambda prop: first_page_style if prop == "PageStyleName" else None
+    para = MagicMock()
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    para.getPropertyValue.side_effect = lambda prop: first_page_style if prop == "PageStyleName" else None
     text = MagicMock()
-    text.createTextCursor.return_value = cursor
+    text.createEnumeration.side_effect = lambda: _enum_of([para])
     doc.getText.return_value = text
-    styles["Standard"].isInUse.return_value = standard_in_use
     return doc, styles
 
 
 def test_default_page_style_name_keeps_standard_when_a_page_uses_it():
     """Standard stays the omitted-style target while a page uses it, even if the first page does not."""
-    from plugin.writer.page import default_page_style_name
-
     doc, _styles = _page_style_choice_doc(
-        standard_in_use=True,
         first_page_style="First Page",
         in_use={"Standard": True, "First Page": True},
     )
@@ -1961,10 +1960,7 @@ def test_default_page_style_name_keeps_standard_when_a_page_uses_it():
 
 def test_default_page_style_name_uses_first_page_when_standard_is_unused():
     """When no page uses Standard, the omitted-style target is the first page's style."""
-    from plugin.writer.page import default_page_style_name
-
     doc, _styles = _page_style_choice_doc(
-        standard_in_use=False,
         first_page_style="Converted1",
         in_use={"Standard": False, "Converted1": True},
     )
@@ -1973,12 +1969,9 @@ def test_default_page_style_name_uses_first_page_when_standard_is_unused():
 
 def test_header_footer_named_unused_style_notes_that_nothing_shows():
     """A named page style that no page uses is still read, and the result says nothing shows."""
-    from plugin.framework.tool import prepare_tool_call
-
     text_obj = MagicMock()
     text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
     doc, styles = _page_style_choice_doc(
-        standard_in_use=False,
         first_page_style="Converted1",
         in_use={"Standard": False, "Converted1": True},
     )
@@ -2003,14 +1996,11 @@ def test_header_footer_named_unused_style_notes_that_nothing_shows():
 
 def test_header_footer_omitted_style_uses_first_page_when_standard_unused():
     """Omitting style after schema fill reads the first page when Standard lays out no page."""
-    from plugin.framework.tool import prepare_tool_call
-
     first_text = MagicMock()
     first_text.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
     standard_text = MagicMock()
     standard_text.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
     doc, styles = _page_style_choice_doc(
-        standard_in_use=False,
         first_page_style="Converted1",
         in_use={"Standard": False, "Converted1": True},
     )

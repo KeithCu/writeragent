@@ -2438,3 +2438,74 @@ def test_header_footer_tools_follow_page_styles_in_use_uno(ctx, doc):
     assert wrote["style_name"] == "First Page", wrote
     assert "ChangedFooter" in _footer_plain(doc, "First Page")
     assert "HiddenFooter" in _footer_plain(doc, "Standard")
+
+    replaced = tools.execute(
+        "page_replace_header_footer_text",
+        tctx,
+        region="footer",
+        old_content="ChangedFooter",
+        content="ReplacedFooter",
+    )
+    assert replaced["status"] == "ok", replaced
+    assert replaced["style_name"] == "First Page", replaced
+    assert "ReplacedFooter" in _footer_plain(doc, "First Page")
+    missed = tools.execute(
+        "page_replace_header_footer_text",
+        tctx,
+        region="footer",
+        old_content="Nope",
+        content="X",
+        style="Standard",
+    )
+    assert missed["status"] == "error", missed
+    assert "note" in missed, missed
+    assert "nothing shows" in missed["note"]
+    assert "First Page" in missed["note"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_omitted_header_footer_style_uses_leading_table_page_uno(ctx, doc):
+    """A leading table's page style is the omitted-style target when Standard lays out no page."""
+    from plugin.app import get_tools
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Cover")
+    table.setPropertyValue("PageDescName", "First Page")
+    text.insertString(text.getEnd(), "Later", False)
+    for element in iter_elements(text.createEnumeration()):
+        if element.supportsService("com.sun.star.text.Paragraph") and element.getString() == "Later":
+            element.setPropertyValue("PageDescName", "Landscape")
+    assert not styles.getByName("Standard").isInUse()
+    assert styles.getByName("First Page").isInUse()
+    assert styles.getByName("Landscape").isInUse()
+
+    tctx = writer_services_tool_context(doc, ctx)
+    tools = get_tools()
+    first = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>TableFooter</p>", style="First Page"
+    )
+    assert first["status"] == "ok", first
+    later = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>LaterFooter</p>", style="Landscape"
+    )
+    assert later["status"] == "ok", later
+
+    got = tools.execute("page_get_header_footer_text", tctx, region="footer", include_images=False)
+    assert got["status"] == "ok", got
+    assert got["style_name"] == "First Page", got
+    assert "TableFooter" in got["content"]
+    assert "LaterFooter" not in got["content"]
+
+    wrote = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>ChangedTableFooter</p>"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "First Page", wrote
+    assert "ChangedTableFooter" in _footer_plain(doc, "First Page")
+    assert "LaterFooter" in _footer_plain(doc, "Landscape")
