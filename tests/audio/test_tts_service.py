@@ -2421,6 +2421,88 @@ def test_kokoro_fails_with_failed_downloads_skips_engine_message() -> None:
         tts.stop_speech()
 
 
+def test_piper_download_replaced_by_lessac_reports_engine_failure_when_synth_fails(tmp_path: Any) -> None:
+    lessac_model = tmp_path / "en_US-lessac-medium.onnx"
+    lessac_model.write_bytes(b"onnx")
+
+    def _fake_pair_ready(model_s: str, _json_s: str) -> bool:
+        return os.path.basename(model_s) == "en_US-lessac-medium.onnx"
+
+    def _fake_download_piper(voice_id: str, *_args: Any, utt: Any = None, **_kwargs: Any) -> tuple[str | None, bool]:
+        if utt is not None:
+            utt.note_download_failed(voice_id)
+        return None, False
+
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch("plugin.audio.tts_models._piper_pair_ready", side_effect=_fake_pair_ready), \
+             patch("plugin.audio.tts_models._download_piper_voice", side_effect=_fake_download_piper), \
+             patch(
+                 "plugin.audio.tts_models.resolve_piper_voice_paths",
+                 side_effect=lambda v: (tmp_path / f"{v}.onnx", tmp_path / f"{v}.onnx.json"),
+             ), \
+             patch.object(tts, "_run_synth_to_temp", return_value=(None, "")), \
+             patch.object(tts, "_speak_system") as system:
+            tts._run_sentence_pipeline(["One.", "Two."], "piper", "en_US-amy-medium", 1.0, statuses.append, utt)
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two."]
+        assert statuses == [
+            "Couldn't download Amy; using Lessac",
+            "Piper didn't work; using OS speech",
+        ]
+    finally:
+        tts.stop_speech()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_msg"),
+    [
+        ("no_venv", "Kokoro didn't work; using OS speech"),
+        ("engine_failed", "Kokoro didn't work; using OS speech"),
+        ("no_player", "No audio player could play the voice; using OS speech"),
+    ],
+)
+def test_speak_local_reports_failure_and_falls_back_to_system(
+    tmp_path: Any,
+    case: str,
+    expected_msg: str,
+) -> None:
+    wav = tmp_path / "clip.wav"
+    wav.write_bytes(b"RIFFdata")
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    py_exe = None if case == "no_venv" else "/venv/bin/python"
+    audio_file = str(wav) if case == "no_player" else None
+    try:
+        with patch.object(tts, "configured_venv_python", return_value=py_exe), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", return_value=audio_file), \
+             patch.object(tts, "_play_audio_file", return_value=False), \
+             patch.object(tts, "_speak_system") as system:
+            tts._speak_local("kokoro", "Hello.", voice="af_sky", speed=1.0, on_status=statuses.append, utt=utt)
+        system.assert_called_once()
+        assert system.call_args.args[0] == "Hello."
+        assert statuses == [expected_msg]
+    finally:
+        tts.stop_speech()
+
+
+def test_tell_once_suppresses_ordinary_after_final() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        utt.tell_once("No audio player could play the voice; using OS speech")
+        utt.tell_once("Couldn't read this aloud: no working speech program. See Settings → Speech.", final=True)
+        utt.tell_once("Kokoro didn't work; using OS speech")
+        assert statuses == [
+            "No audio player could play the voice; using OS speech",
+            "Couldn't read this aloud: no working speech program. See Settings → Speech.",
+        ]
+    finally:
+        tts.stop_speech()
+
+
 def test_speak_system_stop_during_espeak_and_say_gives_no_message() -> None:
     statuses: list[str] = []
     utt = tts._begin_utterance(on_status=statuses.append)

@@ -111,18 +111,26 @@ class Utterance:
         # Remembered per utterance so offline/failed downloads do not retry per sentence.
         self.failed_downloads: set[str] = set()
         # Set when Kokoro or Piper fails to produce audio so later sentences skip straight to OS speech.
+        # Without this, a broken Kokoro is tried twice per sentence (warm worker and one-shot),
+        # and a hung one costs about three minutes of silence each time.
         self.engine_failed: bool = False
+        self._download_replaced: bool = False
         self._told: set[str] = set()
+        self._final_told: bool = False
         self.closed: bool = False
 
-    def tell_once(self, text: str) -> None:
-        """Report *text* at most once for this utterance unless already cancelled."""
+    def tell_once(self, text: str, *, final: bool = False) -> None:
+        """Report *text* at most once for this utterance unless already cancelled or a final line was sent."""
         with _speech_lock:
             if self.closed or is_cancelled(self.scope) or text in self._told:
                 return
+            if self._final_told and not final:
+                return
             self._told.add(text)
+            if final:
+                self._final_told = True
             on_status = self.on_status
-        notify_tts_status(text, on_status)
+        notify_tts_status(text, on_status, final=final)
 
     def note_download_failed(self, key: str) -> None:
         with _speech_lock:
@@ -130,13 +138,19 @@ class Utterance:
                 return
             self.failed_downloads.add(key)
 
+    def note_download_replaced(self) -> None:
+        with _speech_lock:
+            if self.closed or self is not _current:
+                return
+            self._download_replaced = True
+
     def download_failed(self, key: str) -> bool:
         with _speech_lock:
             return key in self.failed_downloads
 
-    def has_failed_downloads(self) -> bool:
+    def download_failed_without_replacement(self) -> bool:
         with _speech_lock:
-            return bool(self.failed_downloads)
+            return bool(self.failed_downloads) and not self._download_replaced
 
     def remember_misaki(self, lang: str, ready: bool) -> None:
         # Stop sets closed under _speech_lock, so a late prefetch write must not
@@ -878,7 +892,10 @@ def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
         if not spoken and not is_cancelled(cancel):
             if not had_utility:
                 log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
-            utt.tell_once(_("Couldn't read this aloud: no working speech program. See Settings → Speech."))
+            utt.tell_once(
+                _("Couldn't read this aloud: no working speech program. See Settings → Speech."),
+                final=True,
+            )
     finally:
         _release_temp(temp_txt)
 
@@ -1197,9 +1214,9 @@ def _kokoro_audio_file(
 
 
 def _note_engine_failed(utt: Utterance, provider: str) -> None:
-    """Stop retrying the local engine for this reply and inform the user once unless a download failure was already reported."""
+    """Stop retrying the local engine for this reply and inform the user once unless a download failure went unreplaced."""
     utt.engine_failed = True
-    if utt.has_failed_downloads():
+    if utt.download_failed_without_replacement():
         return
     msg = (
         _("Kokoro didn't work; using OS speech")
@@ -1207,6 +1224,11 @@ def _note_engine_failed(utt: Utterance, provider: str) -> None:
         else _("Piper didn't work; using OS speech")
     )
     utt.tell_once(msg)
+
+
+def _tell_no_player(utt: Utterance) -> None:
+    """Report once that no audio player could play a synthesized clip."""
+    utt.tell_once(_("No audio player could play the voice; using OS speech"))
 
 
 def _wav_played_or_blocked(wav_path: str | None, utt: Utterance) -> bool:
@@ -1220,7 +1242,7 @@ def _wav_played_or_blocked(wav_path: str | None, utt: Utterance) -> bool:
         _release_temp(wav_path)
     if is_cancelled(cancel) or played:
         return True
-    utt.tell_once(_("No audio player could play the voice; using OS speech"))
+    _tell_no_player(utt)
     return False
 
 
@@ -1333,10 +1355,11 @@ def _synthesize_sentence_clip(
     """Synthesize one sentence without playing it for sentence prefetch."""
     cancel = utt.scope
     path: str | None = None
-    if not utt.engine_failed:
+    tried = not utt.engine_failed and provider in ("kokoro", "piper")
+    if tried:
         if provider == "kokoro":
             path = _kokoro_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
-        elif provider == "piper":
+        else:
             path = _piper_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
 
     if is_cancelled(cancel):
@@ -1345,7 +1368,7 @@ def _synthesize_sentence_clip(
     if path and os.path.isfile(path) and os.path.getsize(path) > 0:
         return _ReadyClip(path, sentence, os.path.getsize(path))
     _release_temp(path)
-    if provider in ("kokoro", "piper"):
+    if tried:
         _note_engine_failed(utt, provider)
     return _ReadyClip(None, sentence, 0)
 
@@ -1370,7 +1393,7 @@ def _play_ready_queue(
                 played = bool(clip.path and _play_audio_file(clip.path, cancel=cancel, rate=clip.rate))
                 if not played and not is_cancelled(cancel):
                     if clip.path:
-                        utt.tell_once(_("No audio player could play the voice; using OS speech"))
+                        _tell_no_player(utt)
                     _speak_system(clip.text, speed=speed, utt=utt)
             finally:
                 _release_temp(clip.path)

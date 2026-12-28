@@ -38,3 +38,21 @@ def test_notify_tts_status_progress_prefers_progress_method():
 
     clear_tts_status(sink)
     assert calls == ["progress:Downloading…", "call:Speech request failed.", "clear"]
+
+
+def test_notify_tts_status_final_prefers_final_method():
+    calls: list[str] = []
+
+    class Sink:
+        def __call__(self, text: str) -> None:
+            calls.append(f"call:{text}")
+
+        def final(self, text: str) -> None:
+            calls.append(f"final:{text}")
+
+    notify_tts_status("No speech program.", Sink(), final=True)
+    assert calls == ["final:No speech program."]
+
+    plain_calls: list[str] = []
+    notify_tts_status("No speech program.", plain_calls.append, final=True)
+    assert plain_calls == ["No speech program."]
