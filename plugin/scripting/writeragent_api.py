@@ -817,8 +817,8 @@ class _CalcProxy:
         """
         return _result(call_host_tool("read_range", range=range_name, format=format))
 
-    def replace_cells(self, search: str, replace: str, *, regex: bool = False, case_sensitive: bool = False, sheet: str | None = None, all_sheets: bool = False) -> _Item:
-        """Find and replace text or values in a Calc spreadsheet. Returns count of replacements made.
+    def replace_cells(self, search: str, replace: str, *, regex: bool = False, case_sensitive: bool = False, sheet: str | None = None, all_sheets: bool = False, include_formulas: bool = False) -> _Item:
+        """Find and replace text or values in a Calc spreadsheet. Formulas are left unchanged unless include_formulas is true. Returns the replacement count, and names formula cells that still hold the search text. With include_formulas, also names formulas that show a new error.
 
         Args:
             search (required): Text or regex pattern to find.
@@ -827,11 +827,12 @@ class _CalcProxy:
             case_sensitive (optional): Case-sensitive match. The result includes matched_case_sensitive for the mode that ran.
             sheet (optional): Sheet to operate on (active sheet if omitted).
             all_sheets (optional): Replace across all sheets.
+            include_formulas (optional): Also replace inside formula text. Leave false unless the formulas themselves should change.
         """
-        return _result(call_host_tool("replace_cells", search=search, replace=replace, regex=regex, case_sensitive=case_sensitive, sheet=sheet, all_sheets=all_sheets))
+        return _result(call_host_tool("replace_cells", search=search, replace=replace, regex=regex, case_sensitive=case_sensitive, sheet=sheet, all_sheets=all_sheets, include_formulas=include_formulas))
 
     def search_cells(self, pattern: str, *, regex: bool = False, case_sensitive: bool = False, max_results: int = 50, sheet: str | None = None, all_sheets: bool = False) -> _Item:
-        """Search for text or values in a Calc spreadsheet. Returns matching cells with their addresses and values.
+        """Search for text or values in a Calc spreadsheet. Returns matching cells with their addresses and values. A hit inside a formula also includes the formula text.
 
         Args:
             pattern (required): Search string or regex pattern.

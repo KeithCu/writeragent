@@ -11,14 +11,16 @@ from typing import Any
 
 import pytest
 
-from plugin.calc.spreadsheet_search import search_spreadsheet_cells
+from plugin.calc.calc_utils import FORMULA, TEXT
+from plugin.calc.spreadsheet_search import configure_search_descriptor, search_spreadsheet_cells
 
 
 class _FakeCell:
-    def __init__(self, col: int, row: int, val: str) -> None:
+    def __init__(self, col: int, row: int, val: str, *, formula: str | None = None) -> None:
         self._col = col
         self._row = row
         self._val = val
+        self._formula = formula
 
     def getCellAddress(self) -> SimpleNamespace:
         return SimpleNamespace(Column=self._col, Row=self._row)
@@ -26,12 +28,19 @@ class _FakeCell:
     def getString(self) -> str:
         return self._val
 
+    def getType(self) -> int:
+        return FORMULA if self._formula is not None else TEXT
+
+    def getFormula(self) -> str:
+        return self._formula if self._formula is not None else self._val
+
 
 class _FakeSearchDescriptor:
     def __init__(self) -> None:
         self.SearchString = ""
         self.SearchRegularExpression = False
         self.SearchCaseSensitive = False
+        self.SearchFiltered = False
 
 
 class _FakeSheet:
@@ -181,3 +190,26 @@ def test_search_hit_value_truncation(cell_val: str, query: str, expected_val: st
     assert len(matches) == 1
     assert matches[0]["value"] == expected_val
     assert matches[0]["cell"] == "A1"
+    assert "formula" not in matches[0]
+
+
+def test_configure_search_descriptor_includes_filtered_rows() -> None:
+    desc = _FakeSearchDescriptor()
+    configure_search_descriptor(desc, "Adams")
+    assert desc.SearchFiltered is True
+
+
+def test_configure_search_descriptor_blank_regex_clears_search_filtered() -> None:
+    # Regex ^$ is Calc's empty-cell search, which skips filtered rows when
+    # SearchFiltered is true (ScTable::SearchRangeForEmptyCell).
+    desc = _FakeSearchDescriptor()
+    configure_search_descriptor(desc, "^$", regex=True)
+    assert desc.SearchFiltered is False
+
+
+def test_search_formula_hit_includes_formula() -> None:
+    sheet = _FakeSheet("Sheet1", [_FakeCell(1, 10, "55", formula="=SUM(B3:B10)")])
+    doc = _FakeDoc([sheet])
+
+    matches = search_spreadsheet_cells(doc, "10")
+    assert matches == [{"sheet": "Sheet1", "cell": "B11", "value": "55", "formula": "=SUM(B3:B10)"}]

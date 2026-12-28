@@ -1850,8 +1850,12 @@ def test_off_caller_timeout_cancels_worker_and_releases_lock() -> None:
     _ready_runtime(client)
 
     t0 = time.monotonic()
-    with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
+        patch("plugin.writer.locale.harper.harper_ensure_ready_async") as mock_ensure,
+    ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
+    mock_ensure.assert_called_once()
     assert time.monotonic() - t0 < 3.0
     assert harper_module.runtime.lock.acquire(timeout=0.5)
     harper_module.runtime.lock.release()
@@ -1952,12 +1956,14 @@ def test_abort_lint_closes_client_without_taking_lock() -> None:
 
 def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     """When a cancelled lint wait times out joining the worker, client.close() is called."""
+    started = threading.Event()
     client = MagicMock()
     client.is_alive.return_value = True
     unblock = threading.Event()
 
     def blocked_lint(*args: object, **kwargs: object) -> list[object]:
         del args, kwargs
+        started.set()
         unblock.wait(5.0)
         return []
 
@@ -1965,6 +1971,7 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
 
     def fake_wait(done: threading.Event, ctx: object, *, timeout: float) -> bool:
         del done, ctx, timeout
+        assert started.wait(2.0)
         return False
 
     _ready_runtime(client)
@@ -1972,8 +1979,10 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     with (
         patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
         patch("plugin.writer.locale.harper._HARPER_CANCEL_JOIN_SEC", 0.05),
+        patch("plugin.writer.locale.harper.harper_ensure_ready_async") as mock_ensure,
     ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
+    mock_ensure.assert_called_once()
 
     unblock.set()
     client.close.assert_called_once()

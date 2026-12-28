@@ -2512,9 +2512,6 @@ def _make_replace_text(view: CalcSnap, rng: random.Random) -> Call[CalcSnap, All
     pivot_headers = pivot_header_cells(view)
     counts: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
-        # LibreOffice replace skips filtered rows (sc/source/core/data/table6.cxx:334, bSkipFiltered).
-        if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
-            continue
         counts.setdefault(text, []).append((sheet, addr))
     unique = [
         (text, locs[0])
