@@ -84,5 +84,4 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off with only a log line. Try again a little later, or show it in the sidebar.
 - `[eng M few]` Combine failures: the network drops while the history can't be written and a sub-agent runs.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
-- `[eng M few]` Full disk and read-only folders for the rest of the profile: settings, caches, memory and logs.
 - `[eng S few]` Embeddings and vision children, with the same kills as the Python child.
