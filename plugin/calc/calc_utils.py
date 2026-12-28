@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, cast
+from typing import Any, Callable, Iterator, cast
 import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
@@ -87,6 +87,43 @@ def resolve_sheet_and_cell(doc: Any, address: str) -> tuple[Any, int, int] | Non
     if sheet is None:
         return None
     return sheet, col, row
+
+
+def merged_areas(
+    sheet: Any, left: int, top: int, right: int, bottom: int
+) -> Iterator[tuple[int, int, int, int]]:
+    """Yield each merged area that overlaps ``(left, top)..(right, bottom)``.
+
+    ``collapseToMergedArea`` expands a cursor onto the merge that owns the
+    range, and ``getIsMerged`` is true when that collapse grew or the range
+    contains a merge origin (``ScCellRangeObj::getIsMerged``,
+    ``sc/source/ui/unoobj/cellsuno.cxx``). Rows whose full-width collapse is
+    unmerged are skipped so a merge at the bottom of a tall range is not
+    found by walking every cell above it.
+    """
+
+    def area(start_col: int, start_row: int, end_col: int, end_row: int) -> Any:
+        cursor = sheet.createCursorByRange(
+            sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row)
+        )
+        cursor.collapseToMergedArea()
+        return cursor
+
+    if not area(left, top, right, bottom).getIsMerged():
+        return
+    seen: list[tuple[int, int, int, int]] = []
+    for row in range(top, bottom + 1):
+        if not area(left, row, right, row).getIsMerged():
+            continue
+        for col in range(left, right + 1):
+            if any(start_c <= col <= end_c and start_r <= row <= end_r for start_c, start_r, end_c, end_r in seen):
+                continue
+            addr = area(col, row, col, row).getRangeAddress()
+            start_c, start_r = int(addr.StartColumn), int(addr.StartRow)
+            end_c, end_r = int(addr.EndColumn), int(addr.EndRow)
+            if end_c > start_c or end_r > start_r:
+                seen.append((start_c, start_r, end_c, end_r))
+                yield seen[-1]
 
 
 def get_cell_geometry(sheet: Any, cell: Any) -> tuple[Any, Any]:

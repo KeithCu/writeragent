@@ -381,6 +381,7 @@ def test_disposed_document_mid_insert_is_document_disposed():
         patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
         patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
         patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.cells.refuse_while_user_types"),
     ):
         mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
@@ -510,6 +511,7 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
         patch("plugin.calc.rich_html._top_level_elements", return_value=[para1, para2]),
         patch("plugin.calc.rich_html.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
         patch("plugin.calc.manipulator.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+        patch("plugin.calc.cells.refuse_while_user_types"),
     ):
         mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html

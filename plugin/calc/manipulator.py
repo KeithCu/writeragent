@@ -19,8 +19,8 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from itertools import chain
+from collections import Counter, defaultdict, deque
+from itertools import accumulate, chain
 import logging
 import math
 import re
@@ -62,6 +62,7 @@ from plugin.calc.calc_utils import (
     NumberFormatCategories,
     PreserveCalcView,
     elapsed_format_key,
+    merged_areas,
     resolve_document_locale,
     source_ref_sheet,
 )
@@ -757,6 +758,13 @@ class SortPlan(NamedTuple):
     keys: Sequence[SortKey]
 
 
+class SortOutcome(NamedTuple):
+    """Result of one ``range_sort``: the status line and any formula warnings."""
+
+    message: str
+    warnings: list[Diagnostic]
+
+
 def parse_then_by(then_by: Any) -> list[SortKey] | None:
     """Validate and normalize ``then_by`` tie-break items; shared with the string harness."""
     if not isinstance(then_by, list):
@@ -808,6 +816,164 @@ def sort_unchanged_message(range_str: str, keys: Sequence[SortKey]) -> str:
         f"Range {range_str}: key columns {col_list} unchanged by the sort; no rows moved. "
         "Calling it again changes nothing; if rows should move, check range, has_header, sort_column and then_by."
     )
+
+
+def sort_merged_message(range_str: str, merged_range: str) -> str:
+    """Return the no-op sort message when the range has merged cells.
+
+    LibreOffice clips trailing blank rows before its merge check
+    (``ScDBDocFunc::Sort``, ``sc/source/ui/docshell/dbdocfun.cxx``), so a merge
+    in those rows does not by itself prove the sort was refused. The text
+    therefore reports that no rows moved and makes unmerge conditional.
+    """
+    return (
+        f"Range {range_str}: no rows moved. The range has merged cells ({merged_range}), "
+        "which can stop LibreOffice from sorting; if the rows are not already in order, "
+        "unmerge with merge_cells unmerge=true, then sort again."
+    )
+
+
+def _formula_text_for_refs(text: str) -> str | None:
+    """Return formula text to parse, or None when *text* is not a formula.
+
+    ``getFormulaArray`` returns only strings
+    (``ScCellRangeObj::getFormulaArray``, ``sc/source/ui/unoobj/cellsuno.cxx``)
+    and wraps array formulas as ``{=...}``
+    (``ScFormulaCell::GetFormula``, ``sc/source/core/data/formulacell.cxx``).
+    """
+    if text.startswith("="):
+        return text
+    if text.startswith("{=") and text.endswith("}"):
+        return text[1:-1]
+    return None
+
+
+def _formula_row_stamp(row: Sequence[str]) -> tuple[Any, ...]:
+    """Non-formula cells of one ``getFormulaArray`` row; formula text changes when the row moves."""
+    return tuple(None if _formula_text_for_refs(text) is not None else text for text in row)
+
+
+def _sorted_row_origins(
+    before: Sequence[Sequence[str]],
+    after: Sequence[Sequence[str]],
+) -> list[int]:
+    """Before-row offset for each after-row, matching equal non-formula stamps in order.
+
+    A sort keeps every non-formula cell, so equal stamps always pair every row,
+    including rows whose cells are all formulas.
+    """
+    waiting: dict[tuple[Any, ...], deque[int]] = defaultdict(deque)
+    for idx, row in enumerate(before):
+        waiting[_formula_row_stamp(row)].append(idx)
+    return [waiting[_formula_row_stamp(row)].popleft() for row in after]
+
+
+def _area_keeps_original_rows(
+    old: CellRect,
+    new: CellRect,
+    origin: Sequence[int],
+    settled: Sequence[bool],
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+) -> bool:
+    """True when *new* still names the same original rows that *old* named.
+
+    Rows inside the sorted columns and data rows go through *origin*; every
+    other cell stayed where it was. LibreOffice shifts every relative row
+    reference on the same sheet when a row moves; only references to other
+    sheets keep their target (``ScTokenArray::AdjustReferenceOnMovedOriginIfOtherSheet``,
+    ``sc/source/core/tool/token.cxx``).
+    """
+    same_rows = new.top == old.top and new.bottom == old.bottom
+    covers_all_data = new.top <= top and new.bottom >= bottom
+    outside_columns = new.right < left or new.left > right
+    # Share-of-total and RANK ranges that still cover every data row, and
+    # absolute areas wholly outside the sorted columns, keep their original
+    # rows when the sheet rows themselves did not change.
+    if same_rows and (covers_all_data or outside_columns):
+        return True
+    fully_inside = left <= new.left and new.right <= right
+    if not fully_inside:
+        if not same_rows:
+            return False
+        return all(
+            origin[sheet_row - top] + top == sheet_row
+            for sheet_row in range(max(top, new.top), min(bottom, new.bottom) + 1)
+        )
+    if new.bottom - new.top != old.bottom - old.top:
+        return False
+    # If one end of a same-row area that meets the data rows is settled, the
+    # area holds the same original rows exactly when the other end is settled
+    # too. A cumulative or remaining SUM anchored at the first or last data
+    # row is then a lookup instead of a walk of every row in the area.
+    if same_rows and new.bottom >= top and new.top <= bottom:
+        start = settled[max(new.top, top) - top]
+        end = settled[min(new.bottom, bottom) - top + 1]
+        if start or end:
+            return start and end
+    for sheet_row in range(new.top, new.bottom + 1):
+        orig = origin[sheet_row - top] + top if top <= sheet_row <= bottom else sheet_row
+        if orig < old.top or orig > old.bottom:
+            return False
+    return True
+
+
+def sort_cross_row_formula_cells(
+    before: Sequence[Sequence[str]],
+    after: Sequence[Sequence[str]],
+    refs: Callable[[str], Sequence[CellRect]],
+    *,
+    left: int,
+    top: int,
+    right: int,
+    bottom: int,
+) -> list[tuple[int, int]]:
+    """Sheet ``(col, row)`` of after-sort formulas that now read different original rows.
+
+    ``references()`` parses at A1, and ``getFormulaArray`` already returns A1 text
+    (``lcl_GetInputString``, ``sc/source/ui/unoobj/cellsuno.cxx``), so the areas are
+    absolute sheet positions. A different area count catches ``#REF!``. Areas are
+    paired in order; the answer for each (old area, new area) pair is cached
+    because a RANK column repeats the same range on every row.
+    """
+    origin = _sorted_row_origins(before, after)
+    # settled[p] is true when the first p data rows after the sort are the same
+    # rows as the first p before it.
+    settled = [True] + [highest == i for i, highest in enumerate(accumulate(origin, max))]
+    cache: dict[tuple[CellRect, CellRect], bool] = {}
+    found: list[tuple[int, int]] = []
+    for r_off, row in enumerate(after):
+        before_row = before[origin[r_off]]
+        for c_off, text in enumerate(row):
+            after_body = _formula_text_for_refs(text)
+            if after_body is None:
+                continue
+            before_body = _formula_text_for_refs(before_row[c_off])
+            # Equal stamps hold None only on formula cells, so a formula is
+            # always paired with a formula. The assert narrows the type.
+            assert before_body is not None
+            old_areas = refs(before_body)
+            new_areas = refs(after_body)
+            if len(old_areas) != len(new_areas):
+                found.append((left + c_off, top + r_off))
+                continue
+            changed = False
+            for old_area, new_area in zip(old_areas, new_areas):
+                key = (old_area, new_area)
+                kept = cache.get(key)
+                if kept is None:
+                    kept = _area_keeps_original_rows(
+                        old_area, new_area, origin, settled, left, top, right, bottom
+                    )
+                    cache[key] = kept
+                if not kept:
+                    changed = True
+                    break
+            if changed:
+                found.append((left + c_off, top + r_off))
+    return found
 
 
 def _write_summary(
@@ -2047,20 +2213,37 @@ class CellManipulator:
             raise CalcError(width_error, code="INVALID_PARAM")
         return SortPlan(range_str, cell_range, height, keys)
 
-    def range_sort(self, plan: SortPlan, has_header: bool) -> str:
+    def range_sort(self, plan: SortPlan, has_header: bool) -> SortOutcome:
         """Execute a ``SortPlan`` produced by ``plan_sort`` and report whether any row moved."""
         range_str, cell_range, height, keys = plan
         first_data_row = 1 if has_header else 0
         key_cols = list(dict.fromkeys(col for col, _unused in keys))
+        addr = cell_range.getRangeAddress()
+        sc, sr = int(addr.StartColumn), int(addr.StartRow)
+        ec, er = int(addr.EndColumn), int(addr.EndRow)
+        sheet_idx = int(addr.Sheet)
+        sheet = cell_range.getSpreadsheet()
+        data_top = sr + first_data_row
+        data_rows = height - first_data_row
 
         def key_columns() -> tuple[tuple[Any, ...], ...]:
             # Only the key columns, data rows only. With fewer than two data rows
             # nothing can move, and getCellRangeByPosition raises when top > bottom.
-            if height - first_data_row < 2:
+            if data_rows < 2:
                 return ()
             return tuple(
                 tuple(cell_range.getCellRangeByPosition(col, first_data_row, col, height - 1).getDataArray())
                 for col in key_cols
+            )
+
+        # Formulas are recorded before the sort: afterwards a total can become
+        # #REF! and references() would no longer see the original area.
+        before_formulas: Sequence[Sequence[str]] = ()
+        has_formulas = False
+        if data_rows >= 2:
+            before_formulas = sheet.getCellRangeByPosition(sc, data_top, ec, er).getFormulaArray()
+            has_formulas = any(
+                _formula_text_for_refs(text) is not None for row in before_formulas for text in row
             )
 
         fields = []
@@ -2087,12 +2270,53 @@ class CellManipulator:
                 p.Value = has_header
 
         before = key_columns()
+        # ScDBDocFunc::Sort (sc/source/ui/docshell/dbdocfun.cxx) refuses merged or
+        # overlapped cells when mbCellFormats is true (the default in ScSortParam,
+        # sc/source/core/data/sortparam.cxx). ScCellRangeObj::sort
+        # (sc/source/ui/unoobj/cellsuno.cxx) passes bApi=true, so UNO sees no error.
         cell_range.sort(tuple(sort_desc))
         if key_columns() == before:
+            # ScDBDocFunc::Sort (dbdocfun.cxx) starts the merged-cell check at
+            # nStartRow, which skips the header row when bHasHeader is set.
+            merge_top = data_top if data_rows >= 1 else sr
+            merged = next(merged_areas(sheet, sc, merge_top, ec, er), None)
+            if merged is not None:
+                merged_a1 = format_range(*merged)
+                log.info("Range %s: no rows moved; range has merged cells in %s.", range_str.upper(), merged_a1)
+                return SortOutcome(
+                    sort_merged_message(range_str, qualify_a1(str(sheet.getName()), merged_a1)),
+                    [],
+                )
             log.info("Range %s: key columns unchanged by the sort (keys=%s); no rows moved.", range_str.upper(), keys)
-            return sort_unchanged_message(range_str, keys)
+            return SortOutcome(sort_unchanged_message(range_str, keys), [])
         log.info("Range %s sorted with keys=%s.", range_str.upper(), keys)
-        return sort_done_message(range_str, keys)
+        message = sort_done_message(range_str, keys)
+        if not has_formulas:
+            return SortOutcome(message, [])
+        after_formulas = sheet.getCellRangeByPosition(sc, data_top, ec, er).getFormulaArray()
+        now = sort_cross_row_formula_cells(
+            before_formulas,
+            after_formulas,
+            lambda text: self.dialects.references(text, sheet_idx),
+            left=sc,
+            top=data_top,
+            right=ec,
+            bottom=er,
+        )
+        if not now:
+            return SortOutcome(message, [])
+        sheet_name = str(sheet.getName())
+        sample = [qualify_a1(sheet_name, format_address(c, r)) for c, r in now[:_MAX_REPORTED_CELLS]]
+        warning = Diagnostic(
+            code="SORT_CROSS_ROW_REFS",
+            message=(
+                f"{len(now)} formula cell(s) ({', '.join(sample)}) now read other rows than before. "
+                "If a total row was in the range, undo and sort without the total row; "
+                "if they read a column outside the range, undo and include that column; "
+                "otherwise rewrite them for the new order."
+            ),
+        )
+        return SortOutcome(message, [warning])
 
     def _make_number_formatter(self, doc: Any) -> Any:
         """Attach a NumberFormatter to *doc* once per write invocation.

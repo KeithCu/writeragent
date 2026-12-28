@@ -43,6 +43,7 @@ from plugin.calc.manipulator import (
     WRITE_REPORT_KEYS,
     CellManipulator,
     SortKey,
+    SortOutcome,
     check_editable,
     count_filtered_rows,
     filtered_copy_note,
@@ -131,7 +132,7 @@ def _mutate_ranges(
     doc: Any,
     ranges: list[Any],
     undo_title: str,
-    apply_one: Callable[[Any], str | dict[str, Any]],
+    apply_one: Callable[[Any], str | dict[str, Any] | SortOutcome],
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,
@@ -926,7 +927,7 @@ class SortRange(ToolCalcRangeBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. {CALC_RANGE_LIST_NOTE}"},
+            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. Leave total rows out. {CALC_RANGE_LIST_NOTE}"},
             "sort_column": {"type": "integer", "default": 0, "description": ("0-based index of the key column inside the range (0 = leftmost). Use the numeric/metric column, not the label column, when sorting by amount.")},
             "ascending": {"type": "boolean", "default": True, "description": ("true = smallest first; false = largest/highest first.")},
             "then_by": {
@@ -977,12 +978,20 @@ class SortRange(ToolCalcRangeBase):
                 )
             return cell_range
 
+        def _format_sort(results: list[Any]) -> dict[str, Any]:
+            messages: list[str] = []
+            warnings: list[Diagnostic] = []
+            for item in results:
+                messages.append(item.message)
+                warnings.extend(item.warnings)
+            return make_tool_ok(message=" ".join(messages), warnings=warnings)
+
         return _mutate_ranges(
             ctx.doc,
             rn,
             _("WriterAgent: Sort range"),
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
-            format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
+            format_result=_format_sort,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
             bridge=bridge,
             resolve_range=_sort_target,

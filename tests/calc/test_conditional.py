@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from com.sun.star.uno import RuntimeException
 
-from plugin.calc.conditional import _entry_to_dict, _read_conditional_format
+from plugin.calc.conditional import _entry_to_dict, _inline_style_name, _read_conditional_format
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import FakeUndoManager
 from tests.calc.tool_lookup import calc_tool
@@ -365,6 +365,8 @@ def test_inline_style_reuse_reapplies_properties():
     }
     existing_style = MagicMock()
     existing_style.setPropertyValue.side_effect = style_props.__setitem__
+    existing_style.getPropertyValue.side_effect = style_props.__getitem__
+    existing_style.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
 
     style_name = _inline_style_name(0xFF0000, 0xFFFFFF, True)
     cell_styles = MagicMock()
@@ -380,6 +382,12 @@ def test_inline_style_reuse_reapplies_properties():
     formats.getCount.return_value = 1
     cell_range.getPropertyValue.return_value = formats
     bridge.resolve_range_or_address.return_value = cell_range
+    unprotected = MagicMock()
+    unprotected.isProtected.return_value = False
+    sheets = MagicMock()
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = unprotected
+    doc.getSheets.return_value = sheets
 
     tool = calc_tool("conditional_formatting_add")
     fake_fw = SimpleNamespace(BOLD=150.0, NORMAL=100.0)
@@ -436,6 +444,92 @@ def test_conditional_formatting_protected_sheet_returns_cells_protected():
         assert res_rem["status"] == "error"
         assert res_rem["code"] == "CELLS_PROTECTED"
         cell_range.setPropertyValue.assert_not_called()
+
+
+def test_conditional_formatting_inline_refused_when_another_sheet_is_protected():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = False
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    locked = MagicMock()
+    locked.isProtected.return_value = True
+    locked.getName.return_value = "Locked"
+    open_sheet = MagicMock()
+    open_sheet.isProtected.return_value = False
+    sheets = MagicMock()
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = [open_sheet, locked]
+    doc.getSheets.return_value = sheets
+    ctx = SimpleNamespace(doc=doc)
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=4)
+    formats = MagicMock()
+    formats.getCount.return_value = 0
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.getPropertyState.return_value.value = "DEFAULT_VALUE"
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = []
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = calc_tool("conditional_formatting_add").execute_safe(
+            ctx, range=["A1:A5"], operator="GREATER", formula1="10", bg_color="#112233"
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "CELLS_PROTECTED"
+    assert "Locked" in res["message"]
+    assert "Good" in res["message"] and "Bad" in res["message"]
+    doc.createInstance.assert_not_called()
+    cell_styles.insertByName.assert_not_called()
+    assert _inline_style_name(0x112233, None, None) == "WA CF bg #112233"
+
+
+def test_conditional_formatting_inline_reuses_matching_style_when_another_sheet_is_protected():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    fake_undo = FakeUndoManager()
+    doc.getUndoManager.return_value = fake_undo
+    style_name = _inline_style_name(0x112233, None, None)
+    existing = MagicMock()
+    existing.getPropertyValue.side_effect = lambda name: {"CellBackColor": 0x112233}[name]
+    existing.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    cell_styles = MagicMock()
+    cell_styles.hasByName.side_effect = lambda name: name == style_name
+    cell_styles.getByName.return_value = existing
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    locked = MagicMock()
+    locked.isProtected.return_value = True
+    locked.getName.return_value = "Locked"
+    sheets = MagicMock()
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = locked
+    doc.getSheets.return_value = sheets
+    ctx = SimpleNamespace(doc=doc)
+
+    bridge = MagicMock()
+    cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getRangeAddress.return_value = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=4)
+    formats = MagicMock()
+    formats.getCount.return_value = 1
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.getPropertyState.return_value.value = "DEFAULT_VALUE"
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = []
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = calc_tool("conditional_formatting_add").execute_safe(
+            ctx, range=["A1:A5"], operator="GREATER", formula1="10", bg_color="#112233"
+        )
+    assert res["status"] == "ok"
+    assert res["style"] == style_name
+    assert res["style_created"] is False
+    existing.setPropertyValue.assert_not_called()
+    doc.createInstance.assert_not_called()
+    sheets.getByIndex.assert_not_called()
 
 
 def test_conditional_formatting_rolls_back_on_write_failure():
@@ -634,6 +728,15 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
     doc = MagicMock()
     doc.isReadonly.return_value = False
     ctx = SimpleNamespace(doc=doc)
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = False
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+    unprotected = MagicMock()
+    unprotected.isProtected.return_value = False
+    sheets = MagicMock()
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = unprotected
+    doc.getSheets.return_value = sheets
 
     formats = _legacy_formats(("10", "Good"))
 
