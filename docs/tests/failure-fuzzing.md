@@ -13,13 +13,13 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Python child | the worker manager, the pipes, the child process | nothing; the test kills the child | [`tests/scripting/test_killed_child_orders.py`](../../tests/scripting/test_killed_child_orders.py) |
 | Harper | `HarperRuntime`, its pipes, restarts | a small harper-ls | [`tests/writer/locale/test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) |
 | MCP server | the HTTP server, the protocol, the document gates, the main-thread queue | two documents and five tools; rude clients on raw sockets | [`tests/mcp_server/test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) |
+| MCP tunnel | the tunnel manager, the HTTP server, the settings handling, starting and ending programs | one program that stands in for cloudflared, bore, ngrok and tailscale and opens no connection | `tests/mcp_server/test_tunnel_orders.py` |
 | MCP client | the connection, sessions, circuit breaker | a server that drops, hangs, restarts and forgets | [`tests/mcp_client/test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) |
 | Reading aloud | `tts_service`, the Kokoro worker, the endpoint code | one pretend engine behind Kokoro, Piper, the players and the system voices, and a small endpoint server | [`tests/audio/test_read_aloud_orders.py`](../../tests/audio/test_read_aloud_orders.py) |
 | Speech input | the recorder process, the Whisper script, the voice downloads | a microphone, faster-whisper, a download server | [`tests/audio/test_speech_input_orders.py`](../../tests/audio/test_speech_input_orders.py) |
 | Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | [`tests/framework/client/test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) |
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
-
 | Agent backends | the sidebar's Send, Stop, Clear and close, `ACPBackend`, `ACPConnection` with its threads | the outside agent (Hermes, Claude Code and so on), its process and pipes, the permission box | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
 
 One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
@@ -28,11 +28,13 @@ What several MCP agents and a typing user do to each other needs real documents.
 
 ## How it works
 
-**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat part runs on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
+**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat and ACP parts run on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
 
 **Limits are made short.** A wait of 30 seconds becomes 1 or 2, so an order takes seconds.
 
 **One pretend speech engine.** Kokoro, Piper and faster-whisper are Python packages, so a venv with a few pretend modules is enough to run our real worker scripts. The players and system voices are small programs on the `PATH`. They all ask one module what to do in this run: work, be slow, hang, raise, crash, exit, print junk, or write nothing, an empty file or half a file. The endpoint is a small server with faults of its own, such as 401, 429 or a cut reply. The "sound" is a text file with the names of the sentences, so the log of the players shows what was heard, in which order, and when it stopped. See [speech engine orders](speech-engine-orders.md).
+
+**One pretend tunnel program.** The same small script is put on the `PATH` under the four names. A plan tells each start what to do: be slow, print nothing, half a line, junk, or a second address, exit at once or later, refuse the token, or ignore being ended. It writes down when it started, which port it got and what it printed. So the test can compare the address the user is shown with the programs that really run. Meanwhile the tunnel and the server are switched on and off, and provider and port change.
 
 **The pretend agent** for the agent backends runs on the scheduler too, with its pipes, so its seeds repeat exactly. It is slow, silent, crashes, cuts a line in two, sends junk, asks for permission at a bad moment, or goes on after Stop. Meanwhile the person stops, clears, sends the next message at once, changes the backend, the model or the document's address, or closes the sidebar. Every answer holds the name of its question, so text in the wrong place is easy to find. In some orders the permission box stays open longer than the silence limit.
 
@@ -64,6 +66,8 @@ Each agent's edit and each word of the user has a name that occurs nowhere else.
 - each Undo step takes back the work of one author, and after the last step the document is as it was at the start;
 - LibreOffice was never busy for more than three seconds, and the server still answers.
 
+A smaller check found the most: the user is in the middle of a word, one tool runs, and the user goes on typing. It was done with every tool, once with the cursor in the text and once with a selection. A second small check runs every tool on a document in the background and looks whether the one in front changed.
+
 Linux only, not part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`, and it keeps its own HOME and profile under `build/mcp-live-fuzz/`.
 
 ```bash
@@ -83,6 +87,8 @@ On December 28, 2026, with the rough versions:
 | Python child | 56 orders with 231 kills |
 | Harper | 300 orders, and one bad sentence in LibreOffice 26.8 |
 | MCP server | 500 orders, 13,600 requests |
+| MCP tunnel | about 1,000 orders |
+| MCP agents and a user in LibreOffice 26.8 | about 190 sessions, 20,000 calls |
 | MCP client | 192 orders |
 | Reading aloud | 280 orders of 2 to 4 replies |
 | Speech input | 120 tries each of Whisper, the endpoint, recording and downloads |
@@ -93,7 +99,7 @@ On December 28, 2026, with the rough versions:
 | Sub-agents | 1,600 turns |
 | Agent backends | 25,000 orders, most of them with trial fixes, and 44 with a real process and real pipes |
 
-The Python child, the MCP server, the retries, the recorder and the port handling held up. Some of what the rest found, as a record of what this is good for:
+The Python child, the MCP server, the retries, the recorder and the port handling held up. So did the tunnel: no program was left running after a switch, a quit or a crash. Some of what the rest found, as a record of what this is good for:
 
 - After an outside MCP server lost its answer, the model read a plain failure and could do the same thing again.
 - One sentence that crashed harper-ls came back forever, and the ones behind it were never checked.
@@ -103,7 +109,13 @@ The Python child, the MCP server, the retries, the recorder and the port handlin
 - A permission box left open for ten minutes ended the turn, and the Yes did nothing.
 - An agent that failed halfway took the text it had already written with it.
 
-Most false alarms came from the pretend side: a Stop that wasn't wired up as the app does it, a reply marked as replaced when none followed, a model that streamed text and then reported none.
+The MCP rounds found, among others:
+
+- Rich text that an agent put into a cell ended what the user was typing in another one, and the rest overwrote it.
+- An agent's Undo moved the user's cursor, and could take back the user's words instead of its own edit.
+- A tunnel that had given up, or a taken port, was only named in a dialog nobody opens.
+
+Most false alarms came from the pretend side: a Stop that wasn't wired up as the app does it, a reply marked as replaced when none followed, a model that streamed text and then reported none, a user who typed into a cell of an agent.
 
 ## What isn't covered
 
@@ -111,10 +123,11 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **The phonemizer install.** Kokoro installs Misaki with pip for some languages. A pip that hangs or fails wasn't tried.
 - **The engines themselves**, and how they sound.
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
-- **The tunnel** of the MCP server.
+- **Real tunnel services.** Their programs are only played, from their documented output.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
 - **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
-- **Failures in a real LibreOffice.** Only the Harper case was tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run.
+- **MCP agents on slides and drawings**, and with Track Changes on.
+- **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run.
 
 ## Ideas for later
 
@@ -124,6 +137,10 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - `[feature S few]` Tell the user when an agent was replaced after a crash, or got a new session because the document was saved under a new name. It no longer knows the chat above.
 - `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
 - `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off and no message appears. Try again a little later, or show a message.
+- `[eng S few]` Let the live MCP sessions edit Impress and Draw documents too.
+- `[eng S few]` Run the live MCP sessions with Track Changes on.
+- `[eng S few]` After about 30 seconds without a network the tunnel gives up for good. Try again now and then, or when the network is back.
+- `[eng S few]` Look at where the keyboard focus goes when a new document opens beside a sidebar chat. After two chats it was sometimes in the chat's text, so typing went nowhere.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
 - `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. Vision runs in the ordinary Python child, so it only needs a job in those orders.

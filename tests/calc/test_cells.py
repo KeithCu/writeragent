@@ -1254,14 +1254,15 @@ def test_commit_skips_restore_when_format_read_fails():
     assert not any(c.args and c.args[0] == "NumberFormat" for c in per_cell.setPropertyValue.call_args_list)
 
 
-def test_commit_skips_format_read_without_text_or_temporal_cells():
-    """A pure float write never reads formats or restores anything."""
+def test_commit_reads_format_keys_for_float_writes():
+    """A float write reads format keys so a BOOLEAN cell can be set back to General."""
     sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     doc = MagicMock()
 
     _commit_text_write(sheet, doc, [1.0, 2.0], (1, 0))
 
-    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_not_called()
+    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_called()
     doc.createInstance.assert_not_called()
 
 
