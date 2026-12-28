@@ -356,13 +356,17 @@ class FormulaProcessPool(BaseProcessPool):
         the alarm, not a SIGKILL, ends a long cell. The worker stamps
         ``session_reset`` into the envelope and body when ``expect_namespace``
         is set and it created the namespace (`formula_worker._handle_request`, the `json_forward_envelope` call).
+        ``alarm_sec`` in the reply is the time limit the cell was given;
+        ``_handle_execute`` removes it and uses it to tell a late timeout from a slow cell.
         """
         child_alarm = math.ceil(clock.run_for())
         payload["timeout_sec"] = child_alarm
         if expect_namespace:
             payload["expect_namespace"] = True
         host_timeout = child_alarm + HOST_IPC_READ_GRACE_SEC
-        return leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
+        result = leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
+        result["alarm_sec"] = child_alarm
+        return result
 
     def _finalize_session(
         self,

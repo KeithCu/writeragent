@@ -28,12 +28,13 @@ A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
 (`plugin/testing_runner.py`) instead, as `tests/edit_checks` does. A file whose tests are all
 marked one by one fails in PR CI until it is listed there.
 
-`make test-bot` defaults to the `pr` tier for both halves and still sets
-`WRITERAGENT_ROUNDTRIP_FULL=1`: `PYTEST_TIER=all|nightly` overrides only pytest, and
-`WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests. Because `make test` calls
-`test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh` and `make test-uno-full`
-runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest` uses both unless
-`PYTEST_TIER` is set.
+`make test-bot` uses the `pr` tier for both halves and skips the full round-trip pass, which the
+nightly `roundtrip-full` job runs. Run one matrix op directly with
+`WRITERAGENT_ROUNDTRIP_FULL=1 uno-probe.sh test_roundtrip_uno.py::<test>`. `PYTEST_TIER=all|nightly`
+overrides only pytest, and `WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests.
+Because `make test` calls `test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh`
+and `make test-uno-full` runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest`
+uses both unless `PYTEST_TIER` is set.
 Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.
 
 **The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on
@@ -62,3 +63,9 @@ real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
 | `UNO Shard N/2 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
 
 The jobs run side by side, so the longest one sets the time. Setup is about 75 seconds of each.
+
+## Coverage report
+
+`make coverage` runs the same unit pytest selection as `make pytest` and writes an HTML report under `htmlcov/` for `plugin/` and `compute_service/`. There is no percentage gate. Vendored trees, generated `plugin/scripting/writeragent_api.py`, samples, and `plugin/tests` are omitted. Only code run inside the unit pytest processes is measured, so lines exercised by the UNO suites or in child worker processes show as uncovered; look for a `*_uno.py` suite before calling a module a gap.
+
+Local unit pytest took about 3:45 with six workers, and about 4:20 with the coverage report. PR CI still does not collect coverage because it adds about 35 seconds (15-17%) to the unit test step. `.github/workflows/coverage.yml` runs `make coverage` on a nightly schedule and on `workflow_dispatch`, then uploads the HTML report as an artifact.

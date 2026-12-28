@@ -594,8 +594,8 @@ def test_planted_flush_pending_posts_reversed() -> None:
     with planted(
         MainThread,
         "_flush_pending_posts",
-        "for fn, args, kwargs, scope in pending:",
-        "for fn, args, kwargs, scope in reversed(pending):",
+        "for fn, args, kwargs, scope, work_tag in pending:",
+        "for fn, args, kwargs, scope, work_tag in reversed(pending):",
     ):
         with pytest.raises(OrderFailure, match="out of submission order"):
             _run_chat_orders(100)
@@ -604,8 +604,8 @@ def test_planted_flush_pending_posts_reversed() -> None:
 def test_planted_process_queue_no_repoke() -> None:
     with planted(
         MainThread,
-        "process_queue",
-        "if not self._work_queue.empty():",
+        "_process_one",
+        "if work_tag is None and not self._work_queue.empty():",
         "if False:",
     ):
         with pytest.raises(OrderFailure, match=r"(work item\(s\) still queued|did not run)"):

@@ -1770,6 +1770,62 @@ class TestHandsFreeRecord:
         assert listener.stop_control.getModel().Enabled is True
         assert listener.status_control.setText.call_args.args[0].startswith("Recording")
 
+    def test_speech_finished_keeps_final_tts_status_and_restores_ordinary_status(self) -> None:
+        from plugin.audio.tts_status import notify_tts_status
+        from plugin.chatbot.tool_loop_actions import begin_send_turn
+
+        listener, _send_model = _hands_free_listener()
+        current_status = ""
+        listener.status_control.setText.side_effect = lambda text: _set_status(text)
+        listener.status_control.getText.side_effect = lambda: current_status
+
+        def _set_status(text: str) -> None:
+            nonlocal current_status
+            current_status = text
+
+        listener.sync_has_text_from_query = MagicMock()
+        listener.queue_executor.post = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+        spoken = MagicMock()
+        spoken.messages = []
+        listener.session = spoken
+
+        def _close_turn() -> dict[str, Any]:
+            listener.sidebar_state = SidebarCompositeState(
+                send=SendButtonState(SendMode.BUSY, False, False, True),
+                tool_loop=None,
+            )
+            assign_send_outcome(listener, "ready")
+            begin_send_turn(listener)
+            spoken.messages.append({"role": "assistant", "content": "Hello there"})
+            captured: dict[str, Any] = {}
+            with (
+                patch("plugin.framework.config.get_config", return_value=True),
+                patch("plugin.chatbot.panel_voice.get_config", return_value=True),
+                patch("plugin.audio.tts_service.speak_text_async", side_effect=lambda _t, **kw: captured.update(kw)),
+                patch("plugin.audio.tts_service.is_speaking", return_value=True),
+                patch("plugin.chatbot.panel_voice.session_for_turn", return_value=spoken),
+                patch("plugin.chatbot.panel.drop_turn"),
+                patch("plugin.doc.peer_message.kick_pending_peer_starts"),
+            ):
+                listener._close_turn_ui(speak=True)
+            return captured
+
+        final_msg = "Couldn't read this aloud: no working speech program. See Settings → Speech."
+        captured = _close_turn()
+        notify_tts_status(final_msg, captured["on_status"], final=True)
+        # A later ordinary line from the same reply must not replace the final line.
+        notify_tts_status("Kokoro didn't work; using OS speech", captured["on_status"])
+        assert current_status == final_msg
+        captured["on_complete"]()
+        assert current_status == final_msg
+
+        # Non-final fallback lines still restore "Ready" when speech completes.
+        captured2 = _close_turn()
+        notify_tts_status("Kokoro didn't work; using OS speech", captured2["on_status"])
+        assert current_status == "Kokoro didn't work; using OS speech"
+        captured2["on_complete"]()
+        assert current_status == "Ready"
+
     def test_speech_finished_does_not_overwrite_hands_free_off_during_take(self) -> None:
         listener, _send_model = _hands_free_listener()
         listener.sidebar_state = SidebarCompositeState(

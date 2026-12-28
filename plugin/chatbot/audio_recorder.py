@@ -49,10 +49,12 @@ from plugin.audio.recorder_service import (
 )
 from plugin.scripting.native_binaries import ensure_native_binaries_on_path
 from plugin.audio.silence_detector import (
+    AUDIO_DISCONNECTED_ERROR,
     CHANNELS,
     MAX_RECORDING_DURATION_SEC,
     SAMPLE_RATE,
     SilenceDetector,
+    has_enough_audio_to_keep,
     load_silence_detector_config,
 )
 
@@ -478,8 +480,32 @@ class AudioRecorder:
                     if result.should_stop:
                         self._notify_auto_stop(self.temp_filename)
 
+                def on_stream_finished() -> None:
+                    # PortAudio calls finished_callback when the stream stops on its own
+                    # (for example, an unplugged mic). Normal Stop and errors leave
+                    # RECORDING before stopping the stream, so only handle while recording.
+                    if self.state.status != AudioStatus.RECORDING:
+                        return
+                    frames = wav.getnframes()
+                    if has_enough_audio_to_keep(frames):
+                        log.warning(
+                            "host audio capture ended early after %.2fs; keeping recorded audio",
+                            frames / SAMPLE_RATE,
+                        )
+                        self._notify_auto_stop(self.temp_filename)
+                        return
+                    # Panel dispose clears _on_recording_error before stopping the stream;
+                    # skip calling _notify_recording_error then so it does not apply the
+                    # error inline and call stream.stop() from PortAudio's own thread.
+                    if self._on_recording_error is not None:
+                        self._notify_recording_error(AUDIO_DISCONNECTED_ERROR)
+
                 stream = sd.RawInputStream(
-                    samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16", callback=callback
+                    samplerate=SAMPLE_RATE,
+                    channels=CHANNELS,
+                    dtype="int16",
+                    callback=callback,
+                    finished_callback=on_stream_finished,
                 )
 
                 def publish_host_state() -> None:

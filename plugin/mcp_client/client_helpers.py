@@ -72,7 +72,7 @@ CIRCUIT_BREAKER_COOLDOWN_SEC = 60.0
 TRUST_FULL = "full"
 TRUST_UNTRUSTED = "untrusted"
 OUTCOME_UNCERTAIN_MSG = (
-    "The connection to MCP server '{s}' was lost after the call was sent, so the outcome is "
+    "The call was sent to MCP server '{s}' but no usable answer came back ({detail}), so the outcome is "
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
     "avoid a duplicate side effect. Verify whether the operation took effect (e.g. "
     "with a read-only tool) before re-invoking it."

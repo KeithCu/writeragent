@@ -154,7 +154,8 @@ class WriteReport:
     order the matches were written (last match first, but touching matches in document
     order). ``removed_shapes`` names the watermarks,
     frames and shapes a blank header or footer write removed, and ``moved_shapes`` those a
-    header or footer write kept but anchored to a different paragraph. ``missing_pictures``
+    header or footer write or a whole-text HTML search replace kept but anchored to a different
+    paragraph. ``missing_pictures``
     holds the addresses of picture files an ``<img>`` pointed at that could not be loaded.
     ``dropped_datetimes`` holds unusable ``data-datetime`` values dropped from fixed
     date/time field spans so the caller warns that LibreOffice filled in today's date/time.
@@ -201,6 +202,7 @@ class WriteReport:
         self.math.extend(other.math)
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
         self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
+        self.moved_shapes = list(dict.fromkeys(self.moved_shapes + other.moved_shapes))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.deleted_notes.extend(other.deleted_notes)
         self.missing_pictures.extend(other.missing_pictures)

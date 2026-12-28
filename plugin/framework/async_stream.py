@@ -783,15 +783,7 @@ class _EventDrain:
                 return
             items = _drain_ready(state.q)
             if items:
-                try:
-                    _process_batch(state, items, self._cancel, self._flush_pending)
-                except (Exception, ListenerBoundary) as exc:
-                    log.exception("run_stream_drain_loop batch processing failed")
-                    state.outcome.done = True
-                    state.outcome.reason = "error"
-                    self._report_slice_error(exc)
-                    self._finish()
-                    return
+                _process_batch(state, items, self._cancel, self._flush_pending)
             if state.outcome.done:
                 self._finish()
                 return

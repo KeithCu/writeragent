@@ -542,14 +542,70 @@ def test_venv_record_ipc_emit_error_stops_capture(tmp_path):
 
 
 def test_venv_record_stream_finished_early_stops_capture(tmp_path):
+    frames = silence_detector.MIN_SPEECH_MS * silence_detector.SAMPLE_RATE // 1000 - 1
+    pcm = b"\x01\x00" * frames
+
     def on_wait(stop_event, captured, _timeout):
         assert captured["finished_callback"] is not None
         captured["finished_callback"]()
         assert stop_event.is_set()
         return True
 
-    with pytest.raises(RuntimeError, match="stopped unexpectedly"):
-        _run_record_to_wav(tmp_path, on_wait=on_wait)
+    with pytest.raises(RuntimeError) as excinfo:
+        _run_record_to_wav(tmp_path, pcm=pcm, frames=frames, on_wait=on_wait)
+    assert str(excinfo.value) == silence_detector.AUDIO_DISCONNECTED_ERROR
+
+
+def test_venv_record_stream_finished_keeps_recorded_audio(tmp_path):
+    frames = silence_detector.MIN_SPEECH_MS * silence_detector.SAMPLE_RATE // 1000
+    pcm = b"\x01\x00" * frames
+    emitted: list[dict[str, object]] = []
+    frames_at_emit: list[int] = []
+
+    def on_wait(stop_event, captured, _timeout):
+        assert captured["finished_callback"] is not None
+        captured["finished_callback"]()
+        assert stop_event.is_set()
+        return True
+
+    def on_emit(payload: dict[str, object]) -> None:
+        emitted.append(payload)
+        with wave.open(str(payload["path"]), "rb") as wf:
+            frames_at_emit.append(wf.getnframes())
+
+    _var, output_path, _stop_event, result = _run_record_to_wav(
+        tmp_path,
+        pcm=pcm,
+        frames=frames,
+        on_wait=on_wait,
+        on_ipc_emit=on_emit,
+    )
+
+    assert result is True
+    assert emitted == [{"status": silence_detector.RECORDER_STATUS_AUTO_STOPPED, "path": output_path}]
+    assert frames_at_emit == [frames]
+    with wave.open(output_path, "rb") as wf:
+        assert wf.getnframes() == frames
+
+
+def test_venv_record_write_error_then_stream_finished_raises_write_error(tmp_path):
+    mock_wave_file = MagicMock()
+    mock_wave_file.writeframes.side_effect = OSError("disk full")
+
+    def on_wait(stop_event, captured, _timeout):
+        assert captured["finished_callback"] is not None
+        captured["finished_callback"]()
+        assert stop_event.is_set()
+        return True
+
+    with pytest.raises(RuntimeError, match=r"Failed to write audio WAV file.*disk full"):
+        _run_record_to_wav(
+            tmp_path,
+            on_wait=on_wait,
+            extra_patches=(patch("wave.open", return_value=mock_wave_file),),
+        )
+
+    mock_wave_file.close.assert_called_once()
 
 
 def test_venv_record_max_duration_is_auto_stop(tmp_path):
@@ -758,6 +814,128 @@ def test_host_callback_writeframes_error_is_swallowed(tmp_path, monkeypatch):
     real_wav.close()
     captured["callback"](b"\x00\x00", 1, None, None)
     boom.writeframes.assert_called_once()
+
+
+def test_host_stream_finished_callback_notifies_only_while_recording(tmp_path, monkeypatch):
+    import types
+
+    captured: dict[str, Any] = {}
+    frames = silence_detector.MIN_SPEECH_MS * silence_detector.SAMPLE_RATE // 1000
+    pcm = b"\x01\x00" * frames
+
+    class _Stream:
+        def __init__(self, **kwargs):
+            captured["callback"] = kwargs["callback"]
+            captured["finished_callback"] = kwargs["finished_callback"]
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            # PortAudio may invoke finished_callback during a normal Stop.
+            captured["finished_callback"]()
+
+        def close(self) -> None:
+            return None
+
+    sounddevice = types.ModuleType("sounddevice")
+    setattr(sounddevice, "RawInputStream", _Stream)
+    monkeypatch.setitem(sys.modules, "sounddevice", sounddevice)
+
+    wav1 = str(tmp_path / "host1.wav")
+    wav2 = str(tmp_path / "host2.wav")
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=(None, "no venv")),
+        patch("plugin.chatbot.audio_recorder.ensure_native_binaries_on_path"),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", side_effect=[wav1, wav2]),
+    ):
+        recorder = AudioRecorder()
+        on_auto_stop = MagicMock()
+        recorder.set_auto_stop_callbacks(on_auto_stop=on_auto_stop)
+
+        recorder.start_recording()
+        _settle(recorder)
+        assert recorder.state.status == AudioStatus.RECORDING
+        captured["callback"](pcm, frames, None, None)
+        captured["finished_callback"]()
+        on_auto_stop.assert_called_once_with()
+        assert recorder.stop_recording() == wav1
+        _settle(recorder)
+
+        on_auto_stop.reset_mock()
+        recorder.start_recording()
+        _settle(recorder)
+        assert recorder.state.status == AudioStatus.RECORDING
+        captured["callback"](pcm, frames, None, None)
+        recorder.stop_recording()
+        _settle(recorder)
+        assert recorder.state.status == AudioStatus.IDLE
+        captured["finished_callback"]()
+        on_auto_stop.assert_not_called()
+
+
+def test_host_stream_finished_short_audio_reports_error_unless_hooks_cleared(tmp_path, monkeypatch):
+    import types
+
+    captured: dict[str, Any] = {}
+    streams: list[Any] = []
+    frames = silence_detector.MIN_SPEECH_MS * silence_detector.SAMPLE_RATE // 1000 - 1
+    pcm = b"\x01\x00" * frames
+
+    class _Stream:
+        def __init__(self, **kwargs):
+            self.stop_calls = 0
+            captured["callback"] = kwargs["callback"]
+            captured["finished_callback"] = kwargs["finished_callback"]
+            streams.append(self)
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            self.stop_calls += 1
+
+        def close(self) -> None:
+            return None
+
+    sounddevice = types.ModuleType("sounddevice")
+    setattr(sounddevice, "RawInputStream", _Stream)
+    monkeypatch.setitem(sys.modules, "sounddevice", sounddevice)
+
+    wav1 = str(tmp_path / "host_short1.wav")
+    wav2 = str(tmp_path / "host_short2.wav")
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=(None, "no venv")),
+        patch("plugin.chatbot.audio_recorder.ensure_native_binaries_on_path"),
+        patch("plugin.chatbot.audio_recorder.make_temp_wav_path", side_effect=[wav1, wav2]),
+    ):
+        recorder = AudioRecorder()
+        on_auto_stop = MagicMock()
+        on_error = MagicMock()
+        recorder.set_auto_stop_callbacks(on_auto_stop=on_auto_stop, on_error=on_error)
+
+        recorder.start_recording()
+        _settle(recorder)
+        assert recorder.state.status == AudioStatus.RECORDING
+        captured["callback"](pcm, frames, None, None)
+        captured["finished_callback"]()
+        on_auto_stop.assert_not_called()
+        on_error.assert_called_once_with(silence_detector.AUDIO_DISCONNECTED_ERROR)
+        recorder.stop_recording()
+        _settle(recorder)
+
+        # With hooks cleared (panel dispose), do nothing rather than stopping the stream inline.
+        recorder.set_auto_stop_callbacks(on_auto_stop=None, on_error=None)
+        recorder.start_recording()
+        _settle(recorder)
+        assert recorder.state.status == AudioStatus.RECORDING
+        captured["callback"](pcm, frames, None, None)
+        streams[-1].stop_calls = 0
+        captured["finished_callback"]()
+        assert streams[-1].stop_calls == 0
+        assert recorder.state.status == AudioStatus.RECORDING
+        recorder.stop_recording()
+        _settle(recorder)
 
 
 def test_wav_file_has_bytes_treats_header_only_as_empty(tmp_path):

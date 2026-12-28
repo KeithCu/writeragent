@@ -90,6 +90,7 @@ def _reset_grammar_worker_tls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(grammar_worker, "_grammar_worker_tls", threading.local())
 
 from plugin.writer.locale import ai_grammar_proofreader as proofreader
+from plugin.writer.locale.grammar_persistence import DocumentPersistence
 from plugin.writer.locale import grammar_proofread_cache as gc
 from plugin.writer.locale.grammar_proofread_text import Utf16OffsetMap
 
@@ -570,6 +571,25 @@ class TestTypingIntegration:
             res = pr.doProofreading("test-doc", sentence, mock_locale_fixture, 0, len(sentence), ())
 
         assert res.aErrors == ()
+
+    def test_harper_fast_path_gave_up_caches_memory_only(self, mock_config_fixture) -> None:
+        """A give-up result caches empty errors in memory without writing to document persistence."""
+        pr = _make_proofreader()
+        pr._profile = GrammarProfile("harper", "harper", False)
+        doc_id = "test-doc"
+        sentence = "Sentence that crashes harper."
+        dp = DocumentPersistence(doc_id, model=MagicMock())
+        gc.grammar_registry.doc_persistence_instances[doc_id] = dp
+        combined: list[dict[str, Any]] = []
+
+        with patch("plugin.writer.locale.harper.harper_try_lint", return_value={"errors": [], "gave_up": True}):
+            pr._try_harper_fast_path(doc_id, "en-US", [(0, len(sentence), sentence)], combined, "harper")
+
+        assert combined == []
+        assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") == []
+        # Dropping L1 proves no L2 row was saved in DocumentPersistence.
+        gc.grammar_registry.sentence_cache.clear()
+        assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") is None
 
     def test_harper_skips_non_english_locale_before_lint(
         self, mock_config_fixture, mock_queue_fixture

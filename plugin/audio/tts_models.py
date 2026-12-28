@@ -695,6 +695,8 @@ def resolve_piper_model_file(
 
     if resolved_fallback is not None:
         if download_failed and other_voice:
+            if utt is not None:
+                utt.note_download_replaced()
             notify_tts_status(_("Couldn't download {0}; using Lessac").format(short), on_status)
         return resolved_fallback
 

@@ -29,6 +29,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     char_value_compares_by_identity,
+    clear_range_keeping_para_objects,
     enumerable_range,
     ElementAnchor,
     imported_span,
@@ -434,6 +435,14 @@ def _deletion_shape(
     return "text", rng, False
 
 
+def clear_or_strike(model: Any, doomed: Any, *, keep_para_objects: bool = False) -> bool:
+    """Clear or strike *doomed*, keeping comments when recording and ``AT_PARAGRAPH`` objects when *keep_para_objects* is True."""
+    if keep_para_objects and not record_changes.is_recording_changes(model):
+        clear_range_keeping_para_objects(doomed.getText(), doomed)
+        return False
+    return strike_keeping_comments(model, doomed)
+
+
 def _replace_whole_paragraphs(
     model: Any,
     ctx: Any,
@@ -443,6 +452,7 @@ def _replace_whole_paragraphs(
     hosts: Sequence[host_para_props.HostPara | None],
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
+    keep_para_objects: bool = False,
 ) -> write_report.WriteReport:
     """Replace whole-paragraph *rng* with block *content*, recorded or not.
 
@@ -586,7 +596,7 @@ def _replace_whole_paragraphs(
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
     struck_bm_names = struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with deletion_author_or_noop(model, doomed, strict=True):
-        kept_comments = strike_keeping_comments(model, doomed)
+        kept_comments = clear_or_strike(model, doomed, keep_para_objects=keep_para_objects)
     if not recording and replaced_bm_names:
         # Dispose point bookmarks and cross-reference heading bookmarks that survived setString("")
         # on the emptied paragraph so re-importing the same name never mints "... Copy 1".
@@ -924,6 +934,7 @@ def import_block_range_replace(
     *,
     old_table_names: Sequence[str] = (),
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
+    keep_para_objects: bool = False,
 ) -> write_report.WriteReport:
     """Import block/mixed *content* into *rng* after ``block_range_replace_flags`` and the caller's clear."""
     if plan.whole_paragraphs:
@@ -935,6 +946,7 @@ def import_block_range_replace(
             hosts=plan.hosts,
             old_table_names=old_table_names,
             break_error_code=break_error_code,
+            keep_para_objects=keep_para_objects,
         )
     else:
         text_obj = cursor.getText()

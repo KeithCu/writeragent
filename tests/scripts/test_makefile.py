@@ -177,14 +177,14 @@ def test_check_lo_python_rejects_interpreter_without_officehelper(tmp_path: Path
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
-def test_make_test_bot_defaults_to_pr_tier_and_keeps_roundtrip_full() -> None:
-    """make test-bot defaults pytest and UNO to pr tier while keeping WRITERAGENT_ROUNDTRIP_FULL=1."""
+def test_make_test_bot_defaults_to_pr_tier_and_skips_roundtrip_full() -> None:
+    """make test-bot defaults pytest and UNO to pr tier without forcing WRITERAGENT_ROUNDTRIP_FULL=1."""
     # Pass PYTHON=true because GNU make still executes recipe lines containing
     # $(MAKE) under -n, which would otherwise recurse into pytest.
     out = _make_dry_run("test-bot", "PYTHON=true")
     assert "not slow and not integration and not nightly" in out
     assert 'PYTEST_TIER="pr"' in out
-    assert "WRITERAGENT_ROUNDTRIP_FULL=1" in out
+    assert "WRITERAGENT_ROUNDTRIP_FULL=1" not in out
 
     out_all = _make_dry_run("test-bot", "PYTHON=true", "PYTEST_TIER=all")
     assert "not nightly" not in out_all
@@ -197,6 +197,20 @@ def test_make_test_bot_defaults_to_pr_tier_and_keeps_roundtrip_full() -> None:
     out_pytest = _make_dry_run("pytest")
     assert "not nightly" not in out_pytest
     assert "and nightly" not in out_pytest
+    assert "--cov" not in out_pytest
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_make_coverage_runs_unit_pytest_with_html_report_and_no_fail_under() -> None:
+    """Local and CI coverage must collect plugin/compute_service HTML without a percentage gate."""
+    out = _make_dry_run("coverage")
+    assert "--cov" in out
+    assert "--cov-report=html" in out
+    assert "--cov-report=term-missing:skip-covered" in out
+    assert "--cov-fail-under" not in out
+    assert "not slow and not integration" in out
+    assert "--ignore-glob=" in out
+    assert "*_uno.py" in out
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")

@@ -182,6 +182,8 @@ class EvaluateFormula(ToolCalcErrorBase):
     is_mutation: bool | None = False
 
     def requires_document_lock(self, arguments: Any = None) -> bool:
+        # Copies and deletes a temporary sheet on the workbook (under an undo
+        # guard), so it must serialize with mutations despite is_mutation=False.
         return True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

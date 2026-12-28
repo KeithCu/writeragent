@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -1128,6 +1131,48 @@ def test_nightly_uno_workflow_runs_nightly_tier_only() -> None:
     assert "pull_request" not in triggers
     run_steps = [step.get("run", "") for step in data["jobs"]["nightly-uno"]["steps"]]
     assert any('make test-uno-nightly' in cmd for cmd in run_steps)
+
+
+def test_nightly_uno_workflow_runs_full_roundtrip_pass() -> None:
+    """Nightly workflow runs the full round-trip matrix and all other @roundtrip suites."""
+    skip_if_release_build(".github/ not in stripped release tree")
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = repo_root / ".github" / "workflows" / "nightly-uno.yml"
+    data = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    job = data["jobs"]["roundtrip-full"]
+    assert str(job["env"]["WRITERAGENT_ROUNDTRIP_FULL"]) == "1"
+    run_steps = [step.get("run", "") for step in job["steps"]]
+    assert any("make test-roundtrip" in cmd and "test-roundtrip-suites" not in cmd for cmd in run_steps)
+    assert any("make test-roundtrip-suites" in cmd for cmd in run_steps)
+
+    if shutil.which("make") is None:
+        pytest.skip("make not on PATH")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "WRITERAGENT_UNO_TIER"}
+    }
+    proc = subprocess.run(
+        ["make", "-n", "-C", str(repo_root), "test-roundtrip-suites"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "WRITERAGENT_ROUNDTRIP_FULL=1" in proc.stdout
+    assert "--tier all" in proc.stdout
+    # Compare the target's dry-run file list against every test_*_uno.py with a line-start @roundtrip.
+    in_recipe = sorted(set(re.findall(r"tests/[^\s'\"]+test_[^\s'\"]+_uno\.py", proc.stdout)))
+    expected = sorted(
+        str(path.relative_to(repo_root)).replace(os.sep, "/")
+        for path in (repo_root / "tests").rglob("test_*_uno.py")
+        if re.search(r"(?m)^@roundtrip\b", path.read_text(encoding="utf-8"))
+        and path.relative_to(repo_root).as_posix() != "tests/writer/test_roundtrip_uno.py"
+    )
+    assert expected
+    assert in_recipe == expected
 
 
 def test_uno_shard_durations_excludes_nightly_dirs() -> None:

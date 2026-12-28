@@ -23,8 +23,9 @@ def notify_tts_status(
     on_status: Callable[[str], None] | None,
     *,
     progress: bool = False,
+    final: bool = False,
 ) -> None:
-    """Log *text* and pass it to *on_status*; with ``progress=True`` use the callback's ``progress`` method when it has one. Use ``progress=True`` only for in-flight updates; outcomes must go to ``__call__`` because ``clear()`` closes the progress box. A failing callback never breaks speech."""
+    """Log *text* and pass it to *on_status*; with ``progress=True`` use the callback's ``progress`` method when it has one, and with ``final=True`` use its ``final`` method when it has one. Use ``progress=True`` only for in-flight updates; outcomes must go to ``__call__`` or ``final`` because ``clear()`` closes the progress box. A failing callback never breaks speech."""
     if not text:
         return
     log.info("%s", text)
@@ -35,6 +36,11 @@ def notify_tts_status(
             prog = getattr(on_status, "progress", None)
             if callable(prog):
                 prog(text)
+                return
+        if final:
+            fin = getattr(on_status, "final", None)
+            if callable(fin):
+                fin(text)
                 return
         on_status(text)
     except Exception:

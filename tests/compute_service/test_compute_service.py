@@ -30,7 +30,7 @@ from compute_service.json_egress import normalize_execute_response, sanitize_for
 from tests.compute_service.multipart_encode import encode_multipart_vision
 from compute_service.server import create_wsgi_app
 from compute_service.vision import shutdown_vision_pool
-from compute_service.wsgi_server import REQUEST_READ_TIMEOUT_SEC, request_conn
+from compute_service.wsgi_server import request_conn
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.managed_subprocess import kill_process_tree
 
@@ -443,8 +443,8 @@ class TestComputeHttp:
     def test_health_never_starved_when_worker_semaphore_is_saturated(self) -> None:
         """When calculation requests wait on the worker semaphore, /health must still respond immediately.
 
-        Admission waits until the request deadline instead of returning 503. A short
-        queue still leaves a listener thread for /health. The overflow calls return
+        Admission waits until the request deadline instead of returning 503. /health
+        has a thread of its own. The overflow calls return
         200 once the in-flight calculation releases the permit.
         """
         from compute_service.server import WSGIDualStackServer
@@ -2182,6 +2182,44 @@ def test_send_execution_result_status_mapping(
     assert "result_json" not in parsed
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected_status", "expected_code"),
+    [
+        pytest.param({"alarm_sec": 60}, "200", "EXECUTION_TIMEOUT", id="had-its-whole-time"),
+        pytest.param({"alarm_sec": 3}, "504", "TIMEOUT_AFTER_QUEUE", id="queue-took-most-of-it"),
+        pytest.param({"alarm_sec": 3, "session_reset": True}, "200", "EXECUTION_TIMEOUT", id="lost-session-must-reach-collabora"),
+    ],
+)
+def test_timeout_after_a_long_queue_is_not_a_cell_result(extra: dict[str, Any], expected_status: str, expected_code: str) -> None:
+    """Collabora keeps a 200 for good, so a timeout that the queue caused must not be one."""
+    raw = b'{"status":"error","code":"EXECUTION_TIMEOUT","error":"too slow"}'
+
+    def timed_out(**_kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "code": "EXECUTION_TIMEOUT", "result_json": raw, **extra}
+
+    app = create_wsgi_app(ComputeSettings(), execute_fn=timed_out)
+    body = json.dumps({"id": "late", "code": "result = 1", "timeout_ms": 60_000}).encode()
+    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
+    assert status.startswith(expected_status)
+    assert reply["code"] == expected_code
+    if expected_status == "504":
+        assert reply["id"] == "late"
+        assert "started 57 s late" in reply["error"]
+
+
+def test_alarm_sec_is_not_sent_on_error_dict_reply() -> None:
+    """_handle_execute removes the internal alarm_sec key even when the reply is not a late timeout."""
+
+    def crashed(**_kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "alarm_sec": 3, "code": "WORKER_CRASHED", "error": "died"}
+
+    app = create_wsgi_app(ComputeSettings(), execute_fn=crashed)
+    body = json.dumps({"id": "x", "code": "result = 1", "timeout_ms": 60_000}).encode()
+    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
+    assert status.startswith("500")
+    assert "alarm_sec" not in reply
+
+
 def test_result_json_worker_fault_bytes_are_forwarded_at_200() -> None:
     """The host must not re-dumps or re-status a forwarded cell body."""
     from compute_service.server import _send_execution_result
@@ -3043,9 +3081,12 @@ def test_malformed_client_mode_is_ignored() -> None:
     assert seen == [None] * 4
 
 
-def test_slow_body_drip_is_408() -> None:
+def test_slow_body_drip_is_408(monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow body drip respects the total body deadline and returns HTTP 408."""
+    import compute_service.server as cs_server
     from compute_service.server import _read_request_body
+
+    monkeypatch.setattr(cs_server, "REQUEST_READ_TIMEOUT_SEC", 0.15)
 
     class _Drip:
         def read1(self, _n: int) -> bytes:
@@ -3062,7 +3103,6 @@ def test_slow_body_drip_is_408() -> None:
         statuses.append(status)
 
     environ = {"CONTENT_LENGTH": "100000", "wsgi.input": _Drip()}
-    request_conn(environ).accept_time = time.monotonic() - REQUEST_READ_TIMEOUT_SEC + 0.15
     started = time.monotonic()
     body, err = _read_request_body(environ, ComputeSettings(), start_response)
     assert time.monotonic() - started < 2.0
@@ -3154,6 +3194,17 @@ def test_drain_restores_socket_timeout() -> None:
     _drain_body_before_error(env3)
     assert unread.set_calls == 0
     assert unread.timeout == 30.0
+
+
+def test_drain_body_uses_read_start_clock() -> None:
+    """A queued request whose accept_time is past the body-read limit still drains its body."""
+    import compute_service.server as cs
+
+    env = {"CONTENT_LENGTH": "5", "wsgi.input": io.BytesIO(b"12345")}
+    request_conn(env).accept_time = time.monotonic() - cs.REQUEST_READ_TIMEOUT_SEC - 1
+    cs._drain_body_before_error(env)
+    assert env["wsgi.input"].tell() == 5
+    assert request_conn(env).close_connection is False
 
 
 def test_app_close_connection_on_request_conn_reaches_handler_after_run() -> None:

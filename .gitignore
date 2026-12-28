@@ -48,6 +48,8 @@ extension/META-INF/manifest.xml
 _manifest.py
 description.xml
 .coverage
+.coverage.*
+htmlcov/
 
 # FizzBee model-checker artifacts
 tests/mcp_server/fizzbee/out/

@@ -164,8 +164,7 @@ def _strip_user_image(session: ChatSession, msg: dict[str, Any], fallback_text: 
         msg["content"] = clean_text or fallback_text
     else:
         msg["content"] = rest
-    if session.db is not None:
-        session.db.update_last_user_content(msg["content"])
+    session.save_last_user_content(msg["content"])
 
 
 def _parsed_tool_call_args(tc: object) -> dict[str, Any]:
@@ -350,8 +349,7 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         else []
     )
     user_row["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
-    if turn_session.db:
-        turn_session.db.update_last_user_content(user_row["content"])
+    turn_session.save_last_user_content(user_row["content"])
     turn.active_query_text = combined
     host._tool_calling.spawn_llm_worker(
         retry_q,
@@ -577,7 +575,7 @@ class ToolCallingMixin:
             # so a mid-send combobox change marks this model, not the new one.
             started.text_model = str(api_config.get("model") or "") or None
             started.endpoint = client.endpoint()
-        if started is None or started.session is None:
+        if started is None:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
             self._abort_before_user_row(
@@ -599,6 +597,8 @@ class ToolCallingMixin:
             return
 
         self._panel._set_status(_("Reading document..."))
+        # running_turn checked can_write, so session is non-None.
+        assert started.session is not None
         turn_session = started.session
         try:
             # Capture the Writer selection on the UI thread at Send so a caret

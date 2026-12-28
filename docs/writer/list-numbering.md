@@ -127,11 +127,14 @@ project does not turn it on for these tests.
   chapter numbering). Both block and inline HTML inserts at the start of a non-empty
   paragraph also keep that paragraph's numbering restart, start value, uncounted flag,
   and direct `ParaKeepTogether` / `ParaSplit` overrides on the target paragraph
-  instead of letting `SwHTMLParser::CallParser`'s split move or clear them (skipped
-  while Track Changes is recording). Inline markup and empty imports (such as `<p></p>`)
-  at the start of a paragraph (including an empty paragraph) also keep direct
-  `BreakType`, `PageDescName`, and `PageNumberOffset` values, while block inserts that
-  add a paragraph still move them onto the first added block.
+  instead of letting `SwHTMLParser::CallParser`'s split move or clear them, both with
+  Track Changes off and while Track Changes is recording (except the uncounted flag
+  on block inserts before a paragraph that starts with bold text or a character
+  style). With Track Changes off, inline
+  markup and empty imports (such as `<p></p>`) at the start of a paragraph (including
+  an empty paragraph) also keep direct `BreakType`, `PageDescName`, and
+  `PageNumberOffset` values, while block inserts that add a paragraph still move them
+  onto the first added block.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

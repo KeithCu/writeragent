@@ -8,6 +8,8 @@ from plugin.framework.client.shim_helpers import snapshot_text
 from plugin.framework.html_stripper import strip_html_tags, text_has_real_html_tag
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from plugin.chatbot.compaction import CompactionState
 
 log = logging.getLogger(__name__)
@@ -39,6 +41,13 @@ def history_open_failed_text() -> str:
     return _("Chat history could not be opened. This conversation will not be saved.")
 
 
+def history_save_failed_text() -> str:
+    """Return the user-facing warning shown after a history write fails."""
+    from plugin.framework.i18n import _
+
+    return _("Chat history could not be saved. Changes to this chat, including Clear, may not be saved.")
+
+
 def request_tail(session: ChatSession) -> str:
     """Return dynamic per-request context (such as the document snapshot).
 
@@ -57,16 +66,20 @@ class ChatSession:
 
     session_id: str | None
     db: Any
+    _dropped_db: Any
     messages: list[dict[str, Any]]
     base_system_prompt: str
     document_context: str
     compaction: CompactionState | None
     history_notice: str
+    history_notice_at: int | None
 
     def __init__(self, system_prompt: str | None = None, session_id: str | None = None) -> None:
         self.session_id = session_id
         self.db = None
+        self._dropped_db = None
         self.history_notice = ""
+        self.history_notice_at = None
         self.messages = []
         self.base_system_prompt = system_prompt or ""
         self.document_context = ""
@@ -102,14 +115,29 @@ class ChatSession:
         if not self.messages and self.base_system_prompt:
             self._seed_system_message()
 
+    def _save(self, write: Callable[[Any], None]) -> None:
+        """Run one history write, or stop saving until Clear if it fails."""
+        if self.db is None:
+            return
+        try:
+            write(self.db)
+        except Exception:
+            log.exception("ChatSession history write failed")
+            # Stop saving so later turns are not written with an earlier row
+            # missing between them. Keep the backend so Clear can retry it:
+            # replace_messages rewrites the whole session in one transaction.
+            self._dropped_db = self.db
+            self.db = None
+            self.history_notice = history_save_failed_text()
+            self.history_notice_at = len(self.messages)
+
     def _seed_system_message(self) -> None:
         """Reset memory to just the system prompt and write history once."""
         self.messages = []
         self.document_context = ""
         if self.base_system_prompt:
             self.set_system_context(self.base_system_prompt, "")
-        if self.db:
-            self.db.replace_messages(list(self.messages))
+        self._save(lambda db: db.replace_messages(list(self.messages)))
 
     def set_system_context(self, base_prompt: str, doc_text: str = "") -> None:
         """Update the system prompt and document context.
@@ -211,8 +239,11 @@ class ChatSession:
 
     def add_user_message(self, content: Any) -> None:
         self.messages.append({"role": "user", "content": content})
-        if self.db:
-            self.db.add_message("user", content)
+        self._save(lambda db: db.add_message("user", content))
+
+    def save_last_user_content(self, content: Any) -> None:
+        """Save content after the caller replaces the last user row in memory (image removed or audio transcribed)."""
+        self._save(lambda db: db.update_last_user_content(content))
 
     def add_assistant_message(self, content: Any = None, tool_calls: Any = None, reasoning_replay: Any = None) -> None:
         msg = {"role": "assistant", "content": content or ""}
@@ -228,8 +259,8 @@ class ChatSession:
             self.messages.pop()
         self.messages.append(msg)
         # Tool-only turns keep content out of disk history; empty assistant text is not persisted.
-        if self.db and content:
-            self.db.add_message("assistant", content)
+        if content:
+            self._save(lambda db: db.add_message("assistant", content))
 
     def add_tool_result(self, tool_call_id: str, content: Any) -> None:
         self.messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": content})
@@ -239,6 +270,14 @@ class ChatSession:
     def clear(self) -> None:
         """Reset to just the system prompt."""
         self.compaction = None
+        if self._dropped_db is not None:
+            # Clear rewrites the whole session, so it cannot leave a hole in
+            # history. Retry the backend that failed; leave sessions that never
+            # opened untouched.
+            self.db = self._dropped_db
+            self._dropped_db = None
+            self.history_notice = ""
+            self.history_notice_at = None
         self._seed_system_message()
 
 
@@ -315,9 +354,14 @@ def session_history_items(session: ChatSession, greeting: str = "") -> list[tupl
     if greeting:
         items.append(("assistant", greeting))
     notice = session.history_notice
-    if notice:
+    notice_at = session.history_notice_at if notice else None
+    notice_pos: int | None = None
+    if notice and notice_at is None:
+        # Open failure has no failing message index; keep it under the greeting.
         items.append(("assistant", notice))
-    for msg in session.messages:
+    for idx, msg in enumerate(session.messages):
+        if notice_at is not None and idx == notice_at:
+            notice_pos = len(items)
         role = msg.get("role", "")
         content = msg.get("content", "")
         if role == "user":
@@ -332,6 +376,13 @@ def session_history_items(session: ChatSession, greeting: str = "") -> list[tupl
                     items.append(("assistant", text))
             elif msg.get("tool_calls"):
                 items.append(("assistant", "[Thinking...]"))
+    if notice and notice_at is not None:
+        # Insert after the loop so _append_stop_banner still joins a Stop line
+        # to the partial answer instead of to the notice.
+        if notice_pos is None:
+            items.append(("assistant", notice))
+        else:
+            items.insert(notice_pos, ("assistant", notice))
     return items
 
 

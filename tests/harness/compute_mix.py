@@ -51,6 +51,7 @@ from compute_service.json_forward import (
 from compute_service.wsgi_server import listener_thread_count, results_poll_permits
 from plugin.framework.child_runtime import Deadline
 from scripts.benchmark_compute_service import (
+    HEALTH_LIMIT_MS,
     HealthMonitor,
     ManagedBenchmarkServer,
     _kill_formula_workers,
@@ -83,7 +84,6 @@ _ROUGH_PROBE_COUNT = 8
 _ROUGH_PROBE_LIMIT_SEC = 10.0
 _LARGE_REPLY_MIN_BYTES = 4_000_000
 _PROC_SLACK = 5
-_HEALTH_LIMIT_MS = 2000.0
 _REPLY_SLACK_SEC = 10.0
 _MAX_FAILURE_LINES = 40
 _SHARED_SESSION = "shared-0"
@@ -1670,14 +1670,14 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             probes_total = int(rec.get("probes_total", 0))
             probes_failed = int(rec.get("probes_failed", 0))
             max_ms = float(rec.get("max_ms", 0.0))
-            if probes_total == 0 or probes_failed > 0 or max_ms > _HEALTH_LIMIT_MS:
+            if probes_total == 0 or probes_failed > 0 or max_ms > HEALTH_LIMIT_MS:
                 failures.append(
                     CheckFailure(
                         check="check5_reply_timing",
                         workbook=None,
                         message=(
                             f"/health monitor violation: probes_total={probes_total}, "
-                            f"probes_failed={probes_failed}, max_ms={max_ms:.1f}ms (limit {_HEALTH_LIMIT_MS:.0f}ms)"
+                            f"probes_failed={probes_failed}, max_ms={max_ms:.1f}ms (limit {HEALTH_LIMIT_MS:.0f}ms)"
                         ),
                         relevant_lines=[rec],
                     )

@@ -169,10 +169,10 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
-        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
+        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install coverage \
         writer calc draw impress \
         set-config vendor docker-build compile-translations compile-translations-core extract-strings merge-translations refresh-pot auto-translate reset-lang preview-translations check ty mypy pyright pyrefly bandit bandit-incr pyspector pyspector-incr pyspector-report ty-run mypy-run mypy-incr-run pyright-run basedpyright basedpyright-run basedpyright-incr-run basedpyright-full-run pyrefly-run \
         ruff ruff-fix ruff-for-build bare-underscore-check ruff-format-check ruff-format-grammar vulture \
@@ -239,9 +239,10 @@ help:
 	@echo "  make check-ext              Verify extension is registered"
 	@echo "  make set-config             List all config keys"
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
-	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (sets WRITERAGENT_ROUNDTRIP_FULL=1; UNO skipped if probe absent)"
+	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (UNO skipped if probe absent)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
+	@echo "  make coverage               Unit pytest with coverage of plugin/ and compute_service/; HTML in htmlcov/"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full suite on config/helper)"
@@ -250,6 +251,7 @@ help:
 	@echo "  make test-uno-shard         Run one CI shard across parallel isolated workers (SHARD=N WORKERS=W TIER=pr)"
 	@echo "  make test-uno-nightly       UNO tests that PR CI leaves to the nightly run"
 	@echo "  make test-roundtrip         Full Writer read-then-write fixture matrix (WRITERAGENT_ROUNDTRIP_FULL=1)"
+	@echo "  make test-roundtrip-suites  Other UNO suites using @roundtrip with WRITERAGENT_ROUNDTRIP_FULL=1 (--tier all, 3 workers)"
 	@echo "  make test-uno-soak          Repeat Draw UNO (or FILTER=/PAIR=) in one soffice; REPEAT=20"
 	@echo "  make test-mock-sidebar      Packet F+B+C+D+E+G+O+P+K+T+R mock-LLM sidebar (visible soffice, your user profile)"
 	@echo "  make test-mock-sidebar FILTER=E   Packet letter (B/C/D/E/F/G/O/P/K/T/R), case id (e12 / g17 / p1 / k1 / t1), or test_* name"
@@ -739,6 +741,12 @@ pytest: proxy-stubs
 	@echo "=== pytest ==="
 	$(PYTEST_UNIT)
 
+# Same unit selection as make pytest. No fail-under gate: the HTML report is for finding gaps.
+coverage: proxy-stubs
+	@echo "=== pytest coverage ==="
+	$(PYTEST_UNIT) --cov --cov-report=html --cov-report=term-missing:skip-covered
+	@echo "HTML report: htmlcov/index.html"
+
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh
 
@@ -749,7 +757,7 @@ test-bot: proxy-stubs
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest PYTEST_TIER="$(PYTEST_TIER)"; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
-	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
+	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
 
 # Dev-only OpenAI-compatible stub (not MCP: 18766, not 8765/18765). See docs/chat/rich-text-control-sidebar.md
 mock-llm:
@@ -790,6 +798,13 @@ test-uno-nightly: proxy-stubs _check-lo-python
 # Default CI skips the identity matrix; this target runs every Case.
 test-roundtrip:
 	WRITERAGENT_ROUNDTRIP_FULL=1 $(MAKE) test-uno-full FILTER=tests/writer/test_roundtrip_uno.py
+
+# Other UNO suites using @roundtrip (test_roundtrip_uno.py runs separately in test-roundtrip so its
+# unrecorded matrix duration does not skew packing). --tier all also covers @roundtrip tests marked nightly=True.
+# Explicit --workers 3 because the timeouts in .github/workflows/nightly-uno.yml assume 3 workers.
+ROUNDTRIP_SUITES = $(shell git grep --untracked -lw '^@roundtrip' -- 'tests/**/test_*_uno.py' ':!tests/writer/test_roundtrip_uno.py')
+test-roundtrip-suites: proxy-stubs _check-lo-python
+	$(if $(strip $(ROUNDTRIP_SUITES)),WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --tier all --workers 3 $(ROUNDTRIP_SUITES),$(error No @roundtrip test files found))
 
 test-uno: proxy-stubs _check-lo-python
 ifneq ($(strip $(FILTER)),)

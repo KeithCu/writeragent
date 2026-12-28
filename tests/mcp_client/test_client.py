@@ -65,16 +65,18 @@ class FakeMcpServer:
         self.sse = False
         self.sessions = False
         self.forget_sessions = False
+        self.unknown_session_status = 404
+        self.raw_reply: tuple[int, str, bytes] | None = None
         self.endless_cursor = False
         self.bare_cr = False
         self.server_request_same_id = False
-        self.array_body = False
         self.oversized = False
         self.keepalives_count = 0
         self.redirect_same_origin_307 = False
         self.redirect_cross_origin_target: str | None = None
         self.redirect_302 = False
         self.hold_open_event: threading.Event | None = None
+        self.hold_open_no_reply = False
         self.hang_event: threading.Event | None = None
         self.cancel_received_event = threading.Event()
         self.cancelled_request_ids: list[Any] = []
@@ -128,9 +130,12 @@ class FakeMcpServer:
                         fake.live_sessions.clear()
                         fake.forget_sessions = False
                     if sid not in fake.live_sessions:
-                        return self._send(404, b"")
+                        return self._send(fake.unknown_session_status, b"")
                 if "id" not in body:
                     return self._send(202, b"")
+                if fake.raw_reply is not None and body.get("method") in ("tools/call", "tools/list"):
+                    code, ctype, payload = fake.raw_reply
+                    return self._send(code, payload, ctype)
 
                 if fake.hang_event is not None and body.get("method") == "tools/call":
                     fake.hang_event.wait(5.0)
@@ -149,9 +154,6 @@ class FakeMcpServer:
                     new_sid = f"s{len(fake.live_sessions) + 1}"
                     fake.live_sessions.add(new_sid)
                     extra["Mcp-Session-Id"] = new_sid
-
-                if fake.array_body and body.get("method") != "initialize":
-                    return self._send(200, b"[1, 2, 3]", "application/json", extra)
 
                 if fake.oversized and body.get("method") != "initialize":
                     big = "x" * 2048
@@ -181,7 +183,8 @@ class FakeMcpServer:
                     if fake.list_changed_on_call and body.get("method") == "tools/call":
                         notif = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
                         chunks.append(b"data: " + json.dumps(notif).encode() + sep)
-                    chunks.append(b"event: message" + (b"\r" if fake.bare_cr else b"\n") + b"data: " + json.dumps(reply).encode() + sep)
+                    if not fake.hold_open_no_reply:
+                        chunks.append(b"event: message" + (b"\r" if fake.bare_cr else b"\n") + b"data: " + json.dumps(reply).encode() + sep)
                     if fake.hold_open_event is not None:
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream")
@@ -327,8 +330,10 @@ def test_sse_replies_are_parsed(fake):
     assert render_call_result(result) == {"result": "files in /Docs"}
 
 
-def test_session_id_is_sent_and_rebuilt_after_404(fake):
+@pytest.mark.parametrize("status", [404, 400])
+def test_session_id_is_sent_and_rebuilt_after_404_or_400(fake, status):
     fake.sessions = True
+    fake.unknown_session_status = status
     conn = McpServerConnection(_server(fake))
     conn.list_tools()
     assert fake.requests[-1][0]["mcp-session-id"] == "s1"
@@ -350,6 +355,76 @@ def test_session_reinitialize_after_404_drops_cached_tools(fake):
     tools = conn.list_tools()
     assert [t["name"] for t in tools] == [TOOLS[0]["name"]]
     assert fake.methods().count("tools/list") == 2
+
+
+def test_400_on_known_session_raises_after_one_retry(fake):
+    fake.sessions = True
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.raw_reply = (400, "text/plain", b"Bad Request: invalid params")
+    with pytest.raises(McpClientError, match="HTTP 400") as info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert info.value.status == 400
+    assert fake.methods()[-4:] == ["tools/call", "initialize", "notifications/initialized", "tools/call"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "plain_match"),
+    [
+        ((200, "text/event-stream", b": ping\n\n"), "ended without a response"),
+        ((200, "application/json", b""), "unreadable reply"),
+        ((200, "text/html", b"<html>502 Bad Gateway</html>"), "unreadable reply"),
+        ((200, "application/json", b"[1, 2, 3]"), "invalid JSON-RPC reply"),
+        ((502, "text/plain", b"Bad Gateway"), "HTTP 502"),
+        ((504, "text/plain", b"Gateway Timeout"), "HTTP 504"),
+        ((524, "text/plain", b"A timeout occurred"), "HTTP 524"),
+    ],
+)
+def test_lost_reply_is_uncertain_for_call_and_plain_for_list(fake, reply, plain_match):
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.raw_reply = reply
+    with pytest.raises(McpClientError, match=plain_match) as call_info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert call_info.value.code == "MCP_OUTCOME_UNCERTAIN"
+    assert fake.methods().count("tools/call") == 1
+
+    list_conn = McpServerConnection(_server(fake))
+    with pytest.raises(McpClientError, match=plain_match) as list_info:
+        list_conn.list_tools()
+    assert list_info.value.code == "MCP_CLIENT_ERROR"
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_oversized_call_reply_is_uncertain(fake, monkeypatch, sse):
+    fake.sse = sse
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.oversized = True
+    monkeypatch.setattr(mcp_client, "MAX_BODY_BYTES", 1024)
+    with pytest.raises(McpClientError, match="exceeds 1024 bytes") as info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert info.value.code == "MCP_OUTCOME_UNCERTAIN"
+    assert fake.methods().count("tools/call") == 1
+
+
+def test_stop_during_close_delimited_sse_without_reply_is_user_stopped(fake):
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.hold_open_event = threading.Event()
+    fake.hold_open_no_reply = True
+    cancel = SendCancellation()
+    timer = threading.Timer(0.15, cancel.cancel)
+    timer.start()
+    try:
+        with pytest.raises(McpClientError) as info:
+            conn.call_tool("nextcloud_list_files", {"path": "/Hang"}, cancel=cancel)
+    finally:
+        timer.cancel()
+        timer.join(timeout=2.0)
+    assert info.value.code == "USER_STOPPED"
+    assert conn._failures == 0
+    assert fake.cancel_received_event.wait(2.0)
 
 
 def test_wrong_token_is_an_error_not_a_retry(fake):
@@ -570,12 +645,6 @@ def test_server_request_with_colliding_id_is_not_the_reply(fake):
     fake.server_request_same_id = True
     result = McpServerConnection(_server(fake)).call_tool("nextcloud_list_files", {"path": "/ID"})
     assert render_call_result(result) == {"result": "files in /ID"}
-
-
-def test_non_object_body_is_a_clean_error(fake):
-    fake.array_body = True
-    with pytest.raises(McpClientError, match="invalid JSON-RPC reply"):
-        McpServerConnection(_server(fake)).list_tools()
 
 
 def test_oversized_json_body_rejected(fake, monkeypatch):
