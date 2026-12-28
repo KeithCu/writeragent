@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -41,6 +43,7 @@ from plugin.notebook.writer_importer import (
     _create_import_para_style,
     _decode_notebook_image,
     _ensure_notebook_import_styles,
+    _fetch_remote_image,
     output_para_style,
     _format_outputs_for_body,
     _inline_markdown_to_html,
@@ -1894,11 +1897,8 @@ def test_fetch_remote_image_log_hides_url_secrets(monkeypatch, caplog):
     assert "hunter2" not in caplog.text
 
 
-def test_fetch_remote_image_truncated_body_returns_none():
-    import socket
-    import threading
-    from plugin.notebook.writer_importer import _fetch_remote_image
-
+@pytest.mark.parametrize("whole", [False, True], ids=["cut", "whole"])
+def test_fetch_remote_image_checks_content_length(whole: bool):
     payload = b"0123456789" * 500
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
@@ -1915,12 +1915,13 @@ def test_fetch_remote_image_truncated_body_returns_none():
                 f"Content-Length: {len(payload)}\r\n"
                 f"Connection: close\r\n\r\n"
             ).encode("ascii")
-            conn.sendall(headers + payload[:6])
+            conn.sendall(headers + (payload if whole else payload[:6]))
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
-        assert _fetch_remote_image(f"http://127.0.0.1:{port}/cut.png", timeout=2.0) is None
+        got = _fetch_remote_image(f"http://127.0.0.1:{port}/img.png", timeout=2.0)
+        assert got == (payload if whole else None)
     finally:
         thread.join(timeout=5)
         srv.close()

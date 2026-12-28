@@ -1030,6 +1030,41 @@ def test_exchange_redirect_body_respects_max_bytes():
     assert calls["n"] == 1
 
 
+def test_exchange_follows_redirect_with_cut_body():
+    cut_302 = (
+        b"HTTP/1.1 302 Found\r\n"
+        b"Location: /real.png\r\n"
+        b"Content-Length: 154\r\n"
+        b"Connection: close\r\n\r\n"
+    )
+    ok_200 = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nIMAGE"
+    hits: list[str] = []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        for _idx in range(2):
+            conn, _ = srv.accept()
+            with conn:
+                path = conn.recv(4096).split()[1].decode("ascii")
+                hits.append(path)
+                conn.sendall(ok_200 if path == "/real.png" else cut_302)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    transport = LlmHttpTransport(lambda: f"http://127.0.0.1:{port}", lambda: 5, connect_timeout=5.0)
+    try:
+        result = transport.exchange("GET", "/start", None, {}, max_bytes=10_000)
+        assert result.body == b"IMAGE"
+        assert hits == ["/start", "/real.png"]
+    finally:
+        transport.close()
+        thread.join(timeout=5)
+        srv.close()
+
+
 def test_exchange_content_length_over_max_bytes_closes_connection():
     transport = LlmHttpTransport(lambda: "https://example.invalid", lambda: 5)
     response = MagicMock()
