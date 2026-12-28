@@ -773,15 +773,18 @@ def picture_undo_target(model: Any, graphic: Any, name: str | None = None) -> "C
     return _find
 
 
-def picture_undo_names(model: Any, *, new_graphic: bool) -> tuple[str, ...]:
-    """The picture values LibreOffice records no undo step for when they are set through UNO.
+def picture_undo_names(model: Any, graphic: Any, *, new_graphic: bool) -> tuple[str, ...]:
+    """The values of *graphic* LibreOffice records no undo step for when they are set through UNO.
 
     *new_graphic* is for an edit that replaces the picture data.
     """
-    if visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
-        # Writer records the rest itself, but not the crop.
-        return ("GraphicCrop",)
     names = ("GraphicCrop", "Size", "Title", "Description")
+    if visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
+        # Writer records the rest of a picture frame itself, but not the crop. For a draw-page
+        # picture it records only the title and description.
+        if not graphic.supportsService(visual_helpers.DRAW_GRAPHIC_SERVICE):
+            return ("GraphicCrop",)
+        names = ("GraphicCrop", "Size")
     # Every read of Graphic returns a new object (SvxGraphicObject::getPropertyValueImpl,
     # svx/source/unodraw/unoshap2.cxx), so it always looks changed and is watched only when
     # it is replaced. It goes first because a new picture can change the crop and size.
@@ -833,7 +836,7 @@ def replace_graphic_source(
     title_text = _("WriterAgent: Replace image")
     finder = picture_undo_target(model, graphic)
     with WriterCompoundUndo(model, title_text):
-        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, new_graphic=True), finder)], _replace)
+        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, graphic, new_graphic=True), finder)], _replace)
 
 
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager

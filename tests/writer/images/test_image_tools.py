@@ -338,7 +338,8 @@ class TestWriterImageCursorConversion:
 
 class TestReplaceGraphicSource:
     def test_embed_path_sets_graphic_url(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -355,7 +356,8 @@ class TestReplaceGraphicSource:
         graphic.setPropertyValue.assert_any_call("GraphicURL", "file:////tmp/new.png")
 
     def test_user_path_updates_graphic_url_in_place(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -414,6 +416,7 @@ class TestReplaceGraphicSource:
 
     def test_replace_without_size_leaves_size_alone(self):
         graphic = MagicMock()
+        graphic.supportsService.return_value = False
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
         graphic.getPropertySetInfo.return_value = psi
