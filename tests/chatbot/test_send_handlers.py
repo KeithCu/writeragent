@@ -39,6 +39,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.responses = []
         self.thinking_flags = []
         self.status_history = []
+        self.restored_queries = []
         self._orphan_send_outcome = None
         self._panel_teardown = False
         self._turn = None
@@ -71,6 +72,9 @@ class DummyChatbotPanel(SendHandlersMixin):
 
     def _set_status(self, text):
         self.status_history.append(text)
+
+    def _restore_query_text(self, text):
+        self.restored_queries.append(text)
 
     def rerender_rich_text_session(self):
         pass
@@ -776,6 +780,19 @@ def test_unavailable_agent_backend_does_not_store_user_row():
     panel.session.add_user_message.assert_not_called()
     assert "hello" not in panel.responses
     assert send_outcome_terminal_display(panel) == "Error"
+    assert panel.restored_queries == ["hello"]
+
+
+def test_agent_backend_document_context_error_restores_query():
+    panel = DummyChatbotPanel()
+    mock_turn = MagicMock()
+    mock_turn.refresh_document_context.side_effect = Exception("Doc ctx error")
+    with patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=mock_turn), \
+         patch("plugin.chatbot.send_handlers.defer_until_drain_done"):
+        panel._execute_agent_backend_effect("keep this", MagicMock(), "writer")
+    assert send_outcome_terminal_display(panel) == "Error"
+    mock_turn.add_user_message.assert_not_called()
+    assert panel.restored_queries == ["keep this"]
 
 
 def _web_research_cfg_get(**overrides):

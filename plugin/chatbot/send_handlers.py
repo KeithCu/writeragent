@@ -445,6 +445,11 @@ class SendHandlersMixin:
 
         def _handle_early_error(exception_instance: Exception) -> None:
             _fail_handler(self._panel, "agent", exception_instance)
+            # Ask was emptied at Send, and the user row is stored only after
+            # the backend is available. Put the typed text back on this early
+            # exit so a missing adapter or a document-context error does not
+            # drop the question.
+            self._panel._restore_query_text(query_text)
             # No drain runs on this early exit, so abort the turn here (the drain epilogue does it on the normal path).
             defer_until_drain_done(lambda: abort_turn(self._panel))
 
