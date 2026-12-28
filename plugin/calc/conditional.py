@@ -191,13 +191,13 @@ def _sheet_formats_covering(cell_range: Any) -> list[Any]:
     return covering
 
 
-def _collect_mixed_format_groups(ctx: Any, cell_range: Any, range_str: str) -> list[tuple[Any, Any]] | str:
+def _collect_mixed_format_groups(ctx: Any, cell_range: Any) -> list[tuple[Any, Any]] | None:
     """Group *cell_range*'s format ranges by identical conditional rules.
 
     Returns ``(SheetCellRanges, TableConditionalFormat)`` pairs ready for writing,
-    or an error message string if any group has more than one live format. Merging
-    groups with identical rules keeps a rule such as ``DUPLICATE`` intact across
-    differently formatted cells (e.g. a bold cell in the middle of the range).
+    or ``None`` if any group has more than one live format. Merging groups with
+    identical rules keeps a rule such as ``DUPLICATE`` intact across differently
+    formatted cells (e.g. a bold cell in the middle of the range).
     """
     merged: dict[tuple[Any, Any], tuple[Any, Any]] = {}
     grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
@@ -209,11 +209,12 @@ def _collect_mixed_format_groups(ctx: Any, cell_range: Any, range_str: str) -> l
         # All sub-ranges in a group share one cell pattern, so the first reflects the group's live IDs.
         live = _sheet_formats_covering(group.getByIndex(0))
         if len(live) > 1:
-            return _multiple_formats_message(range_str, "add a rule without overwriting them")
+            return None
         key = (_format_rule_signature(rep_formats), _sheet_rule_signature(live[0]) if live else ())
         if key not in merged:
             merged[key] = (ctx.doc.createInstance("com.sun.star.sheet.SheetCellRanges"), rep_formats)
-        merged[key][0].addRangeAddresses(group.getRangeAddresses(), False)
+        # Join adjacent ranges into one block; Calc's setter is very slow with thousands of separate rows.
+        merged[key][0].addRangeAddresses(group.getRangeAddresses(), True)
     return list(merged.values())
 
 
@@ -447,9 +448,9 @@ class AddConditionalFormat(ToolCalcConditionalBase):
         mixed = formats.getCount() == 0 and cell_range.getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE"
         group_writes: list[tuple[Any, Any]] = []
         if mixed:
-            grouped = _collect_mixed_format_groups(ctx, cell_range, range_str)
-            if isinstance(grouped, str):
-                return self._tool_error(grouped, code="INVALID_PARAM")
+            grouped = _collect_mixed_format_groups(ctx, cell_range)
+            if grouped is None:
+                return self._tool_error(_multiple_formats_message(range_str, "add a rule without overwriting them"), code="INVALID_PARAM")
             group_writes = grouped
             if len(group_writes) > 1 and operator in ("DUPLICATE", "NOT_DUPLICATE"):
                 return self._tool_error(

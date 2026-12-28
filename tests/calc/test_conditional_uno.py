@@ -677,3 +677,4 @@ def test_conditional_formatting_add_stale_and_mixed_ranges_uno(ctx, doc):
     e_inter = e_range.queryIntersection(e_addr)
     covered_cells = sum((a.EndColumn - a.StartColumn + 1) * (a.EndRow - a.StartRow + 1) for a in e_inter.getRangeAddresses())
     assert covered_cells == 6, e_range.getRangeAddressesAsString()
+    assert len(e_range.getRangeAddresses()) == 1, e_range.getRangeAddressesAsString()
