@@ -434,6 +434,8 @@ def _sheet() -> dict[str, Any]:
         "merges": [],
         "col_widths": [(0, 4000)],
         "default_width": 2258,
+        # Live snapshots always carry default_look; insert inherit skips cells that match it.
+        "default_look": _look(),
         "row_heights": [(0, None)],
         "hidden_rows": [9],
         "filtered_rows": [],
