@@ -34,6 +34,7 @@ from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.quit_hooks import register_quit_hook
+from plugin.framework.stream_batch import DeadlineThread
 from plugin.scripting.sandbox import wrap_command_for_sandbox
 
 from plugin.contrib.lsp import json_rpc_framing
@@ -120,6 +121,12 @@ def _harper_lsp_settings(bcp47: str, user_config_dir: str) -> dict[str, Any]:
 
 _HARPER_FAIL_COOLDOWN_SEC = 30.0
 _MAX_LINT_FAILURES = 3
+# Writer marks a paragraph checked after doProofreading returns empty
+# (GrammarCheckingIterator::ProcessResult, linguistic/source/gciterator.cxx;
+# SwXFlatParagraph::setChecked, sw/source/core/unocore/unoflatpara.cxx).
+# PROOFREAD_AGAIN during that walk is overwritten, so a miss waits this long
+# after the last None before asking Writer to walk again.
+_HARPER_PROOFREAD_AGAIN_DELAY_SEC = 2.0
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -195,6 +202,9 @@ class HarperRuntime:
     start_failure_message: str
     start_failure_shown: bool
     start_failures: int
+    last_none_at: float | None
+    _miss_lock: threading.Lock
+    _proofread_timer: DeadlineThread | None
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -206,6 +216,11 @@ class HarperRuntime:
         self.start_failure_message = ""
         self.start_failure_shown = False
         self.start_failures = 0
+        self.last_none_at = None
+        # A lint worker can hold lock for up to 15 s; note_missed_lint runs on Writer's
+        # proofreading thread, or on the UI thread for the spelling dialog, so it must not wait.
+        self._miss_lock = threading.Lock()
+        self._proofread_timer = None
 
     def shutdown(self) -> None:
         """Close every cached harper-ls client.
@@ -221,6 +236,7 @@ class HarperRuntime:
         on its own. Nothing is written to ``clients`` or ``state`` on that path;
         the holder keeps what it set.
         """
+        self.stop_proofread_timer()
         if not self.lock.acquire(timeout=_SHUTDOWN_LOCK_WAIT_SEC):
             self.abort_lint()
             return
@@ -367,7 +383,7 @@ class HarperRuntime:
                     self.state = HarperRuntimeState.READY
                     self.start_failures = 0
             get_grammar_status().ready("Harper", result="Harper ready")
-            _schedule_proofread_again()
+            self.schedule_proofread_after_ready()
         except Exception as exc:
             log.exception("[harper] Background ensure failed")
             message = harper_start_failure_message(exc, download=download)
@@ -515,6 +531,57 @@ class HarperRuntime:
         client = self.linting_client
         if client is not None:
             client.close()
+
+    def note_missed_lint(self) -> None:
+        """Record a walk that got None and restart the wait before PROOFREAD_AGAIN."""
+        with self._miss_lock:
+            self.last_none_at = time.monotonic()
+            self._arm_proofread_timer_locked(_HARPER_PROOFREAD_AGAIN_DELAY_SEC)
+
+    def schedule_proofread_after_ready(self) -> None:
+        """Ask Writer to walk again once Harper is ready.
+
+        A warmup with no missed text posts at once so the first listener can
+        recover. A miss waits until the last None is ``_HARPER_PROOFREAD_AGAIN_DELAY_SEC``
+        old, because Writer is often still finishing that walk.
+        """
+        with self._miss_lock:
+            missed = self.last_none_at is not None
+        if missed:
+            self._broadcast_missed_proofread_if_ready()
+            return
+        _schedule_proofread_again()
+
+    def stop_proofread_timer(self) -> None:
+        """Stop the missed-lint wait. DeadlineThread.stop drops the callback."""
+        with self._miss_lock:
+            timer = self._proofread_timer
+            self._proofread_timer = None
+            self.last_none_at = None
+        if timer is None:
+            return
+        timer.stop()
+
+    def _arm_proofread_timer_locked(self, delay: float) -> None:
+        timer = self._proofread_timer
+        if timer is None:
+            timer = DeadlineThread(self._broadcast_missed_proofread_if_ready, name="harper-proofread-again")
+            self._proofread_timer = timer
+        timer.arm(delay)
+
+    def _broadcast_missed_proofread_if_ready(self) -> None:
+        if not self.is_ready():
+            return
+        with self._miss_lock:
+            last_none_at = self.last_none_at
+            if last_none_at is None:
+                return
+            remaining = _HARPER_PROOFREAD_AGAIN_DELAY_SEC - (time.monotonic() - last_none_at)
+            if remaining > 0:
+                self._arm_proofread_timer_locked(remaining)
+                return
+            self.last_none_at = None
+        _schedule_proofread_again()
 
 
 runtime = HarperRuntime()
@@ -943,6 +1010,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         none_reason = box.get("none_reason")
     except HarperLockTimeoutError:
         grammar_obs("harper_try_lint_none", reason="lock_timeout", ensure_submitted=False)
+        runtime.note_missed_lint()
         return None
     except Exception:
         # Do not restart harper-ls (Popen) on the linguistic thread: the
@@ -952,15 +1020,19 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         # a give-up marker so the caller caches it in memory only (not saved
         # with the document) and moves on to sentences behind it.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
+        runtime.failed_lints[text] += 1
+        gave_up = runtime.failed_lints[text] >= _MAX_LINT_FAILURES
+        if not gave_up:
+            runtime.note_missed_lint()
         runtime.mark_idle()
         harper_ensure_ready_async(user_config_dir, bcp47)
-        runtime.failed_lints[text] += 1
-        if runtime.failed_lints[text] >= _MAX_LINT_FAILURES:
+        if gave_up:
             log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
             return {"errors": [], "gave_up": True}
         return None
 
     if res is None:
+        runtime.note_missed_lint()
         submitted = harper_ensure_ready_async(user_config_dir, bcp47)
         if none_reason != "dead_client":
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
