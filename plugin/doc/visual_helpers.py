@@ -34,7 +34,12 @@ from plugin.framework.doc_type import (
     is_writer,
 )
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.text_helpers import FAILED, KeepViewSelection
+from plugin.doc.text_helpers import (
+    FAILED,
+    KeepViewSelection,
+    writer_copied_masters,
+    writer_copy_anchor_text,
+)
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
@@ -648,10 +653,16 @@ def list_graphic_objects(doc: Any, doc_type: str | None = None) -> list[GraphicE
         # name map gives flies their draw-page index while the service probe adds only real draw
         # pictures: Word pictures with rotation or effects stay SdrGrafObj on import
         # (sw/source/writerfilter/dmapper/GraphicImport.cxx, fdo#70457) and are not in getGraphicObjects().
+        # Skip Writer SwDrawVirtObj layout copies so a picture in a header, footer, or repeated
+        # table heading row is listed once at its real master slot.
         draw_page = doc.getDrawPage()
+        masters_cache: list[tuple[Any, list[Any]]] = []
         for i in range(draw_page.getCount()):
             shape = draw_page.getByIndex(i)
             if shape.supportsService(DRAW_GRAPHIC_SERVICE):
+                anchor_text = writer_copy_anchor_text(shape)
+                if anchor_text is not None and writer_copied_masters(shape, anchor_text, masters_cache):
+                    continue
                 item = GraphicEntry((shape.getName(), shape))
                 item.shape_index = i
                 graphics.append(item)
