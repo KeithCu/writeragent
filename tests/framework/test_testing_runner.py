@@ -809,30 +809,52 @@ def test_sharded_path_filters_run_each_shards_file_and_fail_on_typo(
 
 
 @pytest.mark.parametrize(
-    ("filters", "expected_missing", "expected_absent"),
+    ("filters", "expected_suite"),
     [
-        (["test_ok", "test_typo"], "test_typo", "test_ok"),
-        (["tests/test_ok_uno.py", "test_ok", "test_typo"], "test_typo", "test_ok"),
-        (["tests/test_ok_uno.test_ok,test_typo"], "tests/test_ok_uno.test_typo", "test_ok,"),
-        (["test_ok_uno.test_ok,test_typo"], "test_ok_uno.test_typo", "test_ok,"),
-        (["tests/test_ok_uno.test_ok", "tests/test_ok_uno.test_typo"], "tests/test_ok_uno.test_typo", "test_ok'"),
-        (["tests/test_ok_uno.py.test_ok,test_typo"], "tests/test_ok_uno.test_typo", "test_ok,"),
+        (["test_ok", "test_typo"], "discovery"),
+        (["tests/test_ok_uno.py", "test_ok", "test_typo"], "discovery"),
+        (["tests/test_ok_uno.test_ok,test_typo"], "test_ok_uno"),
+        (["tests/test_ok_uno.py.test_ok,test_typo"], "test_ok_uno"),
     ],
 )
 def test_unmatched_function_selector_beside_matching_selector_fails_the_run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     filters: list[str],
-    expected_missing: str,
-    expected_absent: str,
+    expected_suite: str,
 ) -> None:
     summary = _run_filter_discovery(monkeypatch, tmp_path, ("test_ok_uno.py",), filters)
     assert summary.get("total_failed") == 1
     assert summary.get("total_passed") == 0
-    assert [s["name"] for s in summary["suites"]] == ["discovery"]
+    assert [s["name"] for s in summary["suites"]] == [expected_suite]
     msg = summary["suites"][0]["log"][0]
-    assert expected_missing in msg
-    assert expected_absent not in msg
+    assert "['test_typo']" in msg
+    assert "tier='all'" in msg
+
+
+def test_dotted_typo_in_skip_native_run_all_facade_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    suites = {
+        "test_a_uno.py": (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_ok(ctx):\n"
+            "    pass\n"
+        ),
+        "test_fac_uno.py": (
+            "SKIP_NATIVE_RUN_ALL = True\n"
+            "def test_real(ctx):\n"
+            "    pass\n"
+        ),
+    }
+    summary = _run_filter_discovery(
+        monkeypatch, tmp_path, suites, ["test_ok", "tests/test_fac_uno.test_typo"]
+    )
+    assert summary.get("total_failed") == 1
+    by_name = {s["name"]: s for s in summary["suites"]}
+    assert by_name["test_fac_uno"]["failed"] == 1
+    assert "['test_typo']" in by_name["test_fac_uno"]["log"][0]
 
 
 def test_unmatched_packet_and_case_id_beside_match_fail_the_run(

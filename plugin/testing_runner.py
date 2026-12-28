@@ -1024,15 +1024,6 @@ def _function_name_matches(name: str, filters: Sequence[str]) -> bool:
     return False
 
 
-def _test_def_names(full_path: str) -> list[str]:
-    """Return ``def test_*`` names found in *full_path*, or [] if unreadable."""
-    try:
-        source = Path(full_path).read_text(encoding="utf-8")
-    except OSError:
-        return []
-    return re.findall(r"(?m)^\s*def (test_\w*)", source)
-
-
 def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
     """True if this UNO file should load given CLI filters (path or test selector)."""
     if not filters:
@@ -1050,7 +1041,14 @@ def _module_matches_filters(full_path: str, filters: Sequence[str]) -> bool:
         return True
     if not func_filters:
         return False
-    return any(_function_name_matches(def_name, func_filters) for def_name in _test_def_names(full_path))
+    try:
+        source = Path(full_path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    for def_name in re.findall(r"(?m)^\s*def (test_\w*)", source):
+        if _function_name_matches(def_name, func_filters):
+            return True
+    return False
 
 
 def _unmatched_filter_error(
@@ -1062,51 +1060,17 @@ def _unmatched_filter_error(
     of reading as a pass. Takes the full discovered set, because a matching
     suite or test may belong to another shard.
     """
-    func_filters = set(_test_function_filters(filters))
-    defs_cache: dict[str, list[str]] = {}
-
-    def defs_for(path: str) -> list[str]:
-        if path not in defs_cache:
-            defs_cache[path] = _test_def_names(path)
-        return defs_cache[path]
-
-    unmatched_paths: list[str] = []
-    unmatched_funcs: list[str] = []
-    for token in filters:
-        parsed = _parse_dotted_selector(token)
-        if parsed is not None:
-            file_tok, funcs = parsed
-            matching_paths = [
-                path for path in candidates if _paths_refer_to_same_uno_file(path, file_tok)
-            ]
-            if not matching_paths:
-                unmatched_paths.append(token)
-                continue
-            defined = {name for path in matching_paths for name in defs_for(path)}
-            stem = file_tok[:-3]
-            unmatched_funcs.extend(f"{stem}.{fn}" for fn in funcs if fn not in defined)
-            continue
-        if token in func_filters:
-            if not any(
-                _function_name_matches(def_name, [token])
-                for path in candidates
-                for def_name in defs_for(path)
-            ):
-                unmatched_funcs.append(token)
-            continue
-        norm_tok = token.replace("\\", "/")
-        if not any(norm_tok in path.replace("\\", "/") for path in candidates):
-            unmatched_paths.append(token)
-
-    parts: list[str] = []
-    if unmatched_paths:
-        parts.append(
-            "No native test suites matched path filter(s) %r "
-            "(to run one test, use path/test_file.test_name)" % (unmatched_paths,)
-        )
-    if unmatched_funcs:
-        parts.append("No native tests matched filter(s) %r" % (unmatched_funcs,))
-    return "; ".join(parts) if parts else None
+    unmatched = [
+        token
+        for token in filters
+        if not any(_module_matches_filters(path, [token]) for path in candidates)
+    ]
+    if not unmatched:
+        return None
+    return (
+        "No native test suites or tests matched filter(s) %r (tier=%r) "
+        "(to run one test, use path/test_file.test_name)" % (unmatched, _office.options.tier)
+    )
 
 
 # Only these modules run under ``--user-profile`` (and they are skipped otherwise).
@@ -2138,15 +2102,11 @@ def run_module_suite(
     )
     name_filters = _test_function_filters(options.filters)
     dotted_funcs = _dotted_functions_for(str(getattr(module, "__file__", "") or ""), options.filters)
+    missing: list[str] = []
     if dotted_funcs is not None:
+        # Check names before the tier filter so a nightly test named under --tier pr is only skipped.
         defined_names = {tf.__name__ for tf in test_funcs}
-        missing_dotted = [fn for fn in dotted_funcs if fn not in defined_names]
-        if missing_dotted:
-            msg = f"No tests matched filters {missing_dotted!r} (tier={options.tier!r}) in {name}"
-            _progress(f"SUITE filter miss {name}: {missing_dotted} tier={options.tier}")
-            set_windows_notebook_host(False)
-            _progress(f"SUITE end {name} passed=0 failed=1")
-            return 0, 1, [msg]
+        missing = [fn for fn in dotted_funcs if fn not in defined_names]
         exact_dotted = set(dotted_funcs)
         selected = [tf for tf in test_funcs if tf.__name__ in exact_dotted]
     elif options.exact_function_names:
@@ -2164,9 +2124,10 @@ def run_module_suite(
             _progress(
                 f"SUITE skipping {len(dropped)} test(s) outside tier={options.tier} in {name}: {', '.join(dropped)}"
             )
-    if (dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected:
-        msg = f"No tests matched filters {(dotted_funcs or name_filters)!r} (tier={options.tier!r}) in {name}"
-        _progress(f"SUITE filter miss {name}: {name_filters} tier={options.tier}")
+    if missing or ((dotted_funcs is not None or name_filters or options.exact_function_names or options.tier != "all") and not selected):
+        reported = missing or dotted_funcs or name_filters
+        msg = f"No tests matched filters {reported!r} (tier={options.tier!r}) in {name}"
+        _progress(f"SUITE filter miss {name}: {reported} tier={options.tier}")
         set_windows_notebook_host(False)
         _progress(f"SUITE end {name} passed=0 failed=1")
         return 0, 1, [msg]
@@ -2588,7 +2549,10 @@ def run_all_tests(ctx: Any) -> str:
                         # modules via ``run_calc_tests`` / ``run_integration_tests`` and must not
                         # run here — ``'_uno.py' in filename`` matches it, but it has no
                         # ``@native_test`` and the generic fallback name would not map to those runners.
-                        if getattr(test_module, "SKIP_NATIVE_RUN_ALL", False):
+                        if (
+                            getattr(test_module, "SKIP_NATIVE_RUN_ALL", False)
+                            and _dotted_functions_for(module_path, options.filters) is None
+                        ):
                             continue
 
                         suite_name = sys_module_name.replace("plugin.tests.", "")
