@@ -1,4 +1,4 @@
-name: Pytest Coverage
+name: Coverage
 
 on:
   schedule:
@@ -11,10 +11,10 @@ concurrency:
 
 jobs:
   coverage:
-    name: Pytest coverage (ubuntu-26.04)
+    name: Coverage (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Full unit suite with --cov; leave setup headroom on top of the local ~5 minute run.
-    timeout-minutes: 40
+    # Unit coverage, then both PR-tier UNO shards' worth of tests on 3 workers, plus setup.
+    timeout-minutes: 100
 
     defaults:
       run:
@@ -50,14 +50,46 @@ jobs:
         run: |
           make vendor manifest compile-translations
 
-      - name: Run unit tests with coverage
-        timeout-minutes: 25
-        run: make coverage PYTEST_WORKERS=6
+      - name: Build & install WriterAgent extension
+        run: |
+          make build
+          make register-built-oxt
+          unopkg list > "$RUNNER_TEMP/unopkg-list.txt"
+          grep "org.extension.writeragent" "$RUNNER_TEMP/unopkg-list.txt"
+
+      - name: Install coverage for LibreOffice Python
+        run: |
+          VER="$(.venv/bin/python scripts/coverage_all.py pin)"
+          LO_PY="$(.venv/bin/python scripts/lo_paths.py find lo-python)"
+          if "$LO_PY" -c "import coverage, sys; raise SystemExit(0 if coverage.__version__ == '${VER}' else 1)"; then
+            echo "LibreOffice Python already has coverage ${VER}"
+          else
+            sudo "$(command -v uv)" pip install --python "$LO_PY" --break-system-packages "coverage==${VER}"
+          fi
+
+      - name: Run unit and UNO tests with coverage
+        timeout-minutes: 80
+        run: |
+          # matplotlib.pyplot's first import scans fonts and can exceed the UNO watchdog.
+          export MPLCONFIGDIR="${RUNNER_TEMP}/matplotlib"
+          export MPLBACKEND=Agg
+          mkdir -p "$MPLCONFIGDIR"
+          .venv/bin/python -c "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot"
+          # Time-limit only the UNO step so a hang still reaches coverage_all.py finish.
+          make coverage-all PYTEST_WORKERS=6 COVERAGE_UNO_TIMEOUT="timeout -k 60 50m"
 
       - name: Upload coverage HTML
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: pytest-coverage-html-${{ github.run_id }}
+          name: coverage-html-${{ github.run_id }}
           path: htmlcov/
           if-no-files-found: warn
+
+      - name: Upload UNO worker logs on failure or cancel
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: uno-worker-logs-coverage-${{ github.run_id }}
+          path: /tmp/writeragent-test-uno-logs-*
+          if-no-files-found: ignore
