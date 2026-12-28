@@ -129,7 +129,7 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
 - **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
 - **MCP agents on slides and drawings**, and with Track Changes on.
-- **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run.
+- **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run. A later run also killed harper-ls and the Python child in a real LibreOffice ([LibrePy and LibreHarper](librepy-libreharper-fuzzing.md)).
 
 ## Ideas for later
 
