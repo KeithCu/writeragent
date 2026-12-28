@@ -20,7 +20,7 @@ For LibreHarper the real harper-ls ran, and the wavy lines were counted on a pic
 | Part | Sessions | What happened in them |
 |---|---|---|
 | LibrePy in Calc | about 100, 25 steps each | formulas of ten kinds typed, edited, copied, undone; data changed; rows moved; sheets copied; the editor, scripts, settings, the sidebar; session reset; Python child killed; save and reopen as .ods and .xlsx |
-| LibrePy in Writer | about 60 | imported notebooks run, stopped and run from a cell; LaTeX; scripts; text analytics; typing in between; save and reopen |
+| LibrePy in Writer | about 90 | imported notebooks run, stopped and run from a cell; LaTeX; scripts; text analytics; typing in between; save and reopen |
 | The script window with pywebview | about 25 | cells and scripts opened, typed, saved, left unsaved, closed; the window's process killed |
 | LibreHarper in Writer | about 40, 30 steps each | typing at the end and in the middle, cut, paste, undo, up to three documents, harper-ls killed, save and reopen, the spelling dialog |
 
@@ -36,14 +36,15 @@ By hand, each once or a few times:
 
 ## What it found
 
-Hardly any of it came from the random steps. Most came from looking at a plain situation that no test had: a new document closed again, two extensions installed, a formula filled down, a note typed under a notebook. Some examples:
+Little of it came from the random steps. Most came from looking at a plain situation that no test had: a new document closed again, two extensions installed, a formula filled down, a note typed under a notebook. Some examples:
 
 - Two extensions that share the package name `plugin` stop each other from loading. unopkg installs them without a word.
 - A new spreadsheet counted as changed before the user did anything.
 - Cells with the same code couldn't be told apart, so their spills kept old numbers.
-- Running a notebook again removed the user's text below a cell.
+- Running a notebook again removed the user's text and tables below a cell.
+- After harper-ls died, it was running again within a second, but some paragraphs kept no wavy lines until somebody edited them. Only the random sessions showed this.
 
-What held up: killed Python children and killed harper-ls, quitting in the middle of work, the converters, saving and reopening, and the position of the wavy lines with any kind of character.
+What held up: killed Python children, quitting in the middle of work, the converters, saving and reopening, and the position of the wavy lines with any kind of character.
 
 ## Things to know for the next run
 
@@ -57,6 +58,7 @@ What held up: killed Python children and killed harper-ls, quitting in the middl
 - `[eng M few]` Put the session scripts into the repository as a run by hand, like the sidebar fuzzer, so that LibrePy.oxt and LibreHarper.oxt get random use before each release.
 - `[eng S many]` Install the three extensions in pairs in the nightly tests, in both orders, and create one service of each.
 - `[eng S many]` After each random session, close the untouched documents and expect no question about saving.
+- `[eng S few]` Look again if either shows up once more: LibreOffice aborted once in about 90 Writer sessions, right after Run All in a notebook, and froze once in about 300 starts with LibreHarper. Neither came back in directed tries.
 - `[eng S few]` Run both extensions on Windows and macOS. Paths, the download and the script window differ there; only Linux was tried.
 - `[eng S few]` Update an installed LibrePy or LibreHarper to a newer version while LibreOffice holds documents from the old one.
 - `[eng S few]` Try LibrePy with a user interface in another language. Texts in dialogs were only looked at in English.
