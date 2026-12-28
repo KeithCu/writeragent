@@ -1161,7 +1161,7 @@ class _DocumentProxy:
         return _result(call_host_tool("document_open", path=path, as_template=as_template))
 
     def redo(self, *, steps: int | None = None) -> _Item:
-        """Redo the last undone change(s) in the document (all document types). Same caution as document_undo: the stack is shared with the user's edits — redo only what you yourself just undid, and tell the user.
+        """Redo the last undone change(s) in the document (all document types). The redo list is emptied by any later edit, including the user's — redo only what you yourself just undid, and tell the user.
 
         Args:
             steps (optional): Number of steps to redo (default: 1).
@@ -1190,13 +1190,14 @@ class _DocumentProxy:
         """
         return _result(call_host_tool("document_set_properties", title=title, subject=subject, author=author, description=description, keywords=keywords, user_defined=user_defined, remove_user_defined=remove_user_defined))
 
-    def undo(self, *, steps: int | None = None) -> _Item:
-        """Undo the last change(s) in the document (all document types). CAUTION: the undo stack interleaves YOUR edits with the user's own edits — call this only immediately after an edit of yours went wrong, undo exactly the steps you caused, and tell the user what you undid. Result reports undone plus can_undo/can_redo.
+    def undo(self, *, steps: int | None = None, user_asked: bool | None = None) -> _Item:
+        """Undo the last change(s) you made in the document (all document types). Only your own edits are undone; if the user changed the document afterwards, nothing is undone unless user_asked is true. Result reports undone plus can_undo/can_redo.
 
         Args:
             steps (optional): Number of steps to undo (default: 1).
+            user_asked (optional): Set to true only when the user asked to undo their own change.
         """
-        return _result(call_host_tool("document_undo", steps=steps))
+        return _result(call_host_tool("document_undo", steps=steps, user_asked=user_asked))
 
 document = _DocumentProxy()
 

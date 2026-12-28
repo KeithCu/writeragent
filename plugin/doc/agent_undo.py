@@ -2,12 +2,15 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-document undo snapshots for /undo (last agent edit as one step).
+"""Per-document undo snapshots for /undo and for ``document_undo``.
 
 Undo titles are the only cheap stack identity UNO exposes; we refuse when the
 current stack no longer matches the recorded ``after`` snapshot. When the undo
-stack hits LibreOffice's cap (default 100) and a new step's title matches a
-step that fell off the bottom, ``after`` can equal ``before`` and we record nothing.
+stack hits LibreOffice's cap (default 100, ``Office.Common/Undo/Steps`` in
+``officecfg/registry/schema/org/openoffice/Office/Common.xcs``) and a new
+step's title matches a step that fell off the bottom, ``after`` can equal
+``before`` and we record nothing. ``document_undo`` keeps a separate record of
+how many steps at the top of each document's stack are the agent's.
 Module-level entries are tiny and are not pruned when a document closes.
 """
 
@@ -41,6 +44,17 @@ _records: dict[str, _AgentUndoRecord] = {}
 _pending_before: dict[str, tuple[str, ...]] = {}
 
 
+@dataclass(frozen=True)
+class _ToolUndoRecord:
+    titles: tuple[str, ...]
+    steps: int
+
+
+# Separate from ``_records``: /undo undoes one sidebar turn, while
+# ``document_undo`` may walk several consecutive agent tool edits.
+_tool_records: dict[str, _ToolUndoRecord] = {}
+
+
 def compute_undo_steps(before: tuple[str, ...], after: tuple[str, ...]) -> int:
     """Smallest k>0 with after[k:] == before[:len(after) - k] (newest-first stacks)."""
     # Match prefix of ``before`` to suffix of ``after``: new undo steps sit at the
@@ -50,6 +64,71 @@ def compute_undo_steps(before: tuple[str, ...], after: tuple[str, ...]) -> int:
         if after[k:] == before[:tail]:
             return k
     return 0
+
+
+def record_tool_mutation(
+    doc: Any,
+    before: tuple[str, ...] | None,
+    after: tuple[str, ...] | None,
+) -> None:
+    """Remember the undo list after a mutating tool and how many top steps are the agent's.
+
+    When *before* equals the remembered list, the new steps add to the count.
+    When it does not, the user changed the document in between, so the count
+    starts again with the new steps. Unreadable titles, or a stack change
+    ``compute_undo_steps`` cannot measure, drop the record so ``document_undo``
+    refuses.
+    """
+    key = compute_doc_key(doc)
+    if not is_cacheable_doc_key(key):
+        return
+    if before is None or after is None:
+        _tool_records.pop(key, None)
+        return
+    if after == before:
+        return
+    new_steps = compute_undo_steps(before, after)
+    if new_steps <= 0:
+        _tool_records.pop(key, None)
+        return
+    prev = _tool_records.get(key)
+    own = prev.steps + new_steps if prev is not None and before == prev.titles else new_steps
+    _tool_records[key] = _ToolUndoRecord(titles=after, steps=min(own, len(after)))
+
+
+def tool_undo_record(doc: Any) -> tuple[tuple[str, ...], int] | None:
+    """Remembered undo titles and own-step count for *doc*, or None when nothing is remembered."""
+    key = compute_doc_key(doc)
+    if not is_cacheable_doc_key(key):
+        return None
+    record = _tool_records.get(key)
+    if record is None:
+        return None
+    return record.titles, record.steps
+
+
+def remember_tool_undo_after(doc: Any, undone: int | None) -> None:
+    """Store the shorter undo list and remaining own-step count after ``document_undo``.
+
+    *undone* is None when undo failed mid-call: the remaining count is then
+    unknown, so the record is dropped and the next ``document_undo`` refuses.
+    """
+    key = compute_doc_key(doc)
+    if not is_cacheable_doc_key(key):
+        return
+    if undone is None:
+        _tool_records.pop(key, None)
+        return
+    record = _tool_records.get(key)
+    after = undo_titles(doc)
+    if record is None or after is None:
+        _tool_records.pop(key, None)
+        return
+    remaining = record.steps - undone
+    if remaining <= 0:
+        _tool_records.pop(key, None)
+        return
+    _tool_records[key] = _ToolUndoRecord(titles=after, steps=remaining)
 
 
 def record_agent_turn_before(doc: Any) -> None:

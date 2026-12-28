@@ -1062,8 +1062,51 @@ class ToolRegistry:
             timeout = float(tool.timeout or 0.0)
 
             # Invoking runner via a zero-argument closure prevents keyword parameter collisions with caller kwargs.
+            # document_undo / document_redo move the stack themselves and must not
+            # be counted as agent edits.
+            track_undo = (
+                ctx.doc is not None
+                and tool.detects_mutation(kwargs)
+                and tool_name not in ("document_undo", "document_redo")
+            )
+
+            def _undo_titles_now() -> tuple[str, ...] | None:
+                # lazy: plugin.doc.compound_undo is UNO-backed; framework.tool stays
+                # importable without it. Async tools run this on a worker, so the
+                # title read is marshalled onto the UI thread.
+                from plugin.doc.compound_undo import undo_titles
+
+                try:
+                    if main.is_current():
+                        return undo_titles(ctx.doc)
+                    return main.call(undo_titles, ctx.doc)
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
+                    log.exception("Could not read undo titles for document_undo tracking")
+                    return None
+
             def _run_tool() -> Any:
-                return runner(ctx, **kwargs)
+                if not track_undo:
+                    return runner(ctx, **kwargs)
+                before = _undo_titles_now()
+                try:
+                    return runner(ctx, **kwargs)
+                finally:
+                    # lazy: agent_undo is WriterAgent-only and imports compound_undo.
+                    # record_tool_mutation reads RuntimeUID, so async tools marshal it.
+                    from plugin.doc.agent_undo import record_tool_mutation
+
+                    after = _undo_titles_now()
+                    try:
+                        if main.is_current():
+                            record_tool_mutation(ctx.doc, before, after)
+                        else:
+                            main.call(record_tool_mutation, ctx.doc, before, after)
+                    except Exception as exc:
+                        if is_disposal(exc):
+                            raise
+                        log.exception("Could not record undo titles after a mutating tool")
 
             if bypass_thread_guard or tool.is_async():
                 result = self._execute_with_timeout(_run_tool, timeout, tool_name)

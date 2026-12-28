@@ -35,7 +35,7 @@ def test_undo_refuses_the_users_reject_of_an_agent_change_uno(ctx, doc):
     reject_all_changes(doc, ctx)
     assert list_redlines(doc) == []
 
-    res = Undo().execute(native_writer_tool_context(doc, ctx))
+    res = Undo().execute(native_writer_tool_context(doc, ctx), user_asked=True)
 
     assert res["status"] == "error" and res["code"] == "UNDO_USER_REVIEW", res
     assert list_redlines(doc) == [], "the rejected agent change must not come back"
@@ -148,12 +148,31 @@ def test_document_undo_redo_refuse_while_user_types_uno(ctx, doc):
         _end_calc_cell_entry(doc)
 
     sheet.getCellRangeByName("G1").setString("after-entry")
-    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    undone = execute_calc_tool(doc, ctx, "document_undo", {"user_asked": True})
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert sheet.getCellRangeByName("G1").getString() == ""
     redone = execute_calc_tool(doc, ctx, "document_redo", {})
     assert redone.get("status") == "ok" and redone.get("redone") == 1, redone
     assert sheet.getCellRangeByName("G1").getString() == "after-entry"
+
+
+@native_test
+@with_native_doc("calc", hidden=False)
+def test_document_undo_refuses_after_user_edit_uno(ctx, doc):
+    """Agent write, then a user cell edit: document_undo refuses; user_asked undoes the user cell."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    doc.getUndoManager().clear()
+    written = execute_calc_tool(doc, ctx, "write_range", {"range": ["F9"], "values": [["agent"]]})
+    assert written.get("status") == "ok", written
+    sheet.getCellRangeByName("G1").setString("user")
+    refused = execute_calc_tool(doc, ctx, "document_undo", {})
+    assert refused.get("status") == "error" and refused.get("code") == "UNDO_USER_EDIT", refused
+    assert sheet.getCellRangeByName("F9").getString() == "agent"
+    assert sheet.getCellRangeByName("G1").getString() == "user"
+    asked = execute_calc_tool(doc, ctx, "document_undo", {"user_asked": True})
+    assert asked.get("status") == "ok" and asked.get("undone") == 1, asked
+    assert sheet.getCellRangeByName("G1").getString() == ""
+    assert sheet.getCellRangeByName("F9").getString() == "agent"
 
 
 @native_test
@@ -199,7 +218,7 @@ def test_document_undo_keeps_calc_cursor_after_row_insert_uno(ctx, doc):
 
     _goto_cell(ctx, controller, "B7")
     sheet.getRows().insertByIndex(0, 1)
-    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    undone = execute_calc_tool(doc, ctx, "document_undo", {"user_asked": True})
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     addr = controller.getSelection().getRangeAddress()
     assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 6, 1, 6)
@@ -209,7 +228,7 @@ def test_document_undo_keeps_calc_cursor_after_row_insert_uno(ctx, doc):
     execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
     execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
     sheet.getRows().insertByIndex(0, 1)
-    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    undone = execute_calc_tool(doc, ctx, "document_undo", {"user_asked": True})
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     addr = controller.getSelection().getRangeAddress()
     assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 4, 1, 8)
@@ -226,7 +245,7 @@ def test_document_undo_keeps_writer_cursor_uno(ctx, doc):
     paragraphs[-1].setString("Last edited")
     controller = doc.getCurrentController()
     controller.getViewCursor().gotoRange(paragraphs[0].getStart(), False)
-    undone = TestingFactory.execute_tool(doc, ctx, "document_undo", {}, doc_type="writer")
+    undone = TestingFactory.execute_tool(doc, ctx, "document_undo", {"user_asked": True}, doc_type="writer")
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     paragraphs = _writer_paragraphs(doc)
     assert paragraphs[-1].getString() == "Last"
