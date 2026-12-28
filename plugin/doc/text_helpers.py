@@ -1074,12 +1074,25 @@ def drop_guard_paragraph(text_obj: Any, guard: Any) -> None:
     # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
     if len(paras) >= 2 and supports_service(paras[-2], TEXT_TABLE_SERVICE):
         return
-    # Nothing was imported (or the whole text was emptied): deleting the break would then cover
-    # the whole text and take the shapes. SwXParagraph::dispose calls DelFullPara
-    # (sw/source/core/unocore/unoparagraph.cxx:1184), removing the guard node without joining so
-    # the surviving first paragraph keeps its anchored objects, page style, and direct properties.
+    # Nothing was imported (or the whole text was emptied): deleting the break directly would cover
+    # the whole text and take every anchored shape. When the guard paragraph itself carries no
+    # anchored object, SwXParagraph::dispose calls DelFullPara
+    # (sw/source/core/unocore/unoparagraph.cxx:1184), removing only the guard node without joining
+    # so the first paragraph keeps its anchored objects, page style, and direct properties. When an
+    # AT_CHARACTER shape (such as a header watermark) landed on the guard paragraph when the break
+    # was inserted, disposing the guard would delete it; open an empty break at the start, join the
+    # guard onto the middle paragraph so all shapes meet there, and dispose the empty leading node.
     if len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras):
-        paras[1].dispose()
+        guard_has_obj = anchors_paragraph_objects(paras[1]) or any(
+            kind == "Frame" for _portion, kind in iter_portions(paras[1].createEnumeration())
+        )
+        if not guard_has_obj:
+            paras[1].dispose()
+            return
+        text_obj.insertControlCharacter(text_obj.getStart(), _PARAGRAPH_BREAK, False)
+        guard.goLeft(1, True)
+        guard.setString("")
+        next(iter_elements(text_obj.createEnumeration())).dispose()
         return
     guard.goLeft(1, True)
     guard.setString("")
