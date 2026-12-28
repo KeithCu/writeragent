@@ -1583,6 +1583,7 @@ def test_delete_ignores_unrelated_list_before_own_reply() -> None:
     assert {"shown_after_delete_reply": "B", "text": "b0"} in out["sent"]
     assert out["selectValue"] == "B"
     assert out["text"] == "b0"
+    assert [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "select_script" and m.get("name") == ""] == []
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -1690,3 +1691,82 @@ def test_request_save_keeps_current_name_when_later_load_shares_the_poll() -> No
     saves = [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
     assert saves == [{"type": "save_script", "name": "A", "code": "a_edit", "origin": "user", "requested": True}]
     assert out["text"] == "b0"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_run_stored_then_save_list_in_one_poll_keeps_saved_text() -> None:
+    sections = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a0", "b": "b0"}}]
+    saved = [{"id": "user", "title": "My Scripts", "scripts": {"a": "a2", "b": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "a", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections)}, selected_script_name: "a"}});
+        type("a1");
+        el("btn-run").click();
+        type("a2");
+        el("btn-save").click();
+        await deliverBatch([
+          {{type: "script_stored", session_id: "s1", name: "a", code: "a1"}},
+          {{type: "scripts_list", session_id: "s1", reply_to: lastReq, sections: {json.dumps(saved)}, selected_script_name: "a", status_ok_text: "Saved"}},
+        ]);
+        snap("after_save");
+        el("script-select").value = "b";
+        el("script-select").trigger("change");
+        el("script-select").value = "a";
+        el("script-select").trigger("change");
+        """,
+        include_scripts_manager=True,
+    )
+    assert out["snaps"]["after_save"]["text"] == "a2"
+    assert out["text"] == "a2"
+    assert out["dirty"] is False
+    assert out["selectValue"] == "a"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_delete_error_then_list_in_one_poll_keeps_shown_script() -> None:
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        await deliverBatch([
+          {{type: "error", session_id: "s1", reply_to: lastReq, message: "The script list update timed out."}},
+          {{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}},
+        ]);
+        sent.push({{shown: win.waShownScript(), select: el("script-select").value}});
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown": "A", "select": "A"} in out["sent"]
+    assert [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "select_script" and m.get("name") == ""] == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_save_as_during_delete_keeps_new_name_across_older_list() -> None:
+    sections_ab = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0", "B": "b0"}}]
+    out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        sent.push({{shown_after_save_as: win.waShownScript()}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        sent.push({{shown_after_old_list: win.waShownScript()}});
+        type("x_more");
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"shown_after_save_as": "X"} in out["sent"]
+    assert {"shown_after_old_list": "X"} in out["sent"]
+    saves = [m for m in out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
+    assert saves[-1] == {"type": "save_script", "name": "X", "code": "x_more", "origin": "user", "requested": False}

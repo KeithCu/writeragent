@@ -315,7 +315,7 @@
       }
     }
     // Keep LibreOffice's selection in step when the window stays on another script than the list named.
-    if (!sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
+    if (pendingDelete === null && !sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
       sendSelectScript(currentSelectedName);
     }
   }
@@ -481,15 +481,7 @@
     }
   }
 
-  window.handleScriptsManagerMessage = function(msg) {
-    if (Array.isArray(msg)) {
-      for (var i = 0; i < msg.length; i++) {
-        handleScriptsManagerMessages(msg[i]);
-      }
-    } else {
-      handleScriptsManagerMessages(msg);
-    }
-  };
+  window.handleScriptsManagerMessage = handleScriptsManagerMessages;
 
   // Script the editor text belongs to: "" while a delete is in flight so Run skips storing;
   // a name missing from the list when that script can no longer be read so the host refuses.
@@ -507,9 +499,9 @@
     var select = getSelectEl();
     if (!select) return;
 
-    var lastVal = currentSelectedName || select.value || "";
-    if (!lastVal && selectedScriptName) {
-      lastVal = selectedScriptName;
+    var lastVal = currentSelectedName;
+    if (!lastVal && pendingDelete === null) {
+      lastVal = select.value || selectedScriptName || "";
     }
 
     select.innerHTML = "";
@@ -535,28 +527,15 @@
     }
 
     var restored = false;
-    if (pendingDelete !== null) {
-      // An older list still names the script being deleted, or another row.
-      // A script picked while Delete was in flight keeps that name.
-      if (currentSelectedName && scriptIndex[currentSelectedName]) {
-        select.value = currentSelectedName;
-      } else {
-        select.value = "";
-        currentSelectedName = "";
-      }
-      updateDeleteButtonVisibility();
-      updateToolbarState();
-      syncDropdownOnly = false;
-      return;
-    }
     if (lastVal && scriptIndex[lastVal]) {
       select.value = lastVal;
       currentOrigin = scriptIndex[lastVal].origin;
       restored = true;
     }
-    if (!restored && currentSelectedName) {
+    if (!restored && (currentSelectedName || pendingDelete !== null)) {
       // Keep the shown script name when the new list omits it; adopting another
       // row here would store this editor's text over that script on Run or Save.
+      // A Delete in flight also adopts no row.
       select.value = "";
       updateDeleteButtonVisibility();
       updateToolbarState();

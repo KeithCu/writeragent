@@ -74,6 +74,51 @@ def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     assert refreshed["code"] == "saved-edit"
 
 
+@pytest.mark.parametrize(
+    "setup",
+    ["inline", "follow"],
+)
+def test_reopened_cell_save_uses_snapshot_after_refresh(setup: str) -> None:
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    if setup == "inline":
+        cell = sheet.getCellByPosition(0, 0)
+        cell.setFormula('=PY("x")')
+        first_plain = False
+        second_plain = False
+        second_code = "edit2"
+    else:
+        code_cell = sheet.getCellByPosition(0, 0)
+        cell = sheet.getCellByPosition(1, 0)
+        code_cell.setString("x")
+        cell.setFormula("=PY($A$1)")
+        first_plain = True
+        second_plain = True
+        second_code = "edit2"
+
+    def open_cell():
+        code, parts, code_cell, code_ref = ed.load_python_cell_editor(doc, cell)
+        with patch.object(ed, "launch_monaco_editor") as launch:
+            ed._launch_editor_with_code(
+                MagicMock(),
+                doc,
+                cell,
+                initial_code=code,
+                parsed_parts=parts,
+                exe="/bin/python",
+                code_cell=code_cell,
+                code_ref=code_ref,
+            )
+        return launch.call_args.kwargs["load_message"], launch.call_args.kwargs["on_save"]
+
+    _load1, save1 = open_cell()
+    load2, save2 = open_cell()
+    assert save1("edit", first_plain, "")["type"] == "saved"
+    refreshed = load2["_refresh"](load2)
+    assert refreshed["code"] == "edit"
+    assert save2(second_code, second_plain, "")["type"] == "saved"
+
+
 def test_same_cell_in_two_untitled_documents_gets_different_target_keys():
     keys = []
     for uid in ("1", "2", "1"):

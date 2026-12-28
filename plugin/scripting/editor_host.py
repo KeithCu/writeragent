@@ -1385,9 +1385,8 @@ def _refresh_load(load: dict[str, Any]) -> dict[str, Any]:
     """Re-read stored text for a load that was built before a save or unsaved-changes question.
 
     An old copy would replace text stored since. ``run_script`` re-reads the selected
-    script here. A queued ``calc_cell`` load carries ``_refresh`` because this module
-    does not own the cell; ``launch_monaco_editor`` drops that callable on the
-    proceed path, where the open already read the stored cell.
+    script here. A ``calc_cell`` load carries ``_refresh`` because this module
+    does not own the cell.
     """
     refresh = load.get("_refresh")
     if callable(refresh):
@@ -1510,11 +1509,8 @@ def launch_monaco_editor(
         msg = failure_message(_("The Python editor exited before it could load your code."), detail=detail)
         return _launch_fail(msg, "Python editor exited early")
 
-    # Re-read run_script before _activate_load ends the old session, and outside the
+    # Re-read stored text before _activate_load ends the old session, and outside the
     # IPC try block so a read failure leaves an open session untouched.
-    # A cell re-read belongs on the queued save path: this open already stored the
-    # cell text, and Save answers through _load_after_save.
-    ipc_message.pop("_refresh", None)
     try:
         ipc_message = _refresh_load(ipc_message)
     except Exception:

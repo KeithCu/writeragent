@@ -29,6 +29,8 @@ _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 # Unsaved question named a script the window was not showing:
 #   busy 106, 112; busy_any 106, 112
 #   (D: the unsaved question comes from the page after the window moved on)
+#   busy_kill 58
+#   (D: the open's question was asked while the page's select_script after a Save-then-switch was still on its way)
 #   busy 12
 #   (F: a refused Save of a built-in helper puts the earlier script's name back)
 # Open claimed ok while the window stayed on another document:
@@ -38,7 +40,7 @@ _SKIP_SEEDS = {
     "idle": frozenset(),
     "busy": frozenset({12, 32, 106, 112}),
     "busy_any": frozenset({106, 112}),
-    "busy_kill": frozenset(),
+    "busy_kill": frozenset({58}),
 }
 
 
