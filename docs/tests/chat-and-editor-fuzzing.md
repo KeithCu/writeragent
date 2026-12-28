@@ -8,7 +8,7 @@ As in [compute fuzzing](compute-fuzzing.md), the bugs are in the *when*: Stop th
 |---|---|
 | [Main thread queue](../../tests/framework/test_main_thread_orders.py) | Workers put work onto LibreOffice's main thread while sends are stopped, time out or end |
 | [Chat](../../tests/chatbot/test_chat_orders.py) | One or two documents chat; the person sends, stops, clears and answers approval cards, and other programs use the tools |
-| [Chat modes](../../tests/chatbot/test_chat_mode_orders.py) | Edit Selection, messages from other documents, voice, pictures, `/compact`, and closing in the middle of it all |
+| [Chat modes](../../tests/chatbot/test_chat_mode_orders.py) | Web Research, Edit Selection, messages from other documents, voice, pictures, `/compact`, and closing in the middle of it all |
 | [Compaction](../../tests/chatbot/test_compaction_orders.py) | Automatic compaction and `/compact`, with Stop or Clear while a summary is being written |
 | [Script editor](../../tests/scripting/test_editor_orders.py) | The person types, saves, runs, switches, creates, deletes, closes and opens something else |
 
@@ -40,7 +40,7 @@ Both use the scheduler of the compute fuzzer, so every lock, wait and sleep is a
 - **The window and LibreOffice agree** on what is open and whether it has unsaved edits.
 - **No exception** reaches LibreOffice, a thread's end or the page.
 
-Whether the checks can be trusted is tested as well: `planted(...)` puts a mistake into the code, and the test passes only when the fuzzer notices.
+Whether the checks can be trusted is tested as well: `planted(...)` puts a mistake into the Python code, `replacements` puts one into the page's JavaScript, and the test passes only when the fuzzer notices.
 
 ## Running it
 
@@ -52,6 +52,10 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 | One seed of a chat part | `WRITERAGENT_CHAT_SEED=17 python -m pytest …` |
 | The editor with more seeds | `WRITERAGENT_EDITOR_ORDERS=200 python -m pytest --timeout=0 tests/scripting/test_editor_orders.py` |
 | One editor seed | `WRITERAGENT_EDITOR_SEED=17 python -m pytest …` |
+
+Use `.venv/bin/python`.
+
+The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more.
 
 `make chat-fuzz` takes turns between the main-thread, chat, chat-mode and compaction orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
 
@@ -67,7 +71,7 @@ On December 27, 2026, with a throwaway version of these tests and trial fixes fo
 | Chat, all modes | more than 23,000 orders |
 | Script editor | about 8,500 orders, nearly two thirds with a busy LibreOffice |
 
-The queue and the chat ended without a failure. In the editor 39 orders still failed. Not all were traced. Those that were turned out to be false alarms or the known limits below.
+The queue and the chat ended without a failure. In the editor 39 orders still failed. Not all were traced. Those that were turned out to be false alarms or things listed under "Known limits".
 
 What it found shows what it's good for:
 
@@ -81,12 +85,14 @@ Many failures were false alarms: the check was too strict, or the pretend person
 
 ## What isn't covered
 
-- **A real model connection.** The client's network code, retries and time limits are replaced.
+- **A real model connection.** The client's network code, retries and time limits are replaced. [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) runs the real `LlmClient` against a local socket server, with cuts, resets and Stop.
 - **A real document.** Edits are noted, not made. [Document fuzzing](document-fuzzing.md) does the opposite.
-- **The real sidebar and window.** Buttons, text boxes, pywebview and the text editor in it are pretend. The [mock sidebar tests](mock-llm-sidebar.md) use the real sidebar, with fixed steps.
+- **The real sidebar and window.** Buttons, text boxes, pywebview and the text editor in it are pretend. The [mock sidebar tests](mock-llm-sidebar.md) use the real sidebar, with fixed steps, and [`make sidebar-fuzz`](mock-llm-sidebar.md#5-real-mouse-random-click-fuzzer-make-sidebar-fuzz) clicks through it at random (Linux only, not in CI). The script window has no such run.
 - **The init script and LaTeX windows.** They share the code of the cell window, but no order opens them.
 
 ### Known limits
+
+When a cell with unsaved edits is opened again and the person answers Save, the new code is stored but the window shows the old code as saved.
 
 These take a lot of bad luck, so they were left alone:
 
@@ -94,6 +100,11 @@ These take a lot of bad luck, so they were left alone:
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
+- A Delete that is still on its way while the name changes, or a Save As is answered, can mark the wrong text as saved.
+- The question about unsaved changes can name a script the window no longer shows.
+- After a refused Save of a built-in helper, that question can name the earlier script.
+
+The full list is in the comment in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py).
 
 ## Ideas for later
 
