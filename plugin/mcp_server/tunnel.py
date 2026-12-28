@@ -55,10 +55,11 @@ def normalize_provider(name: str | None) -> str:
 
 # ── Provider helpers (pure build/parse) ───────────────────────────────
 
-_CLOUDFLARE_QUICK_URL_RE = re.compile(r"(https://[\w.-]+\.trycloudflare\.com)")
-# cloudflared's route box is a line like "INF |  https://host". Any other
-# https:// on the line (docs, 1.1.1.1, API hosts) must not become the MCP URL.
-_CLOUDFLARE_BANNER_URL_RE = re.compile(r"\|\s*(https://[\w.-]+)")
+# RunQuickTunnel writes the public host in a box line like "INF |  https://host"
+# (cmd/cloudflared/tunnel/quick_tunnel.go:215). Request-failure lines carry dest=
+# URLs a visitor controls (connection/quic_connection.go:211), and this address
+# is also the allowed Host the MCP server accepts.
+_CLOUDFLARE_BOX_URL_RE = re.compile(r"^(?:\S+ )?INF \|\s*(https://[\w.-]+)")
 _BORE_URL_RE = re.compile(r"listening at ([\w.\-]+:\d+)")
 # Real `tailscale funnel` (cmd/tailscale/cli/serve_v2.go messageForPort,
 # msgFunnelAvailable) prints the header and the URL on different lines:
@@ -113,13 +114,45 @@ def _cloudflare_host_ok(url: str) -> bool:
 
 
 def parse_cloudflare_url(line: str) -> Optional[str]:
-    """Quick-tunnel host, or a hostname printed in cloudflared's route box."""
-    quick = _CLOUDFLARE_QUICK_URL_RE.search(line)
-    if quick and _cloudflare_host_ok(quick.group(1)):
-        return quick.group(1)
-    banner = _CLOUDFLARE_BANNER_URL_RE.search(line)
-    if banner and _cloudflare_host_ok(banner.group(1)):
-        return banner.group(1)
+    """Quick-tunnel hostname from cloudflared's route box.
+
+    The box is written only by RunQuickTunnel (quick_tunnel.go:215). The host
+    need not be under trycloudflare.com because the quick service returns it.
+    """
+    match = _CLOUDFLARE_BOX_URL_RE.search(line)
+    if match and _cloudflare_host_ok(match.group(1)):
+        return match.group(1)
+    return None
+
+
+# Token tunnels (`cloudflared tunnel run`) print no URL. cloudflared logs this
+# line at start and again when dashboard routes change
+# (orchestration/orchestrator.go UpdateConfig).
+_CLOUDFLARE_CONFIG_MARKER = "Updated to new configuration config="
+
+
+def parse_cloudflare_config(line: str, port: int) -> Optional[str]:
+    """Public hostname from a token tunnel's ingress, when it targets *port*."""
+    at = line.find(_CLOUDFLARE_CONFIG_MARKER)
+    if at < 0:
+        return None
+    rest = line[at + len(_CLOUDFLARE_CONFIG_MARKER) :]
+    try:
+        quoted, _consumed = json.JSONDecoder().raw_decode(rest)
+        data = json.loads(quoted)
+        suffix = ":%d" % int(port)
+        for rule in data["ingress"]:
+            service = rule["service"]
+            if service.endswith(suffix):
+                hostname = rule.get("hostname")
+                # cloudflared allows *.example.com as a rule hostname
+                # (ingress/ingress.go:182, :484); a wildcard is not a usable address.
+                if not hostname or hostname.startswith("*"):
+                    continue
+                return "https://%s" % hostname
+    except (TypeError, ValueError, KeyError, AttributeError):
+        # The public hostname is a credential, so the unreadable line stays out of the log.
+        log.warning("Could not read Cloudflare tunnel configuration")
     return None
 
 
@@ -324,7 +357,7 @@ class Provider:
     def build_command(self, port: int, provider_token: str) -> list[str]:
         raise NotImplementedError
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         raise NotImplementedError
 
     def extra_env(self, provider_token: str) -> dict[str, str]:
@@ -340,8 +373,8 @@ class CloudflareProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_cloudflare_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
-        return parse_cloudflare_url(line)
+    def parse_line(self, line: str, port: int) -> str | None:
+        return parse_cloudflare_url(line) or parse_cloudflare_config(line, port)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
         if not provider_token:
@@ -358,7 +391,7 @@ class BoreProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_bore_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_bore_url(line)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
@@ -379,7 +412,7 @@ class NgrokProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_ngrok_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_ngrok_url(line)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
@@ -403,7 +436,7 @@ class TailscaleProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_tailscale_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_tailscale_url(line)
 
     @staticmethod
@@ -681,7 +714,7 @@ class TunnelManager:
         """Start the provider CLI. Caller holds _lock. pre_start has already finished."""
         provider_name = effect.provider
         provider = self._providers[provider_name]
-        parse_line: Callable[[str], Optional[str]] = provider.parse_line
+        parse_line: Callable[[str, int], Optional[str]] = provider.parse_line
         cmd = provider.build_command(effect.port, effect.provider_token)
         log.info("Starting MCP tunnel (%s): %s", provider_name, " ".join(cmd))
         # Identity of the process this pair of callbacks belongs to.
@@ -698,15 +731,17 @@ class TunnelManager:
                 # it would publish the old URL or fail the new tunnel.
                 if not _is_current_process():
                     return
-                if self._state.public_url:
-                    return
-                auth_err = detect_tunnel_auth_error(provider_name, line)
-                if auth_err:
-                    log.error("MCP tunnel auth error (%s): %s", provider_name, auth_err)
-                    self._dispatch_unlocked(TunnelEvent(TunnelEventKind.PROCESS_EXITED, {"rc": 1, "auth_error": auth_err}))
-                    return
-                url = parse_line(line)
-                if url:
+                # Login errors arrive before a URL. After one is known, a later
+                # line is still parsed so a reconnect that prints a new address
+                # can replace the dead one.
+                if not self._state.public_url:
+                    auth_err = detect_tunnel_auth_error(provider_name, line)
+                    if auth_err:
+                        log.error("MCP tunnel auth error (%s): %s", provider_name, auth_err)
+                        self._dispatch_unlocked(TunnelEvent(TunnelEventKind.PROCESS_EXITED, {"rc": 1, "auth_error": auth_err}))
+                        return
+                url = parse_line(line, effect.port)
+                if url and url != self._state.public_url:
                     # MCP has no auth, so the public URL is the credential and stays out of the log.
                     log.info("MCP tunnel URL acquired (%s)", provider_name)
                     self._dispatch_unlocked(TunnelEvent(TunnelEventKind.URL_ACQUIRED, {"url": url, "now": time.monotonic()}))
