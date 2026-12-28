@@ -4,8 +4,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for Calc view helpers in plugin.calc.calc_utils."""
 
-import pytest
-
 from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.framework.errors import CalcError
 from plugin.framework.uno_context import create_property_value, execute_dispatch
@@ -39,9 +37,11 @@ def test_refuse_while_user_types_frozen_formula_pointing_uno(ctx, doc):
         execute_dispatch(ctx, controller, ".uno:SetInputMode")
         execute_dispatch(ctx, controller, ".uno:GoUp")
         execute_dispatch(ctx, controller, ".uno:GoUp")
-        with pytest.raises(CalcError) as raised:
+        try:
             refuse_while_user_types(ctx, doc)
-        assert raised.value.code == "USER_IS_TYPING"
+            raise AssertionError("refuse_while_user_types should raise while a formula entry is open")
+        except CalcError as raised:
+            assert raised.code == "USER_IS_TYPING"
     finally:
         _end_formula_entry(ctx, doc)
 

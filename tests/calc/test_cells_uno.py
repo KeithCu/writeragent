@@ -12,8 +12,6 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-import pytest
-
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.calc.cells import _mutate_ranges
@@ -2119,9 +2117,11 @@ def test_insert_html_refuses_while_user_types_uno(ctx, doc):
         execute_dispatch(ctx, controller, ".uno:SetInputMode")
         refused = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B2", "html": "<b>pasted</b>"})
         assert refused.get("status") == "error" and refused.get("code") == "USER_IS_TYPING", refused
-        with pytest.raises(CalcError) as raised:
+        try:
             refuse_while_user_types(ctx, doc)
-        assert raised.value.code == "USER_IS_TYPING"
+            raise AssertionError("refuse_while_user_types should raise while a cell entry is open")
+        except CalcError as raised:
+            assert raised.code == "USER_IS_TYPING"
         assert sheet.getCellRangeByName("B2").getString() == "keep-b2"
         assert sheet.getCellRangeByName("A3").getString() == "keep-a3"
     finally:

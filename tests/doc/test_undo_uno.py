@@ -4,8 +4,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for the document_undo tool against LibreOffice's real undo titles."""
 
-import pytest
-
 from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.doc.undo import Undo
 from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch
@@ -140,9 +138,11 @@ def test_document_undo_redo_refuse_while_user_types_uno(ctx, doc):
         redone = execute_calc_tool(doc, ctx, "document_redo", {})
         assert undone.get("status") == "error" and undone.get("code") == "USER_IS_TYPING", undone
         assert redone.get("status") == "error" and redone.get("code") == "USER_IS_TYPING", redone
-        with pytest.raises(CalcError) as raised:
+        try:
             refuse_while_user_types(ctx, doc)
-        assert raised.value.code == "USER_IS_TYPING"
+            raise AssertionError("refuse_while_user_types should raise while a cell entry is open")
+        except CalcError as raised:
+            assert raised.code == "USER_IS_TYPING"
         assert sheet.getCellRangeByName("F9").getString() == "keep-f9"
     finally:
         _end_calc_cell_entry(doc)
