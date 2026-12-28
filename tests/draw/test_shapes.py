@@ -1236,6 +1236,54 @@ def test_apply_shape_properties_text_frame_bold_skips_missing_char_weight():
     para.setPropertyValue.assert_any_call("CharWeight", 150.0)
 
 
+def test_apply_shape_properties_text_frame_reports_failed_paragraph_format():
+    """A character format that fails on a Writer TextFrame paragraph is reported."""
+
+    def _prop_obj(props: set[str]) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        return obj
+
+    para = _prop_obj(set())
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = para
+
+    frame = _prop_obj(set())
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
+    frame.getPropertyValue.return_value = False
+    frame.getString.return_value = "Caption"
+    frame.createEnumeration.return_value = enum
+
+    assert _apply_shape_properties(frame, {"text_color": "#0000FF"}) == ["CharColor"]
+    frame.setPropertyValue.assert_not_called()
+
+
+def test_apply_shape_properties_empty_text_frame_reports_requested_format():
+    """Bold on an empty Writer TextFrame is reported as not applied."""
+
+    def _prop_obj(props: set[str]) -> MagicMock:
+        obj = MagicMock()
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in props
+        obj.getPropertySetInfo.return_value = info
+        return obj
+
+    frame = _prop_obj(set())
+    frame.getShapeType.return_value = "FrameShape"
+    frame.supportsService.side_effect = lambda name: name == "com.sun.star.text.TextFrame"
+    frame.getPropertyValue.return_value = False
+    frame.getString.return_value = ""
+
+    assert _apply_shape_properties(frame, {"bold": True}) == ["CharWeight"]
+    frame.setPropertyValue.assert_not_called()
+    frame.createEnumeration.assert_not_called()
+
+
 def test_clamp_shape_text_autogrow_disposal_propagates():
     shape = MagicMock()
     shape.setPropertyValue.side_effect = DisposedException("gone")
