@@ -14,6 +14,8 @@ Sheet filter tools live in the **specialized** tier with domain **`sheets`**. Th
 | `sheet_clear_filter` | Remove the filter on that range (show all rows again). |
 | `sheet_get_filter` | Read back active criteria (round-trip / debugging). |
 
+`sheet_apply_filter` and `sheet_clear_filter` refuse a protected sheet with `CELLS_PROTECTED`, matching Calc's Data menu (`ScCellShell::GetBlockState`, `sc/source/ui/view/cellsh2.cxx`). They stay allowed when that sheet's protection has **Use AutoFilter** switched on. UNO does not expose the option flags, so the tools read `loext:use-autofilter` from an in-memory ODS copy (`storeToURL("private:stream")`). `ScCellRangeObj::filter` (`sc/source/ui/unoobj/cellsuno.cxx`) does not check protection, so without this refusal a filter would hide rows on a protected sheet.
+
 `write_range` with `source` leaves out rows hidden by a filter (matching Calc Copy/Paste) and reports them in `rows_filtered_out`, while rows hidden by hand are copied.
 
 Implementation: [`plugin/calc/sheet_filter.py`](../../plugin/calc/sheet_filter.py). Base class: `ToolCalcSheetBase` in [`plugin/calc/base.py`](../../plugin/calc/base.py). Operator labels and JSON → `TableFilterField2` parsing: [`plugin/calc/sheet_filter_criteria.py`](../../plugin/calc/sheet_filter_criteria.py).

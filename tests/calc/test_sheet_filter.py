@@ -21,6 +21,7 @@ from plugin.calc.sheet_filter import (
     GetSheetFilter,
     _build_filter_fields2,
     _field_to_dict,
+    _ods_sheet_allows_autofilter,
 )
 from plugin.tests.testing_utils import DisposedException
 
@@ -175,6 +176,7 @@ def test_range_args_exactly_one_validation():
 def test_field_greater_than_or_equal_range_width():
     ctx = SimpleNamespace(doc=MagicMock())
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     # 2 columns wide (column 0 and 1)
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=1)
     xf = MagicMock()
@@ -234,6 +236,7 @@ def test_build_filter_fields2_and_readback():
 def test_apply_and_clear_sheet_filter_success():
     ctx = SimpleNamespace(doc=MagicMock())
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=3)
     xf = MagicMock()
     fd = MagicMock()
@@ -278,6 +281,7 @@ def test_apply_and_clear_sheet_filter_success():
 def test_sheet_filter_registry_invalid_param_and_no_filter_call():
     ctx = SimpleNamespace(doc=MagicMock())
     cell_range = MagicMock()
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=1)
     xf = MagicMock()
     fd = MagicMock()
@@ -353,3 +357,92 @@ def test_sheet_filter_prepare_tool_call_rejects_nan_value():
     with pytest.raises(ToolExecutionError) as exc_info:
         parse_sheet_filter_criterion(prep.kwargs["criteria"][0], True)
     assert exc_info.value.code == "INVALID_PARAM"
+
+
+def test_ods_sheet_allows_autofilter_reads_protection_option():
+    denied = (
+        b'<?xml version="1.0"?>'
+        b'<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+        b' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"'
+        b' xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0">'
+        b'<office:body><office:spreadsheet>'
+        b'<table:table table:name="Locked" table:protected="true">'
+        b'<loext:table-protection loext:select-protected-cells="true"/>'
+        b"</table:table></office:spreadsheet></office:body></office:document-content>"
+    )
+    allowed = denied.replace(
+        b'<loext:table-protection loext:select-protected-cells="true"/>',
+        b'<loext:table-protection loext:select-protected-cells="true" loext:use-autofilter="true"/>',
+    )
+    assert _ods_sheet_allows_autofilter(denied, "Locked") is False
+    assert _ods_sheet_allows_autofilter(allowed, "Locked") is True
+    assert _ods_sheet_allows_autofilter(allowed, "Other") is False
+
+
+def test_sheet_filter_refused_on_protected_sheet():
+    ctx = SimpleNamespace(doc=MagicMock(), ctx=MagicMock())
+    cell_range = MagicMock()
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    cell_range.getSpreadsheet.return_value = sheet
+    cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=1)
+    xf = MagicMock()
+    fd = MagicMock()
+    xf.createFilterDescriptor.return_value = fd
+
+    with patch("plugin.calc.sheet_filter.CalcBridge") as bridge_cls, \
+         patch("plugin.calc.sheet_filter.query_interface") as qi_mock, \
+         patch("plugin.calc.sheet_filter._sheet_protection_allows_autofilter", return_value=False):
+        bridge_cls.return_value.resolve_range_or_address.return_value = cell_range
+        qi_mock.side_effect = lambda obj, iface: {
+            "com.sun.star.sheet.XSheetFilterable": xf,
+            "com.sun.star.beans.XPropertySet": MagicMock(),
+            "com.sun.star.sheet.XSheetFilterDescriptor2": MagicMock(),
+        }.get(iface)
+        apply_res = get_tools().get("sheet_apply_filter").execute_safe(
+            ctx,
+            range=["A1:B5"],
+            criteria=[{"field": 0, "operator": "EQUAL", "value": "a"}],
+            has_header=True,
+        )
+        clear_res = get_tools().get("sheet_clear_filter").execute_safe(
+            ctx, range=["A1:B5"], has_header=True
+        )
+    assert apply_res["status"] == "error" and apply_res["code"] == "CELLS_PROTECTED", apply_res
+    assert clear_res["status"] == "error" and clear_res["code"] == "CELLS_PROTECTED", clear_res
+    xf.filter.assert_not_called()
+
+
+def test_sheet_filter_allowed_when_protection_permits_autofilter():
+    ctx = SimpleNamespace(doc=MagicMock(), ctx=MagicMock())
+    cell_range = MagicMock()
+    sheet = MagicMock()
+    sheet.isProtected.return_value = True
+    sheet.getName.return_value = "Sheet1"
+    cell_range.getSpreadsheet.return_value = sheet
+    cell_range.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=1)
+    xf = MagicMock()
+    fd = MagicMock()
+    fd2 = MagicMock()
+    xf.createFilterDescriptor.return_value = fd
+
+    with patch("plugin.calc.sheet_filter.CalcBridge") as bridge_cls, \
+         patch("plugin.calc.sheet_filter.query_interface") as qi_mock, \
+         patch("plugin.calc.sheet_filter.uno") as uno_mock, \
+         patch("plugin.calc.sheet_filter._sheet_protection_allows_autofilter", return_value=True):
+        bridge_cls.return_value.resolve_range_or_address.return_value = cell_range
+        uno_mock.createUnoStruct.side_effect = lambda name: SimpleNamespace()
+        qi_mock.side_effect = lambda obj, iface: {
+            "com.sun.star.sheet.XSheetFilterable": xf,
+            "com.sun.star.beans.XPropertySet": MagicMock(),
+            "com.sun.star.sheet.XSheetFilterDescriptor2": fd2,
+        }.get(iface)
+        res = ApplySheetFilter().execute(
+            ctx,
+            range=["A1:B5"],
+            criteria=[{"field": 0, "operator": "EQUAL", "value": "a"}],
+            has_header=True,
+        )
+    assert res == {"status": "ok", "range": "A1:B5", "criteria_count": 1}
+    xf.filter.assert_called_once()

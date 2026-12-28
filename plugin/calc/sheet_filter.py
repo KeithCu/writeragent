@@ -24,8 +24,12 @@
 
 from __future__ import annotations
 
+import io
 import logging
+import zipfile
 from typing import TYPE_CHECKING, Any
+from xml.etree import ElementTree as ET  # nosemgrep: use-defused-xml  # ODS content.xml from this workbook's storeToURL copy
+
 import uno
 
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcSheetBase
@@ -35,7 +39,8 @@ from plugin.calc.sheet_filter_criteria import (
     FILTER_OPERATOR2_LABELS,
     parse_sheet_filter_criterion,
 )
-from plugin.framework.errors import ToolExecutionError, make_tool_ok, uno_read
+from plugin.framework.errors import CalcError, ToolExecutionError, make_tool_ok, uno_read
+from plugin.framework.uno_context import create_property_value
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -116,6 +121,65 @@ def _filter_descriptor(
     return xf, fd, fd2
 
 
+_TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+_LOEXT_NS = "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"
+
+
+def _ods_sheet_allows_autofilter(content_xml: bytes, sheet_name: str) -> bool:
+    """True when *content_xml* shows Protect Sheet with Use AutoFilter for *sheet_name*.
+
+    LibreOffice writes that option as ``loext:use-autofilter`` on
+    ``loext:table-protection`` (``sc/source/filter/xml/xmlexprt.cxx:2928``).
+    """
+    root = ET.fromstring(content_xml)
+    for table in root.iter(f"{{{_TABLE_NS}}}table"):
+        if table.get(f"{{{_TABLE_NS}}}name") != sheet_name:
+            continue
+        protection = table.find(f"{{{_LOEXT_NS}}}table-protection")
+        return protection is not None and protection.get(f"{{{_LOEXT_NS}}}use-autofilter") == "true"
+    return False
+
+
+def _sheet_protection_allows_autofilter(ctx: ToolContext, sheet_name: str) -> bool:
+    """Read the live sheet's Protect Sheet AutoFilter option from an in-memory ODS copy.
+
+    UNO exposes ``isProtected`` and not the per-option flags, so the current
+    protection settings are taken from ``storeToURL("private:stream")``.
+    """
+    manager = ctx.ctx.getServiceManager()
+    written = manager.createInstance("com.sun.star.io.SequenceOutputStream")
+    ctx.doc.storeToURL(
+        "private:stream",
+        (
+            create_property_value("FilterName", "calc8"),
+            create_property_value("OutputStream", written),
+        ),
+    )
+    with zipfile.ZipFile(io.BytesIO(bytes(written.getWrittenBytes()))) as archive:
+        return _ods_sheet_allows_autofilter(archive.read("content.xml"), sheet_name)
+
+
+def _refuse_protected_filter(ctx: ToolContext, cell_range: Any) -> None:
+    """Refuse filter edits on a protected sheet unless Use AutoFilter is on.
+
+    Calc's Data menu disables AutoFilter in that case
+    (``ScCellShell::GetBlockState``, ``sc/source/ui/view/cellsh2.cxx:1186``).
+    ``ScCellRangeObj::filter`` (``sc/source/ui/unoobj/cellsuno.cxx:5323``) does not
+    check protection, so the UNO call would hide rows anyway.
+    """
+    sheet = cell_range.getSpreadsheet()
+    if not sheet.isProtected():
+        return
+    name = str(sheet.getName())
+    if _sheet_protection_allows_autofilter(ctx, name):
+        return
+    raise CalcError(
+        f"Sheet '{name}' is protected. "
+        "Ask the user before unprotecting it with sheet_protect.",
+        code="CELLS_PROTECTED",
+    )
+
+
 def _run_filter(
     ctx: ToolContext,
     kwargs: dict[str, Any],
@@ -132,6 +196,7 @@ def _run_filter(
         has_header=has_header,
     )
     fields = _build_filter_fields2(criteria, range_width=range_width)
+    _refuse_protected_filter(ctx, cell_range)
     fd2.setFilterFields2(fields)
     xf.filter(fd)
     return range_name

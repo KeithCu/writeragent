@@ -245,3 +245,26 @@ def test_copying_all_filtered_rows_reports_cleared_first_dest_row_uno(ctx, doc):
     assert "first destination row was cleared" in result["message"], result
     assert [row[0] for row in sheet.getCellRangeByName("D1:D5").getDataArray()] == ["", "old1", "old2", "old3", "old4"]
     assert [row[0] for row in sheet.getCellRangeByName("G1:G5").getDataArray()] == ["", "old1", "old2", "old3", "old4"]
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_sheet_filter_refused_on_protected_sheet_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B4").setDataArray((("n", "k"), (1.0, "a"), (2.0, "b"), (3.0, "a")))
+    sheet.protect("")
+    try:
+        res_apply = _execute_calc_tool(
+            doc,
+            ctx,
+            "sheet_apply_filter",
+            {"range": ["A1:B4"], "criteria": [{"field": 1, "operator": "EQUAL", "value": "a"}]},
+        )
+        assert res_apply.get("status") == "error" and res_apply.get("code") == "CELLS_PROTECTED", res_apply
+        assert all(sheet.getRows().getByIndex(i).IsVisible for i in range(4))
+
+        res_clear = _execute_calc_tool(doc, ctx, "sheet_clear_filter", {"range": ["A1:B4"]})
+        assert res_clear.get("status") == "error" and res_clear.get("code") == "CELLS_PROTECTED", res_clear
+        assert all(sheet.getRows().getByIndex(i).IsVisible for i in range(4))
+    finally:
+        sheet.unprotect("")
