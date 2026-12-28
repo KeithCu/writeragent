@@ -42,7 +42,7 @@ Keith's premise: even when calls run serially, letting the model return several 
 
 `plugin/chatbot/tool_loop_state.py` is pure; effects run in `plugin/chatbot/tool_loop_actions.py`.
 
-- `STREAM_DONE` with tool calls (`tool_loop_state.py`): missing ids are filled with `call_<uuid4 hex>` and blank names become `unnamed_tool` (`with_ids_and_names`), one assistant message with **all** calls is added, each call gets its pre-parsed arguments, and the whole list is appended to `pending_tools`.
+- `STREAM_DONE` with tool calls (`tool_loop_state.py`): missing ids are filled with `call_<uuid4 hex>`, ids already on the session's tool rows are replaced, and blank names become `unnamed_tool` (`with_ids_and_names`), one assistant message with **all** calls is added, each call gets its pre-parsed arguments, and the whole list is appended to `pending_tools`.
 - `NEXT_TOOL` (`:423-490`): if `pending_tools` is empty, start the next LLM round (or the final no-tools stream when the round budget is spent). Otherwise pop the **first** pending call and emit one `SpawnToolWorkerEffect`.
 - `TOOL_RESULT` (`:492-531`): add one `tool` row with the call id, refresh the document snapshot if the call mutated and succeeded, then `TriggerNextToolEffect`, which queues `NEXT_TOOL`.
 
@@ -118,7 +118,7 @@ Keep `next_state` pure and keep the queue. Generalize "one tool in flight" to "a
 
 ### 4.3 Result ordering and ids
 
-- Ids are unique within each reply after `with_ids_and_names`, which fills missing or blank ids and deduplicates repeated ids. Claude and OpenAI document result matching by call id, and Anthropic merges consecutive tool rows regardless of their order, so appending rows **in arrival order** is valid for those providers and is the least code. Gemini's OpenAI-compatible endpoint does not document result ordering in prose, so arrival-order attribution on Gemini is **unverified** and requires a live check.
+- Ids stay unique across the session after `with_ids_and_names`, which fills missing or blank ids, deduplicates repeated ids, and avoids ids already on the session's tool rows. Claude and OpenAI document result matching by call id, and Anthropic merges consecutive tool rows regardless of their order, so appending rows **in arrival order** is valid for those providers and is the least code. Gemini's OpenAI-compatible endpoint does not document result ordering in prose, so arrival-order attribution on Gemini is **unverified** and requires a live check.
 - If deterministic history matters for evals or tests, buffer results by position and append them in call order when `in_flight` reaches 0. That costs a small dict on the state; I would start without it and add it only if a test or a cache-hit measurement needs it.
 - The document snapshot keeps folding into the last tool row of the round (`chat_session.py:194-207`); nothing changes there.
 

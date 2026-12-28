@@ -302,6 +302,7 @@ class Chat:
         self.active_selection: SelectionRunRecord | None = None
         self.compact_ok = False
         self.cleared_words: set[str] = set()
+        self.prior_tool_call_ids: list[str] = []
 
     def idle(self) -> bool:
         listener = self.listener
@@ -449,7 +450,7 @@ class FakeLlmClient:
                 args = {"text": f"{self.chat.letter}{req}t{t_idx}"} if name != "web_research" else {"query": f"{self.chat.letter}{req}q{t_idx}"}
                 tool_calls.append({"id": f"call_{self.chat.letter}_{req}_{t_idx}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}})
             if self.world.spec.odd_calls:
-                tool_calls = _odd_tool_calls(self.world, tool_calls)
+                tool_calls = _odd_tool_calls(self.world, self.chat, tool_calls)
         return {"role": "assistant", "content": "".join(content_parts), "tool_calls": tool_calls, "finish_reason": "tool_calls" if tool_calls else "stop", "images": [], "usage": {}}
 
     def _failing_model_reply(self, req: int, append_callback: Any) -> dict[str, Any]:
@@ -735,11 +736,9 @@ class _FailingHistory:
         self.rows = [dict(msg) for msg in messages]
 
 
-def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _odd_tool_calls(world: ChatWorld, chat: Chat, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rewrite 3 in 10 calls into a malformed shape the loop has to survive."""
     out: list[dict[str, Any]] = []
-    # Ids repeated from an earlier reply are left out: with_ids_and_names
-    # (plugin/chatbot/tool_loop_state.py) makes ids unique only within one reply.
     prev_id: str | None = None
     for call in tool_calls:
         mutated = dict(call)
@@ -754,7 +753,12 @@ def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[
             elif kind == 2:
                 mutated.pop("id", None)
             elif kind == 3:
-                mutated["id"] = prev_id if prev_id is not None else ""
+                if prev_id is not None:
+                    mutated["id"] = prev_id
+                elif chat.prior_tool_call_ids:
+                    mutated["id"] = chat.prior_tool_call_ids[-1]
+                else:
+                    mutated["id"] = ""
             elif kind == 4:
                 func["arguments"] = '{"text": "cut'
             elif kind == 5:
@@ -768,6 +772,8 @@ def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[
         out.append(mutated)
         call_id = mutated.get("id")
         prev_id = call_id if isinstance(call_id, str) else prev_id
+        if isinstance(call_id, str) and call_id:
+            chat.prior_tool_call_ids.append(call_id)
     return out
 
 

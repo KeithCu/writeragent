@@ -2184,11 +2184,10 @@ def test_subagent_cut_off_last_call_with_duplicate_id() -> None:
         list(agent._step_stream(step))
 
     assert str(exc_info.value) == f"Tool 'edit_doc' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
-    assert seen == []
-    assert [(c.name, c.result["code"]) for c in calls] == [
-        ("edit_doc", TOOL_CALL_CUT_OFF_CODE),
-        ("other_edit", "TOOL_EXECUTION_ERROR"),
-    ]
+    assert seen == [("edit_doc", {"content": "A"}), ("other_edit", {"content": "B"})]
+    assert calls[0].result == {"status": "ok", "content": "A"}
+    assert calls[1].result == {"status": "ok", "content": "B"}
+    assert calls[2].result["code"] == TOOL_CALL_CUT_OFF_CODE
 
 
 def test_subagent_refuses_cut_off_finish_tool_without_finishing() -> None:
@@ -2220,3 +2219,22 @@ def test_subagent_still_runs_complete_or_non_truncated_calls() -> None:
 
     assert seen == [("edit_doc", {"content": "done"})]
     assert is_cut_off_tool_args("tool_calls", '{"content": "ok",}') is False
+
+
+@pytest.mark.parametrize("raw_args", ['{"text": "Hello wor', '\n{"text": "Hello wor'])
+def test_subagent_refuses_invalid_json_arguments_when_not_marked_cut_off(raw_args: str) -> None:
+    agent, step, seen, calls = _run_cutoff_step(
+        [_tool_call_dict("call_bad", "edit_doc", raw_args)],
+        "tool_calls",
+    )
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        pytest.raises(AgentToolExecutionError) as exc_info,
+    ):
+        list(agent._step_stream(step))
+
+    assert "did not run because its arguments aren't valid JSON" in str(exc_info.value)
+    assert seen == []
+    assert len(calls) == 1
+    assert calls[0].mutating is False
+    assert calls[0].result["status"] == "error"

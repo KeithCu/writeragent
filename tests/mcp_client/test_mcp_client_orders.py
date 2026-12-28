@@ -181,7 +181,7 @@ class _PretendMcp:
             _drop(handler, reset=True)
             return
         if fault in ("http_500", "http_503", "http_429"):
-            # Production maps 502/504/524 to uncertain, not 500/503/429. Refuse before the tool runs.
+            # Production maps 500/502/504/524 to uncertain. 503 and 429 mean the server did not take the call. Refuse before the tool runs.
             code = {"http_500": 500, "http_503": 503, "http_429": 429}[fault]
             self._send(handler, code, b"nope")
             return

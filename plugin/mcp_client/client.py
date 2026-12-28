@@ -430,8 +430,9 @@ class McpServerConnection:
             err_head = " ".join(err_text.split())[:HTTP_ERROR_BODY_CHARS]
             detail = f": {err_head}" if err_head else ""
             err_msg = f"MCP server '{self.name}' returned HTTP {resp.status} for {method}{detail}"
-            # A proxy sends 502, 504 or Cloudflare's 524 after it may have forwarded the call.
-            if resp.status in (502, 504, 524):
+            # A proxy or the server itself can send 500, 502, 504 or Cloudflare's 524
+            # after the tool may already have run.
+            if resp.status in (500, 502, 504, 524):
                 raise self._no_answer(method, err_msg, resp.status)
             raise McpClientError(err_msg, resp.status)
         assert request_id is not None
