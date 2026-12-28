@@ -768,7 +768,7 @@ class LlmClient:
             last_finish_reason: str | None = None
             # clean_finish is set when the loop ends without an error or Stop.
             # tail_broken marks an error or timeout after finish_reason or [DONE];
-            # the body is then half-read, so the finally block closes instead of draining.
+            # the body is then half-read, so the finally block closes the socket.
             clean_finish = False
             tail_broken = False
             try:
@@ -817,7 +817,7 @@ class LlmClient:
                     if self._stop_latched(active):
                         log.debug("streaming_loop: Stop requested.")
                         last_finish_reason = "stop"
-                        # Close connection immediately on stop so response.read() does not block.
+                        # Close connection immediately on stop so reading the stream does not block.
                         self.close_connection()
                         break
 
@@ -1037,20 +1037,17 @@ class LlmClient:
                             on_content(text_piece)
                 clean_finish = not self._stop_latched(active)
             finally:
-                # STREAM_ERROR, INFINITE_LOOP, finish_reason error, and any
-                # other raised stream exception must not fall into
-                # response.read(), which would wait out the rest of the
-                # generation (up to request_timeout, holding llm_request_lane).
-                # A broken or timed-out tail also leaves the body half-read, so
-                # only a clean finish with an intact tail drains for keep-alive
-                # reuse; every other exit (including Stop, B13) closes.
+                # iterate_sse already reads to EOF on a clean finish. Only reuse
+                # the keep-alive socket when both clean_finish holds and the
+                # tail completed intact; every other exit (stream errors,
+                # broken or timed-out tail, Stop) closes the connection, because
+                # reading the rest would wait out the generation (up to
+                # request_timeout) while holding llm_request_lane.
                 if clean_finish and not tail_broken:
-                    try:
-                        remaining = response.read()
-                        if remaining:
-                            log.debug("Consumed extra %d bytes after loop", len(remaining))
-                    except Exception:
-                        log.debug("stream trailing read failed", exc_info=True)
+                    # Before CPython 3.11.8 / 3.12.2, readline leaves a finished
+                    # Content-Length response open, and the next getresponse() on
+                    # this connection would raise ResponseNotReady.
+                    response.close()
                     # Honor Connection: close so we don't try to reuse when the server closed.
                     self._close_if_connection_close(response)
                 else:

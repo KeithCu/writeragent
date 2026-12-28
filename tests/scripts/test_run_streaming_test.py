@@ -526,6 +526,9 @@ class _SSE:
     def read(self, amt: int = -1) -> bytes:
         return b""
 
+    def close(self) -> None:
+        pass
+
     def __iter__(self) -> object:
         payload = {"choices": [{"delta": {"content": "42"}, "finish_reason": "stop"}]}
         yield b"data: " + json.dumps(payload).encode() + b"\n"
@@ -591,6 +594,9 @@ class _BytesResponse:
         data = self._body[:amt]
         self._body = self._body[amt:]
         return data
+
+    def close(self) -> None:
+        pass
 
     def __iter__(self) -> object:
         yield from self._lines
