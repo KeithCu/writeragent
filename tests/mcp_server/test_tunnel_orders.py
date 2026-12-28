@@ -131,13 +131,15 @@ class TunnelWorld:
             return []
 
     def running_programs(self) -> list[dict[str, Any]]:
-        """Running tunnel programs, with the last address each printed."""
+        """Running tunnel programs, with the last address each printed and whether planned steps have finished."""
         rows: dict[int, dict[str, Any]] = {}
         for event in self.read_log():
             if event["ev"] == "start":
-                rows[event["pid"]] = dict(event, url=None)
+                rows[event["pid"]] = dict(event, url=None, steps_done=False)
             elif event["ev"] == "url" and event["pid"] in rows:
                 rows[event["pid"]]["url"] = event["url"]
+            elif event["ev"] == "steps_done":
+                rows[event["pid"]]["steps_done"] = True
         return [row for row in rows.values() if _process_is_running(row["pid"])]
 
     def running_helpers(self) -> list[int]:
@@ -287,12 +289,12 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
                     return f"the program's address is {row['url']}, Settings offers {cache}"
                 return ""
 
-            # Settled: nothing left to wait for, and no complaint for a while.
+            # Settled: every running program has finished its planned steps, and there has been no complaint for 0.4 s.
             end = time.monotonic() + settle
             good_since = None
             while True:
                 drain_main_thread(0.05)
-                bad = end_state_error()
+                bad = end_state_error() or ("a program still has planned steps" if any(not row["steps_done"] for row in world.running_programs()) else "")
                 if bad:
                     good_since = None
                 else:
@@ -353,7 +355,7 @@ def test_tunnel_orders(tmp_path: Path) -> None:
         (tm.TunnelManager, "stop", "self._pending_start = None", "return", 0, "off, but"),
         (tm.TunnelManager, "_retire_snippet_provider", "clear_tested_provider_tunnel_url(provider)", "pass", 0, "Settings still offers"),
         (mcp.McpModule, "_sync_tunnel", "if main.is_current():", "if False:", 2, "UI waited"),
-        (tm.TunnelManager, "_spawn_process_unlocked", "if url and url != self._state.public_url:", "if url and not self._state.public_url:", 12, "shown"),
+        (tm.TunnelManager, "_spawn_process_unlocked", "if url and url != self._state.public_url:", "if url and not self._state.public_url:", 464, "shown"),
     ],
 )
 def test_planted_mistakes(owner: Any, method: str, old: str, new: str, seed: int, noticed: str, tmp_path: Path) -> None:

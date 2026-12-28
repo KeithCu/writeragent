@@ -145,6 +145,7 @@ def run_steps(steps: list[list[Any]], run: int) -> None:
         elif what == "exit":
             append_log("exit", rc=arg[0])
             os._exit(arg[0])
+    append_log("steps_done")
     while True:
         time.sleep(60)
 

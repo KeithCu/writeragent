@@ -14,13 +14,14 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Harper | `HarperRuntime`, its pipes, restarts | a small harper-ls | [`tests/writer/locale/test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) |
 | MCP server | the HTTP server, the protocol, the document gates, the main-thread queue | two documents and five tools; rude clients on raw sockets | [`tests/mcp_server/test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) |
 | MCP client | the connection, sessions, circuit breaker | a server that drops, hangs, restarts and forgets | [`tests/mcp_client/test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) |
+| MCP tunnel | the tunnel manager, the MCP HTTP server, applying settings | one small program that stands in for cloudflared, bore, ngrok and tailscale, and hangs, dies or prints nonsense | [`tests/mcp_server/test_tunnel_orders.py`](../../tests/mcp_server/test_tunnel_orders.py) |
 | Reading aloud | `tts_service`, the Kokoro worker, the endpoint code | one pretend engine behind Kokoro, Piper, the players and the system voices, and a small endpoint server | [`tests/audio/test_read_aloud_orders.py`](../../tests/audio/test_read_aloud_orders.py) |
 | Speech input | the recorder process, the Whisper script, the voice downloads | a microphone, faster-whisper, a download server | [`tests/audio/test_speech_input_orders.py`](../../tests/audio/test_speech_input_orders.py) |
 | Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | [`tests/framework/client/test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) |
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
 
-A tenth part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
+Another part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
 ## How it works
 
@@ -77,11 +78,10 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 
 ## What isn't covered
 
-- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The speech tests run on Linux only. The Python child and Harper tests also run on macOS, but not on Windows.
+- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The speech tests run on Linux only. The tunnel test runs on Linux only. The Python child and Harper tests also run on macOS, but not on Windows.
 - **The phonemizer install.** Kokoro installs Misaki with pip for some languages. A pip that hangs or fails wasn't tried.
 - **The engines themselves**, and how they sound.
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
-- **The tunnel** of the MCP server.
 - **Failures in a real LibreOffice.** Only the Harper case was tried there.
 
 ## Ideas for later
