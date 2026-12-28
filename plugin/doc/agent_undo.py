@@ -17,9 +17,9 @@ Module-level entries are tiny and are not pruned when a document closes.
 from __future__ import annotations
 
 import logging
-from contextlib import contextmanager, nullcontext
+from contextlib import ContextDecorator, nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generator
+from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.document_helpers import compute_doc_key, is_cacheable_doc_key
@@ -124,8 +124,7 @@ def _undo_titles_or_unknown(doc: Any) -> tuple[str, ...] | None:
         return None
 
 
-@contextmanager
-def track_tool_undo(doc: Any) -> Generator[None]:
+class track_tool_undo(ContextDecorator):
     """Record undo titles around UI-thread work that may edit *doc*.
 
     Never raises and never replaces the tool's result. Call this only around
@@ -133,14 +132,33 @@ def track_tool_undo(doc: Any) -> Generator[None]:
     count the user's edits made while it ran. The record is read on entry
     with *before*, so an outer bracket counts from what was known before it
     started even if a nested bracket writes a record of its own.
+
+    Class rather than ``@contextmanager`` so a UNO exception that leaves the
+    block keeps its type (docs/framework/exception-policy.md). ContextDecorator
+    lets SmolToolAdapter wrap the main-thread hop as ``track_tool_undo(doc)(call)``.
     """
-    before = _undo_titles_or_unknown(doc)
-    prev = tool_undo_record(doc)
-    try:
-        yield
-    finally:
+
+    _doc: Any
+    _before: tuple[str, ...] | None
+    _prev: tuple[tuple[str, ...], int] | None
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+        self._before = None
+        self._prev = None
+
+    def __enter__(self) -> None:
+        self._before = _undo_titles_or_unknown(self._doc)
+        self._prev = tool_undo_record(self._doc)
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
         try:
-            record_tool_mutation(doc, before, _undo_titles_or_unknown(doc), prev)
+            record_tool_mutation(self._doc, self._before, _undo_titles_or_unknown(self._doc), self._prev)
         except Exception:
             log.exception("Could not record undo titles after a mutating tool")
 
