@@ -64,7 +64,7 @@ Use `.venv/bin/python`.
 
 The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
-`make chat-fuzz` takes turns between the main-thread, chat, chat-mode, compaction and chat-failure orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
+`make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
 
 Pull requests run a short share of each part. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make chat-fuzz MINUTES=15` with new seeds.
 
