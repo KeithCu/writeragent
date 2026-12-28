@@ -98,6 +98,10 @@ class App(Generic[SnapT, AllowT]):
     prepare_view: Callable[[Any, Any, SnapT], SnapT] | None = None
     # False for a document on which LibreOffice's own Undo is broken; the final rollback is then not checked.
     can_undo: Callable[[Any], bool] = _can_always_undo
+    # Compare the document after each undone edit with the state before that edit, not only at the end.
+    undo_each_step: bool = False
+    # Extra live-document check run before each post-edit and post-undo snapshot (Calc stale formula results).
+    live_check: Callable[[Any], list[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -244,6 +248,23 @@ def _landed_failure(action_name: str, call: Call[SnapT, Any], before: SnapT, aft
     return None if did_land else Failure("landed", action_name, f"edit did not land for args={call.args!r}")
 
 
+def _record_live_check(
+    app: App[Any, Any],
+    doc: Any,
+    failures: list[Failure],
+    action: str,
+    check: CheckName,
+    *,
+    chain: bool = False,
+) -> None:
+    """Append *app.live_check* problems, if the app asked for that extra check."""
+    if app.live_check is None:
+        return
+    problems = app.live_check(doc)
+    if problems:
+        failures.append(Failure(check, action, "\n".join(problems[:20]), chain=chain))
+
+
 def check_edits(
     ctx: Any,
     doc: Any,
@@ -320,6 +341,7 @@ def check_edits(
 
         result = TestingFactory.execute_tool(doc, ctx, action.tool, call.args, doc_type=app.doc_type)
 
+        _record_live_check(app, doc, failures, action.name, "neighbours")
         after = app.snapshot(doc)
         titles_after = undo_titles(um)
 
@@ -463,21 +485,41 @@ def check_edits(
         elif not undo_broken and not untracked_change and undo_actions:
             undo_err: str | None = None
             total_steps = save_added_steps + len(undo_actions)
+            undone: SnapT | None = None
             for step_idx in range(total_steps):
                 if not um.isUndoPossible():
                     done_edit_steps = max(0, step_idx - save_added_steps)
                     undo_err = f"undo stopped early after {done_edit_steps} of {len(undo_actions)} step(s)"
                     break
                 um.undo()
+                if app.undo_each_step and step_idx >= save_added_steps:
+                    edit_undos = step_idx - save_added_steps
+                    remaining = len(undo_actions) - 1 - edit_undos
+                    undone_action = undo_actions[remaining]
+                    _record_live_check(app, doc, failures, undone_action, "undo", chain=True)
+                    undone = app.snapshot(doc)
+                    step_diffs = app.differences(undo_states[remaining], undone, app.undo_allowed)
+                    if step_diffs:
+                        step_no = remaining + 1
+                        failures.append(
+                            Failure(
+                                "undo",
+                                undone_action,
+                                f"undoing step {step_no} of {len(undo_actions)}\n" + "\n".join(step_diffs[:20]),
+                                chain=True,
+                            )
+                        )
+                        break
             if undo_err is not None:
                 failures.append(Failure("undo", last_edit_action, undo_err, chain=True))
-            else:
+            elif not app.undo_each_step:
+                _record_live_check(app, doc, failures, last_edit_action, "undo", chain=True)
                 undone = app.snapshot(doc)
-                if end_snapshot is not None:
-                    end_snapshot.append(undone)
                 undo_diffs = app.differences(undo_base, undone, app.undo_allowed)
                 if undo_diffs:
                     failures.append(Failure("undo", last_edit_action, "\n".join(undo_diffs[:20]), chain=True))
+            if end_snapshot is not None and undo_err is None and undone is not None:
+                end_snapshot.append(undone)
     elif end_snapshot is not None:
         end_snapshot.append(current)
 

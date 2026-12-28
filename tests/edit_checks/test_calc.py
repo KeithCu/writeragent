@@ -12,8 +12,10 @@ from typing import Any
 
 from tests.edit_checks.calc import (
     SORT_RANGE,
+    Allowed,
     calc_differences,
     calc_save_differences,
+    stale_formula_results,
 )
 from tests.edit_checks.calc_actions import INSERT_COLUMN
 
@@ -638,3 +640,228 @@ def test_calc_inserting_a_column_moves_the_references_of_a_conditional_format() 
 
     assert after("C2>3") == []
     assert after("B2>3") != []
+
+
+def test_calc_formula_ref_lookbehind_leaves_names_that_contain_an_address() -> None:
+    """A name such as Assumptions2 is not rewritten as a cell reference when a column is inserted."""
+    before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {
+                    "A1": _cell("=Assumptions2+B1", 3.0, "3", cell_type="FORMULA"),
+                    "B1": _cell("2", 2.0, "2"),
+                }
+            )
+        },
+    }
+    after = copy.deepcopy(before)
+    after["by_sheet"]["Sales"]["cells"] = {
+        "B1": _cell("=Assumptions2+C1", 3.0, "3", cell_type="FORMULA"),
+        "C1": _cell("2", 2.0, "2"),
+    }
+    after["by_sheet"]["Sales"]["used"] = "<shifted>"
+    after["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 4000)]
+    allowed = Allowed(insert_col=("Sales", 0), formula_results=True)
+    assert calc_differences(before, after, allowed) == []
+
+    stale_name = copy.deepcopy(after)
+    stale_name["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "=AssumptionT2+C1"
+    assert calc_differences(before, stale_name, allowed) != []
+
+
+def test_calc_inserting_a_column_moves_validation_formulas() -> None:
+    before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {"B2": _cell("3", 3.0, "3")},
+                validation=[{
+                    "cell": "C2",
+                    "type": "LIST",
+                    "formula1": "$B$2:$B$4",
+                    "formula2": "$B$2",
+                    "operator": "NONE",
+                }],
+            )
+        },
+    }
+    after = copy.deepcopy(before)
+    after["by_sheet"]["Sales"]["cells"] = {"C2": _cell("3", 3.0, "3")}
+    after["by_sheet"]["Sales"]["validation"] = [
+        {"cell": "D2", "type": "LIST", "formula1": "$C$2:$C$4", "formula2": "$C$2", "operator": "NONE"}
+    ]
+    after["by_sheet"]["Sales"]["used"] = "<shifted>"
+    after["by_sheet"]["Sales"]["col_widths"] = [(0, 4000), (1, 4000)]
+    assert calc_differences(before, after, Allowed(insert_col=("Sales", 0))) == []
+
+    unmoved = copy.deepcopy(after)
+    unmoved["by_sheet"]["Sales"]["validation"][0]["formula1"] = "$B$2:$B$4"
+    assert calc_differences(before, unmoved, Allowed(insert_col=("Sales", 0))) != []
+
+    unmoved_f2 = copy.deepcopy(after)
+    unmoved_f2["by_sheet"]["Sales"]["validation"][0]["formula2"] = "$B$2"
+    assert calc_differences(before, unmoved_f2, Allowed(insert_col=("Sales", 0))) != []
+
+
+def test_calc_renaming_a_sheet_moves_validation_formulas() -> None:
+    before = {
+        "sheets": [
+            {"name": "Sales", "visible": True, "protected": False},
+            {"name": "Costs", "visible": True, "protected": False},
+        ],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet({"A1": _cell("1", 1.0, "1")}),
+            "Costs": _sheet(
+                {"A1": _cell("2", 2.0, "2")},
+                validation=[
+                    {"cell": "B1", "type": "LIST", "formula1": "$Sales.$A$1:$A$3", "formula2": "", "operator": "NONE"}
+                ],
+            ),
+        },
+    }
+    after = copy.deepcopy(before)
+    after["sheets"][0]["name"] = "SalesX"
+    after["by_sheet"]["SalesX"] = after["by_sheet"].pop("Sales")
+    after["by_sheet"]["Costs"]["validation"][0]["formula1"] = "$SalesX.$A$1:$A$3"
+    assert calc_differences(before, after, Allowed(sheet_renamed=("Sales", "SalesX"))) == []
+
+    stale = copy.deepcopy(after)
+    stale["by_sheet"]["Costs"]["validation"][0]["formula1"] = "$Sales.$A$1:$A$3"
+    assert calc_differences(before, stale, Allowed(sheet_renamed=("Sales", "SalesX"))) != []
+
+
+def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() -> None:
+    """A split range whose formula is relative to the new first cell still matches the original rule."""
+    rule = {"type": 0, "operator": 0, "formula1": "B2>3", "formula2": "", "style": "Result"}
+    before = {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": [],
+        "databases": [],
+        "by_sheet": {
+            "Sales": _sheet(
+                {"B2": _cell("3", 3.0, "3"), "B3": _cell("5", 5.0, "5"), "B4": _cell("2", 2.0, "2")},
+                conditional=[{"ranges": ["B2:B4"], "rules": [copy.deepcopy(rule)]}],
+            )
+        },
+    }
+    split = copy.deepcopy(before)
+    split["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B4", "B2"], "rules": [{**rule, "formula1": "B4>3"}]},
+        {"ranges": ["B3"], "rules": [{**rule, "formula1": "B3>3"}]},
+    ]
+    assert calc_differences(before, split, None) == []
+
+    wrong = copy.deepcopy(split)
+    wrong["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "B4>9"
+    assert calc_differences(before, wrong, None) != []
+
+    # Absolute references stay put; only the relative ones follow the first cell.
+    abs_rule = {"type": 0, "operator": 0, "formula1": "$B$2>3", "formula2": "", "style": "Result"}
+    abs_before = copy.deepcopy(before)
+    abs_before["by_sheet"]["Sales"]["conditional"] = [{"ranges": ["B2:B4"], "rules": [copy.deepcopy(abs_rule)]}]
+    abs_split = copy.deepcopy(abs_before)
+    abs_split["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B4", "B2"], "rules": [copy.deepcopy(abs_rule)]},
+        {"ranges": ["B3"], "rules": [copy.deepcopy(abs_rule)]},
+    ]
+    assert calc_differences(abs_before, abs_split, None) == []
+
+
+class _StaleCell:
+    def __init__(self, formula: str, value: float, shown: str) -> None:
+        self.formula = formula
+        self.value = value
+        self.shown = shown
+        self.error = 0
+
+    def getFormula(self) -> str:
+        return self.formula
+
+    def getValue(self) -> float:
+        return self.value
+
+    def getError(self) -> int:
+        return self.error
+
+    def getString(self) -> str:
+        return self.shown
+
+
+class _StaleCursor:
+    def gotoStartOfUsedArea(self, _extend: bool) -> None:
+        return None
+
+    def gotoEndOfUsedArea(self, _extend: bool) -> None:
+        return None
+
+    def getRangeAddress(self) -> Any:
+        return type("Addr", (), {"StartColumn": 0, "StartRow": 0, "EndColumn": 0, "EndRow": 0})()
+
+
+class _StaleQuery:
+    def getRangeAddresses(self) -> tuple[Any, ...]:
+        return (type("Addr", (), {"StartColumn": 0, "StartRow": 0, "EndColumn": 0, "EndRow": 0})(),)
+
+
+class _StaleRange:
+    def queryContentCells(self, _flags: int) -> _StaleQuery:
+        return _StaleQuery()
+
+
+class _StaleSheet:
+    def __init__(self, cell: _StaleCell) -> None:
+        self._cell = cell
+
+    def getName(self) -> str:
+        return "Sales"
+
+    def createCursor(self) -> _StaleCursor:
+        return _StaleCursor()
+
+    def getCellRangeByPosition(self, *_args: int) -> _StaleRange:
+        return _StaleRange()
+
+    def getCellByPosition(self, _col: int, _row: int) -> _StaleCell:
+        return self._cell
+
+
+class _StaleSheets:
+    def __init__(self, sheet: _StaleSheet) -> None:
+        self._sheet = sheet
+
+    def getCount(self) -> int:
+        return 1
+
+    def getByIndex(self, _idx: int) -> _StaleSheet:
+        return self._sheet
+
+
+class _StaleDoc:
+    def __init__(self, cell: _StaleCell, refreshed: tuple[float, str]) -> None:
+        self.cell = cell
+        self._refreshed = refreshed
+        self.sheet = _StaleSheet(cell)
+
+    def getSheets(self) -> _StaleSheets:
+        return _StaleSheets(self.sheet)
+
+    def calculateAll(self) -> None:
+        self.cell.value, self.cell.shown = self._refreshed
+
+
+def test_stale_formula_results_reports_changed_values_and_skips_volatile_and_tiny_drift() -> None:
+    stale = stale_formula_results(_StaleDoc(_StaleCell("=B2*C2", 4.5, "4.5"), (9.0, "9")))
+    assert stale and "Sales.A1" in stale[0]
+
+    volatile = stale_formula_results(_StaleDoc(_StaleCell("=NOW()", 1.0, "1"), (2.0, "2")))
+    assert volatile == []
+
+    tiny = stale_formula_results(_StaleDoc(_StaleCell("=B2", 1.0, "1"), (1.0 + 1e-10, "1")))
+    assert tiny == []

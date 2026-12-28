@@ -836,6 +836,33 @@ def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
     assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]
 
 
+def test_check_edits_undo_each_step_catches_a_middle_undo_an_older_one_repairs() -> None:
+    """A wrong middle Undo that a later Undo hides from the end comparison is caught step by step."""
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        # Undo of the second edit restores the wrong middle state; undoing the first edit repairs it.
+        if args["index"] == 1:
+            prior = ["A", "WRONG", "c"]
+        d.um.push("edit", prior)
+        return {"status": "ok"}
+
+    chain = [_edit_line_action(0, "A"), _edit_line_action(1, "B"), _edit_line_action(2, "C")]
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        hidden = check_edits(None, _FakeDoc(["a", "b", "c"]), _make_fake_app(), chain, check_save=False)
+        caught = check_edits(
+            None,
+            _FakeDoc(["a", "b", "c"]),
+            replace(_make_fake_app(), undo_each_step=True),
+            chain,
+            check_save=False,
+        )
+    assert hidden == []
+    assert [(f.check, f.action) for f in caught] == [("undo", "set_1_B")]
+    assert "undoing step 2 of 3" in caught[0].details
+
+
 def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> None:
     def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         # The step restores other text than the edit replaced, like a broken Undo.

@@ -24,8 +24,11 @@ from tests.edit_checks.calc import (
     INSERT_ROW,
     MERGE_CELLS,
     REPLACE_TEXT,
+    SET_BOLD,
     SHEET_CREATE,
     SORT_RANGE,
+    WRITE_FORMULA,
+    WRITE_VALUE,
     Allowed,
     CalcSnap,
     _rename_sheet_in_snap,
@@ -74,10 +77,16 @@ _CALC_SAVE_ACTIONS = frozenset({
 
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
-    ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
+    ("write_over_2000_cells", "undo"): (
+        "undoing step",
+        "by_sheet.Costs.used:",
+        "by_sheet.Costs.cells.",
+        "by_sheet.Costs.row_heights:",
+    ),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
+        "undoing step",
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",
         "by_sheet.Summary.pivots: length 1 -> 0",
@@ -186,7 +195,7 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
     _assert_baseline(baseline)
 
 
-@native_test(timeout=180)
+@native_test(timeout=360)
 def test_calc_extra_actions_uno(ctx: Any) -> None:
     """Each additional Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
     cached = _BASELINE_CACHE.get(id(ctx))
@@ -241,6 +250,24 @@ def test_calc_planted_faults_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_calc_short_chain_with_new_checks_uno(ctx: Any) -> None:
+    """A three-edit Calc chain passes with per-step Undo and the stale-result check on."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        failures = check_edits(
+            ctx,
+            doc,
+            CALC_APP,
+            [WRITE_VALUE, SET_BOLD, WRITE_FORMULA],
+            seed=_SEED,
+            check_save=False,
+        )
+    assert not failures, "short Calc chain failures:\n" + "\n".join(
+        f"{item.action} [{item.check}]: {item.details}" for item in failures
+    )
+
+
+@native_test
 def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
     """A row insert followed by a sort still finds SalesData and the moved rows."""
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
@@ -269,7 +296,13 @@ def test_calc_snapshot_stable_uno(ctx: Any) -> None:
     assert first["by_sheet"]["Sales"]["charts"]
     assert first["by_sheet"]["Summary"]["pivots"]
     assert first["by_sheet"]["Sales"]["validation"] == [
-        {"cell": "A2", "type": "LIST", "formula1": '"Apples";"Pears";"Plums"', "operator": "NONE"}
+        {
+            "cell": "A2",
+            "type": "LIST",
+            "formula1": '"Apples";"Pears";"Plums"',
+            "formula2": "0",
+            "operator": "NONE",
+        }
     ]
     assert "A5" in third["by_sheet"]["Costs"]["cells"]
 
