@@ -611,7 +611,12 @@ class LlmHttpTransport:
                     (response.getheader("Location") or ""),
                 )
                 if hop is not None:
-                    read_body(response)
+                    # The redirect body is discarded, so a short one loses nothing,
+                    # but its connection cannot be reused.
+                    try:
+                        read_body(response)
+                    except http.client.IncompleteRead:
+                        self.close()
                     new_method, new_body, new_headers, new_origin, new_path, cross_origin = hop
                     if cross_origin:
                         self._redirect_origin = new_origin
@@ -822,4 +827,8 @@ class LlmHttpTransport:
                 self.close()
                 raise NetworkError(f"HTTP response exceeded {max_bytes} bytes", code="HTTP_ERROR")
             chunks.append(chunk)
+        # http.client returns b"" on early EOF for bounded read(amt) instead of
+        # raising IncompleteRead, leaving the unread byte count in response.length.
+        if response.length:
+            raise http.client.IncompleteRead(b"".join(chunks), response.length)
         return b"".join(chunks)
