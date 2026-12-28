@@ -2321,6 +2321,7 @@ def insert_mixed_or_plain_html(
         added_content=added_content,
         tables_added=tables_added,
         missing_pictures=missing_pictures,
+        dropped_datetimes=prepped.dropped_datetimes,
     )
 
 
@@ -2558,6 +2559,7 @@ class PreparedImportHtml(NamedTuple):
     marked_dropped_css: bool
     marked_fields: bool
     bookmarks: html_import_prep.PreparedBookmarks
+    dropped_datetimes: list[str]
 
 
 def prep_import_html(
@@ -2587,7 +2589,10 @@ def prep_import_html(
     intact). When *blocks* is False, ``extracted`` has empty records and skipped-para lists.
     """
     nonce = uuid.uuid4().hex[:8]
-    prepared = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    dropped_datetimes: list[str] = []
+    prepared = field_restore.rewrite_exported_field_spans(
+        html, nonce=nonce, dropped_datetimes=dropped_datetimes
+    )
     marked_fields = prepared != html
     formulas: list[MathSegment] = []
     if math:
@@ -2638,6 +2643,7 @@ def prep_import_html(
         marked_dropped_css=marked_dropped_css,
         marked_fields=marked_fields,
         bookmarks=prepared_bm,
+        dropped_datetimes=dropped_datetimes,
     )
 
 
