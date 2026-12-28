@@ -2615,3 +2615,100 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
     ):
         pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], combined, checker_identity="harper")
     mock_lint.assert_called_once()
+
+
+def _wait_lint_done(done: threading.Event, _ctx: Any, *, timeout: float, poll_sec: float = 0.075) -> bool:
+    del poll_sec
+    return done.wait(timeout=timeout)
+
+
+def _restart_ready_scripted(client: HarperLSClient) -> None:
+    """Bring Harper back with *client* as the live harper-ls stand-in."""
+    with (
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+    assert harper_module.runtime.is_ready()
+
+
+def test_missed_lint_broadcasts_once_after_restart_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A None during the walk, then ready at once, still broadcasts once after the last None."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", 0.05)
+    first = _bare_harper_client()
+    first_server = _FakeHarperLS(first)
+    broadcasts: list[str] = []
+    broadcasted = threading.Event()
+
+    def _note_broadcast() -> None:
+        broadcasts.append("PROOFREAD_AGAIN")
+        broadcasted.set()
+
+    with patch.object(first, "_write", first_server.write):
+        _ready_runtime(first)
+    first.proc.poll.return_value = 1
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=_note_broadcast),
+    ):
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        restarted = _bare_harper_client()
+        restarted_server = _FakeHarperLS(restarted)
+        with patch.object(restarted, "_write", restarted_server.write):
+            _restart_ready_scripted(restarted)
+        assert broadcasts == []
+        assert broadcasted.wait(timeout=2.0)
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+    harper_module.runtime.stop_proofread_timer()
+
+
+def test_two_missed_sentences_broadcast_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two sentences that both got None lead to one broadcast after the last None."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", 0.05)
+    first = _bare_harper_client()
+    _ready_runtime(first)
+    first.proc.poll.return_value = 1
+    broadcasts: list[str] = []
+    broadcasted = threading.Event()
+
+    def _note_broadcast() -> None:
+        broadcasts.append("PROOFREAD_AGAIN")
+        broadcasted.set()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=_note_broadcast),
+    ):
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        assert harper_try_lint("We was here.", "/tmp", bcp47="en-US", ctx=object()) is None
+        restarted = _bare_harper_client()
+        _restart_ready_scripted(restarted)
+        assert broadcasts == []
+        assert broadcasted.wait(timeout=2.0)
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+        time.sleep(0.12)
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+    harper_module.runtime.stop_proofread_timer()
+
+
+def test_ready_without_missed_lint_does_not_delay_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing missed: warmup posts once, and the delayed recovery stays quiet."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", 0.05)
+    client = _bare_harper_client()
+    broadcasts: list[str] = []
+    with (
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status"),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: broadcasts.append("PROOFREAD_AGAIN")),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+        time.sleep(0.12)
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+        assert harper_module.runtime.missed_lint is False
+    harper_module.runtime.stop_proofread_timer()
