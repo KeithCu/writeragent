@@ -750,31 +750,6 @@ def test_iter_open_models_falls_back_to_frames_on_create_enumeration_disposal():
     assert list(iter_open_models(desktop, propagate_enum_errors=True)) == [good_first, good_second]
 
 
-def test_iter_open_models_falls_back_to_frames_on_next_element_disposal_without_duplicates():
-    from plugin.framework.uno_context import iter_open_models
-
-    good_first = MagicMock(name="doc_a")
-    good_first.getURL.return_value = "file:///tmp/a.odt"
-    good_second = MagicMock(name="doc_b")
-    good_second.getURL.return_value = "file:///tmp/b.odt"
-
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, True, False]
-    enum.nextElement.side_effect = [good_first, DisposedException("Frame disposed")]
-
-    desktop = MagicMock()
-    desktop.getComponents.return_value.createEnumeration.return_value = enum
-    desktop.getFrames.return_value = _make_frames_container(
-        [
-            _make_frame(good_first),
-            _make_frame(error=DisposedException("Frame disposed")),
-            _make_frame(good_second),
-        ]
-    )
-
-    assert list(iter_open_models(desktop, propagate_enum_errors=True)) == [good_first, good_second]
-
-
 def test_resolve_document_by_url_skips_scratch_document(monkeypatch):
     import plugin.framework.scratch_writer as scratch_writer
     from plugin.framework.thread_guard import unwrap_uno

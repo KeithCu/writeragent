@@ -2436,36 +2436,28 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
     assert captured_ctx[0][1].approval_callback is not None
 
 
-def test_spawn_tool_worker_listener_boundary_enqueues_error_tool_done():
+def test_queue_tool_failure_ends_loop_on_disposed_listener_boundary():
     import json
 
+    from plugin.chatbot.tool_loop_actions import _queue_tool_failure
     from plugin.framework.uno_listeners import ListenerBoundary
 
     host = FakeHost()
     turn = current_turn(host)
     assert turn is not None
-    turn.active_execute_tool_fn = Mock(side_effect=ListenerBoundary("disposed", RuntimeError("Frame disposed")))
-    interpreter = ToolLoopEffectInterpreter(host)
-    started = []
 
-    with patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=_capture_background(started)):
-        interpreter.execute(
-            SpawnToolWorkerEffect(
-                call_id="call_boundary",
-                func_name="apply_content",
-                func_args_str='{"content": "hi"}',
-                func_args={"content": "hi"},
-                is_async=False,
-            )
-        )
-
-    assert len(started) == 1
-    started[0]()
-    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get_nowait()
-    assert kind == StreamQueueKind.TOOL_DONE
-    assert call_id == "call_boundary"
-    assert func_name == "apply_content"
-    assert func_args_str == '{"content": "hi"}'
-    payload = json.loads(payload_json)
+    _queue_tool_failure("call_disposed", "document_list_open", "{}", ListenerBoundary("disposed", RuntimeError("Frame disposed")), turn)
+    kind, payload = host._active_q.get_nowait()
+    assert kind == StreamQueueKind.ERROR
     assert payload["status"] == "error"
     assert payload["details"]["type"] == "ListenerBoundary"
+
+    _queue_tool_failure("call_thread", "document_list_open", "{}", ListenerBoundary("thread", RuntimeError("UNO thread violation")), turn)
+    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get_nowait()
+    assert kind == StreamQueueKind.TOOL_DONE
+    assert call_id == "call_thread"
+    assert func_name == "document_list_open"
+    assert func_args_str == "{}"
+    thread_payload = json.loads(payload_json)
+    assert thread_payload["status"] == "error"
+    assert thread_payload["details"]["type"] == "ListenerBoundary"

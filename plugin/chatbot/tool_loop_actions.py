@@ -814,15 +814,16 @@ def persist_assistant_on_turn(
 
 
 def _queue_tool_failure(call_id: str, func_name: str, func_args_str: str, exc: BaseException, turn: TurnController) -> None:
-    """Queue a tool failure. A disposed document ends the loop.
+    """Queue a tool failure. A disposed document or desktop ends the loop.
 
-    A closed document is not a normal tool error. Turning every exception
-    into a JSON payload and queuing ``TOOL_DONE`` lets the loop continue.
-    ``is_disposal`` is the tool-boundary check; a bare ``RuntimeException``
-    from a live document is not disposal.
+    A closed document or disposed desktop is not a normal tool error. Turning
+    every exception into a JSON payload and queuing ``TOOL_DONE`` lets the loop
+    continue. ``is_disposal`` and a disposed ``ListenerBoundary`` are the
+    tool-boundary check; a bare ``RuntimeException`` from a live document is
+    not disposal.
     """
     formatted = format_error_payload(exc)
-    if is_disposal(exc):
+    if is_disposal(exc) or (isinstance(exc, ListenerBoundary) and exc.kind == "disposed"):
         put_for_turn(turn, (StreamQueueKind.ERROR, formatted))
         return
     put_for_turn(turn, (StreamQueueKind.TOOL_DONE, call_id, func_name, func_args_str, json.dumps(formatted, default=str)))
@@ -1285,7 +1286,7 @@ class ToolLoopEffectInterpreter:
                 if not effect.is_async:
                     log.debug("sync tool done name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 turn.put((StreamQueueKind.TOOL_DONE, effect.call_id, effect.func_name, effect.func_args_str, res))
-            except (Exception, ListenerBoundary) as e:
+            except Exception as e:
                 if not effect.is_async:
                     log.debug("sync tool failed name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 _queue_tool_failure(effect.call_id, effect.func_name, effect.func_args_str, e, turn)
