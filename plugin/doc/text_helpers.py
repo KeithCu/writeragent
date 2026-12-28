@@ -1031,6 +1031,18 @@ def anchors_paragraph_objects(para: Any) -> bool:
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK (offapi/com/sun/star/text/ControlCharacter.idl)
 
 
+def range_covers_whole_text(text_obj: Any, text_range: Any) -> bool:
+    """True when *text_range* spans from the start of *text_obj*'s first paragraph to *text_obj*'s end."""
+    if text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0:
+        return False
+    first = next(iter_elements(text_obj.createEnumeration()), None)
+    return (
+        first is not None
+        and supports_service(first, PARAGRAPH_SERVICE)
+        and text_obj.compareRegionStarts(text_range.getStart(), first.getStart()) == 0
+    )
+
+
 def guard_whole_text(text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
     """Add a trailing guard paragraph when *text_range* spans all of *text_obj* and holds an ``AT_PARAGRAPH`` object.
 
@@ -1039,20 +1051,12 @@ def guard_whole_text(text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
     trailing paragraph shifts ``IsAtEndOfSection2`` off the replaced text until
     ``drop_guard_paragraph`` removes the guard. Returns ``(text_range, None)`` when no guard is
     needed, or ``(clamped_range, guard)`` because inserting at ``text_obj.getEnd()`` expands
-    *text_range* past the break. Call only when Track Changes is off.
+    *text_range* past the break. Call only when Track Changes is off. A whole text containing a
+    ``TextSection`` still loses its ``AT_PARAGRAPH`` objects.
     """
-    if text_obj.compareRegionStarts(text_range.getEnd(), text_obj.getEnd()) != 0:
-        return text_range, None
-    enum = iter_elements(text_obj.createEnumeration())
-    first = next(enum, None)
-    if (
-        first is None
-        or not supports_service(first, PARAGRAPH_SERVICE)
-        or text_obj.compareRegionStarts(text_range.getStart(), first.getStart()) != 0
-        or not (
-            anchors_paragraph_objects(first)
-            or any(supports_service(el, PARAGRAPH_SERVICE) and anchors_paragraph_objects(el) for el in enum)
-        )
+    if not range_covers_whole_text(text_obj, text_range) or not any(
+        supports_service(el, PARAGRAPH_SERVICE) and anchors_paragraph_objects(el)
+        for el in iter_elements(text_obj.createEnumeration())
     ):
         return text_range, None
     text_obj.insertControlCharacter(text_obj.getEnd(), _PARAGRAPH_BREAK, False)
@@ -1071,22 +1075,14 @@ def drop_guard_paragraph(text_obj: Any, guard: Any) -> None:
     if len(paras) >= 2 and supports_service(paras[-2], TEXT_TABLE_SERVICE):
         return
     # Nothing was imported (or the whole text was emptied): deleting the break would then cover
-    # the whole text and take the shapes. A break at the start leaves them all behind it, so that
-    # paragraph can go instead. Splitting at offset 0 switches the surviving node to the style's
-    # FollowStyle (SwTextNode::MakeNewTextNode, sw/source/core/txtnode/ndtxt.cxx), so restore the
-    # original paragraph style on that node when it changed.
-    empty = len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras)
-    orig_style = paras[0].getPropertyValue("ParaStyleName") if empty else None
-    if empty:
-        text_obj.insertControlCharacter(text_obj.getStart(), _PARAGRAPH_BREAK, False)
+    # the whole text and take the shapes. SwXParagraph::dispose calls DelFullPara
+    # (sw/source/core/unocore/unoparagraph.cxx:1184), removing the guard node without joining so
+    # the surviving first paragraph keeps its anchored objects, page style, and direct properties.
+    if len(paras) == 2 and all(paragraph_cursor(text_obj, para).isCollapsed() for para in paras):
+        paras[1].dispose()
+        return
     guard.goLeft(1, True)
     guard.setString("")
-    if empty:
-        next(iter_elements(text_obj.createEnumeration())).dispose()
-        if orig_style:
-            surviving = next(iter_elements(text_obj.createEnumeration()), None)
-            if surviving is not None and surviving.getPropertyValue("ParaStyleName") != orig_style:
-                surviving.setPropertyValue("ParaStyleName", orig_style)
 
 
 def clear_range_keeping_para_objects(text_obj: Any, doomed: Any) -> None:
@@ -1099,7 +1095,8 @@ def clear_range_keeping_para_objects(text_obj: Any, doomed: Any) -> None:
     moves surviving ``AT_PARAGRAPH`` objects onto the joined paragraph instead of deleting them.
     Callers whose *doomed* covers all of *text_obj* must add a guard paragraph first via
     ``guard_whole_text`` so the final break or lone-paragraph delete does not hit
-    ``IsAtStartOfSection2 && IsAtEndOfSection2``.
+    ``IsAtStartOfSection2 && IsAtEndOfSection2``. A whole text containing a ``TextSection`` still
+    loses its ``AT_PARAGRAPH`` objects.
     """
     elems = list(iter_elements(enumerable_range(doomed).createEnumeration()))
     if len(elems) < 2 or not any(

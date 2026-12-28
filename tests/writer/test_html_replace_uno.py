@@ -983,12 +983,13 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
             text_obj.insertTextContent(anchor, pic, False)
             pic.setName("KeepLogo")
 
-    # 1. Whole multi-paragraph header: HTML block, HTML inline, plain shrinking, and plain empty.
-    for kind, anchor_para, content, expected in (
-        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2"),
-        ("textbox", 0, "<b>Inline</b>", "Inline"),
-        ("frame", 1, "New1", "New1"),
-        ("logo", 0, "", ""),
+    # 1. Whole multi-paragraph header: HTML block (reports SHAPES_MOVED when box moves),
+    # HTML inline, plain shrinking, and plain empty.
+    for kind, anchor_para, content, expected, expect_moved in (
+        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", True),
+        ("textbox", 0, "<b>Inline</b>", "Inline", False),
+        ("frame", 1, "New1", "New1", False),
+        ("logo", 0, "", "", False),
     ):
         _seed(header, ("Hdr1", "Hdr2"), kind, anchor_para)
         before_dp = _dp_names()
@@ -996,6 +997,8 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
         assert res.get("status") == "ok", (kind, anchor_para, content, res)
         assert header.getString() == expected, (kind, anchor_para, content, repr(header.getString()))
         assert _dp_names() == before_dp, (kind, anchor_para, content, before_dp, _dp_names())
+        warn_codes = [w.get("code") for w in res.get("warnings", [])]
+        assert ("SHAPES_MOVED" in warn_codes) == expect_moved, (kind, content, warn_codes)
         undo_mgr.undo()
         assert header.getString() == "Hdr1\nHdr2", (kind, anchor_para, content, "undo")
         assert _dp_names() == before_dp, (kind, anchor_para, content, "undo dp")
@@ -1003,7 +1006,21 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
         assert header.getString() == expected, (kind, anchor_para, content, "redo")
         assert _dp_names() == before_dp, (kind, anchor_para, content, "redo dp")
 
-    # 2. Whole one-paragraph text: plain-text empty replacement in header and body (with style kept).
+    # 1b. Whole multi-paragraph header HTML: dropped picture wrapper deletes the picture, kept wrapper leaves one.
+    _seed(header, ("Hdr1", "Hdr2"), "logo", 0)
+    res = apply_tool.execute(tctx, target="search", old_content="Hdr1\nHdr2", content="<p>New1</p><p>New2</p>")
+    assert res.get("status") == "ok" and _dp_names() == [], (res, _dp_names())
+    undo_mgr.undo()
+    assert _dp_names() == ["KeepLogo"], _dp_names()
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Hdr1\nHdr2",
+        content='<div><div id="KeepLogo"><img alt="" src=""/></div>New1</div><p>New2</p>',
+    )
+    assert res.get("status") == "ok" and _dp_names() == ["KeepLogo"], (res, _dp_names())
+
+    # 2. Whole one-paragraph text: plain-text empty replacement in header and body keeps frame, style, and PageDescName.
     for where, text_obj, kind in (
         ("header", header, "frame"),
         ("header", header, "textbox"),
@@ -1015,6 +1032,7 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
             cur = body.createTextCursor()
             cur.gotoStart(False)
             cur.setPropertyValue("ParaStyleName", "Heading 1")
+            cur.setPropertyValue("PageDescName", "First Page")
         before_dp = _dp_names()
         res = apply_tool.execute(tctx, target="search", old_content="SoloTok", content="")
         assert res.get("status") == "ok", (where, kind, res)
@@ -1024,9 +1042,29 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
             cur = body.createTextCursor()
             cur.gotoStart(False)
             assert cur.getPropertyValue("ParaStyleName") == "Heading 1"
+            assert cur.getPropertyValue("PageDescName") == "First Page"
         undo_mgr.undo()
         assert text_obj.getString() == "SoloTok", (where, kind, "undo")
         assert _dp_names() == before_dp, (where, kind, "undo dp")
         undo_mgr.redo()
         assert text_obj.getString() == "", (where, kind, "redo")
         assert _dp_names() == before_dp, (where, kind, "redo dp")
+
+    # 3. Whole one-paragraph body ending in a footnote keeps the frame on plain empty replace.
+    _seed(body, ("Solo",), "frame")
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    body.insertTextContent(body.getEnd(), fn, False)
+    fn.getText().setString("note")
+    res = apply_tool.execute(tctx, target="search", old_content="Solo1", content="")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "" and _dp_names() == ["KeepBox"], (repr(body.getString()), _dp_names())
+    assert doc.getFootnotes().getCount() == 0
+    undo_mgr.undo()
+    assert body.getString() == "Solo1" and _dp_names() == ["KeepBox"] and doc.getFootnotes().getCount() == 1
+
+    # 4. Partial body multi-paragraph range deletes the anchored object with its paragraph, as on master.
+    _seed(body, ("Intro", "Mid1", "Mid2", "Mid3", "Tail"), "logo", anchor_para=2)
+    res = apply_tool.execute(tctx, target="search", old_content="Mid1\nMid2\nMid3", content="Mid1\nMid3")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "Intro\nMid1\nMid3\nTail"
+    assert _dp_names() == [], _dp_names()

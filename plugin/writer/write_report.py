@@ -198,6 +198,7 @@ class WriteReport:
         self.math.extend(other.math)
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
         self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
+        self.moved_shapes = list(dict.fromkeys(self.moved_shapes + other.moved_shapes))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.deleted_notes.extend(other.deleted_notes)
         self.missing_pictures.extend(other.missing_pictures)
