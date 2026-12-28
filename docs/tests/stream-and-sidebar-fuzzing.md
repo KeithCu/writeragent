@@ -14,7 +14,7 @@ Two fuzzers for the two ends of the chat. One sends the client random replies ov
 
 [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) with [`stream_sim.py`](../../tests/harness/stream_sim.py)
 
-Providers send the same answer in many shapes. A tool call comes whole or in fragments, with or without a number, with its name once or every time. Thinking has six different places: `reasoning`, `reasoning_content`, `reasoning_details`, `<think>` tags, an Anthropic thinking block, and a Responses reasoning event. The end is a finish reason, `[DONE]`, both, or just a closed connection. Then the network cuts all that into pieces that have nothing to do with the lines.
+Providers send the same answer in many shapes. A tool call comes whole or in fragments, with or without a number, with its name once or every time. Thinking has six different places: `reasoning`, `reasoning_content`, `reasoning_details`, `<think>` tags, an Anthropic thinking block, and a Responses reasoning event. The end is a finish reason, with or without `[DONE]` after it. Then the network cuts all that into pieces that have nothing to do with the lines.
 
 A seed picks the reply, how it's written down (chat completions, Anthropic messages, OpenAI responses), how it's cut, and where it breaks: the server closes, resets, or goes silent until the user presses Stop.
 
@@ -49,7 +49,9 @@ At the end of a session everything is compared: what the model sent, what is sto
 | To run | Command |
 |---|---|
 | For some time | `make sidebar-fuzz MINUTES=15` |
-| One session again | `make sidebar-fuzz REPLAY=<seed>` |
+| One session again, ten times | `make sidebar-fuzz REPLAY=<seed>` |
+
+Failed sessions are saved under `build/sidebar-fuzz/`. More options are in [section 5 of the mock server doc](mock-llm-sidebar.md#5-real-mouse-random-click-fuzzer-make-sidebar-fuzz).
 
 It needs Linux, `xvfb-run`, `dbus-run-session`, `openbox` and `xdotool`, and `import` or `scrot` for a screenshot. It has its own profile and screen, so you can go on working.
 
@@ -88,9 +90,9 @@ The pretend sidebar finds many more bugs for each hour. The real one found what 
 
 - `[eng S few]` Broken streams for the other callers of the client: pictures, speech, transcription.
 - `[eng S few]` Let the mock server of the real sidebar break its replies as the stream bench does. Now it only ends some early.
-- `[eng M some]` Approval cards and Edit Selection in the real sidebar.
-- `[eng M some]` Close and reopen the sidebar itself, and switch between decks, while a chat runs.
-- `[eng M some]` The clicks in the nightly run, 15 minutes with new seeds.
+- `[eng M few]` Approval cards and Edit Selection in the real sidebar.
+- `[eng M few]` Close and reopen the sidebar itself, and switch between decks, while a chat runs.
+- `[eng M few]` The clicks in the nightly run, 15 minutes with new seeds.
 
 ## Extending it
 

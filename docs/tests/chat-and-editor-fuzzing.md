@@ -25,7 +25,7 @@ As in [compute fuzzing](compute-fuzzing.md), the bugs are in the *when*: Stop th
 | Compaction | the code that cuts, summarizes and sends again | the model, which writes a summary by copying the names it finds |
 | Script editor | LibreOffice's side, the Python of the window process, the page's JavaScript (in node), the script store | the pipes, the window itself, the text box in it, settings, running a script |
 
-Both use the scheduler of the compute fuzzer, so every lock, wait and sleep is a place where another thread can go on, and time is pretend. A share of the orders also switches threads in the middle of ordinary code, or lets a time limit run out early.
+All of them use the scheduler of the compute fuzzer, so every lock, wait and sleep is a place where another thread can go on, and time is pretend. A share of the orders also switches threads in the middle of ordinary code, or lets a time limit run out early.
 
 **LibreOffice's event loop** is one thread that takes clicks and callbacks, one at a time, in a chosen order. A dialog or a long tool starts a loop inside the loop, as in LibreOffice. That's where many bugs come from: a click is handled in the middle of something else.
 
@@ -61,7 +61,7 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 
 Use `.venv/bin/python`.
 
-The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more.
+The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
 `make chat-fuzz` takes turns between the main-thread, chat, chat-mode and compaction orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
 
@@ -112,11 +112,14 @@ These take a lot of bad luck, so they were left alone:
 - A Delete that is still on its way while the name changes, or a Save As is answered, can mark the wrong text as saved.
 - The question about unsaved changes can name a script the window no longer shows.
 - After a refused Save of a built-in helper, that question can name the earlier script.
+
+In the chat:
+
 - With two documents, a reply that is read aloud in one is heard by the open microphone of the other.
 - Stop while a refused recording is being transcribed drops the words.
-- A single question or tool result that is larger than the model's window can't be summarized. The error stays until Clear.
-
-The full list is in the comment in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py).
+- A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless the size of the window is unknown; then the error stays until Clear.
+- When a recording fails to start in the same moment as Stop, the sidebar can stay busy.
+- A mouse-up on the Record button while it is grey is lost, and the next key press on the button does nothing.
 
 ## Ideas for later
 
