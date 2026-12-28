@@ -488,6 +488,9 @@ def test_detect_tunnel_auth_error():
     assert detect_tunnel_auth_error("cloudflare", "ERR invalid tunnel token") == (
         "cloudflare tunnel token invalid or unauthorized"
     )
+    assert detect_tunnel_auth_error("cloudflare", "Provided Tunnel token is not valid.") == (
+        "cloudflare tunnel token invalid or unauthorized"
+    )
     assert detect_tunnel_auth_error("bore", "listening at bore.pub:1") is None
     assert detect_tunnel_auth_error("ngrok", "{bad json") is None
 
@@ -2192,8 +2195,8 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(
 
 def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     """A running retry-start reports starting rather than a stale last_error."""
-    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...")
-    assert classify_tunnel_status(tunnel, None) == ("starting", None)
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...", last_line="")
+    assert classify_tunnel_status(tunnel, None) == ("starting", None, "")
     line = tunnel_status_line("Cloudflare", tunnel, None, True)
     assert line == "Public tunnel via Cloudflare starting…"
 
@@ -2209,7 +2212,7 @@ def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     ],
 )
 def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled, expected_state, expected_substr) -> None:
-    tunnel = MagicMock(spec_set=TunnelManager, **tunnel_attrs) if tunnel_attrs else None
+    tunnel = MagicMock(spec_set=TunnelManager, last_line="", **tunnel_attrs) if tunnel_attrs else None
     if expected_state is not None:
         assert classify_tunnel_status(tunnel, public_url)[0] == expected_state
     line = tunnel_status_line("Cloudflare", tunnel, public_url, tunnel_enabled)
@@ -2221,6 +2224,166 @@ def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled,
 
 def test_classify_tunnel_status_reads_last_error_once() -> None:
     """A last_error cleared mid-call must not produce ("failed", None)."""
-    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=False)
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=False, last_line="")
     type(tunnel).last_error = PropertyMock(side_effect=["boom", None])
-    assert classify_tunnel_status(tunnel, None) == ("failed", "boom")
+    assert classify_tunnel_status(tunnel, None) == ("failed", "boom", "")
+
+
+def test_on_failed_once_for_missing_binary_refused_token_and_retries(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    calls: list[int] = []
+    mgr = TunnelManager(on_failed=lambda: calls.append(1))
+
+    with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+        assert mgr.start(18765, "bore") is False
+    assert calls == [1]
+    mgr.stop()
+    assert calls == [1]
+
+    calls.clear()
+    assert mgr.start(18765, "bore", provider_token=None) is False
+    assert calls == [1]
+    mgr.stop()
+
+    calls.clear()
+    exits: list = []
+
+    def _fake_die_process(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        proc = MagicMock()
+        proc.is_running = True
+        exits.append(on_exit_cb)
+        proc.start = MagicMock()
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_fake_die_process),
+    ):
+        assert mgr.start(18765, "bore", max_retries=1) is True
+        exits[0](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        _fire_current_retry_timer(mgr)
+        exits[1](1)
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+    stdout_cb_ref: dict = {}
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(stdout_cb_ref=stdout_cb_ref),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        stdout_cb_ref["fn"]("Error: server error: invalid secret")
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+
+    def _boom_process(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        proc = MagicMock()
+        proc.is_running = False
+        proc.start = MagicMock(side_effect=OSError("spawn failed"))
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_boom_process),
+    ):
+        assert mgr.start(18765, "bore") is False
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+    exits = []
+    spawn_ok = {"ok": True}
+
+    def _spawn_then_boom(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        if not spawn_ok["ok"]:
+            return _boom_process(cmd, stdout_cb, stderr_cb, on_exit_cb, **kwargs)
+        proc = MagicMock()
+        proc.is_running = True
+        exits.append(on_exit_cb)
+        proc.start = MagicMock()
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_spawn_then_boom),
+    ):
+        assert mgr.start(18765, "bore", max_retries=1) is True
+        exits[0](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        spawn_ok["ok"] = False
+        _fire_current_retry_timer(mgr)
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+
+
+def test_on_failed_not_called_on_stop_or_reconnect(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    calls: list[int] = []
+    mgr = TunnelManager(on_failed=lambda: calls.append(1))
+    exit_cb = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(
+                exit_cb=exit_cb,
+                on_start=lambda _c, out, _err: out and out("listening at bore.pub:1111"),
+            ),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        exit_cb["fn"](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        mgr.stop()
+        assert calls == []
+
+
+def test_status_line_keeps_cli_hint_until_restart(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    hint = "Funnel is not enabled on this tailnet; open the admin console."
+    coloured = "\x1b[2m" + hint + "\x1b[0m"
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(on_start=lambda _c, out, _err: out and out(coloured)),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        assert mgr.status == TunnelStatus.STARTING
+        line = tunnel_status_line("Bore", mgr, None, True)
+        assert line == "Public tunnel via Bore starting…\n" + hint
+        mgr.stop()
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_make_fake_async_process()),
+    ):
+        assert mgr.start(18765, "bore") is True
+        line = tunnel_status_line("Bore", mgr, None, True)
+        assert line == "Public tunnel via Bore starting…"
+        assert hint not in (line or "")
+        mgr.stop()

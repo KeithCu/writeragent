@@ -1038,3 +1038,19 @@ def test_insert_cell_html_keeps_uniform_bold_and_escapement_uno(ctx, doc):
         assert protected.getPropertyValue("CellProtection").IsLocked is False
     finally:
         sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_number_over_boolean_shows_the_number_uno(ctx, doc):
+    """A number, thousands-separated number, or formula over TRUE must show the value; TRUE stays TRUE."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 0)
+    for html, shown in (("<b>184</b>", "184"), ("<b>1,234</b>", "1234"), ("<b>=3*4</b>", "12"), ("<b>TRUE</b>", "TRUE")):
+        seed = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert seed.get("status") == "ok", seed
+        assert cell.getString() == "TRUE", cell.getString()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        assert res.get("status") == "ok", res
+        note_windows_html_paste_leftover()
+        assert cell.getString() == shown, (html, cell.getString(), cell.getValue())

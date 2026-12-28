@@ -14,6 +14,7 @@ from com.sun.star.table import CellAddress
 from com.sun.star.table.CellContentType import EMPTY, TEXT, VALUE
 from com.sun.star.table.CellHoriJustify import CENTER
 from com.sun.star.util import CellProtection
+from com.sun.star.util.NumberFormat import LOGICAL
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
@@ -1357,3 +1358,106 @@ def test_script_vision_and_tabular_egress_refuse_locked_cells_uno(ctx, doc):
             code = exc.code
         assert code == "CELLS_PROTECTED", f"{name}: {code}"
         assert all(cell == "" for row in sheet.getCellRangeByName("A1:C2").getDataArray() for cell in row), name
+
+
+def _logical_key(doc, cell) -> int:
+    """LOGICAL format of *cell*'s own format language, matching write_range."""
+    formats = doc.getNumberFormats()
+    locale = formats.getByKey(int(cell.getPropertyValue("NumberFormat"))).getPropertyValue("Locale")
+    return int(formats.getStandardFormat(LOGICAL, locale))
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_number_over_boolean_shows_the_number_uno(ctx, doc):
+    """A number or numeric formula written over TRUE must show the value, and Undo restores TRUE."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    seed = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+    assert seed.get("status") == "ok", seed
+    cell = sheet.getCellByPosition(0, 0)
+    assert cell.getString() == "TRUE", cell.getString()
+
+    for value, shown in ((184, "184"), ("=3*4", "12"), ('="a"&"b"', "ab"), ("=2>1", "TRUE")):
+        again = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert again.get("status") == "ok", again
+        assert cell.getString() == "TRUE", cell.getString()
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": value})
+        assert res.get("status") == "ok", res
+        assert cell.getString() == shown, (value, cell.getString(), cell.getValue())
+        doc.getUndoManager().undo()
+        assert cell.getFormula() == "=1=1", cell.getFormula()
+        assert cell.getString() == "TRUE", cell.getString()
+
+    prior_locale = doc.getPropertyValue("CharLocale")
+    doc.setPropertyValue(
+        "CharLocale",
+        uno.createUnoStruct("com.sun.star.lang.Locale", Language="de", Country="DE", Variant=""),
+    )
+    try:
+        seed_de = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert seed_de.get("status") == "ok", seed_de
+        written = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": 3.5})
+        assert written.get("status") == "ok", written
+        neighbour = sheet.getCellByPosition(1, 0)
+        neighbour.setValue(3.5)
+        assert cell.getString() == neighbour.getString(), (cell.getString(), neighbour.getString())
+    finally:
+        doc.setPropertyValue("CharLocale", prior_locale)
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_boolean_block_undo_uno(ctx, doc):
+    """One write of numbers, a formula, and booleans over mixed TRUE cells undoes as one step."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})["status"] == "ok"
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": "=1=1"})["status"] == "ok"
+    b2 = sheet.getCellByPosition(1, 1)
+    b2.setValue(1)
+    b2.setPropertyValue("NumberFormat", _logical_key(doc, b2))
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+    assert b2.getString() == "TRUE"
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:C2"], "values": [[10, True, "=3*4"], [False, 20, "=2>1"]]},
+    )
+    assert res.get("status") == "ok", res
+    shown = [sheet.getCellByPosition(col, row).getString() for row in range(2) for col in range(3)]
+    assert shown == ["10", "TRUE", "12", "FALSE", "20", "TRUE"], shown
+
+    doc.getUndoManager().undo()
+    assert sheet.getCellByPosition(0, 0).getFormula() == "=1=1"
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+    assert sheet.getCellByPosition(1, 0).getString() == ""
+    assert sheet.getCellByPosition(2, 0).getFormula() == "=1=1"
+    assert sheet.getCellByPosition(2, 0).getString() == "TRUE"
+    assert sheet.getCellByPosition(0, 1).getString() == ""
+    assert sheet.getCellByPosition(1, 1).getString() == "TRUE"
+    assert sheet.getCellByPosition(2, 1).getString() == ""
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_true_uses_boolean_format_only_on_general_uno(ctx, doc):
+    """true into an empty General cell shows TRUE; format 0 keeps showing 1; true over General 1 shows TRUE."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    empty = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": True})
+    assert empty.get("status") == "ok", empty
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+
+    zero = sheet.getCellByPosition(1, 0)
+    zero_key = _format_key(doc, "0")
+    zero.setPropertyValue("NumberFormat", zero_key)
+    kept = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B1"], "values": True})
+    assert kept.get("status") == "ok", kept
+    assert zero.getString() == "1", zero.getString()
+    assert _cell_key(sheet, 1, 0) == zero_key
+
+    one = sheet.getCellByPosition(2, 0)
+    one.setValue(1)
+    over_one = _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": True})
+    assert over_one.get("status") == "ok", over_one
+    assert one.getString() == "TRUE", one.getString()
