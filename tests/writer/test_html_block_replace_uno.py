@@ -676,6 +676,48 @@ def test_rewriting_word_lists_keeps_rule_and_list_id_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_body_list_item_count_change_keeps_top_level_item_uno(ctx: Any) -> None:
+    """Adding a body sub-item keeps a later top-level item at level 0 when the first written item states its level."""
+    level_li = '<li data-lo-list-level="1">'
+    cases = (
+        (
+            "flat",
+            "<ol>" + level_li + "Sub a</li>" + level_li + "Sub b</li><li>Second</li></ol>",
+            (("Sub b", 1, "b."), ("Second", 0, "2.")),
+        ),
+        (
+            "newnested+top",
+            "<ol>" + level_li + "Sub a<ol><li>Deep</li></ol></li><li>Second</li></ol>",
+            (("Deep", 2, "1."), ("Second", 0, "2.")),
+        ),
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_lists.docx"
+        corpus_fixture.write_word_lists(path)
+        url = uno.systemPathToFileUrl(str(path))
+        for label, content, expected in cases:
+            with TestingFactory.native_doc(ctx, doc_type=url, reuse=False) as doc:
+                with review_mode("off"):
+                    doc.setPropertyValue("RecordChanges", False)
+                    res = ApplyDocumentContent().execute(
+                        native_writer_tool_context(doc, ctx),
+                        target="search",
+                        old_content="Sub a\nSecond",
+                        content=content,
+                    )
+                assert res["status"] == "ok", (label, res)
+                rows = {
+                    para.getString(): (
+                        int(para.getPropertyValue("NumberingLevel") or 0),
+                        str(para.getPropertyValue("ListLabelString") or ""),
+                    )
+                    for para in body_paragraphs(doc.getText())
+                }
+                for text, level, marker in expected:
+                    assert rows[text] == (level, marker), (label, text, rows)
+
+
+@native_test
 def test_merging_list_items_keeps_rule_list_id_and_spacing_uno(ctx: Any) -> None:
     """Merging N list items into 1 keeps the original list, numbering, and spacing."""
     for recording in (False, True):
@@ -960,6 +1002,51 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     )
     assert wrote.get("status") == "ok", wrote
     assert _cell_list_rows(doc) == [("A", 0, "1."), ("B", 0, "2.")], _cell_list_rows(doc)
+
+
+@native_test
+@with_native_doc("writer")
+def test_cell_list_subitems_keep_level_when_item_count_changes_uno(ctx: Any, doc: Any) -> None:
+    """Adding or removing an item in a table-cell sub-list keeps the host sub-list level."""
+    expected = [("xZero", 0, "1."), ("One", 1, "1."), ("Two", 2, "1."), ("Three", 2, "2."), ("Four", 1, "2.")]
+    tool_ctx = _seed_cell_clause_list(ctx, doc)
+    assert _cell_list_rows(doc) == expected
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    one_html = _one_with_subitems_html(html)
+
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=one_html,
+        content="<ol><li>One<ol><li>Two</li><li>Three</li><li>Five</li></ol></li></ol>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [
+        ("xZero", 0, "1."),
+        ("One", 1, "1."),
+        ("Two", 2, "1."),
+        ("Three", 2, "2."),
+        ("Five", 2, "3."),
+        ("Four", 1, "2."),
+    ], _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=one_html,
+        content="<ol><li>One<ol><li>Two</li></ol></li></ol>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [
+        ("xZero", 0, "1."),
+        ("One", 1, "1."),
+        ("Two", 2, "1."),
+        ("Four", 1, "2."),
+    ], _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
 
 
 def _checkbox_para_text(doc: Any) -> tuple[str, list[tuple[str, str]]]:
