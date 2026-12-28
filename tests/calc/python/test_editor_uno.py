@@ -9,7 +9,7 @@ from __future__ import annotations
 from com.sun.star.container import NoSuchElementException
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
 
 @native_test
@@ -415,7 +415,7 @@ def test_cell_editor_save_closed_document(ctx, doc):
     cell = sheet.getCellByPosition(0, 0)
     cell.setFormula('=PY("result=1")')
     save, _code, data = _editor_save(doc, cell)
-    doc.close(True)
+    TestingFactory.close_doc(doc)
     outcome = save("result=2", False, data)
     assert outcome == {"type": "error", "message": "The document was closed."}
 
