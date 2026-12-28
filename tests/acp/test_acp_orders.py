@@ -196,3 +196,20 @@ def test_planted_silence_counted_during_box() -> None:
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
             _run_scenario("away", (2, 87))
+
+
+def test_planted_thought_stored_as_answer() -> None:
+    with planted(
+        ACPBackend,
+        "_handle_acp_update",
+        '_queue_text_blocks(update.get("content"), queue, StreamQueueKind.THINKING)',
+        '_queue_text_blocks(update.get("content"), queue, StreamQueueKind.CHUNK)',
+    ):
+        with pytest.raises(OrderFailure, match="thinking text"):
+            _run_scenario("faults", (3, 5))
+
+
+def test_planted_permission_box_never_shown() -> None:
+    with planted(ACPBackend, "_queue_permission_request", "reply_cancelled = self._user_stopped()", "reply_cancelled = True"):
+        with pytest.raises(OrderFailure, match="never saw a box"):
+            _run_scenario("calm", (1, 4))

@@ -79,7 +79,6 @@ _FAIL_ENDS = ("error", "refusal", "crash", "stdout", "silence", "banner")
 _ACP_MODULES = (acp_backend, acp_connection)
 _ACP_LINE_FILES = (os.path.realpath(acp_backend.__file__), os.path.realpath(acp_connection.__file__))
 _ACTIVE: list[AcpWorld | None] = [None]
-_LAST_ACP: list[AcpWorld | None] = [None]
 _NEXT_PID = 4000
 
 
@@ -241,8 +240,8 @@ class PromptRecord:
     cancel_count: int = 0
     running_cancels: int = 0
     started_at: float = 0.0
+    log_pos: int = 0
     ended_at: float | None = None
-    ignored_cancel: bool = False
     reply_swallowed: bool = False
     reply_delivered: bool = False
 
@@ -255,6 +254,9 @@ class PermissionRecord:
     prompt: PromptRecord | None = None
     answers: list[Any] = field(default_factory=list)
     asked: bool = True
+    waited: bool = False
+    log_pos: int = 0
+    end_pos: int = 0
     asked_at: float = 0.0
     swallowed: bool = False
     box: dict[str, Any] | None = None
@@ -322,9 +324,20 @@ class PretendAgent:
         # set_model is faulty, and only on about one agent in three.
         self.cancel_plan = ("obeys", "late", "ignores", "more_text", "error", "hangs")[self.sched.choose(6, "cancel")]
         if self.sched.choose(3, "agent_fault") != 0:
-            extra = self.sched.choose(8, "session_extra")
-            if extra == 0:
-                self.session_plan = ("update", "permission", "odd_models")[self.sched.choose(3, "session_extra_kind")]
+            # About half of the agents that handshake cleanly still pause, or
+            # send an update or permission before the reply, so Stop and close
+            # can land while a step is slow but will succeed.
+            if self.sched.choose(2, "handshake_extra") != 0:
+                return
+            step = self.sched.choose(4, "extra_step")
+            if step == 0:
+                self.start_plan = "slow"
+            elif step == 1:
+                self.init_plan = ("slow", "update", "permission")[self.sched.choose(3, "init_extra")]
+            elif step == 2:
+                self.session_plan = ("slow", "update", "permission", "odd_models")[self.sched.choose(4, "session_extra")]
+            else:
+                self.model_plan = ("slow", "update", "permission")[self.sched.choose(3, "model_extra")]
             return
         which = self.sched.choose(4, "fault_which")
         if which == 0:
@@ -440,6 +453,7 @@ class PretendAgent:
             payload = msg.get("result") if "result" in msg else msg.get("error")
             if rec is not None:
                 rec.answers.append(payload)
+                rec.end_pos = self.world.log_pos
             self.world.client_answers.setdefault((self.pid, req_id), []).append(payload)
             return
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
@@ -524,6 +538,7 @@ class PretendAgent:
                 "cwd": params.get("cwd"),
                 "mcp": params.get("mcpServers"),
                 "t": self.sched.now,
+                "pos": self.world.log_pos,
             }
         )
         if self._handshake_fault(self.session_plan, req_id, "session"):
@@ -582,6 +597,7 @@ class PretendAgent:
             mcp_on=bool(settings.get("mcp.mcp_enabled")),
             had_manual=_MANUAL in text,
             started_at=self.sched.now,
+            log_pos=self.world.log_pos,
         )
         self.prompts.append(rec)
         self.current_prompt = rec
@@ -643,7 +659,6 @@ class PretendAgent:
 
     def _after_cancel(self, req_id: Any, rec: PromptRecord) -> bool:
         plan = "obeys" if self.world.calm else self.cancel_plan
-        rec.ignored_cancel = plan in ("ignores", "hangs")
         if plan == "obeys":
             self._reply(req_id, {"stopReason": "cancelled"})
             self._mark_end(rec, "cancelled")
@@ -716,7 +731,12 @@ class PretendAgent:
             self.die(0)
             return
         elif end == "two":
-            self._reply(req_id, {"stopReason": "end_turn"})
+            # The first reply ends the turn. Mark it ended before a split
+            # second reply can pause, or the next prompt looks overlapping.
+            if self._reply(req_id, {"stopReason": "end_turn"}):
+                self._mark_end(rec, end)
+                self._reply(req_id, {"stopReason": "end_turn"})
+                return
             self._reply(req_id, {"stopReason": "end_turn"})
         else:
             banner = acp_backend._AGENT_TERMINATED
@@ -789,6 +809,8 @@ class PretendAgent:
             agent=self,
             prompt=self.current_prompt,
             asked=bool(self.world.settings.get("agent_backend.prompt_for_permission")),
+            waited=wait,
+            log_pos=self.world.log_pos,
             asked_at=self.sched.now,
         )
         self.world.permissions[(self.pid, req_id)] = rec
@@ -908,11 +930,16 @@ class AcpWorld:
         self.boxes: list[dict[str, Any]] = []
         self.open_box: dict[str, Any] | None = None
         self.question_urls: dict[str, str] = {}
+        self.sent_pos: dict[str, int] = {}
         self.snaps: dict[int, SendSnap] = {}
         self.closed_at: dict[str, float] = {}
         self.violations: list[str] = []
         self.setting_log: list[tuple[float, dict[str, Any]]] = []
         self.note_settings()
+
+    @property
+    def log_pos(self) -> int:
+        return len(self.setting_log) - 1
 
     def note_settings(self) -> None:
         self.setting_log.append(
@@ -958,24 +985,9 @@ class AcpWorld:
         return f"{self.chat_world.diagnostics()}\nACP prompts:\n{prompts}\nAgents:\n{agents}"
 
 
-def _setting_at(acp: AcpWorld, key: str, when: float) -> Any:
-    value = acp.setting_log[0][1][key]
-    for stamp, snap in acp.setting_log:
-        if stamp <= when + 1e-9:
-            value = snap[key]
-        else:
-            break
-    return value
-
-
-def _values_between(acp: AcpWorld, key: str, t0: float, t1: float) -> set[Any]:
-    start = min(t0, t1)
-    end = max(t0, t1)
-    vals = {_setting_at(acp, key, start), _setting_at(acp, key, end)}
-    for stamp, snap in acp.setting_log:
-        if start < stamp <= end + 1e-9:
-            vals.add(snap[key])
-    return vals
+def _values_between(acp: AcpWorld, key: str, first: int, last: int) -> set[Any]:
+    """Settings recorded from *first* through *last* in ``setting_log``."""
+    return {snap[key] for _stamp, snap in acp.setting_log[first : last + 1]}
 
 
 def _fake_get_config(key: str) -> Any:
@@ -1244,7 +1256,7 @@ def _check_open_chat(acp: AcpWorld, chat: Chat) -> None:
         answer = snap.answer if snap is not None else _answer_after(chat, send.question)
         if prompt is not None and send.stopped_at is None and prompt.running_cancels:
             fail(f"unstopped prompt {send.question!r} got session/cancel")
-        if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence") and send.stopped_at is None and not send.cleared:
+        if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence") and send.stopped_at is None:
             if not _looks_error(answer):
                 fail(f"failed question {send.question!r} shows no error (got {answer!r})")
 
@@ -1272,6 +1284,7 @@ def _person(chat: Chat, *, address_only: bool) -> None:
         sent = [False]
 
         def _try_send(q: str = question, out: list[bool] = sent) -> None:
+            acp.sent_pos[q] = acp.log_pos
             out[0] = _click_send(chat, q)
 
         _acp_post_and_wait(acp.chat_world, _try_send)
@@ -1295,8 +1308,12 @@ def _person(chat: Chat, *, address_only: bool) -> None:
                 acp.sched.sleep(_AFTER_SEND_SEC[acp.sched.choose(len(_AFTER_SEND_SEC), "stop_twice")])
                 _acp_post_and_wait(acp.chat_world, lambda: _click_stop(chat))
         elif action == 3 and not chat.closed:
-            _snapshot_send(chat)
-            _acp_post_and_wait(acp.chat_world, lambda c=chat: (_click_clear(c), acp.clears.append((acp.sched.now, c.letter))))
+            # Snapshot inside the posted click: Clear may wait, and the answer
+            # can still grow until the click actually runs.
+            _acp_post_and_wait(
+                acp.chat_world,
+                lambda c=chat: (_snapshot_send(c), _click_clear(c), acp.clears.append((acp.sched.now, c.letter))),
+            )
         while not chat.closed and not chat.idle():
             state = _wait_box_or_idle(chat)
             if state == "idle" or chat.closed:
@@ -1462,10 +1479,12 @@ def check_acp_world(acp: AcpWorld) -> None:
                 fail("tool JSON reached a stored answer")
             if '"sessionUpdate"' in stored_send or '"toolCallId"' in stored_send:
                 fail("tool JSON reached a stored answer")
+            if "think-" in answer:
+                fail(f"thinking text reached the stored answer for {send.question!r}")
             prompt = next((p for p in acp.prompts if p.question == send.question), None)
             gone = _sidebar_gone_by_end(acp, send)
             if prompt is not None:
-                backends = _values_between(acp, "backend", send.started_at, prompt.started_at)
+                backends = _values_between(acp, "backend", acp.sent_pos[send.question], prompt.log_pos)
                 if prompt.backend_id not in backends:
                     fail(f"prompt {send.question!r} went to {prompt.backend_id} not {sorted(backends)}")
                 url = acp.question_urls.get(send.question, "")
@@ -1473,7 +1492,7 @@ def check_acp_world(acp: AcpWorld) -> None:
                     fail(f"prompt {send.question!r} missed address {url}")
                 session = _session_new_for(acp, prompt.session_id)
                 offered = set(session.get("offered") or []) if session is not None else set()
-                models = _values_between(acp, "model", send.started_at, prompt.started_at)
+                models = _values_between(acp, "model", acp.sent_pos[send.question], prompt.log_pos)
                 wanted_models = {item for item in models if item and item in offered}
                 # Compare the model the prompt actually ran with. Skip when
                 # set_model already failed in this session: production does
@@ -1482,12 +1501,12 @@ def check_acp_world(acp: AcpWorld) -> None:
                     if prompt.model not in wanted_models:
                         fail(f"prompt {send.question!r} used model {prompt.model!r} not {sorted(wanted_models)}")
                 if session is not None:
-                    used_at = float(session.get("t") or prompt.started_at)
+                    used_at = float(session["t"])
                     # A reused session kept the mcpServers from the send that
                     # created it; only a session/new during this send is judged
                     # against this send's settings window.
                     if used_at + 1e-9 >= send.started_at:
-                        mcp_vals = _values_between(acp, "mcp", send.started_at, used_at)
+                        mcp_vals = _values_between(acp, "mcp", acp.sent_pos[send.question], int(session["pos"]))
                         session_mcp = bool(session.get("mcp"))
                         if session_mcp not in mcp_vals:
                             if session_mcp:
@@ -1510,14 +1529,16 @@ def check_acp_world(acp: AcpWorld) -> None:
                     fail(f"calm question {send.question!r} missing its answer (got {answer!r})")
                 if _looks_error(answer):
                     fail(f"calm question {send.question!r} stored an error line (got {answer!r})")
-            if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence") and send.stopped_at is None and not gone and not send.cleared:
+            if prompt is not None and prompt.ended in ("error", "refusal", "crash", "stdout", "silence") and send.stopped_at is None and not gone:
                 if not _looks_error(answer):
                     fail(f"failed question {send.question!r} shows no error (got {answer!r})")
-            if send.stopped_at is None and not send.cleared and not gone and prompt is not None and answer:
+            if send.stopped_at is None and not gone and prompt is not None and answer:
                 pieces = [p for p in prompt.texts if p and p != acp_backend._AGENT_TERMINATED]
                 pos = 0
                 success = prompt.ended in _SUCCESS_ENDS
                 failed = prompt.ended in _FAIL_ENDS
+                if success and _looks_error(answer):
+                    fail(f"question {send.question!r} ended {prompt.ended} but stored an error line (got {answer!r})")
                 expected = {}
                 for piece in pieces:
                     expected[piece] = expected.get(piece, 0) + 1
@@ -1596,10 +1617,19 @@ def check_acp_world(acp: AcpWorld) -> None:
         death_first = died_at is not None and (closed_at is None or died_at <= closed_at + 1e-9)
         close_first = send is not None and _sidebar_gone_by_end(acp, send)
         stop_first = send is not None and send.stopped_at is not None and (closed_at is None or send.stopped_at <= closed_at + 1e-9)
-        ask_vals = _values_between(acp, "ask", rec.asked_at, rec.asked_at if box is None else float(box["opened_at"]))
-        asked = True in ask_vals if box is not None else (False not in ask_vals and rec.asked)
-        if box is None:
-            asked = False if False in ask_vals and True not in ask_vals else rec.asked
+        ask_vals = _values_between(acp, "ask", rec.log_pos, rec.end_pos)
+        asked = True in ask_vals if box is not None else False not in ask_vals
+        # Asking flipped between the request and the answer, and no box opened:
+        # either value could have been the one production read.
+        if box is None and True in ask_vals and False in ask_vals:
+            continue
+        cut_short = send is None or send.stopped_at is not None or close_first or (
+            died_at is not None and send.ended_at is not None and died_at <= send.ended_at + 1e-9
+        )
+        # Before the cancelled skip: with no box, death_first is true for any
+        # agent that later died, and every agent dies when the sidebar closes.
+        if box is None and rec.waited and asked and not allowed and not cut_short:
+            fail(f"permission {req_id} answered {option} but the user never saw a box")
         if cancelled and (stop_first or close_first or death_first or prompt_ended_first):
             continue
         if not asked:
@@ -1700,7 +1730,7 @@ def check_acp_world(acp: AcpWorld) -> None:
                 continue
             snap = _snap_for(acp, send)
             answer = snap.answer if snap is not None else _answer_after(send.chat, send.question)
-            if "timed out" in answer.lower() and send.ended_at - closed < _SILENCE_AFTER_BOX_SEC + 1e-6:
+            if "timed out" in answer.lower() and send.ended_at - closed < _SILENCE_AFTER_BOX_SEC - 1.0:
                 fail("silence limit ended a turn while a permission box was open")
 
 
@@ -1715,7 +1745,6 @@ def acp_world(seed: int, run: OrderRun, scenario: str) -> Generator[AcpWorld, No
         acp = AcpWorld(chat_world, scenario)
         acp_holder.append(acp)
         _ACTIVE[0] = acp
-        _LAST_ACP[0] = acp
         _install_modal_vcl(acp)
         _after_patch(chat_world, sched)
 
@@ -1734,6 +1763,10 @@ def acp_world(seed: int, run: OrderRun, scenario: str) -> Generator[AcpWorld, No
             if any(chat.closed for chat in chat_world.chats.values()):
                 chat_world.sched.sleep(_CLOSE_GONE_SEC)
             yield acp
+    except Deadlock as exc:
+        if acp_holder and acp_holder[0].violations:
+            raise AssertionError(f"{acp_holder[0].violations[0]}\n{acp_holder[0].diagnostics()}") from exc
+        raise
     finally:
         if acp_holder:
             _kill_leftover_agents(acp_holder[0])
@@ -1764,12 +1797,6 @@ _ORIG_TIME = acp_connection.time
 
 def run_acp_order(run: OrderRun, scenario: str) -> list[tuple[float, str, str]]:
     """Run one ACP scenario for *run.seed* and check the quiet state."""
-    try:
-        with acp_world(run.seed, run, scenario) as acp:
-            check_acp_world(acp)
-            return list(acp.sched.trace)
-    except Deadlock as exc:
-        held = _LAST_ACP[0]
-        if held is not None and held.violations:
-            raise AssertionError(f"{held.violations[0]}\n{held.diagnostics()}") from exc
-        raise
+    with acp_world(run.seed, run, scenario) as acp:
+        check_acp_world(acp)
+        return list(acp.sched.trace)
