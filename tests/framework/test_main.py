@@ -320,12 +320,12 @@ def test_dispatch_command_unhandled_raises_when_bootstrap_failed():
 
     register_action_handler("test", "handled_action", handler)
     try:
-        app.dispatch_command("test.handled_action")
+        app.dispatch_command("test.handled_action", MagicMock())
         assert handled_ran is True
 
         # Unhandled command raises BOOTSTRAP_FAILED
         with pytest.raises(WriterAgentException) as exc_info:
-            app.dispatch_command("test.unhandled_command")
+            app.dispatch_command("test.unhandled_command", MagicMock())
         assert exc_info.value.code == "BOOTSTRAP_FAILED"
     finally:
         _ACTION_HANDLERS.pop("test.handled_action", None)
@@ -436,7 +436,7 @@ def test_dispatch_command_handler_exception_reported_safely(monkeypatch):
 
     register_action_handler("test", "failing", faulty_handler)
     try:
-        app.dispatch_command("test.failing")
+        app.dispatch_command("test.failing", MagicMock())
         assert len(reported) == 1
         assert reported[0][0] == "test.failing"
         assert isinstance(reported[0][1], ValueError)
@@ -453,7 +453,7 @@ def test_dispatch_command_module_on_action_propagates():
 
     app._modules = [mock_mod]
     with pytest.raises(RuntimeError, match="module on_action exploded"):
-        app.dispatch_command("mod_prefix.run")
+        app.dispatch_command("mod_prefix.run", MagicMock())
 
 
 def test_report_action_failure_survives_dialog_exceptions(monkeypatch):
@@ -523,7 +523,7 @@ def test_dispatch_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch):
     url.Complete = "org.extension.writeragent:main.settings"
 
     dispatched: list[str] = []
-    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd, _ctx: dispatched.append(cmd))
     monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
     monkeypatch.setattr("plugin.framework.worker_pool.run_in_background", lambda _fn: None)
     monkeypatch.setattr(MainThread, "poke", lambda _executor: None)
@@ -571,7 +571,7 @@ def test_dispatch_post_failure_reports_error(monkeypatch):
 
     bootstrap.mark_uninitialized()
     dispatched: list[str] = []
-    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd, _ctx: dispatched.append(cmd))
     mock_report = MagicMock()
     monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
 
@@ -623,7 +623,7 @@ def test_dispatch_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from
     monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
     ctx, toolkit = _helper_dispatch_ctx()
     dispatched: list[str] = []
-    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd, _ctx: dispatched.append(cmd))
     monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
     posted: list[Any] = []
     monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
@@ -973,7 +973,7 @@ def test_main_bootstrap_job_trigger_logging_failure():
         patch("plugin.app.dispatch_command") as mock_disp,
     ):
         job.trigger("main.settings")
-        mock_disp.assert_called_once_with("main.settings")
+        mock_disp.assert_called_once_with("main.settings", job.ctx)
 
 
 def test_main_bootstrap_job_trigger_extend_selection_none_model():
@@ -1012,8 +1012,101 @@ def test_trigger_extend_selection_bootstraps():
         patch("plugin.chatbot.selection.do_selection_action_for_document") as mock_do,
     ):
         job.trigger("ExtendSelection")
-        mock_boot.assert_called_once()
+        mock_boot.assert_called_once_with(fake_ctx)
         mock_do.assert_called_once()
+
+
+def test_dispatch_command_bootstraps_with_extension_ctx(monkeypatch):
+    """dispatch_command bootstraps with the extension context it was given."""
+    bootstrap.mark_initialized()
+    ctx = MagicMock()
+    seen: list[Any] = []
+    real_bootstrap = app.bootstrap
+
+    def spy(c: Any = None) -> None:
+        seen.append(c)
+        real_bootstrap(c)
+
+    monkeypatch.setattr(app, "bootstrap", spy)
+
+    def handler(_frame: Any = None) -> None:
+        return None
+
+    register_action_handler("test", "ctx_boot", handler)
+    try:
+        app.dispatch_command("test.ctx_boot", ctx)
+        assert seen == [ctx]
+    finally:
+        _ACTION_HANDLERS.pop("test.ctx_boot", None)
+
+
+def test_trigger_extend_selection_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch):
+    """Uninitialized ExtendSelection on a Dummy thread posts to main instead of bootstrapping there."""
+    from plugin.framework.queue_executor import MainThread
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    fake_ctx = MagicMock()
+    job = main.MainBootstrapJob(fake_ctx)
+    fake_doc = MagicMock()
+    booted: list[Any] = []
+    acted: list[Any] = []
+
+    monkeypatch.setattr(main, "get_active_document", lambda _ctx: fake_doc)
+    monkeypatch.setattr("plugin.framework.doc_type.get_document_type", lambda _doc: DocumentType.WRITER)
+    monkeypatch.setattr(app, "bootstrap", lambda ctx: booted.append(ctx))
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(
+        "plugin.chatbot.selection.do_selection_action_for_document",
+        lambda ctx, _doc, _edit: acted.append(ctx),
+    )
+    monkeypatch.setattr(MainThread, "poke", lambda _executor: None)
+
+    run_in_dummy_thread(lambda: job.trigger("ExtendSelection"))
+    assert booted == []
+    assert acted == []
+    assert queue_main.pending_work_count() == 1
+
+    queue_main.process_queue()
+    assert booted == [fake_ctx]
+    assert acted == [fake_ctx]
+
+
+@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
+def test_trigger_extend_selection_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy):
+    """In the uno helper, ExtendSelection shows a restart box and does not bootstrap."""
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
+    ctx, toolkit = _helper_dispatch_ctx()
+    job = main.MainBootstrapJob(ctx)
+    booted: list[Any] = []
+    acted: list[Any] = []
+    posted: list[Any] = []
+
+    monkeypatch.setattr(main, "get_active_document", lambda _ctx: MagicMock())
+    monkeypatch.setattr("plugin.framework.doc_type.get_document_type", lambda _doc: DocumentType.WRITER)
+    monkeypatch.setattr(app, "bootstrap", lambda c: booted.append(c))
+    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(
+        "plugin.chatbot.selection.do_selection_action_for_document",
+        lambda *_args: acted.append(True),
+    )
+    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
+
+    if from_dummy:
+        run_in_dummy_thread(lambda: job.trigger("ExtendSelection"))
+    else:
+        job.trigger("ExtendSelection")
+
+    toolkit.createMessageBox.assert_called_once()
+    assert posted == []
+    assert booted == []
+    assert acted == []
+    assert queue_main.pending_work_count() == 0
 
 
 def test_bootstrap_finish_arms_webview_probe():
@@ -1066,7 +1159,7 @@ def test_command_from_dispatch_url_and_dispatch(monkeypatch):
 
     # Path="main.settings", Query="" -> main.settings; dispatch passes to dispatch_command
     dispatched = []
-    monkeypatch.setattr(app, "dispatch_command", lambda cmd: dispatched.append(cmd))
+    monkeypatch.setattr(app, "dispatch_command", lambda cmd, _ctx: dispatched.append(cmd))
     monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
     monkeypatch.setattr("plugin.framework.worker_pool.run_in_background", lambda _fn: None)
 
