@@ -29,7 +29,7 @@ from typing import Any, Callable
 from plugin.framework.config import get_config, get_current_endpoint
 from plugin.framework.client.model_fetcher import get_text_model
 from plugin.framework.model_lru import update_lru_history
-from plugin.framework.errors import format_error_message
+from plugin.framework.errors import format_error_for_display
 from plugin.framework.i18n import _
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
@@ -134,7 +134,7 @@ def _stream_into_session(
     def on_error(e: BaseException) -> None:
         try:
             session.abort_and_restore()
-            msgbox(ctx, title, format_error_message(e))
+            msgbox(ctx, title, format_error_for_display(e))
         finally:
             try:
                 record_agent_turn_after(session.doc)

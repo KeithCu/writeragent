@@ -388,6 +388,39 @@ class TestSendDispose:
         assert ev.is_set()
         assert ev.approved is False
 
+    def test_stop_send_effect_closes_pending_inline_approval(self) -> None:
+        import threading
+        import plugin.framework.logging as logging_mod
+
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        stop_model = MagicMock()
+        clear_model = MagicMock()
+        listener.send_control.getModel.return_value = send_model
+        listener.stop_control.getModel.return_value = stop_model
+        listener.clear_control = MagicMock()
+        listener.clear_control.getModel.return_value = clear_model
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        ev = threading.Event()
+        listener._events.begin_inline_web_approval("search query", ev)
+        assert listener._approval_event is ev
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is True
+
+        listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+
+        assert listener._approval_event is None
+        assert listener._approval_ui_backup is None
+        assert logging_mod._shared()["activity"]["waiting_for_user"] is False
+        assert ev.is_set()
+        assert ev.approved is False
+        assert listener._stop_button_action == ButtonAction.IGNORE
+        assert listener._clear_button_action == ButtonAction.IGNORE
+        assert send_model.Enabled is False
+        assert stop_model.Enabled is True
+
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
         listener = _make_send_listener()
         listener._panel_teardown = True
@@ -3673,3 +3706,155 @@ class TestStopDuringSetup:
         assert status.getText() == "Ready"
         assert appended == []
         assert listener.sidebar_state.send.has_text is True
+
+
+def test_text_updated_while_speaking_keeps_stop_enabled() -> None:
+    listener_a = _make_send_listener()
+    stop_model_a = MagicMock()
+    stop_model_a.Enabled = True
+    listener_a.send_control.getModel.return_value = MagicMock()
+    listener_a.stop_control.getModel.return_value = stop_model_a
+    listener_a.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.IDLE, False, False, True),
+        tool_loop=None,
+    )
+    listener_a._voice.speaking = True
+
+    listener_b = _make_send_listener()
+    stop_model_b = MagicMock()
+    stop_model_b.Enabled = False
+    listener_b.send_control.getModel.return_value = MagicMock()
+    listener_b.stop_control.getModel.return_value = stop_model_b
+    listener_b.sidebar_state = SidebarCompositeState(
+        send=SendButtonState(SendMode.IDLE, False, False, True),
+        tool_loop=None,
+    )
+
+    with patch("plugin.audio.tts_service.is_speaking", return_value=True):
+        listener_a.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+        listener_b.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+
+    assert stop_model_a.Enabled is True
+    assert stop_model_b.Enabled is False
+
+
+def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> None:
+    from plugin.chatbot.panel import _continue_do_send
+    from plugin.chatbot.slash_commands import SlashRun, parse_slash_text
+
+    listener = _make_send_listener()
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.cached_doc_type = "writer"
+    listener.query_control = MagicMock()
+    listener.query_control.getModel.return_value = MagicMock()
+    listener.query_control.getModel().Text = "/summarize"
+    listener.frame_session = MagicMock()
+    restored: list[str] = []
+    listener._restore_query_text = restored.append  # type: ignore[assignment]
+    parsed = parse_slash_text("/summarize")
+    assert parsed is not None
+    cmd, _arg = parsed
+
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.chatbot.panel.slash_answer_is_local_only", return_value=False),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model", side_effect=RuntimeError("boom")),
+    ):
+        with pytest.raises(RuntimeError, match="boom"):
+            listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    # Voice take with no STT model must restore the command, not the built prompt.
+    restored.clear()
+    listener.audio_wav_path = "take.wav"
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.audio.stt_service.uses_local_stt", return_value=False),
+        patch("plugin.framework.client.model_fetcher.get_text_model", return_value="text-only"),
+        patch("plugin.framework.client.model_fetcher.has_native_audio", return_value=False),
+        patch("plugin.framework.client.model_fetcher.get_stt_model", return_value=""),
+        patch("plugin.chatbot.panel_voice.get_current_endpoint", return_value="https://example.invalid"),
+    ):
+        listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    # Raising inside build_slash_answer_query must still restore the command.
+    restored.clear()
+    listener.audio_wav_path = None
+    with (
+        patch("plugin.chatbot.dialogs.get_control_text", return_value="/summarize"),
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", side_effect=RuntimeError("disposed")),
+    ):
+        with pytest.raises(RuntimeError, match="disposed"):
+            listener._do_send()
+
+    assert restored == ["/summarize"]
+
+    restored.clear()
+    with (
+        patch("plugin.chatbot.panel.dispatch_sidebar_send", return_value=False),
+        patch("plugin.acp.registry.normalize_backend_id", side_effect=RuntimeError("acp boom")),
+    ):
+        _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
+
+    assert restored == ["/summarize"]
+
+
+def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:
+    from plugin.chatbot import panel, panel_voice
+    from plugin.framework.doc_type import DocumentType
+
+    listener = _make_send_listener()
+    listener.cached_doc_type = "writer"
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.query_control = _AskBox("/explain")
+    listener.audio_wav_path = "take.wav"
+    listener.queue_executor.is_marshal_ready = lambda: True
+
+    held: dict[str, Any] = {}
+
+    def _start_stt(_wav: str, _model: str, on_done: Any) -> bool:
+        held["on_done"] = on_done
+        return True
+
+    listener._voice.start_stt_worker = _start_stt  # type: ignore[method-assign]
+    sel = {"text": "SELECTED AT SEND"}
+    sent: list[tuple[str, str | None]] = []
+
+    def _capture(_host: Any, prompt: str, _model: Any, _label: str, line: str | None) -> None:
+        sent.append((prompt, line))
+
+    elig = panel_voice._SttEligibility(True, False, "whisper", "m")
+    with (
+        patch.object(panel_voice, "_check_stt_eligibility", return_value=elig),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model"),
+        patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.WRITER),
+        patch("plugin.chatbot.slash_commands._writer_selection_text", side_effect=lambda _m: sel["text"]),
+        patch("plugin.chatbot.slash_commands._writer_has_selection", side_effect=lambda _m: bool(sel["text"])),
+        patch.object(listener, "slash_document_model", return_value=MagicMock(), create=True),
+        patch.object(panel, "_continue_do_send", side_effect=_capture),
+    ):
+        listener._do_send()
+        assert "on_done" in held
+        sel["text"] = "CLICKED DURING STT"
+        held["on_done"](None, "SPOKEN", None)
+
+    assert len(sent) == 1
+    prompt, transcript_line = sent[0]
+    assert "SELECTED AT SEND" in prompt
+    assert "CLICKED DURING STT" not in prompt
+    assert prompt.endswith("SPOKEN")
+    assert transcript_line == "/explain\nSPOKEN"

@@ -1593,7 +1593,7 @@ def check_world(world: ChatWorld) -> None:
                 else:
                     # run_async_worker_with_drain (plugin/framework/async_stream.py)
                     # refuses a nested drain while another chat already owns the UI pump.
-                    refused = "Nested stream drain while" in answer_text and send.other_chat_busy
+                    refused = "Another request is already running" in answer_text and send.other_chat_busy
                     if not refused:
                         fail(f"{chat.mode} send {send.send_id} produced neither an answer nor a chosen tool failure (got {answer_text!r})")
 
@@ -1633,7 +1633,7 @@ def check_world(world: ChatWorld) -> None:
                 # Only task 0 can hit that; later tasks wait for drain idle in
                 # run_next_task inside stream_completion_tasks (plugin/chatbot/selection.py)
                 # and must never error.
-                if task_idx != 0 or not sel.other_chat_busy or "Nested stream drain while" not in task.error_text:
+                if task_idx != 0 or not sel.other_chat_busy or "Another request is already running" not in task.error_text:
                     fail(
                         f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
                         f"(idx={task_idx}, other_chat_busy={sel.other_chat_busy}, error={task.error_text!r})"
