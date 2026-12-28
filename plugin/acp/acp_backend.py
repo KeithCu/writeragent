@@ -1295,9 +1295,13 @@ class ACPBackend(AgentBackend):
                     self._finish_stopped(queue)
                 except ACPTimeoutError:
                     # No accepted stdout for the idle window. The CLI is wedged.
-                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
-                    if not self._user_stopped():
+                    # Drop before the ERROR item: the UI can cancel this send
+                    # as soon as it sees that item, and a later drop would then
+                    # skip the wedged child because this send looks stopped.
+                    stopped = self._user_stopped()
+                    if not stopped:
                         self._drop_connection()
+                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
                 except Exception as e:
                     # When cancel grace killed this conn, the slot was cleared (self._conn is not conn).
                     # A new send may have already prepared or started. Calling shutdown() or reporting

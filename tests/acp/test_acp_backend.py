@@ -2397,6 +2397,34 @@ def test_stop_after_prompt_response_does_not_send_session_cancel():
     assert scope.is_cancelled()
 
 
+def test_prompt_timeout_drops_the_connection_before_the_error_is_queued():
+    """The UI can cancel this send as soon as ERROR is queued, so the wedged CLI must already be gone."""
+    backend = _bare_backend()
+    backend._session_id = "sess-1"
+    backend._ensure_connection = lambda cancel=None: None
+    backend._ensure_session = lambda **kwargs: None
+
+    conn = _mock_conn()
+    conn.send_request.side_effect = ACPTimeoutError("ACP request session/prompt timed out after 600s")
+    backend._conn = conn
+
+    q = queue.Queue()
+    orig_put = q.put
+
+    def put(item, *args, **kwargs):
+        if isinstance(item, tuple) and item and item[0] == StreamQueueKind.ERROR:
+            assert backend._conn is None
+        return orig_put(item, *args, **kwargs)
+
+    q.put = put  # type: ignore[method-assign]
+    backend.send(queue=q, user_message="hi", document_context=None, document_url=None)
+
+    kinds = [event[0] for event in _drain(q)]
+    assert StreamQueueKind.ERROR in kinds
+    conn.stop.assert_called_once()
+    assert backend._conn is None
+
+
 def test_send_prompt_timeout_shuts_down_connection():
     backend = _bare_backend()
     backend._session_id = "sess-1"

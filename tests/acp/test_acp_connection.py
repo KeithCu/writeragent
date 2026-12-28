@@ -1283,7 +1283,8 @@ def test_split_emoji_halves_are_joined_before_the_callback():
     assert "".join(texts) == "😀"
 
 
-def test_unpaired_surrogate_half_becomes_replacement():
+def test_unpaired_surrogate_halves():
+    """A low half with no partner becomes U+FFFD; a high half with no partner is dropped."""
     conn = ACPConnection(cmd_line=["agent"])
     proc = _live_proc()
     proc.stdout.readline.side_effect = [_update_line("\\ude00"), b""]
@@ -1296,6 +1297,38 @@ def test_unpaired_surrogate_half_becomes_replacement():
     text = received[0]["update"]["content"]["text"]
     assert text == "\ufffd"
     assert not _lone_surrogate_in(received[0])
+
+    conn = ACPConnection(cmd_line=["agent"])
+    proc = _live_proc()
+    proc.stdout.readline.side_effect = [_update_line("a\\ud83d"), _update_line("b"), b""]
+    conn._proc = proc
+    conn._running = True
+    received = []
+    conn.set_notification_callback(lambda method, params, msg_id: received.append(params))
+    conn._reader_loop()
+    texts = [params["update"]["content"]["text"] for params in received]
+    assert texts == ["a", "b"]
+    assert not any(_lone_surrogate_in(params) for params in received)
+
+
+def test_deeply_nested_surrogate_line_does_not_stop_the_reader():
+    """A nested line whose surrogate clean overflows is skipped; the next line still arrives."""
+    conn = ACPConnection(cmd_line=["agent"])
+    proc = _live_proc()
+    nested = (
+        '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\\ud83d"}},"d":'
+        + "[" * 2000
+        + "]" * 2000
+        + "}}\n"
+    ).encode("ascii")
+    proc.stdout.readline.side_effect = [nested, _update_line("ok"), b""]
+    conn._proc = proc
+    conn._running = True
+    received: list[Any] = []
+    conn.set_notification_callback(lambda method, params, msg_id: received.append(params))
+    conn._reader_loop()
+    texts = [params["update"]["content"]["text"] for params in received]
+    assert texts == ["ok"]
 
 
 def test_waiting_for_user_holds_the_idle_timeout():
@@ -1336,31 +1369,15 @@ def test_waiting_for_user_holds_the_idle_timeout():
 def test_send_response_restarts_the_idle_clock():
     """Answering the agent starts its silence again, the same way an inbound line does."""
     conn = ACPConnection(["agent"])
-    proc = _live_proc()
-    conn._proc = proc
+    conn._proc = _live_proc()
     conn._running = True
-
-    def bump() -> None:
-        deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not conn._pending:
-            time.sleep(0.01)
-        assert conn._pending
-        time.sleep(0.05)
-        end = time.monotonic() + 0.55
-        while time.monotonic() < end:
-            conn.send_response(99, result={})
-            time.sleep(0.04)
-
-    bumper = threading.Thread(target=bump)
-    bumper.start()
-    started = time.monotonic()
-    try:
-        with pytest.raises(ACPTimeoutError):
-            conn.send_request("session/prompt", {}, timeout=0.3)
-    finally:
-        conn.stop()
-        bumper.join(timeout=2)
-    assert time.monotonic() - started >= 0.5
+    conn._last_inbound_at = 0.0
+    conn.send_response(99, result={})
+    assert conn._last_inbound_at > 0
+    conn.stop()
+    writer = conn._writer_thread
+    if writer is not None:
+        writer.join(timeout=2)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process group")

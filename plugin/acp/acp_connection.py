@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from plugin.framework.client.stream_normalizer import SurrogateJoiner, has_surrogate_escape
-from plugin.framework.errors import ToolExecutionError
+from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.framework.worker_pool import BackgroundHandle, StderrTail, run_in_background
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
 
@@ -616,7 +616,13 @@ class ACPConnection:
                         continue
                     # A lone UTF-16 half from a split emoji crashes LibreOffice in PyUNO.
                     if has_surrogate_escape(line) or joiner.has_pending:
-                        msg = joiner.clean(msg)
+                        try:
+                            msg = joiner.clean(msg)
+                        except NetworkError:
+                            # A deeply nested line can RecursionError inside clean;
+                            # skip that line and keep reading later messages.
+                            log.debug("ACP stdout surrogate clean failed", exc_info=True)
+                            continue
                     # Silence is what times out a prompt. Any accepted line,
                     # including session/update, resets that clock.
                     self._notify_idle(time.monotonic())

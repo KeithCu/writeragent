@@ -1086,6 +1086,19 @@ def test_specialized_tool_errors_persist_assistant_row():
         assert send_outcome_terminal_display(panel) == "Ready"
 
 
+def test_agent_drain_error_cancels_the_send_scope():
+    """A drain error must cancel the agent send so a later permission request cannot hold the lane."""
+    panel = DummyChatbotPanel()
+    scope = SendCancellation()
+    panel._send_cancellation = scope
+
+    def worker(q):
+        q.put((StreamQueueKind.ERROR, {"message": "boom"}))
+
+    _drive_unified_drain(panel, worker, "agent")
+    assert scope.is_cancelled()
+
+
 def test_handler_errors_persist_assistant_banner():
     expected = {
         "web": "Research Chat error",
