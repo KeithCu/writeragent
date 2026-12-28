@@ -1177,7 +1177,9 @@ runs (default `all` runs every discovered test):
   faster tests in the same file stay on PR CI. Which tests belong there:
   [ci-test-tiers.md](../tests/ci-test-tiers.md).
 - `.github/workflows/nightly-uno.yml` runs `make test-uno-nightly` (the nightly tier on
-  3 parallel workers via `--all --tier nightly --workers 3`) on a daily schedule and
+  3 parallel workers via `--all --tier nightly --workers 3`) and a sibling `roundtrip-full`
+  job (`make test-roundtrip` plus `make test-roundtrip-suites` for the other `@roundtrip` suites,
+  with `WRITERAGENT_ROUNDTRIP_FULL=1` and `--tier all` on 3 workers) on a daily schedule and
   `workflow_dispatch` only (never `pull_request`). `plugin/uno_shard_durations.json` records
   PR-tier weights only so excluded nightly suites do not distort the two PR shards.
 
