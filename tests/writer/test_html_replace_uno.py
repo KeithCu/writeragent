@@ -1270,6 +1270,19 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     tool = ApplyDocumentContent()
     tctx = native_writer_tool_context(doc, ctx)
 
+    # Keep this case first: reset_body keeps earlier character formatting, so a later
+    # run can still see DejaVu Sans from a previous case even if the shaded word lost its font.
+    # <strong> over a shaded word keeps the word's font.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharFontName", "DejaVu Sans")
+    paid.setPropertyValue("CharShadingValue", 0)
+    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert paid.getPropertyValue("CharFontName") == "DejaVu Sans", paid.getPropertyValue("CharFontName")
+    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
+
     # Mixed deleted fonts keep the paragraph font the neighbours share.
     reset_body(doc, ctx, "The Seller shall pay now")
     para = find_first(doc, "The Seller shall pay now")
@@ -1392,17 +1405,6 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     two = find_first(doc, "Two")
     assert two.getPropertyValue("CharStyleName") == "Defined", two.getPropertyValue("CharStyleName")
     assert two.getPropertyValue("CharPosture") == ITALIC
-
-    # <strong> over a shaded word keeps the word's font.
-    reset_body(doc, ctx, "Amount due: $500 today")
-    paid = find_first(doc, "$500")
-    paid.setPropertyValue("CharFontName", "DejaVu Sans")
-    paid.setPropertyValue("CharShadingValue", 0)
-    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
-    assert res.get("status") == "ok", res
-    paid = find_first(doc, "$500")
-    assert paid.getPropertyValue("CharFontName") == "DejaVu Sans", paid.getPropertyValue("CharFontName")
-    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
 
     # A hand-set colour on a character style stays after <b>.
     styles.getByName("Defined").setPropertyValue("CharColor", 0x0000FF)
