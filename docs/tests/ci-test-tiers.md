@@ -63,3 +63,9 @@ real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
 | `UNO Shard N/2 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
 
 The jobs run side by side, so the longest one sets the time. Setup is about 75 seconds of each.
+
+## Coverage report
+
+`make coverage` runs the same unit pytest selection as `make pytest` and writes an HTML report under `htmlcov/` for `plugin/` and `compute_service/`. There is no percentage gate. Vendored trees, generated `plugin/scripting/writeragent_api.py`, samples, and `plugin/tests` are omitted.
+
+Local unit pytest took about 3 minutes 44 seconds with six workers. With the default C tracer, `--cov` took about 6 minutes 47 seconds and a sandbox thread test failed because that tracer calls `sys.settrace`. `make coverage` uses the sysmon core on Python 3.12+, which brought the suite to about 4 minutes 20 seconds; HTML generation adds about half a minute. PR CI still does not collect coverage: the extra report time is small, but a GC-policy unit test failed intermittently under the coverage run. `.github/workflows/coverage.yml` runs `make coverage` on a nightly schedule and on `workflow_dispatch`, then uploads the HTML report as an artifact.

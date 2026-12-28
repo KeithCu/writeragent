@@ -1,0 +1,64 @@
+name: Pytest Coverage
+
+on:
+  schedule:
+    # After nightly-uno (07:00 UTC) so the two jobs do not share a runner window.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: Pytest coverage (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    # Full unit suite with --cov; leave setup headroom on top of the local ~5 minute run.
+    timeout-minutes: 40
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install LibreOffice (Ubuntu apt cache)
+        timeout-minutes: 10
+        uses: ./.github/actions/ubuntu-libreoffice-apt
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install Python dependencies
+        run: uv sync --frozen --dev
+
+      - name: Prepare build artifacts (manifest, vendor, translations)
+        run: |
+          make vendor manifest compile-translations
+
+      - name: Run unit tests with coverage
+        timeout-minutes: 25
+        run: make coverage PYTEST_WORKERS=6
+
+      - name: Upload coverage HTML
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-coverage-html-${{ github.run_id }}
+          path: htmlcov/
+          if-no-files-found: warn
