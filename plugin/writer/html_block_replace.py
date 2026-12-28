@@ -19,6 +19,7 @@ because ``html_insert`` imports it.
 
 from __future__ import annotations
 
+import html as html_mod
 import itertools
 import logging
 import re
@@ -36,6 +37,7 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     insert_start_from_anchor,
     iter_elements,
+    iter_portions,
     language_at_start,
     paragraph_at,
     reset_direct_char_formatting,
@@ -43,7 +45,16 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service
-from . import field_restore, host_para_props, html_export, html_import, html_import_styles, record_changes, write_report
+from . import (
+    field_restore,
+    host_para_props,
+    html_export,
+    html_import,
+    html_import_styles,
+    record_changes,
+    write_report,
+    xhtml_style_postprocess,
+)
 from .bookmark_restore import (
     RecordedRangeBookmark,
     bookmarks_in_range,
@@ -96,12 +107,18 @@ def _rejoin_first_list(
     keeps the imported ``NumberingLevel``. An item whose ``data-lo-list-id`` names another
     list stays in that list, and an item keeps its imported rule when the first item's rule
     would turn its bullet into a number or its number into a bullet.
+
+    A table-cell read omits ``data-lo-list-level``, so the import counts nested levels from 0.
+    The first item keeps the level it already had; later items that also have no level token
+    are shifted by that same amount, including an item put back on its imported rule.
     """
     if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
         return
     list_id, num_style = elems[0].getPropertyValues(("ListId", "NumberingStyleName"))
     if not list_id or not num_style:
         return
+    # Import counts from 0 when the read carried no data-lo-list-level; the first item kept its document level.
+    base = int(elems[0].getPropertyValue("NumberingLevel") or 0) if records and records[0].list_level is None else 0
     # records[idx] aligns with elems[idx] while every preceding element is a paragraph
     # (records omit tables and drop empty blocks the same way StarWriter import does).
     auto_rule = ""
@@ -137,6 +154,138 @@ def _rejoin_first_list(
             el.setPropertyValues(names, (list_id, num_style))
             if bool(el.getPropertyValue("ListLabelString")) != numbered:
                 el.setPropertyValues(names, imported)
+            if base and (idx >= len(records) or records[idx].list_level is None):
+                el.setPropertyValue("NumberingLevel", int(el.getPropertyValue("NumberingLevel") or 0) + base)
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _visible_html_block_text(html: str) -> str:
+    """Visible text of one HTML block, keeping edge spaces and folding NBSP to a space.
+
+    Search stripping drops those edge spaces, and a checkbox paragraph's read writes
+    the blank after the field as NBSP, so write-back has to restore the same run.
+    """
+    text = html_mod.unescape(_HTML_TAG_RE.sub("", html)).replace("\xa0", " ")
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+
+
+def _form_field_visible_offsets(para: Any) -> list[int]:
+    """Visible-text offsets of each checkbox or drop-down in *para* (``getString`` omits those fields)."""
+    offsets: list[int] = []
+    visible = 0
+    for portion, kind in iter_portions(para.createEnumeration()):
+        if kind == "TextFieldStartEnd":
+            offsets.append(visible)
+        elif kind == "Text":
+            visible += len(portion.getString() or "")
+    return offsets
+
+
+def _cursor_at_visible_offset(para: Any, vis: int, *, after_field: bool) -> Any:
+    """Collapsed cursor at visible offset *vis* in *para*.
+
+    A field at that offset sits before the following text. *after_field* places the
+    cursor after such a field so a gap that starts there does not cover it; otherwise
+    the cursor stays before the field so a gap that ends there does not cover it.
+    """
+    text = para.getText()
+    cursor = text.createTextCursorByRange(para.getStart())
+    seen = 0
+    for portion, kind in iter_portions(para.createEnumeration()):
+        if kind == "TextFieldStartEnd":
+            if seen == vis:
+                cursor.gotoRange(portion.getEnd() if after_field else portion.getStart(), False)
+                return cursor
+            cursor.gotoRange(portion.getEnd(), False)
+            continue
+        chunk = portion.getString() or "" if kind == "Text" else ""
+        if kind != "Text":
+            cursor.gotoRange(portion.getEnd(), False)
+            continue
+        if seen + len(chunk) >= vis:
+            cursor.gotoRange(portion.getStart(), False)
+            cursor.goRight(vis - seen, False)
+            return cursor
+        seen += len(chunk)
+        cursor.gotoRange(portion.getEnd(), False)
+    cursor.gotoRange(para.getEnd(), False)
+    return cursor
+
+
+def _paragraph_holding_range(text_obj: Any, found: Any) -> Any | None:
+    """Paragraph that holds *found*, including a checkbox or drop-down before the match.
+
+    ``paragraph_at`` enumerates from the match start to the paragraph end, so a field
+    before that start is missing from the portions.
+    """
+    cursor = text_obj.createTextCursorByRange(found.getStart())
+    cursor.gotoStartOfParagraph(False)
+    cursor.gotoEndOfParagraph(True)
+    return next(iter_elements(cursor.createEnumeration()), None)
+
+
+def rewrite_form_field_paragraph_block(
+    model: Any,
+    found: Any,
+    *,
+    old_html: str,
+    content: str,
+) -> bool:
+    """Rewrite a checkbox paragraph from a one-block HTML read without deleting the field.
+
+    ``get_content`` drops the checkbox, so the HTML is the paragraph's visible text.
+    Search cannot see across the field, and a range that covers it is refused, so the
+    write puts the new visible text back into the gaps around each kept checkbox or
+    drop-down. Returns True when this path wrote the paragraph.
+    """
+    if record_changes.is_recording_changes(model):
+        return False
+    text_obj = found.getText()
+    para = _paragraph_holding_range(text_obj, found)
+    if para is None:
+        return False
+    fields = _form_field_visible_offsets(para)
+    if not fields:
+        return False
+    extracted = html_import_styles.extract_block_lo_styles(content)
+    if extracted.records and len(extracted.records) != 1:
+        return False
+    old_vis = _visible_html_block_text(old_html)
+    new_vis = _visible_html_block_text(content)
+    if "\n" in old_vis or "\n" in new_vis:
+        return False
+    para_vis = (para.getString() or "").replace("\xa0", " ")
+    if old_vis != para_vis:
+        return False
+    cuts = [0, *fields, len(para_vis)]
+    new_cuts = [0]
+    for off in fields:
+        new_cuts.append(min(off, len(new_vis)))
+    new_cuts.append(len(new_vis))
+    with record_changes.record_changes(model, False):
+        for idx in range(len(cuts) - 2, -1, -1):
+            old_gap = para_vis[cuts[idx] : cuts[idx + 1]]
+            new_gap = new_vis[new_cuts[idx] : new_cuts[idx + 1]]
+            # An unchanged non-empty gap is still written so this replace has its own undo step.
+            if not old_gap and not new_gap:
+                continue
+            start = _cursor_at_visible_offset(para, cuts[idx], after_field=idx > 0)
+            end = _cursor_at_visible_offset(para, cuts[idx + 1], after_field=False)
+            span = text_obj.createTextCursorByRange(start.getStart())
+            span.gotoRange(end.getStart(), True)
+            span.setString(new_gap)
+        token = extracted.records[0].style if extracted.records else None
+        if token:
+            host = str(para.getPropertyValue("ParaStyleName") or "")
+            if token not in (host, xhtml_style_postprocess.compact_lo_style_name(host)):
+                fam = model.getStyleFamilies().getByName("ParagraphStyles")
+                resolved, _miss = html_import_styles.resolve_paragraph_style_token(
+                    fam, token, tuple(fam.getElementNames())
+                )
+                para.setPropertyValue("ParaStyleName", resolved)
+    return True
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:

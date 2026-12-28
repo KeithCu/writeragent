@@ -15,10 +15,11 @@ from com.sun.star.awt import Size  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH  # type: ignore
 
 from plugin.doc.text_helpers import iter_annotations, iter_elements, iter_portions
-from plugin.framework.uno_context import execute_dispatch
+from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer import corpus_fixture
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -853,3 +854,118 @@ def test_rewriting_lists_keeps_separate_lists_explicit_list_id_and_nested_kind_u
                         recording,
                         idx,
                     )
+
+
+def _cell_list_rows(doc: Any) -> list[tuple[str, int, str]]:
+    cell_text = doc.getTextTables().getByIndex(0).getCellByName("A1").getText()
+    rows: list[tuple[str, int, str]] = []
+    enum = cell_text.createEnumeration()
+    while enum_has_more(enum):
+        para = enum.nextElement()
+        rows.append((
+            str(para.getString() or ""),
+            int(para.getPropertyValue("NumberingLevel") or 0),
+            str(para.getPropertyValue("ListLabelString") or ""),
+        ))
+    return rows
+
+
+def _seed_cell_clause_list(ctx: Any, doc: Any) -> Any:
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.createTextCursor(), table, False)
+    cell_text = table.getCellByName("A1").getText()
+    cursor = cell_text.createTextCursor()
+    cursor.gotoEnd(True)
+    doc.getCurrentController().select(cursor)
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    seeded = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="selection",
+        content="<ol><li>xZero<ol><li>One<ol><li>Two</li><li>Three</li></ol></li><li>Four</li></ol></li></ol>",
+    )
+    assert seeded.get("status") == "ok", seeded
+    return tool_ctx
+
+
+def _one_with_subitems_html(html: str) -> str:
+    start = html.find(">One")
+    assert start >= 0, html
+    li = html.rfind("<li", 0, start)
+    close = html.find("</ol>", li)
+    end = html.find("</li>", close)
+    return "<ol>" + html[li : end + 5] + "</ol>"
+
+
+@native_test
+@with_native_doc("writer")
+def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> None:
+    """Writing a table-cell list, or One with its sub-items, keeps levels and numbers."""
+    expected = [("xZero", 0, "1."), ("One", 1, "1."), ("Two", 2, "1."), ("Three", 2, "2."), ("Four", 1, "2.")]
+    tool_ctx = _seed_cell_clause_list(ctx, doc)
+    assert _cell_list_rows(doc) == expected
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    assert "data-lo-list-level" not in html, html
+    one_html = _one_with_subitems_html(html)
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=one_html, content=one_html)
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == expected, _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    whole = html[html.find("<ol>") : html.rfind("</ol>") + 5]
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=whole, content=whole)
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == expected, _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+
+def _checkbox_para_text(doc: Any) -> tuple[str, list[tuple[str, str]]]:
+    para = next(iter_elements(doc.getText().createEnumeration()))
+    portions: list[tuple[str, str]] = []
+    enum = para.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        portions.append((str(portion.getPropertyValue("TextPortionType")), str(portion.getString() or "")))
+    return str(para.getString() or ""), portions
+
+
+def _seed_checkbox_yes(ctx: Any, doc: Any) -> None:
+    text = doc.getText()
+    text.setString("")
+    text.insertString(text.createTextCursor(), " Yes", False)
+    para = next(iter_elements(text.createEnumeration()))
+    para.setPropertyValue("ParaStyleName", "Text body")
+    start = text.createTextCursor()
+    start.gotoStart(False)
+    doc.getCurrentController().select(start)
+    execute_dispatch(ctx, doc.getCurrentController(), ".uno:CheckBoxFormField")
+
+
+@native_test
+@with_native_doc("writer")
+def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> None:
+    """Writing a checkbox paragraph back keeps one ordinary blank after the field."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    for new_word, expected in (("Yes", " Yes"), ("Yes, please", " Yes, please")):
+        _seed_checkbox_yes(ctx, doc)
+        before_text, before_portions = _checkbox_para_text(doc)
+        assert before_text == " Yes", before_text
+        assert before_portions[0][0] == "TextFieldStartEnd", before_portions
+        html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+        block = html[html.find("<p") : html.find("</p>") + 4]
+        content = block.replace("Yes", new_word)
+        wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=block, content=content)
+        assert wrote.get("status") == "ok", wrote
+        after_text, after_portions = _checkbox_para_text(doc)
+        assert after_text == expected, (after_text, after_portions)
+        assert after_portions[0][0] == "TextFieldStartEnd", after_portions
+        assert after_portions[1] == ("Text", expected), after_portions
+        doc.getUndoManager().undo()
+        undone_text, undone_portions = _checkbox_para_text(doc)
+        assert undone_text == " Yes", undone_text
+        assert undone_portions[0][0] == "TextFieldStartEnd", undone_portions
