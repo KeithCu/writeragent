@@ -50,6 +50,7 @@ from plugin.writer.target_resolver import (
     leading_tables,
     request_insert_range,
 )
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import commit_or_rollback, next_agent_edit_undo_title
 from plugin.draw.tree import iter_shape_addresses
 from plugin.draw.undo_helpers import ShapeRef, capture_shape_ref, edit_text_with_undo, resolve_live_shape
@@ -1682,6 +1683,10 @@ class ApplyDocumentContent(ToolBase):
         wait_seconds = self._review_wait_seconds()
 
         def _do_edit() -> tuple[dict[str, Any], Any, bool]:
+            with track_tool_undo(ctx.doc):
+                return _do_edit_body()
+
+        def _do_edit_body() -> tuple[dict[str, Any], Any, bool]:
             parsed = self._parse_edit_params(ctx, kwargs)
             if isinstance(parsed, dict):
                 return parsed, None, False

@@ -461,7 +461,7 @@ def test_smol_tool_adapter_rejects_bad_enum_like_registry():
 
 
 def test_smol_tool_adapter_valid_call_runs_with_coerced_args():
-    ctx = SimpleNamespace(read_only_target=False, caller="specialized", doc_type="writer")
+    ctx = SimpleNamespace(read_only_target=False, caller="specialized", doc_type="writer", doc=None)
     tool = _EnumTool()
     tool.execute_safe = MagicMock(return_value={"status": "ok"})
     adapter = SmolToolAdapter(tool, ctx, safe=True, inputs_style="specialized")
@@ -507,7 +507,7 @@ def test_smol_tool_adapter_read_only_target_allows_non_mutation():
         name = "apply_fake"
         is_mutation = False
 
-    ctx = SimpleNamespace(read_only_target=True, caller=None, doc_type="writer")
+    ctx = SimpleNamespace(read_only_target=True, caller=None, doc_type="writer", doc=None)
     tool = FlaggedRead()
     tool.execute = MagicMock(return_value={"status": "ok"})
     adapter = SmolToolAdapter(tool, ctx, safe=False, inputs_style="librarian")
@@ -1413,7 +1413,7 @@ def test_inner_call_recorder_records_editing_tool_that_raises():
         description = "Mutates then raises."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -1450,7 +1450,7 @@ def _make_edit_doc_tool():
         description = "Mutates document."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -1479,7 +1479,9 @@ def _make_unstarted_test_recorders():
 def _called_tool_name(fn) -> str | None:
     """Read the tool name from the bound method wrapped by SmolToolAdapter's functools.partial."""
     import functools
+    import inspect
 
+    fn = inspect.unwrap(fn)
     target = fn.func if isinstance(fn, functools.partial) else fn
     return getattr(getattr(target, "__self__", None), "name", None)
 
@@ -1661,7 +1663,7 @@ def _make_partial_turn_agent(mock_model):
         description = "Another tool."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return False
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -2054,7 +2056,7 @@ def _make_cutoff_test_tool(name: str, seen: list[tuple[str, dict[str, object]]])
             },
         }
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):

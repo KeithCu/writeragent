@@ -149,8 +149,20 @@ def test_delegate_unstarted_call_is_error(
 
     import functools
 
+    def _call_target(fn):
+        # Mutating inner tools hop through track_tool_undo, which wraps the partial.
+        while True:
+            wrapped = getattr(fn, "__wrapped__", None)
+            if wrapped is not None:
+                fn = wrapped
+                continue
+            if isinstance(fn, functools.partial):
+                fn = fn.func
+                continue
+            return fn
+
     def _call(fn, *a, **kw):
-        target = fn.func if isinstance(fn, functools.partial) else fn
+        target = _call_target(fn)
         if getattr(getattr(target, "__self__", None), "name", None) == "dummy_structural_tool":
             raise TimeoutError("Main thread busy")
         return fn(*a, **kw)
