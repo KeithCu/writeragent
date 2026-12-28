@@ -375,6 +375,112 @@ def test_reap_stale_worker_dirs_skips_symlinks(
     assert target.is_dir()
 
 
+def test_make_lo_worker_spec_coverage_command_and_data_file(tmp_path: Path) -> None:
+    """--coverage-dir wraps coverage run and gives each worker an absolute data file outside its temp dir."""
+    coverage_dir = tmp_path / "coverage-data"
+    coverage_dir.mkdir()
+    spec = up._make_lo_worker_spec(
+        2,
+        lo_python="lo-python",
+        base_env={"KEEP": "1"},
+        repo_root=tmp_path,
+        runner_args=["--tier", "pr", "tests/writer/test_a_uno.py"],
+        files=["tests/writer/test_a_uno.py"],
+        coverage_dir=coverage_dir,
+    )
+    try:
+        assert spec.cmd == [
+            "lo-python",
+            "-u",
+            "-m",
+            "coverage",
+            "run",
+            "-m",
+            "plugin.testing_runner",
+            "--tier",
+            "pr",
+            "tests/writer/test_a_uno.py",
+        ]
+        data_file = Path(spec.env["COVERAGE_FILE"])
+        worker_tmp = Path(spec.env["TMPDIR"])
+        assert data_file.is_absolute()
+        assert data_file == (coverage_dir / ".coverage.uno-2").resolve()
+        assert worker_tmp not in data_file.parents
+        assert data_file.parent == coverage_dir.resolve()
+    finally:
+        if spec.cleanup is not None:
+            spec.cleanup()
+
+    plain = up._make_lo_worker_spec(
+        1,
+        lo_python="lo-python",
+        base_env={"KEEP": "1"},
+        repo_root=tmp_path,
+        runner_args=["--tier", "pr", "tests/writer/test_a_uno.py"],
+        files=["tests/writer/test_a_uno.py"],
+    )
+    try:
+        assert plain.cmd == [
+            "lo-python",
+            "-u",
+            "-m",
+            "plugin.testing_runner",
+            "--tier",
+            "pr",
+            "tests/writer/test_a_uno.py",
+        ]
+        assert "COVERAGE_FILE" not in plain.env
+    finally:
+        if plain.cleanup is not None:
+            plain.cleanup()
+
+
+def test_run_lo_uno_files_coverage_dir_gives_each_worker_its_own_data_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With --coverage-dir, parallel workers record distinct absolute COVERAGE_FILE paths outside TMPDIR."""
+    records_dir = tmp_path / "records"
+    records_dir.mkdir()
+    coverage_dir = tmp_path / "coverage-data"
+    _write_fake_runner(
+        tmp_path,
+        f"""\
+        import json, os, sys
+        from pathlib import Path
+        Path({str(records_dir)!r}, f"{{os.getpid()}}.json").write_text(
+            json.dumps({{
+                "coverage_file": os.environ.get("COVERAGE_FILE"),
+                "tmpdir": os.environ.get("TMPDIR"),
+                "argv": sys.argv,
+            }}),
+            encoding="utf-8",
+        )
+        """,
+    )
+    monkeypatch.setattr(up, "reap_stale_worker_dirs", lambda: None)
+    monkeypatch.setattr(lo_kill, "office_pids_under", lambda _path: [])
+
+    files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(up.UNO_PARALLEL_THRESHOLD + 1)]
+    rc = up.run_lo_uno_files(
+        files,
+        lo_python=sys.executable,
+        repo_root=tmp_path,
+        coverage_dir=coverage_dir,
+    )
+    assert rc == 0
+    rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(records_dir.glob("*.json"))]
+    assert len(rows) == up.UNO_DEFAULT_WORKERS
+    data_files = [Path(row["coverage_file"]) for row in rows]
+    assert len(set(data_files)) == up.UNO_DEFAULT_WORKERS
+    for row, data_file in zip(rows, data_files, strict=True):
+        worker_tmp = Path(row["tmpdir"])
+        assert data_file.is_absolute()
+        assert data_file.parent == coverage_dir.resolve()
+        assert worker_tmp not in data_file.parents
+        assert data_file.name.startswith(".coverage.uno-")
+        assert not worker_tmp.exists()
+
+
 def test_uno_worker_chunks_threshold() -> None:
     six = [f"tests/writer/test_f{idx}_uno.py" for idx in range(6)]
     assert up.uno_worker_chunks(six) == [six]

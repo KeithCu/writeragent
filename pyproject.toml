@@ -376,6 +376,9 @@ source = ["plugin", "compute_service"]
 # sysmon (Python 3.12+) uses sys.monitoring. The default C tracer calls
 # sys.settrace on new threads, which the sandbox audit hook refuses.
 core = "sysmon"
+# testing_runner ends a clean pass with os._exit(0) to skip a pyuno shutdown
+# crash; without this patch coverage never writes the UNO worker data file.
+patch = ["_exit"]
 omit = [
     "plugin/contrib/calc_formula_parser/*",
     "plugin/contrib/cdp/*",
