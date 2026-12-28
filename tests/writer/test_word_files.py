@@ -6,14 +6,17 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 from unittest.mock import MagicMock
 
 from plugin.writer.page import REGION_PROPS
+from tests.writer import test_word_files_uno as word_files
 from tests.writer.test_word_files_uno import (
     _at_most,
     _batches,
     _blank_region_holds_only_objects,
+    _check_cells,
     _html_is_blank,
     _regions_in_use,
     _stable_snapshot,
@@ -22,9 +25,8 @@ from tests.writer.test_word_files_uno import (
 
 def test_at_most_keeps_every_nth_the_same_way() -> None:
     items = list(range(61))
-    assert _at_most(items, 60) == list(range(0, 61, 2))[:60]
+    assert _at_most(items, 60) == [i * 61 // 60 for i in range(60)]
     assert _at_most(list(range(10)), 60) == list(range(10))
-    assert _at_most(items, 60) == _at_most(items, 60)
 
 
 def test_batches_of_fifteen() -> None:
@@ -41,25 +43,26 @@ def test_html_is_blank_for_empty_header_markup() -> None:
 
 
 def test_blank_region_with_only_a_watermark_is_left_unwritten() -> None:
-    snap: dict[str, Any] = {"page_regions": {"Standard/HeaderText": [{"text": "", "anchored": [("shape", "Watermark", None)]}]}}
     read = {"content": "<p></p>", "images": ["Watermark"]}
-    assert _blank_region_holds_only_objects(read, snap, "Standard", "header") is True
-    assert _blank_region_holds_only_objects({"content": "<p>Hi</p>"}, snap, "Standard", "header") is False
-    empty = {"page_regions": {"Standard/HeaderText": [{"text": "", "anchored": []}]}}
-    assert _blank_region_holds_only_objects({"content": ""}, empty, "Standard", "header") is False
+    assert _blank_region_holds_only_objects(read) is True
+    assert _blank_region_holds_only_objects({"content": "<p></p>", "fields": [{"presentation": "1"}]}) is True
+    assert _blank_region_holds_only_objects({"content": "<p>Hi</p>"}) is False
+    assert _blank_region_holds_only_objects({"content": ""}) is False
+
+
+def _page_para(shown: str, prefix: str = "Page ") -> dict[str, Any]:
+    return {
+        "text": f"{prefix}{shown}",
+        "runs": [("text", (), prefix), ("TextField", ("PageNumber",), shown, ())],
+        "anchored": [],
+    }
 
 
 def test_page_numbers_compare_as_a_fixed_sign() -> None:
     def snap(shown: str) -> dict[str, Any]:
         return {
-            "page_regions": {
-                "Standard/HeaderText": [
-                    {
-                        "text": f"Page {shown}",
-                        "runs": [("TextField", ("PageNumber",), shown, ())],
-                    }
-                ]
-            },
+            "page_regions": {"Standard/HeaderText": [_page_para(shown)]},
+            "frames": [],
             "fields": [(("PageNumber",), shown, ())],
             "embedded": [],
         }
@@ -68,11 +71,86 @@ def test_page_numbers_compare_as_a_fixed_sign() -> None:
     assert _stable_snapshot(snap("1"))["page_regions"]["Standard/HeaderText"][0]["text"] == "Page #"
 
 
+def test_version_digit_is_kept_when_the_page_number_is_masked() -> None:
+    def snap(shown: str) -> dict[str, Any]:
+        prefix = "Version 1 - Page "
+        return {
+            "page_regions": {"Standard/HeaderText": [_page_para(shown, prefix)]},
+            "frames": [],
+            "fields": [(("PageNumber",), shown, ())],
+            "embedded": [],
+        }
+
+    assert _stable_snapshot(snap("1")) == _stable_snapshot(snap("2"))
+    assert _stable_snapshot(snap("1"))["page_regions"]["Standard/HeaderText"][0]["text"] == "Version 1 - Page #"
+
+
+def test_page_number_in_a_header_table_masks_the_cell_text() -> None:
+    def snap(shown: str) -> dict[str, Any]:
+        para = _page_para(shown)
+        return {
+            "page_regions": {
+                "Standard/HeaderText": [
+                    {
+                        "table": "HeaderTable",
+                        "cells": [("A1", f"Page {shown}", {}, [para])],
+                    }
+                ]
+            },
+            "frames": [],
+            "fields": [(("PageNumber",), shown, ())],
+            "embedded": [],
+        }
+
+    left, right = _stable_snapshot(snap("1")), _stable_snapshot(snap("2"))
+    assert left == right
+    assert left["page_regions"]["Standard/HeaderText"][0]["cells"][0][1] == ""
+    assert left["page_regions"]["Standard/HeaderText"][0]["cells"][0][3][0]["text"] == "Page #"
+
+
+def test_page_number_in_a_footer_frame_compares_as_a_fixed_sign() -> None:
+    def snap(shown: str) -> dict[str, Any]:
+        frame_para = _page_para(shown)
+        host = {
+            "text": "",
+            "runs": [("object", "frame", "PageFrame", "AT_PARAGRAPH", 100, 100, f"Page {shown}")],
+            "anchored": [("frame", "PageFrame", "AT_PARAGRAPH", 100, 100, f"Page {shown}")],
+        }
+        return {
+            "page_regions": {"Standard/FooterText": [host]},
+            "frames": [("PageFrame", "AT_PARAGRAPH", {}, [frame_para])],
+            "fields": [(("PageNumber",), shown, ())],
+            "embedded": [],
+        }
+
+    left, right = _stable_snapshot(snap("1")), _stable_snapshot(snap("2"))
+    assert left == right
+    assert left["frames"][0][3][0]["text"] == "Page #"
+    host = left["page_regions"]["Standard/FooterText"][0]
+    assert host["runs"][0][-1] == "Page #"
+    assert host["anchored"][0][-1] == "Page #"
+
+
+def test_two_page_number_formats_keep_their_order_after_masking() -> None:
+    def snap(arabic: str, roman: str) -> dict[str, Any]:
+        fields = sorted(
+            [
+                (("PageNumber",), arabic, (("NumberingType", 4),)),
+                (("PageNumber",), roman, (("NumberingType", 2),)),
+            ],
+            key=repr,
+        )
+        return {"page_regions": {}, "frames": [], "fields": fields, "embedded": []}
+
+    assert _stable_snapshot(snap("1", "ii")) == _stable_snapshot(snap("3", "2"))
+
+
 def test_missing_chart_subtitle_matches_an_empty_one() -> None:
     def snap(sub: str | None) -> dict[str, Any]:
         chart = {"titles": {"main": "T", "sub": sub, "x": None, "y": None}}
         return {
             "page_regions": {},
+            "frames": [],
             "fields": [],
             "embedded": [("Chart", None, "clsid", (1, 1), {}, chart)],
         }
@@ -80,6 +158,27 @@ def test_missing_chart_subtitle_matches_an_empty_one() -> None:
     assert _stable_snapshot(snap(None)) == _stable_snapshot(snap(""))
     kept = _stable_snapshot(snap("Notes"))
     assert kept["embedded"][0][5]["titles"]["sub"] == "Notes"
+
+
+def test_batch_change_is_kept_when_each_cell_alone_is_same(monkeypatch: Any) -> None:
+    @contextmanager
+    def opened(*_args: Any, **_kwargs: Any) -> Any:
+        yield object(), "", {}
+
+    outcomes = iter([("VISIBLE", "batch moved"), ("same", ""), ("same", "")])
+
+    monkeypatch.setattr(word_files, "_opened_and_read", opened)
+    monkeypatch.setattr(word_files, "_write_cell_batch", lambda *_a, **_k: [{"status": "ok"}, {"status": "ok"}])
+    monkeypatch.setattr(word_files, "_outcome", lambda *_a, **_k: next(outcomes))
+    monkeypatch.setattr(word_files, "_undo_count", lambda _doc: 0)
+    monkeypatch.setattr(word_files, "_undo_back", lambda *_a, **_k: None)
+    monkeypatch.setattr(word_files, "_restored", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(word_files, "_tool", lambda *_a, **_k: {"status": "ok"})
+
+    lines = list(_check_cells(None, None, [("T1", "A1", "x"), ("T1", "B1", "y")]))
+    assert ("T1 A1", "same", "") in lines
+    assert ("T1 B1", "same", "") in lines
+    assert ("T1 A1 to T1 B1", "VISIBLE", "batch moved") in lines
 
 
 def _style(*, in_use: bool, header: bool, footer: bool, first_shared: bool, header_shared: bool, footer_shared: bool) -> MagicMock:
