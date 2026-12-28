@@ -126,7 +126,15 @@ def test_agent_backend_prompt_omits_mcp_when_server_stopped():
     assert adapter.send.call_args.kwargs["mcp_url"] is None
     system_prompt = adapter.send.call_args.kwargs["system_prompt"]
     assert "X-Document-URL" not in system_prompt
-    assert len(status_texts) == 1
+    assert status_texts == []
+
+    notice_panel = DummyChatbotPanel()
+    with (
+        patch.object(notice_panel, "_execute_agent_backend_effect"),
+        patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
+    ):
+        notice_panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
+    assert any("MCP" in text for text in notice_panel.responses)
 
 
 def test_agent_backend_lane_status_callback_queues_status() -> None:
@@ -512,6 +520,59 @@ def _drive_unified_drain(panel, worker_fn, handler_type: str) -> None:
             side_effect=_collecting_drain(stop_on_terminal=True),
         ):
             panel._run_unified_worker_drain_loop(q, lambda: worker_fn(q), handler_type)
+
+
+def _drive_real_unified_drain(panel, worker_fn, handler_type: str) -> None:
+    """Run the send drain with the real ``run_stream_drain_loop`` on this thread."""
+    from plugin.chatbot.tool_loop_actions import begin_send_turn, current_turn
+
+    if current_turn(panel) is None:
+        begin_send_turn(panel)
+    q: StreamQueue = StreamQueue()
+    with patch("plugin.framework.async_stream.run_in_background", side_effect=lambda f, **kw: f()):
+        panel._run_unified_worker_drain_loop(q, lambda: worker_fn(q), handler_type)
+
+
+def test_agent_error_keeps_text_written_so_far():
+    panel = DummyChatbotPanel()
+
+    def worker(q) -> None:
+        q.put((StreamQueueKind.CHUNK, "half an answer"))
+        q.put((StreamQueueKind.ERROR, {"message": "boom"}))
+
+    _drive_real_unified_drain(panel, worker, "agent")
+    content = panel.session.add_assistant_message.call_args.kwargs["content"]
+    assert "half an answer" in content
+    assert "boom" in content
+
+
+def test_agent_tool_call_is_not_stored_with_the_answer():
+    panel = DummyChatbotPanel()
+
+    def worker(q) -> None:
+        q.put((StreamQueueKind.CHUNK, "before "))
+        q.put((StreamQueueKind.TOOL_CALL, {"name": "read_file"}))
+        q.put((StreamQueueKind.CHUNK, "after"))
+        q.put((StreamQueueKind.STREAM_DONE, None))
+
+    _drive_real_unified_drain(panel, worker, "agent")
+    content = panel.session.add_assistant_message.call_args.kwargs["content"]
+    assert content == "before after"
+    assert any("[Tool call]" in text and thinking for text, thinking in zip(panel.responses, panel.thinking_flags))
+
+
+def test_agent_empty_turn_stores_no_text_banner():
+    from plugin.chatbot.tool_loop_state import NO_TEXT_FROM_MODEL_BANNER
+
+    panel = DummyChatbotPanel()
+
+    def worker(q) -> None:
+        q.put((StreamQueueKind.STREAM_DONE, None))
+
+    _drive_real_unified_drain(panel, worker, "agent")
+    content = panel.session.add_assistant_message.call_args.kwargs["content"]
+    assert content == NO_TEXT_FROM_MODEL_BANNER
+    assert NO_TEXT_FROM_MODEL_BANNER in panel.responses
 
 
 def test_agent_stream_persists_visible_text_once_on_done():
@@ -1249,8 +1310,8 @@ def test_agent_backend_drops_output_after_abort():
 
     assert StreamQueueKind.CHUNK not in kinds
     assert StreamQueueKind.STOPPED not in kinds
-    assert len([k for k in kinds if k == StreamQueueKind.STATUS]) == 1
-    assert len(panel.status_history) == 1
+    assert StreamQueueKind.STATUS not in kinds
+    assert panel.status_history == []
     assert not any("agent-status" in text for text in panel.status_history)
     assert not any("late-agent" in text for text in panel.responses)
     assert panel.session.stored == []

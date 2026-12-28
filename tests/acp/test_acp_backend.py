@@ -531,6 +531,7 @@ def _bare_backend(
     backend._model_choices = _ModelChoices()
     backend._session_model = None
     backend._model_warn_key = None
+    backend._model_notice = ""
     backend.display_name = display_name
     backend.binary_name = binary_name
     for key, value in attrs.items():
@@ -2127,16 +2128,16 @@ class TestStopReason:
     def test_max_tokens_keeps_the_partial_answer(self):
         events = _prompt_events({"stopReason": "max_tokens"})
         kinds = [event[0] for event in events]
-        assert StreamQueueKind.STATUS in kinds
+        assert StreamQueueKind.CHUNK in kinds
         assert StreamQueueKind.STREAM_DONE in kinds
         assert StreamQueueKind.ERROR not in kinds
-        status = next(event[1] for event in events if event[0] == StreamQueueKind.STATUS and "token" in str(event[1]).lower())
-        assert "token" in status.lower()
+        chunk = next(event[1] for event in events if event[0] == StreamQueueKind.CHUNK and "token" in str(event[1]).lower())
+        assert "token" in chunk.lower()
 
     def test_max_turn_requests_keeps_the_partial_answer(self):
         events = _prompt_events({"stopReason": "max_turn_requests"})
         kinds = [event[0] for event in events]
-        assert any(event[0] == StreamQueueKind.STATUS and "request" in str(event[1]).lower() for event in events)
+        assert any(event[0] == StreamQueueKind.CHUNK and "request" in str(event[1]).lower() for event in events)
         assert StreamQueueKind.STREAM_DONE in kinds
         assert StreamQueueKind.ERROR not in kinds
 
@@ -2549,6 +2550,17 @@ class TestSessionModelSelection:
         calls, _events = self._run_send(backend, conn, model="claude-sonnet-5-5-medium")
         assert "session/set_model" not in [m for m, _p in calls]
         assert "session/set_config_option" not in [m for m, _p in calls]
+
+    def test_unknown_model_notice_once_per_session(self):
+        backend = _antigravity_backend()
+        conn = _mock_conn()
+        wanted = "claude-sonnet-5-5-medium"
+        _calls1, events1 = self._run_send(backend, conn, model=wanted)
+        notices1 = [event[1] for event in events1 if event[0] == StreamQueueKind.CHUNK and wanted in str(event[1])]
+        assert len(notices1) == 1
+        _calls2, events2 = self._run_send(backend, conn, model=wanted)
+        notices2 = [event[1] for event in events2 if event[0] == StreamQueueKind.CHUNK and wanted in str(event[1])]
+        assert notices2 == []
 
     def test_current_model_matches_setting_skips_set_model(self):
         backend = _antigravity_backend()

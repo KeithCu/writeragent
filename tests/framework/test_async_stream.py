@@ -942,9 +942,9 @@ def test_run_stream_drain_loop_tool_call_and_tool_result():
     )
 
     assert outcome.done is True
-    assert any("[Tool call]" in t for t, th in applied if not th)
-    assert any("[Tool result]" in t for t, th in applied if not th)
-    assert any(payload_call["name"] in t for t, th in applied if not th)
+    assert any("[Tool call]" in t for t, th in applied if th)
+    assert any("[Tool result]" in t for t, th in applied if th)
+    assert any(payload_call["name"] in t for t, th in applied if th)
 
 
 def test_stream_queue_terminal_subscribers_are_independent():
