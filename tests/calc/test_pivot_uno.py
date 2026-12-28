@@ -461,3 +461,105 @@ def test_pivot_create_ten_times_has_no_output_errors_uno(ctx, doc):
         assert first_cell.getError() == 0, (
             f"error-source pivot #{idx} first cell error {first_cell.getError()} ({first_cell.getString()!r})"
         )
+
+
+def _tool_text(res):
+    parts = [str(res.get("message", ""))]
+    for warn in res.get("warnings") or []:
+        parts.append(str(warn.get("message", "")))
+    return " ".join(parts)
+
+
+@native_test
+@with_native_doc("calc")
+def test_pivot_block_refuses_structure_and_names_sort_and_write_uno(ctx, doc):
+    sn = doc.getSheets().getByIndex(0).getName()
+    sheet = doc.getSheets().getByIndex(0)
+    res_write = _execute_calc_tool(doc, ctx, "write_range", {
+        "range": "H1:I6",
+        "values": [
+            ["Month", "Sales"],
+            ["Jan", "100"],
+            ["Feb", "150"],
+            ["Mar", "200"],
+            ["Apr", "250"],
+            ["May", "300"],
+        ],
+    })
+    assert res_write.get("status") == "ok", res_write
+
+    created = _execute_calc_tool(doc, ctx, "pivot_table_create", {
+        "name": "WA_PivotArea",
+        "source_range": "H1:I6",
+        "source_sheet": sn,
+        "destination_sheet": sn,
+        "destination_cell": "A3",
+        "row_fields": ["Month"],
+        "data_fields": ["Sales"],
+    })
+    assert created.get("status") == "ok", created
+
+    ora = sheet.getDataPilotTables().getByName("WA_PivotArea").getOutputRange()
+    block = (
+        int(ora.StartColumn),
+        int(ora.StartRow),
+        int(ora.EndColumn),
+        int(ora.EndRow),
+    )
+    before = sheet.getCellRangeByPosition(*block).getDataArray()
+    mid_row = block[1] + 2  # 1-based row inside the block, not the first row
+    mid_col = "B"
+
+    ins_row = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "rows", "start": mid_row})
+    assert ins_row.get("status") == "error" and ins_row.get("code") == "PIVOT_TABLE", ins_row
+    assert "WA_PivotArea" in ins_row.get("message", ""), ins_row
+    del_row = _execute_calc_tool(doc, ctx, "delete_structure", {"structure_type": "rows", "start": mid_row})
+    assert del_row.get("status") == "error" and del_row.get("code") == "PIVOT_TABLE", del_row
+    assert "WA_PivotArea" in del_row.get("message", ""), del_row
+    ins_col = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "columns", "start": mid_col})
+    assert ins_col.get("status") == "error" and ins_col.get("code") == "PIVOT_TABLE", ins_col
+    del_col = _execute_calc_tool(doc, ctx, "delete_structure", {"structure_type": "columns", "start": mid_col})
+    assert del_col.get("status") == "error" and del_col.get("code") == "PIVOT_TABLE", del_col
+    ora_same = sheet.getDataPilotTables().getByName("WA_PivotArea").getOutputRange()
+    assert (
+        int(ora_same.StartColumn),
+        int(ora_same.StartRow),
+        int(ora_same.EndColumn),
+        int(ora_same.EndRow),
+    ) == block
+    assert sheet.getCellRangeByPosition(*block).getDataArray() == before
+
+    above = _execute_calc_tool(
+        doc, ctx, "insert_structure", {"structure_type": "rows", "start": block[1] + 1}
+    )
+    assert above.get("status") == "ok", above
+    ora_moved = sheet.getDataPilotTables().getByName("WA_PivotArea").getOutputRange()
+    assert int(ora_moved.StartRow) == block[1] + 1
+
+    sort_range = (
+        f"A{int(ora_moved.StartRow) + 1}:B{int(ora_moved.EndRow) + 1}"
+    )
+    sort_res = _execute_calc_tool(doc, ctx, "sort_range", {
+        "range": [sort_range],
+        "sort_column": 1,
+        "ascending": True,
+        "has_header": True,
+    })
+    assert sort_res.get("status") == "ok", sort_res
+    assert "WA_PivotArea" in _tool_text(sort_res), sort_res
+
+    write_into = _execute_calc_tool(doc, ctx, "write_range", {
+        "range": [f"A{int(ora_moved.StartRow) + 2}"],
+        "values": "OVERWRITTEN",
+    })
+    assert write_into.get("status") == "ok", write_into
+    assert "WA_PivotArea" in _tool_text(write_into), write_into
+    write_beside = _execute_calc_tool(doc, ctx, "write_range", {
+        "range": ["H10"],
+        "values": "beside",
+    })
+    assert write_beside.get("status") == "ok", write_beside
+    assert "WA_PivotArea" not in _tool_text(write_beside), write_beside
+    assert not any(
+        w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in (write_beside.get("warnings") or [])
+    ), write_beside

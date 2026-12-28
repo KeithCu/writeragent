@@ -29,12 +29,19 @@ from plugin.calc.manipulator import (
     refs_to_sheet,
     sort_cross_row_formula_cells,
     sort_merged_message,
+    sort_pivot_message,
+    _pivot_blocking_structure,
+    _pivot_overlapping_range,
 )
 from plugin.tests.testing_utils import DisposedException
 
 
 def _used(end_row: int, end_col: int, sheet: int = 0) -> SimpleNamespace:
     return SimpleNamespace(Sheet=sheet, EndRow=end_row, EndColumn=end_col)
+
+
+def _no_pivot_tables(sheet: MagicMock) -> None:
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
 
 
 def _stub_sort_sheet(
@@ -48,6 +55,7 @@ def _stub_sort_sheet(
     """Give a mocked sort range a sheet whose formula and merge reads stay cheap."""
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     mock_range.getSpreadsheet.return_value = sheet
     data_top = int(addr.StartRow) + (1 if has_header else 0)
     n_rows = int(addr.EndRow) - data_top + 1
@@ -517,6 +525,7 @@ def test_data_text_write_uses_setstring_and_keeps_numbers():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    _no_pivot_tables(sheet)
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     cells: dict[tuple[int, int], MagicMock] = {}
@@ -568,6 +577,7 @@ def test_oversized_write_raises_limit():
     mock_range = MagicMock()
     mock_range.getRangeAddress.return_value = exact_addr
     mock_sheet = MagicMock()
+    _no_pivot_tables(mock_sheet)
     mock_range.getSpreadsheet.return_value = mock_sheet
     mock_sheet.getCellRangeByPosition.return_value = mock_range
     mock_range.getDataArray.return_value = (("",),) * MAX_WRITE_CELLS
@@ -996,6 +1006,14 @@ def test_plan_write_refuses_py_array_before_268():
 def test_commit_write_always_returns_a_message_record():
     bridge = MagicMock()
     manipulator = CellManipulator(bridge)
+    clear_range = MagicMock()
+    clear_range.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=0, EndColumn=1, StartRow=0, EndRow=1, Sheet=0
+    )
+    clear_sheet = MagicMock()
+    clear_sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
+    bridge.resolve_range_or_address.return_value = clear_range
+    bridge.doc.getSheets.return_value.getByIndex.return_value = clear_sheet
 
     with patch.object(manipulator, "clear_range") as mock_clear:
         clear_res = manipulator.commit_write(WritePlan("clear", "A1:B2"))
@@ -1006,6 +1024,7 @@ def test_commit_write_always_returns_a_message_record():
     mock_range = MagicMock()
     mock_range.getRangeAddress.return_value = small_addr
     mock_sheet = MagicMock()
+    mock_sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     mock_range.getSpreadsheet.return_value = mock_sheet
     mock_sheet.getCellRangeByPosition.return_value = mock_range
     mock_range.getDataArray.return_value = (("", ""),)
@@ -1412,6 +1431,7 @@ def test_commit_write_forwards_write_report() -> None:
     mock_range = MagicMock()
     mock_range.getRangeAddress.return_value = small_addr
     mock_sheet = MagicMock()
+    mock_sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     mock_range.getSpreadsheet.return_value = mock_sheet
     mock_sheet.getCellRangeByPosition.return_value = mock_range
     mock_range.getCellByPosition.return_value.getDataArray.return_value = (("",),)
@@ -1636,6 +1656,7 @@ def test_commit_quotes_the_py_run_error():
     bridge = MagicMock()
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
+    _no_pivot_tables(sheet)
     cell = MagicMock()
     cell.Error = 519
     cell.getString.return_value = ""
@@ -2398,6 +2419,7 @@ def test_commit_write_compares_cells_above_python_data_cell_limit() -> None:
     cell_range.getDataArray.return_value = (("00123",) * 5,)
     cell_range.getFormulaArray.return_value = (("'00123",) * 5,)
     sheet = MagicMock()
+    _no_pivot_tables(sheet)
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     bridge = MagicMock()
@@ -2566,6 +2588,7 @@ def test_structure_mutate_translates_protected_runtime_exception() -> None:
 
     # Unprotected sheet re-raises the original RuntimeException unchanged.
     sheet.isProtected.return_value = False
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     with pytest.raises(RuntimeException):
         manipulator.insert_structure("rows", 2, count=1, sheet=sheet)
 
@@ -2614,6 +2637,7 @@ def test_structure_mutate_names_crossing_array_formula() -> None:
         sheet.isProtected.return_value = protected
         sheet.getRows.return_value.getCount.return_value = 1048576
         sheet.getColumns.return_value.getCount.return_value = 16384
+        sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
         sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
         sheet.getRows.return_value.removeByIndex.side_effect = RuntimeException()
         sheet.getColumns.return_value.insertByIndex.side_effect = RuntimeException()
@@ -2917,3 +2941,106 @@ def test_refs_to_sheet_detects_charts_separate_series_and_pivots():
     # Deleting Sheet 0 must not flag a pivot whose named source no longer exists.
     refs0 = refs_to_sheet(doc, 0, "Sheet1")
     assert refs0.pivots == []
+
+
+def _pivot_sheet(name: str, block: tuple[int, int, int, int]) -> MagicMock:
+    sc, sr, ec, er = block
+    table = SimpleNamespace(
+        getOutputRange=lambda: SimpleNamespace(StartColumn=sc, StartRow=sr, EndColumn=ec, EndRow=er)
+    )
+    tables = MagicMock()
+    tables.getElementNames.return_value = (name,)
+    tables.getByName.return_value = table
+    sheet = MagicMock()
+    sheet.getName.return_value = "Sheet1"
+    sheet.getDataPilotTables.return_value = tables
+    return sheet
+
+
+def test_pivot_blocking_structure_matches_insert_and_delete_cuts():
+    sheet = _pivot_sheet("SalesPivot", (0, 2, 1, 10))
+    assert _pivot_blocking_structure(sheet, "rows", 2, 1, insert=True) is None
+    hit = _pivot_blocking_structure(sheet, "rows", 3, 1, insert=True)
+    assert hit is not None and hit[0] == "SalesPivot" and hit[1] == "A3:B11"
+    assert _pivot_blocking_structure(sheet, "rows", 11, 1, insert=True) is not None
+    assert _pivot_blocking_structure(sheet, "rows", 12, 1, insert=True) is None
+    assert _pivot_blocking_structure(sheet, "rows", 2, 1, insert=False) is not None
+    assert _pivot_blocking_structure(sheet, "rows", 11, 1, insert=False) is None
+    assert _pivot_blocking_structure(sheet, "columns", 0, 1, insert=True) is None
+    assert _pivot_blocking_structure(sheet, "columns", 1, 1, insert=True) is not None
+    assert _pivot_overlapping_range(sheet, 0, 2, 1, 10) == ("SalesPivot", "A3:B11")
+    empty = MagicMock()
+    empty.getDataPilotTables.return_value.getElementNames.return_value = ()
+    assert _pivot_overlapping_range(empty, 0, 0, 1, 1) is None
+
+
+def test_structure_mutate_refuses_cut_through_pivot_table() -> None:
+    sheet = _pivot_sheet("SalesPivot", (0, 2, 1, 10))
+    sheet.isProtected.return_value = False
+    sheet.getRows.return_value.getCount.return_value = 1048576
+    sheet.getRows.return_value.insertByIndex.side_effect = RuntimeException()
+    sheet.getRows.return_value.removeByIndex.side_effect = RuntimeException()
+    sheet.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(EndColumn=1, EndRow=10)
+    rng = sheet.getCellRangeByPosition.return_value
+    rng.queryContentCells.return_value.getRangeAddresses.return_value = ()
+    manipulator = CellManipulator(MagicMock())
+
+    with pytest.raises(CalcError) as ins_exc:
+        manipulator.insert_structure("rows", 4, count=1, sheet=sheet)
+    assert ins_exc.value.code == "PIVOT_TABLE"
+    assert "SalesPivot" in str(ins_exc.value)
+    assert "A3:B11" in str(ins_exc.value)
+
+    with pytest.raises(CalcError) as del_exc:
+        manipulator.delete_structure("rows", 4, count=1, sheet=sheet)
+    assert del_exc.value.code == "PIVOT_TABLE"
+    assert "SalesPivot" in str(del_exc.value)
+
+
+def test_sort_range_names_overlapping_pivot_when_no_rows_moved():
+    manipulator, mock_range = _sort_plan_mocks(
+        end_row=3,
+        formulas=(("North", "1"), ("South", "2"), ("East", "3")),
+        key_before=(("North",), ("South",), ("East",)),
+        key_after=(("North",), ("South",), ("East",)),
+    )
+    sheet = mock_range.getSpreadsheet.return_value
+    pivot = _pivot_sheet("SalesPivot", (0, 0, 1, 3))
+    sheet.getDataPilotTables.return_value = pivot.getDataPilotTables.return_value
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert res.message == sort_pivot_message("A1:B4", "SalesPivot", "A1:B4")
+    assert "SalesPivot" in res.message
+
+
+def test_write_range_warns_when_writing_into_pivot_block():
+    addr = SimpleNamespace(StartColumn=0, EndColumn=0, StartRow=3, EndRow=3, Sheet=0)
+    mock_range = MagicMock()
+    mock_range.getRangeAddress.return_value = addr
+    mock_sheet = _pivot_sheet("SalesPivot", (0, 2, 1, 10))
+    mock_range.getSpreadsheet.return_value = mock_sheet
+    mock_sheet.getCellRangeByPosition.return_value = mock_range
+    mock_range.getDataArray.return_value = (("",),)
+    mock_range.getFormulaArray.return_value = (("",),)
+    mock_range.getCellByPosition.return_value.getDataArray.return_value = (("",),)
+    mock_range.getCellByPosition.return_value.getFormulaArray.return_value = (("",),)
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = mock_range
+    bridge.doc.getNumberFormats.return_value = MagicMock()
+    bridge.doc.getSheets.return_value.getByIndex.return_value = mock_sheet
+
+    with patch("plugin.calc.manipulator.resolve_document_locale", return_value=MagicMock()):
+        res = CellManipulator(bridge).write_formula_range("A4", "OVERWRITTEN")
+    warnings = res.get("warnings", [])
+    assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in warnings)
+
+    beside_sheet = MagicMock()
+    _no_pivot_tables(beside_sheet)
+    mock_range.getSpreadsheet.return_value = beside_sheet
+    beside_sheet.getCellRangeByPosition.return_value = mock_range
+    with patch("plugin.calc.manipulator.resolve_document_locale", return_value=MagicMock()):
+        beside = CellManipulator(bridge).write_formula_range("A4", "beside")
+    assert not any(w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in beside.get("warnings", []))
