@@ -112,6 +112,15 @@ class FakeControl:
     def getPeer(self) -> None:
         return None
 
+    def addMouseListener(self, listener: Any) -> None:
+        self._mouse_listeners = getattr(self, "_mouse_listeners", [])
+        self._mouse_listeners.append(listener)
+
+    def removeMouseListener(self, listener: Any) -> None:
+        listeners = getattr(self, "_mouse_listeners", [])
+        if listener in listeners:
+            listeners.remove(listener)
+
 
 class FakeRichTextWidget:
     """Transcript control double that pumps VCL on paint when no drain is open."""
@@ -758,8 +767,8 @@ def _reset_chat_state() -> None:
     blocking_wait._gc_suspend_depth = 0
 
 
-def _config_table(approval: bool, *, rich_text: bool = False) -> dict[str, Any]:
-    return {
+def _config_table(approval: bool, *, rich_text: bool = False, recorder: bool = False) -> dict[str, Any]:
+    table = {
         "chat_max_tokens": 512,
         "chat_compaction_enabled": False,
         "chatbot.prompt_for_web_research": approval,
@@ -781,10 +790,28 @@ def _config_table(approval: bool, *, rich_text: bool = False) -> dict[str, Any]:
         "core.log_level": "WARNING",
         "endpoint": "http://sim.invalid",
     }
+    if recorder:
+        table.update(
+            {
+                "audio.tts_enabled": True,
+                "audio.tts_provider": "piper",
+                "audio.tts_sentence_mode": True,
+                "audio.tts_speed": 1.0,
+                "audio.tts_voice": "",
+                "audio.tts_voice_piper": "",
+                "audio.tts_model": "",
+                "is_openrouter": False,
+                "audio.stt_provider": "local",
+                "audio.stt_local_model": "base",
+                "chatbot.audio_silence_stop_ms": 3000,
+                "audio_support_map": {},
+            }
+        )
+    return table
 
 
-def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = False) -> list[Any]:
-    table = _config_table(approval, rich_text=rich_text)
+def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = False, recorder: bool = False) -> list[Any]:
+    table = _config_table(approval, rich_text=rich_text, recorder=recorder)
 
     def fake_get_config(key: str) -> Any:
         # Real get_config loads the file on first use and calls main.is_current().
@@ -915,7 +942,10 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(ChatSession, "refresh_document_context", fake_refresh),
         patch("plugin.doc.agent_undo.record_agent_turn_before", lambda doc: None),
         patch("plugin.doc.agent_undo.record_agent_turn_after", lambda doc: None),
-        patch("plugin.chatbot.audio_recorder.AudioRecorder.is_supported", return_value=False),
+        patch(
+            "plugin.chatbot.audio_recorder.AudioRecorder.is_supported",
+            return_value=recorder,
+        ),
         patch.object(PanelEventsController, "subscribe_mcp_events", lambda self: None),
         patch("plugin.app.get_tools", lambda: _ACTIVE_REGISTRY[0]),
         patch.object(tool_loop.model_fetcher, "has_native_vision", lambda *a, **k: False),
@@ -989,7 +1019,7 @@ def _other_chat_busy(chat: Chat) -> bool:
     return any(not other.idle() for other in chat.world.chats.values() if other is not chat)
 
 
-def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False) -> Chat:
+def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False, recorder: bool = False) -> Chat:
     chat = Chat(world, letter, mode=mode)
     listener = SendButtonListener(ctx, chat.frame, chat.send_btn, chat.stop_btn, chat.query, chat.response, None, chat.model_selector, chat.status, chat.session, clear_control=chat.clear_btn)
     listener.cached_doc_type = "calc"
@@ -1038,6 +1068,11 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
     chat.listener = listener
     chat.stop_listener = StopButtonListener(listener)
     chat.clear_listener = ClearButtonListener(chat.session, chat.status, listener, greeting="")
+    if recorder:
+        from plugin.chatbot.panel import attach_record_mouse_listener, attach_stop_mouse_listener
+
+        attach_record_mouse_listener(chat.send_btn, listener)
+        attach_stop_mouse_listener(chat.stop_btn, listener)
     world.chats[letter] = chat
     return chat
 
@@ -1704,6 +1739,7 @@ class _ScenarioSpec:
     discard_batchers: bool = False
     check_mcp: bool = False
     force_web_tool: bool = False
+    recorder: bool = False
 
 
 def _person_actor(
@@ -1757,9 +1793,22 @@ SCENARIOS: dict[str, _ScenarioSpec] = {
 
 
 @contextmanager
-def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None, early_jump: float = 0.0) -> Generator[ChatWorld, None, None]:
+def world(
+    seed: int,
+    run: OrderRun,
+    *,
+    scenario: str = "one",
+    line_trace: bool | None = None,
+    fresh_context: bool | None = None,
+    early_jump: float = 0.0,
+    spec: _ScenarioSpec | None = None,
+    extra_modules: tuple[Any, ...] = (),
+    extra_patches: list[Any] | None = None,
+    after_patch: Callable[[ChatWorld, Scheduler], None] | None = None,
+    before_drive: Callable[[ChatWorld, FakeContext], None] | None = None,
+) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
-    spec = SCENARIOS[scenario]
+    spec = SCENARIOS[scenario] if spec is None else spec
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
     use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
     choose = random_chooser(seed)
@@ -1794,10 +1843,12 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
             _tag_background(sched)
             chat_world = ChatWorld(run, sched, spec=spec, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
-            patches = _patch_imports(spec.approval, chat_world=chat_world, rich_text=spec.rich_text)
+            patches = _patch_imports(spec.approval, chat_world=chat_world, rich_text=spec.rich_text, recorder=spec.recorder)
+            if extra_patches:
+                patches.extend(extra_patches)
             run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}")
 
-            with patched(sched, _PATCH_MODULES, passthrough_threading=True, patch_queue=True):
+            with patched(sched, _PATCH_MODULES + extra_modules, passthrough_threading=True, patch_queue=True):
                 tf = sched.threading_facade(passthrough=True)
                 send_cancellation._AGENT_ACTIVE_LOCK = tf.Lock()
                 async_drain_guard._drain_lock = tf.Lock()
@@ -1808,6 +1859,8 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                 vcl_pumping._secondary_idle_lock = tf.Lock()
                 main.__init__(None)
                 MainThread.install(Policy.production, designated=None, poke=None)
+                if after_patch is not None:
+                    after_patch(chat_world, sched)
 
                 for item in patches:
                     item.start()
@@ -1817,7 +1870,9 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
 
                     for letter in spec.letters:
                         mode = spec.mode_a if letter == "A" else "chat"
-                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=spec.rich_text)
+                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=spec.rich_text, recorder=spec.recorder)
+                    if before_drive is not None:
+                        before_drive(chat_world, ctx)
 
                     def driver() -> None:
                         vcl_handle = sched.spawn(chat_world.vcl.pump, "vcl")
@@ -1863,6 +1918,10 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
 
 def run_chat_order(run: OrderRun, scenario: str, *, line_trace: bool | None = None, early_jump: float = 0.0) -> list[tuple[float, str, str]]:
     """Run one scenario for *run.seed* and check the quiet state."""
+    from tests.harness.voice_sim import VOICE_SCENARIOS, run_voice_order
+
+    if scenario in VOICE_SCENARIOS:
+        return run_voice_order(run, scenario, line_trace=line_trace, early_jump=early_jump)
     with world(run.seed, run, scenario=scenario, line_trace=line_trace, early_jump=early_jump) as chat_world:
         check_world(chat_world)
         return list(chat_world.sched.trace)

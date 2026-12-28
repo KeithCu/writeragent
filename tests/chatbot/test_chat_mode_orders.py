@@ -18,6 +18,7 @@ from plugin.chatbot.panel_voice import PanelVoiceController
 from plugin.framework import async_drain_guard, async_stream, vcl_pumping
 from tests.harness.chat_sim import run_chat_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, planted, run_orders
+from tests.harness.voice_sim import run_voice_order, voice_seed_skipped
 
 _DEFAULT_ORDERS = 60
 
@@ -55,6 +56,46 @@ def test_voice_orders() -> None:
 
 def test_voice_two_orders() -> None:
     _run_scenario("voice_two", _DEFAULT_ORDERS, respect_env=True)
+
+
+def _run_voice_scenario(scenario: str) -> None:
+    run_orders(
+        lambda run: run_voice_order(run, scenario),
+        _DEFAULT_ORDERS,
+        respect_env=True,
+        seed_env=CHAT_SEED_ENV,
+        orders_env=CHAT_ORDERS_ENV,
+        replay=f".venv/bin/python -m pytest tests/chatbot/test_voice_orders.py::test_{scenario}_orders",
+        skip=lambda seed, scenario=scenario: voice_seed_skipped(scenario, seed),
+    )
+
+
+def test_voice_rec_one_orders() -> None:
+    _run_voice_scenario("voice_rec_one")
+
+
+def test_voice_rec_two_orders() -> None:
+    _run_voice_scenario("voice_rec_two")
+
+
+def test_voice_rec_local_orders() -> None:
+    _run_voice_scenario("voice_rec_local")
+
+
+def test_voice_rec_endpoint_orders() -> None:
+    _run_voice_scenario("voice_rec_endpoint")
+
+
+def test_voice_rec_native_orders() -> None:
+    _run_voice_scenario("voice_rec_native")
+
+
+def test_voice_rec_refused_orders() -> None:
+    _run_voice_scenario("voice_rec_refused")
+
+
+def test_voice_rec_unknown_orders() -> None:
+    _run_voice_scenario("voice_rec_unknown")
 
 
 def test_compact_orders() -> None:
