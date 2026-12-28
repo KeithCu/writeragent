@@ -22,8 +22,10 @@ import unohelper
 from com.sun.star.frame import DispatchDescriptor, XDispatch, XDispatchProvider
 from com.sun.star.lang import XInitialization, XServiceInfo
 
+from plugin.bootstrap import bootstrap_must_defer
 from plugin.framework import i18n, uno_context
 from plugin.framework.errors import UnoObjectError, best_effort, suppress_disposed
+from plugin.framework.logging import log_exception
 from plugin.framework.url_utils import matches_extension_dispatch_url
 
 _ACTION_HANDLERS: dict[str, Callable[..., Any]] = {}
@@ -41,6 +43,7 @@ def set_action_error_ui(fn: Callable[[Any, str, str, BaseException], None] | Non
 class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XInitialization, XServiceInfo):
     EXTENSION_ID: ClassVar[str]
     IMPL_NAME: ClassVar[str]
+    PRODUCT_TITLE: ClassVar[str]
     SERVICE_NAMES: ClassVar[tuple[str, ...]] = ("com.sun.star.frame.ProtocolHandler",)
     ctx: Any
 
@@ -49,6 +52,81 @@ class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XIn
 
     def initialize(self, aArguments: Any) -> None:
         pass
+
+    def _helper_parent_window(self) -> Any:
+        # get_desktop() returns None in the uno helper on purpose, so a
+        # parentless msgbox would show nothing. self.ctx is soffice's
+        # context; take the current frame window from Desktop on that ctx.
+        desktop = self.ctx.getServiceManager().createInstanceWithContext(
+            "com.sun.star.frame.Desktop", self.ctx
+        )
+        return desktop.getCurrentFrame().getContainerWindow()
+
+    def _show_helper_restart_message(self) -> None:
+        from plugin.chatbot.dialogs import msgbox
+
+        msgbox(
+            self.ctx,
+            self.PRODUCT_TITLE,
+            i18n._("Restart LibreOffice to finish installing the extension."),
+            parent_window=self._helper_parent_window(),
+        )
+
+    def _report_dispatch_error(self, e: Exception) -> None:
+        log_exception(e, context="Dispatch")
+        try:
+            from plugin.chatbot.dialogs import msgbox_with_report
+
+            msgbox_with_report(
+                self.ctx,
+                i18n._("Dispatch Error"),
+                str(e),
+                reportable=True,
+                report_title="Dispatch Error",
+                report_extra=str(e),
+            )
+        except Exception:
+            log.exception("dispatch error report failed")
+
+    def _run_dispatch(self, URL: Any) -> None:
+        raise NotImplementedError
+
+    def _invoke_dispatch(self, URL: Any) -> None:
+        """Run one menu command; report failures so a posted dispatch is not lost in the queue log."""
+        try:
+            self._run_dispatch(URL)
+        except Exception as e:  # UNO boundary: XDispatch.dispatch entry point
+            self._report_dispatch_error(e)
+
+    def _defer_dispatch(self, URL: Any) -> None:
+        from plugin.framework.queue_executor import main as queue_main
+
+        queue_main.set_context(self.ctx)
+        # post parks the command when AsyncCallback cannot be created and
+        # returns, so the menu click would vanish unless this raises.
+        if not queue_main.has_async_callback():
+            raise RuntimeError("AsyncCallback unavailable")
+        queue_main.post(lambda url=URL: self._invoke_dispatch(url), bound_scope=None)
+
+    def dispatch(self, URL: Any, Arguments: Any) -> None:
+        try:
+            # Live .oxt install runs this handler in the uno helper, which has
+            # no VCL thread. Posting cannot reach soffice's UI, and bootstrap
+            # there can segfault even when on_python_main_thread() looks true.
+            if uno_context.desktop_create_is_unsafe():
+                self._show_helper_restart_message()
+                return
+            # Menu dispatch can arrive on a PyUNO Dummy thread when bootstrap
+            # has not completed. bootstrap_extension refuses that thread, so
+            # post the command to LibreOffice's UI (VCL) thread. post is
+            # non-blocking: a synchronous host dispatch waiting on main.call
+            # would deadlock.
+            if bootstrap_must_defer():
+                self._defer_dispatch(URL)
+                return
+            self._invoke_dispatch(URL)
+        except Exception as e:  # UNO boundary: XDispatch.dispatch marshal
+            self._report_dispatch_error(e)
 
     def getImplementationName(self) -> str:
         return self.IMPL_NAME
