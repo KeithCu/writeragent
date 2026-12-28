@@ -777,6 +777,25 @@ def test_sync_response_parsing() -> None:
     })
     assert finish_inc == "length"
 
+    # Empty truncated arguments string stays "" instead of becoming "{}"
+    _c, finish_empty, tc_empty, _u, _img, _msg = parse_responses_sync({
+        "object": "response",
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [
+            {
+                "type": "function_call",
+                "status": "incomplete",
+                "call_id": "call_cut_empty",
+                "name": "edit_doc",
+                "arguments": "",
+            }
+        ],
+    })
+    assert finish_empty == "length"
+    assert tc_empty is not None
+    assert tc_empty[0]["function"]["arguments"] == ""
+
     # Chat completions body still parses through OpenAIShim.parse_sync_response
     client = DummyClient()
     shim = OpenAIShim(client)

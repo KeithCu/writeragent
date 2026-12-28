@@ -1078,15 +1078,18 @@ class ToolCallingAgent(MultiStepAgent):
         assert chat_message.tool_calls is not None
         # WriterAgent: share the main chat loop's cut-off check so a truncated last call
         # fails with TOOL_CALL_CUT_OFF instead of running with partial or empty arguments.
-        last_cut_off = bool(chat_message.tool_calls) and is_cut_off_tool_args(
-            chat_message.finish_reason, chat_message.tool_calls[-1].function.arguments
+        last_tc = chat_message.tool_calls[-1] if chat_message.tool_calls else None
+        last_cut_off = last_tc is not None and is_cut_off_tool_args(
+            chat_message.finish_reason, last_tc.function.arguments
         )
-        last_index = len(chat_message.tool_calls) - 1
-        for idx, chat_tool_call in enumerate(chat_message.tool_calls):
+        cut_off_call: ToolCall | None = None
+        for chat_tool_call in chat_message.tool_calls:
             tool_call = ToolCall(
                 name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=chat_tool_call.id
             )
-            if not (last_cut_off and idx == last_index):
+            if last_cut_off and chat_tool_call is last_tc:
+                cut_off_call = tool_call
+            else:
                 yield tool_call
             parallel_calls[tool_call.id] = tool_call
 
@@ -1139,12 +1142,14 @@ class ToolCallingAgent(MultiStepAgent):
         # upsert_memory RMW — torn USER.md / lost keys (2026-08-23).
         outputs: dict[str, ToolOutput] = {}
         got_final_answer = False
-        calls = list(parallel_calls.values())
         try:
-            for idx, tool_call in enumerate(calls):
-                if last_cut_off and idx == len(calls) - 1:
+            for tool_call in parallel_calls.values():
+                if tool_call is cut_off_call:
                     self.on_call_not_run(tool_call, TOOL_CALL_CUT_OFF_MESSAGE, code=TOOL_CALL_CUT_OFF_CODE)
-                    raise AgentToolExecutionError(TOOL_CALL_CUT_OFF_MESSAGE, self.logger)
+                    raise AgentToolExecutionError(
+                        f"Tool '{tool_call.name}' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}",
+                        self.logger,
+                    )
                 tool_output = process_single_tool_call(tool_call)
                 outputs[tool_output.id] = tool_output
                 yield tool_output

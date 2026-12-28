@@ -204,8 +204,8 @@ class InnerCallRecorder(SmolToolAdapter):
     ``safe=True`` turns a raising tool into an error result. An exception that leaves
     ``forward`` means the tool did not run (except at interpreter shutdown); it is logged
     as a failed call and re-raised, which ends the model's current turn.
-    ``WriterAgentToolCallingAgent`` also calls ``record_not_run`` for calls it skips
-    after a turn has already failed.
+    ``WriterAgentToolCallingAgent`` also calls ``record_not_run`` for a cut-off
+    call and for calls it skips after a turn has already failed.
     """
 
     _calls: list[InnerToolCall]
