@@ -494,8 +494,7 @@ def test_load_pptx_is_read_only_and_drops_url(monkeypatch, tmp_path: Path) -> No
         def __init__(self, url: str) -> None:
             self._url = url
 
-        def getRuntimeUID(self) -> str:
-            return "uid-1"
+        RuntimeUID = "uid-1"
 
         def getURL(self) -> str:
             return self._url
@@ -600,7 +599,8 @@ def test_import_pptx_slide_to_odp_closes_target_on_failure(monkeypatch, tmp_path
             self._store_raises = store_raises
             self.closed = False
 
-        def getRuntimeUID(self) -> str:
+        @property
+        def RuntimeUID(self) -> str:
             return self._uid
 
         def getDrawPages(self) -> Any:
@@ -655,7 +655,8 @@ def test_import_pptx_slide_to_odp_returns_open_registered_target(monkeypatch, tm
             self._uid = uid
             self.closed = False
 
-        def getRuntimeUID(self) -> str:
+        @property
+        def RuntimeUID(self) -> str:
             return self._uid
 
         def getDrawPages(self) -> Any:

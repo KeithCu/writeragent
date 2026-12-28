@@ -1228,7 +1228,7 @@ def test_empty_or_whitespace_summary_fails(caplog):
     assert result3.compacted is False
     assert session3.compaction is None
     assert len(client3.calls) == 2
-    assert "empty after retry" in caplog.text
+    assert "summarizer reply empty (attempts=2" in caplog.text
 
     caplog.clear()
     session4 = DummySession(_history_3x1000())
@@ -1244,7 +1244,7 @@ def test_empty_or_whitespace_summary_fails(caplog):
     assert result4.compacted is False
     assert session4.compaction is None
     assert len(client4.calls) == 2
-    assert "empty after retry" in caplog.text
+    assert "summarizer reply empty (attempts=2" in caplog.text
     assert "tool_calls=True" in caplog.text
 
 
@@ -1640,6 +1640,42 @@ def test_summarizer_retries_after_length_or_empty_content():
     assert len(client.calls) == 2
     assert client.calls[0].get("chat_extra") == {"reasoning": {"effort": "low"}}
     assert client.calls[1]["max_tokens"] > client.calls[0]["max_tokens"]
+
+
+def test_summarizer_retry_caps_max_tokens_to_remaining_room():
+    class EmptyOnceClient(DummyClient):
+        def request_with_tools(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            if len(self.calls) == 1:
+                return {"content": "", "finish_reason": "length"}
+            return {"content": "recovered summary", "finish_reason": "stop"}
+
+    window = 4096
+    session = DummySession(_history_3x1000())
+    client = EmptyOnceClient(content="unused")
+    result = C.compact_session(session, client, window=window)
+    assert result.compacted is True
+    assert len(client.calls) == 2
+    for call in client.calls:
+        assert C.estimate_tokens(call["messages"]) + call["max_tokens"] + C.gen_reserve(window) <= window
+    assert client.calls[1]["max_tokens"] > client.calls[0]["max_tokens"]
+
+
+def test_summarizer_skips_retry_when_chunk_leaves_no_room(caplog):
+    window = 4096
+    max_out = C._summarizer_max_out(window)
+    reserve = C.gen_reserve(window)
+    base = C._summarizer_prompt_tokens(C._summarizer_user_body("USER: ", ""))
+    turn_tokens = window - reserve - max_out - base
+    session = DummySession([_system_doc(400), _msg("user", turn_tokens), _msg("user", 200)])
+    client = DummyClient(reply={"content": "", "finish_reason": "length"})
+    caplog.set_level(logging.WARNING, logger="plugin.chatbot.compaction")
+    result = C.compact_session(session, client, window=window, force=True)
+    assert result.reason == "failed"
+    assert session.compaction is None
+    assert len(client.calls) == 1
+    assert C.estimate_tokens(client.calls[0]["messages"]) + max_out + reserve == window
+    assert "summarizer reply empty (attempts=1" in caplog.text
 
 
 def test_summarizer_accepts_length_when_partial_content_present():

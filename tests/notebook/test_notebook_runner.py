@@ -336,7 +336,7 @@ def test_run_cell_busy_guard_shares_uid_key_across_wrappers():
     doc1 = MagicMock()
     doc2 = MagicMock()
     for doc in (doc1, doc2):
-        doc.getRuntimeUID.return_value = "uid-same"
+        doc.RuntimeUID = "uid-same"
     assert doc_key(doc1) == doc_key(doc2) == "uid:uid-same"
     nested: list[object] = []
 
@@ -1117,11 +1117,11 @@ def test_run_cells_stop_from_menu_distinct_wrapper_skips_remainder():
     cells = _three_cells()
     state = NotebookDocState(code_cells=cells, next_execution_count=1)
     doc = MagicMock()
-    doc.getRuntimeUID.return_value = ""
+    doc.RuntimeUID = ""
     doc.getURL.return_value = ""
     frame = MagicMock()
     other_doc = MagicMock()
-    other_doc.getRuntimeUID.return_value = ""
+    other_doc.RuntimeUID = ""
     other_doc.getURL.return_value = ""
     frame.getController.return_value.getModel.return_value = other_doc
     ran: list[str] = []
@@ -1562,7 +1562,7 @@ def test_run_cells_reuses_single_draw_page_walk_and_matches_unscoped():
 
     doc = MagicMock()
     doc.getURL.return_value = "file:///tmp/nb.odt"
-    doc.getRuntimeUID.return_value = "uid-scope-test"
+    doc.RuntimeUID = "uid-scope-test"
     doc.getDrawPage.return_value = dp
 
     outputs_scoped = []

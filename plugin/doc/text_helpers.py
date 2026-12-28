@@ -824,6 +824,7 @@ UNIT_PARA_PROPERTIES = {
 
 _TYPED_SEQUENCE_PROPS = {
     "ParaTabStops": "[]com.sun.star.style.TabStop",
+    "ParaStyleConditions": "[]com.sun.star.beans.NamedValue",
     "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
     "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
     "ListAutoFormat": "[]com.sun.star.beans.NamedValue",
@@ -843,8 +844,9 @@ def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
     for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``,
     ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``, and
-    ``ListAutoFormat`` as ``[]NamedValue``) are wrapped with ``uno_any`` because Writer rejects
-    an untyped ``[]any``. ``uno.invoke`` keeps the nested ``uno.Any`` typed before LibreOffice 26.8.
+    ``ParaStyleConditions`` / ``ListAutoFormat`` as ``[]NamedValue``) are wrapped with
+    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the
+    nested ``uno.Any`` typed before LibreOffice 26.8.
     """
     if not props:
         return

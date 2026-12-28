@@ -132,6 +132,9 @@ class LlmHttpTransport:
         self.request_started = False
         self._persistent_conn: http.client.HTTPConnection | http.client.HTTPSConnection | None = None
         self._conn_key: tuple[str, str, int, str] | None = None
+        # Saved independently of conn.sock because http.client clears conn.sock
+        # inside getresponse() for Connection: close and HTTP/1.0 replies.
+        self._sock: Any = None
         # Set while exchange follows a redirect onto a different origin.
         # Cleared before exchange returns so the next chat send uses the
         # configured endpoint again.
@@ -198,17 +201,42 @@ class LlmHttpTransport:
         except Exception:
             log.debug("persistent socket shutdown failed", exc_info=True)
 
+    def _active_socket(
+        self,
+        conn: http.client.HTTPConnection | http.client.HTTPSConnection | None,
+        sock: Any,
+    ) -> Any:
+        # http.client calls self.close() inside getresponse() for
+        # Connection: close and HTTP/1.0 replies (http/client.py
+        # HTTPConnection.getresponse), setting conn.sock to None while the
+        # response still holds the socket via response.fp. Fall back to our
+        # saved reference so Stop and the tail timeout still reach it.
+        return (conn.sock if conn is not None else None) or sock
+
+    def set_socket_timeout(self, timeout_sec: float | None) -> None:
+        """Apply a timeout to the active socket, including after ``Connection: close`` detached ``conn.sock``."""
+        sock = self._active_socket(self._persistent_conn, self._sock)
+        if sock is None:
+            return
+        try:
+            sock.settimeout(timeout_sec)
+        except OSError:
+            log.debug("persistent socket settimeout failed", exc_info=True)
+
     def close(self) -> None:
         conn = self._persistent_conn
-        if not conn:
+        sock = self._sock
+        if not conn and not sock:
             return
         conn_key = self._conn_key
         self._persistent_conn = None
         self._conn_key = None
+        self._sock = None
         try:
             log.debug("Closing persistent connection to %s", conn_key)
-            self._shutdown_socket(conn.sock)
-            conn.close()
+            self._shutdown_socket(self._active_socket(conn, sock))
+            if conn is not None:
+                conn.close()
         except Exception:
             log.debug("persistent connection close failed", exc_info=True)
 
@@ -260,12 +288,14 @@ class LlmHttpTransport:
         # after sock is assigned.
         reused_socket = isinstance(sock, socket.socket)
         if sock is None:
+            self._sock = None
             # A reused keep-alive socket is already set; request() must not
             # be asked to connect again or it replaces that socket.
             # Stop already latched: do not start DNS.
             self._raise_if_stopped(cancel, conn)
             self._connect_abortable(conn, cancel)
             sock = conn.sock
+        self._sock = sock
         conn.timeout = read_timeout
         if sock is not None:
             sock.settimeout(read_timeout)

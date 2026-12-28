@@ -657,10 +657,29 @@ def _turn(dx: float, dy: float, degrees: float) -> tuple[float, float]:
     return c * dx + s * dy, -s * dx + c * dy
 
 
+def _is_flipped_custom_shape(shape: Any) -> bool:
+    geom = custom_shape_geometry(shape)
+    return geom.get("MirroredX") is True or geom.get("MirroredY") is True
+
+
 def _shift(shape: Any, dx: float, dy: float) -> None:
-    # setPosition moves a rotated shape by the exact delta in both Draw and Writer.
+    rx, ry = round(dx), round(dy)
+    if rx == 0 and ry == 0:
+        return
     pos = shape.getPosition()
-    shape.setPosition(Point(round(pos.X + dx), round(pos.Y + dy)))
+    target_x, target_y = pos.X + rx, pos.Y + ry
+    shape.setPosition(Point(target_x, target_y))
+    # Flipped custom shapes in Draw/Impress/Calc (SvxCustomShape::getPosition,
+    # svx/source/unodraw/unoshap2.cxx:1626-1705, vs inherited SvxShape::setPosition,
+    # svx/source/unodraw/unoshape.cxx:1033-1055) and Writer group members
+    # (SwXShape::getPosition reads the member snap rect while setPosition forwards to
+    # mxShape->setPosition, sw/source/core/unocore/unodraw.cxx:2248-2284, 2286-2366)
+    # get/set with a constant offset under Move. Subtracting a miss past one twip
+    # (1.76 in 1/100 mm) lands on the exact delta without chasing Writer rounding.
+    after = shape.getPosition()
+    err_x, err_y = after.X - target_x, after.Y - target_y
+    if abs(err_x) > 2 or abs(err_y) > 2:
+        shape.setPosition(Point(target_x - err_x, target_y - err_y))
 
 
 def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, ...]) -> None:
@@ -716,8 +735,7 @@ def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str |
             code="INVALID_PARAM",
             parameter="rotation_origin",
         )
-    geom = custom_shape_geometry(shape)
-    if kwargs.get("flip_h") or geom.get("MirroredX") is True or kwargs.get("flip_v") or geom.get("MirroredY") is True:
+    if kwargs.get("flip_h") or kwargs.get("flip_v") or _is_flipped_custom_shape(shape):
         return make_tool_error(
             "Flipped custom shapes mirror their stored angle in LibreOffice; use rotation_origin='center'.",
             code="INVALID_PARAM",
@@ -1655,6 +1673,7 @@ def _record_shape_edit_undo(
     before_props: dict[str, Any],
     before_text: tuple[Any, ...] | None,
     after_ref: Any,
+    box_before: tuple[int, int] | None,
 ) -> None:
     """Compare *shape* before/after an edit and record one undo step when anything changed.
 
@@ -1665,6 +1684,8 @@ def _record_shape_edit_undo(
     edit is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
+    after_geom = shape_geometry(shape) if box_before is not None else None
+    box_after = (after_geom["x"], after_geom["y"]) if after_geom is not None else None
     changed_names: set[str] = set()
     undo_pairs: list[tuple[str, Any]] = []
     redo_pairs: list[tuple[str, Any]] = []
@@ -1716,6 +1737,7 @@ def _record_shape_edit_undo(
         pre_pairs: tuple[tuple[str, Any], ...],
         text_snap: tuple[Any, ...] | None,
         geo_pairs: tuple[tuple[str, Any], ...],
+        box: tuple[int, int] | None,
     ) -> None:
         live = None
         for ref in refs:
@@ -1730,14 +1752,25 @@ def _record_shape_edit_undo(
             restore_edit_text(doc, live, text_snap)
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
+            # A flipped custom shape stores a mirrored angle (SdrObjCustomShape::NbcRotate,
+            # svx/source/svdraw/svdoashp.cxx:1565-1607), and the mirroring is its own inverse,
+            # so writing the value read back gives the recorded angle.
+            if pname == "RotateAngle":
+                back = live.getPropertyValue("RotateAngle")
+                if back != pval:
+                    write_shape_property(live, pname, back)
+        if box is not None:
+            g = shape_geometry(live)
+            if g is not None:
+                _shift(live, box[0] - g["x"], box[1] - g["y"])
         if geo_pairs:
             _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
     add_undo_action(
         um,
         _("Edit shape"),
-        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo),
-        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo),
+        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo, box_before),
+        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo, box_after),
     )
 
 
@@ -1997,11 +2030,19 @@ def _run_upsert_shape(
                 )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        turned = shape_geometry(shape) if cur_pos is not None else None
-        if turned is not None and "rotation_angle" not in turned:
-            turned = None
-        cur_x = turned["x"] if turned is not None else (cur_pos.X if cur_pos is not None else 0)
-        cur_y = turned["y"] if turned is not None else (cur_pos.Y if cur_pos is not None else 0)
+        # Rotated shapes, flipped custom shapes, and custom shapes this edit flips can shift
+        # their unrotated top-left across geometry writes (MirroredY turns maGeo by 180 deg in
+        # SdrObjCustomShape::NbcMirror, svx/source/svdraw/svdoashp.cxx:1624-1628, while
+        # RotateAngle reads GetObjectRotation() at svx/source/unodraw/unoshap2.cxx:1795-1801).
+        # Keep the unrotated box for the realign step and for Undo/Redo.
+        realign = shape_geometry(shape) if cur_pos is not None or kwargs.get("rotation_angle") is not None else None
+        if realign is not None and "rotation_angle" not in realign and (
+            not (_is_flipped_custom_shape(shape) or (custom_shape_geometry(shape) and (kwargs.get("flip_h") or kwargs.get("flip_v"))))
+            or shape_is_as_character(shape)
+        ):
+            realign = None
+        cur_x = realign["x"] if realign is not None else (cur_pos.X if cur_pos is not None else 0)
+        cur_y = realign["y"] if realign is not None else (cur_pos.Y if cur_pos is not None else 0)
         new_x = "x" in kwargs and cur_pos is not None and kwargs["x"] != cur_x
         # A negative width shifts a box's x left (normalize_negative_span); a line only changes direction.
         negative_width = not is_line and kwargs.get("width", 0) < 0
@@ -2089,7 +2130,7 @@ def _run_upsert_shape(
                     _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
                 else:
                     shape.setSize(Size(target_w, target_h))
-            if turned is not None:
+            if realign is not None and cur_pos is not None:
                 g = shape_geometry(shape)
                 if g is not None:
                     _shift(shape, box_x - g["x"], box_y - g["y"])
@@ -2109,6 +2150,7 @@ def _run_upsert_shape(
                 before_props,
                 before_text,
                 capture_shape_ref(page, actual_idx, shape, shape_idx),
+                (realign["x"], realign["y"]) if realign is not None else None,
             )
         if writer and _edit_moves_shape(kwargs):
             _resync_writer_connectors_for(ctx.doc, page, [shape])

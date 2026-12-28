@@ -53,7 +53,6 @@ from plugin.framework.client.model_fetcher import (
     set_native_vision_support,
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
-from plugin.chatbot.dialogs import query_text as read_query_text
 from plugin.chatbot.panel_voice import format_transcription_error
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.i18n import _
@@ -508,8 +507,8 @@ class ToolCallingMixin:
         # Ask and already wrote their user row; check skip_append_user rather
         # than turn.stored_user_row() because Clear replaces the message list,
         # making stored_user_row() return False and risking writing a peer body
-        # into Ask. Restore only when Ask is still empty so newer typing stays.
-        if not skip_append_user and not read_query_text(self._panel.query_control):
+        # into Ask. Restore merges in front of any newer typing.
+        if not skip_append_user:
             self._panel._restore_query_text(text)
         if self._panel.stop_requested:
             assign_send_outcome(self._panel, "stopped")

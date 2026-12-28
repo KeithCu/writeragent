@@ -648,6 +648,14 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     proc = subprocess.run([*base_cmd, *selected], cwd=repo_root, check=False)
+    # pytest exits 5 when nothing ran, which is normal when every selected test is nightly.
+    if proc.returncode == 5:
+        print(
+            f"test-bot: no selected {label} tests ran (deselected by tier, or none collected)",
+            file=status_stream,
+            flush=True,
+        )
+        return 0
     return int(proc.returncode)
 
 

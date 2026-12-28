@@ -19,10 +19,22 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
+import uno
+import unohelper
+from com.sun.star.datatransfer import XTransferable
+from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, RIGHT
+
 from plugin.doc.compound_undo import UndoStepOrRollback
-from plugin.doc.text_helpers import DeletionState, direct_para_values, iter_elements, iter_xtext_paragraphs
+from plugin.doc.text_helpers import (
+    DeletionState,
+    direct_para_values,
+    is_text_table,
+    iter_elements,
+    iter_xtext_paragraphs,
+)
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import (
@@ -33,7 +45,7 @@ from plugin.framework.scratch_writer import (
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, PreserveCalcView
-from plugin.calc.manipulator import check_editable
+from plugin.calc.manipulator import check_editable, range_has_locked_cell
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
 
@@ -51,6 +63,14 @@ log = logging.getLogger(__name__)
 # setString("") keeps the first pasted paragraph's attributes.
 _GUARD_TEXT = "x"
 _PARAGRAPH_BREAK = 0  # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
+_LINE_BREAK = 1  # com.sun.star.text.ControlCharacter.LINE_BREAK
+_RTF_MIME_TYPES = ("text/rtf", "text/richtext")
+# RtfAttributeOutput::FontAlternateName (sw/source/filter/ww8/rtfattributeoutput.cxx)
+# writes {\*\falt <alt>} in the font table; SvxRTFParser (editeng/source/rtf/svxrtf.cxx)
+# appends ";<alt>" to the font family name, which .xlsx export writes verbatim.
+_RTF_FALT_RE = re.compile(rb"\{\\\*\\falt [^{}]*\}")
+# com.sun.star.style.ParagraphAdjust: 1=RIGHT, 2=BLOCK, 3=CENTER (the property is a short).
+_PARA_ADJUST_TO_HORI_JUSTIFY = {1: RIGHT, 2: BLOCK, 3: CENTER}
 _idle_writers: list[Any] = []
 
 # The character properties that make up a cell's look. Writer and Calc keep separate
@@ -69,7 +89,6 @@ _LOOK_PROPS = tuple(
 # A link keeps its own color and underline: Calc shows the link color anyway, but .xlsx
 # export writes the stored one, and the cell's underline would replace the link's.
 _LINK_PROPS = tuple(name for name in _LOOK_PROPS if name not in ("CharColor", "CharUnderline"))
-_FONT_PROPS = tuple(name for name in _LOOK_PROPS if name.startswith("CharFontName"))
 # The attributes of the cell itself, not of its text, that the paste drops.
 _CELL_PROPS = (
     "CellBackColor",
@@ -159,17 +178,6 @@ def _apply_cell_look(temp_doc: Any, look: dict[str, Any], other_cells_look: dict
                 portion.setPropertyValues(unstyled, tuple(wanted[name] for name in unstyled))
 
 
-def _cell_font_name(name: str, value: Any, look: dict[str, Any]) -> Any:
-    """*value*, or the cell's own spelling when it is the cell's font with fallbacks added.
-
-    The paste turns "Liberation Sans" into "Liberation Sans;Arial", which .xlsx export
-    writes as the name of a font that does not exist.
-    """
-    if name in _FONT_PROPS and value.split(";")[0] == look[name].split(";")[0]:
-        return look[name]
-    return value
-
-
 def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) -> None:
     """Put the cell's look and attributes back after the paste, keeping what the HTML styled.
 
@@ -180,9 +188,6 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
     attributes, so a link gets the look here, except its color and underline.
 
     *kept* holds the cell's direct values of _CELL_PROPS from before the paste.
-
-    On a protected sheet the paste locks the cell, and ScDocFunc::ApplyAttributes
-    (sc/source/ui/docshell/docfunc.cxx) then ignores the cell-level writes without an error.
 
     When the HTML styles the whole content, Calc holds that styling on the cell, so it is
     the cell's look from then on.
@@ -197,11 +202,6 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
             cell.setPropertyValue(name, value)
     # A number has no text runs: the paste put its styling on the cell itself.
     if cell.getType() not in (TEXT, EMPTY):
-        for name in _FONT_PROPS:
-            value = cell.getPropertyValue(name)
-            font = _cell_font_name(name, value, look)
-            if font != value:
-                cell.setPropertyValue(name, font)
         return
     runs = []
     for para, _state in iter_xtext_paragraphs(cell.getText(), DeletionState()):
@@ -212,13 +212,190 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
                 # cell's attributes, or a cell holding only a link takes the link color.
                 portion.setPropertyValues(_LINK_PROPS, tuple(look[name] for name in _LINK_PROPS))
             else:
-                values = portion.getPropertyValues(_LOOK_PROPS)
-                runs.append((portion, tuple(_cell_font_name(n, v, look) for n, v in zip(_LOOK_PROPS, values))))
+                runs.append((portion, portion.getPropertyValues(_LOOK_PROPS)))
     # Setting the cell's attributes also makes Calc recalculate the row height.
     for name, value in look.items():
         cell.setPropertyValue(name, value)
     for portion, values in runs:
         portion.setPropertyValues(_LOOK_PROPS, values)
+
+
+class _CleanRtfTransferable(unohelper.Base, XTransferable):  # type: ignore[misc, valid-type]
+    """Expose only RTF flavors from *inner*, with ``\\falt`` alternate names removed.
+
+    Dropping ``EMBED_SOURCE`` sends ``ScViewFunc::PasteFromTransferable``
+    (``sc/source/ui/view/viewfun3.cxx``) straight to the RTF branch, and stripping
+    ``{\\*\\falt ...}`` stops ``SvxRTFParser`` from appending ``;Arial`` to every pasted
+    cell's font name.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner: Any = inner
+        self._flavors: tuple[Any, ...] = tuple(
+            f for f in inner.getTransferDataFlavors() if f.MimeType in _RTF_MIME_TYPES
+        )
+
+    def getTransferData(self, aFlavor: Any) -> Any:
+        data = self._inner.getTransferData(aFlavor)
+        if aFlavor.MimeType in _RTF_MIME_TYPES:
+            return uno.ByteSequence(_RTF_FALT_RE.sub(b"", data.value))
+        return data
+
+    def getTransferDataFlavors(self) -> tuple[Any, ...]:
+        return self._flavors
+
+    def isDataFlavorSupported(self, aFlavor: Any) -> bool:
+        return any(f.MimeType == aFlavor.MimeType for f in self._flavors)
+
+
+def _top_level_elements(temp_doc: Any) -> list[Any]:
+    """Top-level paragraphs and tables in *temp_doc* after the guard paragraph."""
+    elements = list(iter_elements(temp_doc.getText().createEnumeration()))[1:]
+    # Strip trailing empty paragraphs (e.g. after <b>ok</b>) so the footprint does
+    # not spill into a locked row below the anchor on a protected sheet.
+    while elements and not is_text_table(elements[-1]) and not elements[-1].getString():
+        elements.pop()
+    return elements
+
+
+def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
+    """Estimate ``(cols, rows)`` that pasting *elements* into Calc touches.
+
+    A merge the paste reaches outside this estimate (for example under a nested table)
+    ends unmerged.
+    """
+    cols = 1
+    rows = 0
+    for index, el in enumerate(elements):
+        if is_text_table(el):
+            # Writer RTF starts a leading table one row below the anchor.
+            if index == 0:
+                rows += 1
+            row_set = el.getRows()
+            row_count = int(row_set.getCount())
+            rows += row_count
+            # SwXTableColumns::getCount returns only the first row's box count
+            # (sw/source/core/unocore/unotbl.cxx), so widen using every row's separators.
+            for r_idx in range(row_count):
+                seps = row_set.getByIndex(r_idx).getPropertyValue("TableColumnSeparators")
+                cols = max(cols, (len(seps) if seps else 0) + 1)
+        else:
+            rows += 1
+    return cols, max(1, rows)
+
+
+def _merged_ranges_in(
+    sheet: Any, col: int, row: int, end_col: int, end_row: int
+) -> list[tuple[int, int, int, int]]:
+    """Merged ranges overlapping ``(col, row)..(end_col, end_row)`` (clamped to sheet bounds)."""
+    target = sheet.getCellRangeByPosition(col, row, end_col, end_row)
+    cursor = sheet.createCursorByRange(target)
+    cursor.collapseToMergedArea()
+    if not cursor.getIsMerged():
+        return []
+    bounds = cursor.getRangeAddress()
+    seen: list[tuple[int, int, int, int]] = []
+    for r in range(bounds.StartRow, bounds.EndRow + 1):
+        for c in range(bounds.StartColumn, bounds.EndColumn + 1):
+            if any(c1 <= c <= c2 and r1 <= r <= r2 for c1, r1, c2, r2 in seen):
+                continue
+            cell_cursor = sheet.createCursorByRange(sheet.getCellByPosition(c, r))
+            cell_cursor.collapseToMergedArea()
+            addr = cell_cursor.getRangeAddress()
+            if addr.EndColumn > addr.StartColumn or addr.EndRow > addr.StartRow:
+                seen.append((addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow))
+    return seen
+
+
+def _unmerge_ranges(sheet: Any, merged: list[tuple[int, int, int, int]]) -> None:
+    """Unmerge *merged* before pasting so RTF2Doc cannot leave stale ScMF::Hor/Ver flags.
+
+    RTF2Doc clears the anchor's ``ScMergeAttr`` while leaving overlapped flags on the
+    other cells, after which ``ScDocFunc::UnmergeCells`` skips the range and
+    ``ScDocFunc::MergeCells`` (``sc/source/ui/docshell/docfunc.cxx``) silently refuses
+    to re-merge it.
+    """
+    for c1, r1, c2, r2 in merged:
+        sheet.getCellRangeByPosition(c1, r1, c2, r2).merge(False)
+
+
+def _restore_merged_ranges(sheet: Any, merged: list[tuple[int, int, int, int]]) -> None:
+    """Re-merge ranges unmerged for the paste when nothing outside the anchor holds content.
+
+    Skips ranges overlapped by a new merge, or where the paste wrote into a covered cell
+    (leaving them unmerged keeps that content visible).
+    """
+    for c1, r1, c2, r2 in merged:
+        merged_range = sheet.getCellRangeByPosition(c1, r1, c2, r2)
+        if merged_range.getIsMerged():
+            continue
+        # CellFlags: VALUE (1) | DATETIME (2) | STRING (4) | FORMULA (16) = 23.
+        content_addrs = merged_range.queryContentCells(23).getRangeAddresses()
+        if any(
+            (ca.StartColumn, ca.StartRow, ca.EndColumn, ca.EndRow) != (c1, r1, c1, r1)
+            for ca in content_addrs
+        ):
+            continue
+        check = sheet.createCursorByRange(merged_range)
+        check.collapseToMergedArea()
+        addr = check.getRangeAddress()
+        if (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (c1, r1, c2, r2):
+            merged_range.merge(True)
+
+
+def _write_paragraph_into_cell(doc: Any, cell: Any, para: Any, wanted: dict[str, Any]) -> None:
+    """Write one Writer paragraph into *cell* without locking or unmerging it.
+
+    Used on protected sheets because ``ScImportExport::RTF2Doc``
+    (``sc/source/ui/docshell/impex.cxx``) clears ``ATTRIB`` and replaces the pattern
+    with a default locked one, and ``ScStyleObj`` checks ``lcl_AnyTabProtected``
+    (``sc/source/ui/unoobj/styleuno.cxx:424``), which rules out keeping the cell
+    unlocked with a temporary cell style while any sheet is protected.
+    """
+    cell.setString("")
+    adjust = para.getPropertyValue("ParaAdjust")
+    if adjust in _PARA_ADJUST_TO_HORI_JUSTIFY:
+        cell.setPropertyValue("HoriJustify", _PARA_ADJUST_TO_HORI_JUSTIFY[adjust])
+    portions = list(iter_elements(para.createEnumeration()))
+    if (
+        len(portions) == 1
+        and portions[0].getPropertyValue("TextPortionType") == "Text"
+        and not portions[0].getPropertyValue("HyperLinkURL")
+    ):
+        raw_text = portions[0].getString()
+        # Keep "=" and "'" on the XText branch: FormulaLocal has no link-formula check
+        # (unlike ScEEImport::WriteToDocument's mbCheckLinkFormula = true) and strips a
+        # leading apostrophe (eeimpars.cxx:340 sets mbHandleApostrophe = false).
+        if "\n" not in raw_text and not raw_text.startswith(("=", "'")):
+            values = portions[0].getPropertyValues(_LOOK_PROPS)
+            if dict(zip(_LOOK_PROPS, values)) != wanted:
+                cell.setPropertyValues(_LOOK_PROPS, values)
+            cell.setPropertyValue("FormulaLocal", raw_text)
+            return
+    cell_text = cell.getText()
+    cursor = cell_text.createTextCursor()
+    for portion in portions:
+        url = portion.getPropertyValue("HyperLinkURL")
+        if url:
+            field = doc.createInstance("com.sun.star.text.textfield.URL")
+            field.setPropertyValue("URL", url)
+            field.setPropertyValue("Representation", portion.getString())
+            cell_text.insertTextContent(cursor, field, False)
+            cursor.gotoEnd(False)
+            continue
+        values = portion.getPropertyValues(_LOOK_PROPS)
+        segments = portion.getString().split("\n")
+        for seg_idx, seg in enumerate(segments):
+            if seg_idx > 0:
+                cell_text.insertControlCharacter(cursor, _LINE_BREAK, False)
+                cursor.gotoEnd(False)
+            if not seg:
+                continue
+            cell_text.insertString(cursor, seg, False)
+            # XTextCursor counts UTF-16 code units, not Python code points.
+            cursor.goLeft(len(seg.encode("utf-16-le")) // 2, True)
+            cursor.setPropertyValues(_LOOK_PROPS, values)
+            cursor.gotoEnd(False)
 
 
 def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
@@ -285,6 +462,39 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         html_import.insert_html_fragment_at_cursor(cursor, prepared, wrap=False, advance=True)
         step = "apply cell look"
         _apply_cell_look(temp_doc, look, other_cells_look)
+        step = "measure paste footprint"
+        elements = _top_level_elements(temp_doc)
+        sheet = cell.getSpreadsheet()
+        addr = cell.getCellAddress()
+        max_col = int(sheet.getColumns().getCount()) - 1
+        max_row = int(sheet.getRows().getCount()) - 1
+        is_protected = sheet.isProtected()
+        direct_elements = elements[: max_row - addr.Row + 1]
+        if (
+            is_protected
+            and direct_elements
+            and all(not is_text_table(el) for el in direct_elements)
+            and not range_has_locked_cell(
+                sheet.getCellRangeByPosition(addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1)
+            )
+        ):
+            step = "write protected unlocked cells"
+            with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
+                for row_offset, para in enumerate(direct_elements):
+                    target_cell = cell if row_offset == 0 else sheet.getCellByPosition(addr.Column, addr.Row + row_offset)
+                    wanted = look if row_offset == 0 else other_cells_look
+                    _write_paragraph_into_cell(doc, target_cell, para, wanted)
+            return replaced
+
+        step = "find merged ranges"
+        cols, rows = _paste_footprint(elements)
+        end_col = min(addr.Column + cols - 1, max_col)
+        end_row = min(addr.Row + rows - 1, max_row)
+        # Do not unmerge on a protected sheet: ScDocFunc::UnmergeCells has no protection
+        # test (sc/source/ui/docshell/docfunc.cxx), so it would unmerge locked cells whose
+        # paste and re-merge are then refused; when the paste does run on a protected sheet
+        # it locks the cells it writes, so the re-merge would be refused anyway.
+        merged = [] if is_protected else _merged_ranges_in(sheet, addr.Column, addr.Row, end_col, end_row)
 
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text
@@ -308,6 +518,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         # insertTransferable requires selecting the target cell first.
         with PreserveCalcView(doc):
             with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
+                if merged:
+                    step = "unmerge ranges"
+                    _unmerge_ranges(sheet, merged)
                 cell.getText().setString("")
 
                 c_ctrl = doc.getCurrentController()
@@ -315,10 +528,13 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 c_ctrl.select(cell)
                 step = "insert transferable"
                 # The Calc view (ScTabViewObj) is an XTransferableSupplier.
-                c_ctrl.insertTransferable(transferable)
+                c_ctrl.insertTransferable(_CleanRtfTransferable(transferable))
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report which other cells got text.
                 _restore_cell_look(cell, look, kept)
+                if merged:
+                    step = "restore merged ranges"
+                    _restore_merged_ranges(sheet, merged)
     except ToolExecutionError:
         raise
     except Exception as e:

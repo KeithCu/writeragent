@@ -967,12 +967,16 @@ class TtsTestVoiceListener(BaseActionListener):
     _dlg: Any
     _progress: _TtsTestProgressBox | None
     _closed: bool
+    _speech_gen: int
 
     def __init__(self, ctx: Any, dialog: Any) -> None:
         self._ctx = ctx
         self._dlg = dialog
         self._progress = None
         self._closed = False
+        # A cut-off test still posts on_complete; only the current generation
+        # may close the progress box.
+        self._speech_gen = 0
 
     def on_action_performed(self, rEvent: Any) -> None:
         del rEvent
@@ -1054,8 +1058,16 @@ class TtsTestVoiceListener(BaseActionListener):
         # Sticky errors (HTTP body, fallback) still use MessageBox via __call__.
         on_status = _TtsTestStatusSink(self)
 
+        self._speech_gen += 1
+        speech_gen = self._speech_gen
+
         def _on_complete() -> None:
-            main.post(self._close_progress)
+            def _close_if_current() -> None:
+                if speech_gen != self._speech_gen:
+                    return
+                self._close_progress()
+
+            main.post(_close_if_current)
 
         speak_text_async(
             sample,

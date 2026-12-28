@@ -133,6 +133,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
 
+[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one, including a seed the sweep skips.
+
 ## The files
 
 | | |
@@ -142,4 +144,5 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |
+| [`stream_sim.py`](../../tests/harness/stream_sim.py) | the local socket server and seeded reply generator for `LlmClient` stream tests |
 | [`fuzz_compute_service.py`](../../scripts/fuzz_compute_service.py) | what `make compute-fuzz` runs |

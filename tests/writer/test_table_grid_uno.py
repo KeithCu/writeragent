@@ -231,7 +231,7 @@ def test_table_row_delete_respects_field_auto_update_off_uno(ctx):
 
 @native_test
 def test_refused_row_delete_does_not_recalculate_fields_or_drop_redo_uno(ctx):
-    """Refusing a row delete leaves unrelated Word totals intact and keeps pending Redo."""
+    """Refusing a row delete leaves unrelated Word totals intact (when no native formula was rewritten) and keeps pending Redo."""
     five_row = [
         ["Item", "Cost"],
         ["a", "10"],
@@ -382,3 +382,119 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
         assert after_undo == ("60", "60"), (axis, after_undo)
         after_redo = run_on_vcl_main(ctx, _redo)
         assert after_redo == ("40", "40"), (axis, after_redo)
+
+
+def _insert_table_formula_field(doc, table, cell_name: str, formula: str, presentation: str):
+    cell = table.getCellByName(cell_name)
+    tf = doc.createInstance("com.sun.star.text.TextField.TableFormula")
+    tf.setPropertyValue("Content", formula)
+    tf.setPropertyValue("IsShowFormula", False)
+    tf.setPropertyValue("CurrentPresentation", presentation)
+    cell.insertTextContent(cell.createTextCursor(), tf, False)
+    return tf
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, doc):
+    """On an ODT document with FieldAutoUpdate on, band delete and rolled-back setFormula warn for zeroed unrelated totals."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    def _add_unrelated_tables():
+        currency = insert_named_table(
+            doc,
+            "Totals",
+            4,
+            2,
+            {
+                "A1": "Item", "B1": "Cost",
+                "A2": "a", "B2": "USD 1,200.00",
+                "A3": "b", "B3": "USD 300.50",
+                "A4": "Total",
+            },
+        )
+        _insert_table_formula_field(doc, currency, "B4", "sum (<B2:B3>)", "$1,500.50")
+        numeric = insert_named_table(
+            doc,
+            "NumTotals",
+            4,
+            2,
+            {"A1": "Item", "B1": "Val", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "Total"},
+        )
+        _insert_table_formula_field(doc, numeric, "B4", "sum (<B2:B3>)", "30")
+        return currency, numeric
+
+    # 1. Plain table row delete and column delete with FieldAutoUpdate on: warns on Totals, quiet on NumTotals.
+    for axis in ("row", "column"):
+        doc.getText().setString("Lead\n")
+        doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = True
+        insert_named_table(
+            doc,
+            "Plain",
+            3,
+            3,
+            {"A1": "a", "B1": "b", "C1": "c", "A2": "1", "B2": "2", "C2": "3", "A3": "4", "B3": "5", "C3": "6"},
+        )
+        def _del_plain(ax=axis):
+            # Add the totals in the same callback as the delete and reads: clearing the previous
+            # pass marks fields dirty, and LibreOffice's DocumentTimerManager::DoIdleJobs
+            # (sw/source/core/doc/DocumentTimerManager.cxx) could otherwise turn the currency
+            # total into 0 before the delete.
+            cur, num = _add_unrelated_tables()
+            um.clear()
+            assert cur.getCellByName("B4").getString() == "$1,500.50"
+            out = ManageTableStructure().execute(tool_ctx, action="delete", axis=ax, name="Plain", index=1)
+            return out, cur.getCellByName("B4").getString(), num.getCellByName("B4").getString(), list(um.getAllUndoActionTitles())
+
+        res, cur_after, num_after, titles = run_on_vcl_main(ctx, _del_plain)
+        assert res["status"] == "ok", (axis, res)
+        assert cur_after == "0", (axis, cur_after)
+        assert num_after == "30", (axis, num_after)
+        warnings = res.get("warnings") or []
+        assert len(warnings) == 1, (axis, res)
+        assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0], (axis, res)
+        assert len(titles) == 1, (axis, titles)
+
+    # 2. Refused row delete after a native setFormula rewrite names the zeroed unrelated total in the error.
+    doc.getText().setString("Lead\n")
+    refused_tbl = insert_named_table(
+        doc,
+        "RefusedCalc",
+        4,
+        2,
+        {"A1": "Item", "B1": "Val", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "Sum"},
+    )
+    refused_tbl.getCellByName("B4").setFormula("sum <B2:B3>")
+    refused_tbl.getCellByName("A2").setPropertyValue("IsProtected", True)
+    cur = refused_tbl.createCursorByCellName("A2")
+    cur.gotoCellByName("A3", True)
+    assert cur.mergeRange()
+    doc.getTextFields().refresh()
+    currency_ref, _numeric = _add_unrelated_tables()
+
+    def _del_refused():
+        assert currency_ref.getCellByName("B4").getString() == "$1,500.50"
+        out = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="RefusedCalc", index=2)
+        return out, currency_ref.getCellByName("B4").getString()
+
+    res_ref, cur_ref = run_on_vcl_main(ctx, _del_refused)
+    assert res_ref["status"] == "error" and res_ref["code"] == "TABLE_BAND_NOT_DELETED", res_ref
+    assert cur_ref == "0", cur_ref
+    assert "Totals" in res_ref["message"] and "$1,500.50" in res_ref["message"] and "now 0" in res_ref["message"], res_ref
+
+    # 3. With FieldAutoUpdate off, plain row delete leaves Totals intact with no warning.
+    doc.getText().setString("Lead\n")
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+    insert_named_table(doc, "PlainOff", 3, 2, {"A1": "a", "B1": "1", "A2": "b", "B2": "2", "A3": "c", "B3": "3"})
+    currency_off, _numeric = _add_unrelated_tables()
+
+    def _del_off():
+        assert currency_off.getCellByName("B4").getString() == "$1,500.50"
+        out = ManageTableStructure().execute(tool_ctx, action="delete", axis="row", name="PlainOff", index=1)
+        return out, currency_off.getCellByName("B4").getString()
+
+    res_off, cur_off = run_on_vcl_main(ctx, _del_off)
+    assert res_off["status"] == "ok", res_off
+    assert cur_off == "$1,500.50", cur_off
+    assert "warnings" not in res_off, res_off

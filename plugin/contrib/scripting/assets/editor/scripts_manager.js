@@ -24,6 +24,8 @@
   var documentReadonly = false;
   var documentStale = false;
   var initialRequested = false;
+  // The interceptor sees load before editor_shell.js stores the id, so keep it here.
+  var pageSessionId = "";
   // Code sent by the last save_script. The host answers with scripts_list,
   // not "saved", so the shell's own "saved" handler never cleared dirty.
   var pendingSavedCode = null;
@@ -38,6 +40,18 @@
 
   function uiApi() {
     return window.waEditorUi || null;
+  }
+
+  function currentSessionId() {
+    if (pageSessionId) {
+      return pageSessionId;
+    }
+    var api = uiApi();
+    if (api && api.sessionId) {
+      // The shell polls the first load before setupInterception wraps poll_messages.
+      return api.sessionId() || "";
+    }
+    return "";
   }
 
   function forgetRunSnapshot() {
@@ -324,7 +338,7 @@
     // The host answers with unsaved_choice (Save / Don't save / Cancel).
     if (pendingUnsavedAction === null && window.pywebview && window.pywebview.api && window.pywebview.api.ask_unsaved) {
       pendingUnsavedAction = action;
-      window.pywebview.api.ask_unsaved(currentSelectedName || t("this_script", "this script"));
+      window.pywebview.api.ask_unsaved(currentSelectedName || t("this_script", "this script"), currentSessionId());
     }
     return true;
   }
@@ -380,6 +394,7 @@
     if (!msg) return;
 
     if (msg.type === "load") {
+      pageSessionId = msg.session_id || "";
       pendingNew = null;
       saveAsFrom = null;
       pendingUnsavedAction = null;
@@ -406,7 +421,7 @@
           currentOrigin = originFromName(selectedScriptName);
         }
         if (window.pywebview && window.pywebview.api && window.pywebview.api.request_scripts) {
-          window.pywebview.api.request_scripts();
+          window.pywebview.api.request_scripts(pageSessionId);
           initialRequested = true;
         }
       } else {
@@ -455,7 +470,7 @@
 
   function sendSelectScript(name) {
     if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-      window.pywebview.api.select_script(name || "");
+      window.pywebview.api.select_script(name || "", currentSessionId());
     }
   }
 
@@ -723,7 +738,7 @@
       forgetRunSnapshot();
     }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
-      window.pywebview.api.save_script(name, code, origin);
+      window.pywebview.api.save_script(name, code, origin, false, currentSessionId());
       setStatus(fmt("saving_script", name), "ok");
     }
     closeScriptModal();
@@ -742,7 +757,7 @@
       var requested = window.waEditorUi && window.waEditorUi.lockForRequestedSave
         ? window.waEditorUi.lockForRequestedSave()
         : false;
-      window.pywebview.api.save_script(activeScript, code, origin, requested);
+      window.pywebview.api.save_script(activeScript, code, origin, requested, currentSessionId());
       setStatus(fmt("saving_script", activeScript), "ok");
       return true;
     }
@@ -773,7 +788,7 @@
         deletedScriptName = name;
         currentSelectedName = "";
         currentOrigin = "user";
-        window.pywebview.api.delete_script(name, origin);
+        window.pywebview.api.delete_script(name, origin, currentSessionId());
         setStatus(fmt("deleting_script", name), "ok");
       }
     }
@@ -807,7 +822,7 @@
         if (container) container.classList.remove("toolbar-hidden");
         var btnNew = document.getElementById("btn-new-script");
         if (btnNew) btnNew.classList.remove("toolbar-hidden");
-        window.pywebview.api.request_scripts();
+        window.pywebview.api.request_scripts(currentSessionId());
         initialRequested = true;
       }
     }

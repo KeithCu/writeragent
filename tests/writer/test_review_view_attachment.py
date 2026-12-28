@@ -20,9 +20,13 @@ def _doc_key(uid: str) -> str:
 class FakeModel:
     def __init__(self, uid):
         self._uid = uid
+        self._runtime_uid_error = None
         self.listeners = []
 
-    def getRuntimeUID(self):
+    @property
+    def RuntimeUID(self):
+        if self._runtime_uid_error is not None:
+            raise self._runtime_uid_error
         return self._uid
 
     def addModifyListener(self, listener):
@@ -80,7 +84,7 @@ def test_register_dedups_by_uid(review_registry):
 
 def test_toolbar_docks_once_per_document(review_registry):
     model = MagicMock()
-    model.getRuntimeUID.return_value = "uid-D"
+    model.RuntimeUID = "uid-D"
     key = _doc_key("uid-D")
     rva._get_or_create(model)
     with patch("plugin.writer.review_view_attachment.layout_manager", return_value=MagicMock()), \
@@ -392,7 +396,8 @@ def test_on_document_unload_cleans_up_disposed_model(review_registry) -> None:
         raise DisposedException("disposed")
 
     model.supportsService = _raise_disposed  # type: ignore[attr-defined]
-    model.getRuntimeUID = _raise_disposed  # type: ignore[attr-defined]
+    model.getPropertyValue = _raise_disposed  # type: ignore[attr-defined]
+    model._runtime_uid_error = DisposedException("disposed")
     model.getURL = _raise_disposed  # type: ignore[attr-defined]
     model.removeModifyListener = _raise_disposed  # type: ignore[attr-defined]
 

@@ -235,6 +235,7 @@ def test_run_stop_stops_speech_and_hands_free_and_clears_ask():
         dispatch=MagicMock(),
         _approval_event=None,
         _send_busy=False,
+        sidebar_state=SimpleNamespace(send=SimpleNamespace(is_recording=False)),
         _voice=voice_mock,
         _stop_button_action=ButtonAction.IGNORE,
         stop_control=SimpleNamespace(getModel=lambda: stop_model),

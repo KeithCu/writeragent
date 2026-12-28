@@ -79,23 +79,40 @@ def planted(owner: Any, method: str, old: str, new: str) -> Generator[None, None
         setattr(owner, method, raw_orig)
 
 
+def _take_seeds(count: int, skip: Callable[[int], bool] | None) -> list[int]:
+    if skip is None:
+        return list(range(count))
+    selected: list[int] = []
+    seed = 0
+    while len(selected) < count:
+        if not skip(seed):
+            selected.append(seed)
+        seed += 1
+    return selected
+
+
 def resolve_seeds(
     seeds: Iterable[int] | int,
     *,
     respect_env: bool = True,
     seed_env: str = COMPUTE_SEED_ENV,
     orders_env: str = COMPUTE_ORDERS_ENV,
+    skip: Callable[[int], bool] | None = None,
 ) -> list[int]:
-    """Resolve the seed sequence, applying *seed_env* and *orders_env* overrides."""
+    """Resolve the seed sequence, applying *seed_env*, *orders_env*, and *skip*.
+
+    *skip* filters counts (an int or *orders_env*); an explicit seed list and
+    *seed_env* are used as given.
+    """
     if respect_env:
         seed_raw = os.environ.get(seed_env, "").strip()
         if seed_raw:
             return [int(seed_raw)]
         orders_raw = os.environ.get(orders_env, "").strip()
         if orders_raw:
-            return list(range(int(orders_raw)))
+            return _take_seeds(int(orders_raw), skip)
     if isinstance(seeds, int):
-        return list(range(seeds))
+        return _take_seeds(seeds, skip)
     return list(seeds)
 
 
@@ -132,9 +149,10 @@ def run_orders(
     replay: str | None = None,
     seed_env: str = COMPUTE_SEED_ENV,
     orders_env: str = COMPUTE_ORDERS_ENV,
+    skip: Callable[[int], bool] | None = None,
 ) -> None:
     """Run *scenario* for each seed, stopping at the first failure with full diagnostics."""
-    for seed in resolve_seeds(seeds, respect_env=respect_env, seed_env=seed_env, orders_env=orders_env):
+    for seed in resolve_seeds(seeds, respect_env=respect_env, seed_env=seed_env, orders_env=orders_env, skip=skip):
         run = OrderRun(seed=seed)
         try:
             scenario(run)

@@ -1468,3 +1468,55 @@ def test_editor_shell_keeps_shown_script_name_when_omitted_from_list() -> None:
     )
     runs_e = [m for m in returned_refused_out["sent"] if isinstance(m, dict) and m.get("type") == "run"]
     assert runs_e == [{"type": "run", "code": "a0", "scriptName": "[Doc] a"}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_stamps_later_load_and_skips_save_run_before_session() -> None:
+    sections_b = [{"id": "user", "title": "My Scripts", "scripts": {"B": "b0", "C": "c0"}}]
+    before = _run_shell_scenario(
+        """
+        win.pywebview.api.notify_save = () => sent.push("save");
+        win.pywebview.api.notify_run = () => sent.push("run");
+        el("btn-save").click();
+        el("btn-run").click();
+        """,
+    )
+    assert before["sent"] == []
+
+    recorded = _run_shell_scenario(
+        f"""
+        function note(kind, sid) {{ sent.push({{kind, sid}}); }}
+        ctx.confirm = () => true;
+        win.pywebview.api.notify_dirty = (dirty, sid) => note("dirty", sid);
+        win.pywebview.api.notify_save_script = (code, sid) => note("save_script", sid);
+        win.pywebview.api.notify_run = (code, sid) => note("run", sid);
+        win.pywebview.api.notify_cancel = (sid) => note("cancel", sid);
+        win.pywebview.api.notify_stop_run = (sid) => note("stop_run", sid);
+        win.pywebview.api.request_scripts = (sid) => note("request_scripts", sid);
+        win.pywebview.api.save_script = (name, code, origin, requested, sid) => note("save_script", sid);
+        win.pywebview.api.select_script = (name, sid) => note("select_script", sid);
+        win.pywebview.api.delete_script = (name, origin, sid) => note("delete_script", sid);
+        win.pywebview.api.ask_unsaved = (name, sid) => note("ask_unsaved", sid);
+        await deliverBatch([
+          {{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "a"}},
+          {{type: "load", mode: "run_script", code: "b0", selected_script_name: "B", session_id: "b"}},
+        ]);
+        sent.length = 0;
+        await deliver({{type: "scripts_list", session_id: "b", sections: {json.dumps(sections_b)}, selected_script_name: "B"}});
+        type("b1");
+        el("btn-save").click();
+        el("btn-run").click();
+        el("btn-cancel").click();
+        el("script-select").value = "C";
+        el("script-select").trigger("change");
+        el("btn-delete-script").click();
+        await deliver({{type: "load", mode: "run_script", code: "b0", selected_script_name: "B", session_id: "b", run_in_flight: true}});
+        el("btn-run").click();
+        """,
+        include_scripts_manager=True,
+    )
+    after = [m for m in recorded["sent"] if isinstance(m, dict) and "sid" in m]
+    assert after
+    assert all(m["sid"] == "b" for m in after)
+    kinds = {m["kind"] for m in after}
+    assert {"ask_unsaved", "delete_script", "stop_run"} <= kinds

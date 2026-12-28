@@ -1107,7 +1107,7 @@ def test_open_documents_skips_registered_scratch_and_keeps_user_hidden(monkeypat
     def _office_doc(uid: str):
         d = MagicMock()
         d.supportsService.side_effect = lambda svc: svc == "com.sun.star.document.OfficeDocument"
-        d.getRuntimeUID.return_value = uid
+        d.RuntimeUID = uid
         return d
 
     user_hidden = _office_doc("10")
@@ -1141,7 +1141,7 @@ def test_watch_open_doc_types_ignores_scratch_load_and_reports_user_load(monkeyp
 
     def _doc(uid: str, service: str):
         d = MagicMock()
-        d.getRuntimeUID.return_value = uid
+        d.RuntimeUID = uid
         d.supportsService.side_effect = lambda s: s in ("com.sun.star.document.OfficeDocument", service)
         return d
 

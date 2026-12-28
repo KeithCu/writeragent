@@ -5951,7 +5951,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
         doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
         return tbl
 
-    # (a) all_matches resets once per cell after all matches are replaced.
+    # (a) all_matches updates once per cell after all matches are replaced and keeps VALUE when numeric.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(123123)
     res_all = tool.execute(
@@ -5961,7 +5961,8 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     assert res_all.get("replaced_count") == 2, res_all
     cell_a1 = tbl.getCellByName("A1")
     assert cell_a1.getString() == "99"
-    assert cell_a1.getType().value == "TEXT"
+    assert cell_a1.getType().value == "VALUE"
+    assert cell_a1.getValue() == 99.0
 
     # (b) Picture in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
     tbl = _make_table_doc()
@@ -5980,7 +5981,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     assert a1.getString() == "500", (a1.getValue(), a1.getString(), a1.getType().value)
     assert doc.getGraphicObjects().getCount() == 0
 
-    # (c) Hyperlink in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
+    # (c) Hyperlink in replacement refuses with RICH_CONTENT_NOT_SUPPORTED (both changed and same text) and rolls back.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(500)
     res_link = tool.execute(
@@ -5993,7 +5994,19 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     assert res_link.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_link
     assert tbl.getCellByName("A1").getString() == "500"
 
-    # (d) Formatting claim is dropped on value cells, kept on plain text cells.
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(500)
+    res_same_link = tool.execute(
+        tctx,
+        target="search",
+        old_content="500",
+        content='<p><a href="http://example.com/">500</a></p>',
+    )
+    assert res_same_link.get("status") == "error", res_same_link
+    assert res_same_link.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_same_link
+    assert tbl.getCellByName("A1").getString() == "500"
+
+    # (d) Numeric value-cell replace keeps VALUE with no reset warning; non-numeric replace resets and drops formatting claim.
     tbl = _make_table_doc()
     tbl.getCellByName("A1").setValue(500)
     tbl.getCellByName("B1").setString("plain")
@@ -6005,10 +6018,16 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
 
     adc_mod.record_preserve_replace = _wrapped
     try:
-        res_val = tool.execute(tctx, target="search", old_content="500", content="600")
+        res_num = tool.execute(tctx, target="search", old_content="500", content="600")
+        assert res_num.get("status") == "ok", res_num
+        assert write_report.CELL_RESET_WARNING not in res_num.get("message", ""), res_num
+        assert tbl.getCellByName("A1").getType().value == "VALUE"
+
+        res_val = tool.execute(tctx, target="search", old_content="600", content="600 net")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
         assert write_report.CELL_RESET_WARNING in res_val.get("message", ""), res_val
+        assert tbl.getCellByName("A1").getType().value == "TEXT"
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt
@@ -6110,6 +6129,10 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     graphic = doc.getGraphicObjects().getByIndex(0)
     assert uno_same(graphic.getAnchor().getText(), cell)
     assert graphic.getPropertyValue("AnchorType") == AT_PARAGRAPH
+
+    doc.getUndoManager().undo()
+    assert doc.getGraphicObjects().getCount() == 1
+    assert cell.getString() == "500"
 
 
 @native_test(nightly=True)
