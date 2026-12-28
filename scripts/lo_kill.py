@@ -6,7 +6,7 @@
 """Kill LibreOffice processes started on one profile, or every one with ``--all``.
 
     python scripts/lo_kill.py --profile DIR   # only soffice/oosplash with -env:UserInstallation=<DIR url>
-    python scripts/lo_kill.py --all           # used by ``make lo-kill``
+    python scripts/lo_kill.py --all           # every LibreOffice process
 
 ``--profile`` matches the exact ``-env:UserInstallation=`` argument, so an office the
 user has open on their own profile is never touched. Standard library only: ``ps`` on
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -33,6 +34,9 @@ if PROJECT_ROOT not in sys.path:
 from scripts.lo_paths import profile_url  # noqa: E402
 
 _NAMES = frozenset({"soffice", "soffice.bin", "soffice.exe", "oosplash"})
+# ps joins argv with spaces, so its text cannot tell "/opt/My LO/program/soffice" from a
+# program and its argument. _parse_ps accepts a spaced path only if that file exists.
+_PS_OFFICE_RE = re.compile(rf"/(?:{'|'.join(map(re.escape, _NAMES))})(?!\S)")
 
 _PS_ARGS = ["ps", "-axww", "-o", "pid=", "-o", "args="]
 _PS_PPID_ARGS = ["ps", "-axww", "-o", "ppid=", "-o", "pid=", "-o", "args="]
@@ -44,9 +48,14 @@ def _parse_ps(text: str) -> list[tuple[int, str, list[str]]]:
     """``ps -o pid= -o args=`` lines -> (pid, name, args). Name is argv[0]'s basename."""
     procs: list[tuple[int, str, list[str]]] = []
     for line in text.splitlines():
-        fields = line.split()
-        if len(fields) >= 2 and fields[0].isdigit():
-            procs.append((int(fields[0]), os.path.basename(fields[1]), fields[1:]))
+        parts = line.split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid, cmd = int(parts[0]), parts[1]
+        exe = cmd.split()[0]
+        if os.path.basename(exe) not in _NAMES:
+            exe = next((cmd[: m.end()] for m in _PS_OFFICE_RE.finditer(cmd) if os.path.isfile(cmd[: m.end()])), exe)
+        procs.append((pid, os.path.basename(exe), [exe, *cmd[len(exe) :].split()]))
     return procs
 
 
