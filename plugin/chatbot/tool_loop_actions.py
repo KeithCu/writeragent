@@ -66,7 +66,6 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
-from plugin.framework.uno_listeners import ListenerBoundary
 from plugin.framework.worker_pool import run_in_background
 
 log = logging.getLogger(__name__)
@@ -1022,7 +1021,7 @@ def build_tool_execute_fn(
         # exfiltrating data via search queries, so web research asks for approval for the rest of the turn.
         if needs_mcp_ui and captured_turn is not None:
             captured_turn.external_mcp_result_seen = True
-        # execute_safe returns DOCUMENT_DISPOSED as a dict; returning that
+        # ToolRegistry.execute returns DOCUMENT_DISPOSED as a dict; returning that
         # JSON would queue TOOL_DONE and the loop would keep going on a
         # dead document. Raising DocumentDisposedError lets
         # ``_queue_tool_failure``'s ``is_disposal`` end the loop.
@@ -1285,7 +1284,7 @@ class ToolLoopEffectInterpreter:
                 if not effect.is_async:
                     log.debug("sync tool done name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 turn.put((StreamQueueKind.TOOL_DONE, effect.call_id, effect.func_name, effect.func_args_str, res))
-            except (Exception, ListenerBoundary) as e:
+            except Exception as e:
                 if not effect.is_async:
                     log.debug("sync tool failed name=%s elapsed_ms=%.1f", effect.func_name, (time.perf_counter() - t0) * 1000.0)
                 _queue_tool_failure(effect.call_id, effect.func_name, effect.func_args_str, e, turn)
