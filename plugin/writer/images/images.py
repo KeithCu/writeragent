@@ -63,6 +63,7 @@ from plugin.framework.model_lru import update_lru_history
 from plugin.doc.document_research import list_nearby_files
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
@@ -428,6 +429,10 @@ class ImageGenerate(ToolWriterImageBase):
         def _insert_or_replace() -> dict[str, Any]:
             # Bytes are already in hand. Stop may abort the network wait above;
             # it does not skip this document insert.
+            with track_tool_undo(ctx.doc):
+                return _insert_or_replace_body()
+
+        def _insert_or_replace_body() -> dict[str, Any]:
             insert_cursor = _live_or_none_cursor(pinned_cursor)
             if source is not None:
                 replaced = False
@@ -1396,6 +1401,10 @@ class ImageInsert(ToolWriterImageBase):
         image_path = local_path
 
         def _place() -> dict[str, Any]:
+            with track_tool_undo(ctx.doc):
+                return _place_body()
+
+        def _place_body() -> dict[str, Any]:
             nonlocal paragraph_index
             doc = ctx.doc
             doc_type = visual_helpers.get_visual_doc_type(doc)
@@ -1617,6 +1626,10 @@ class ImageReplace(ToolWriterImageBase):
             new_image_path = local_path
 
         def _apply() -> dict[str, Any]:
+            with track_tool_undo(ctx.doc):
+                return _apply_body()
+
+        def _apply_body() -> dict[str, Any]:
             graphic, err = _resolve_graphic(ctx, image_name, sheet_index=sheet_index)
             if err is not None:
                 return err

@@ -42,6 +42,13 @@ def test_compute_undo_steps_full_stack():
     assert au.compute_undo_steps(before, after_full) == 2
 
 
+def test_compute_undo_steps_unknown_when_stack_shrinks_or_is_replaced():
+    # An empty overlap does not say who made the remaining steps.
+    assert au.compute_undo_steps(("A", "U2", "U1"), ("U2", "U1")) == 0
+    assert au.compute_undo_steps(("x", "y"), ("p", "y")) == 0
+    assert au.compute_undo_steps(("x", "y"), ("p", "q")) == 0
+
+
 def test_refuses_when_titles_changed_since_agent_edit():
     doc = _doc(["Old"])
     with _with_doc_key(doc, "b"):

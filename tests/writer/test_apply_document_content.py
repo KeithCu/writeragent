@@ -731,7 +731,7 @@ def test_shape_edit_rolls_back_when_replace_returns_false():
     ctx = _edit_ctx()
     mgr = ctx.doc.getUndoManager.return_value
     mgr.isLocked.return_value = False
-    mgr.getAllUndoActionTitles.side_effect = [(), ("WriterAgent edit#1",)]
+    mgr.getAllUndoActionTitles.side_effect = lambda: ("WriterAgent edit#1",) if mgr.enterUndoContext.called else ()
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \

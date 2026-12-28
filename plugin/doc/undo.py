@@ -107,17 +107,25 @@ _UNDO_USER_EDIT = (
     "The user changed the document after your last edit, so nothing was undone. "
     "Fix your edit with another edit, or ask the user."
 )
+_UNDO_NO_OWN_STEPS = (
+    "None of the steps on the undo list are known to be yours, so nothing was undone. "
+    "Fix your edit with another edit, or ask the user."
+)
 
 
 def _own_undo_limit(ctx: ToolContext, requested: int) -> tuple[int, dict[str, Any] | None]:
     """How many steps ``document_undo`` may take, or an UNDO_USER_EDIT error.
 
     Undo goes on only when the current titles equal the remembered list, and
-    at most as many steps as are the agent's.
+    at most as many steps as are the agent's. A missing record uses a
+    different sentence from a title mismatch, so the model is not told the
+    user edited when no agent step is remembered.
     """
     record = tool_undo_record(ctx.doc)
     current = undo_titles(ctx.doc)
-    if record is None or current is None or current != record[0] or record[1] <= 0:
+    if record is None or record[1] <= 0:
+        return 0, make_tool_error(_UNDO_NO_OWN_STEPS, code="UNDO_USER_EDIT")
+    if current is None or current != record[0]:
         return 0, make_tool_error(_UNDO_USER_EDIT, code="UNDO_USER_EDIT")
     return min(requested, record[1]), None
 
@@ -179,6 +187,10 @@ def _step_undo_manager(
                 count += 1
         if own_undo:
             remember_tool_undo_after(ctx.doc, count)
+        elif action_key == "redone" and count:
+            # Redo puts steps back that this record no longer owns, so the next
+            # undo must not treat the restored list as the agent's.
+            remember_tool_undo_after(ctx.doc, None)
         result: dict[str, Any] = {
             "status": "ok",
             action_key: count,

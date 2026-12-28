@@ -1844,6 +1844,9 @@ def test_execute_bypass_thread_guard_allows_background_thread() -> None:
         def detects_mutation(self, arguments=None):
             return False
 
+        def is_async(self):
+            return False
+
         def execute(self, ctx, **kwargs):
             calls.append("execute")
             return {"status": "ok"}

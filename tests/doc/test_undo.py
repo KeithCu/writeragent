@@ -468,11 +468,24 @@ def test_writer_undo_restores_the_prior_selection():
 class _TitleUndoManager(FakeUndoManager):
     """FakeUndoManager plus the redo/title reads ``document_undo`` makes."""
 
+    def __init__(self, titles: list[str] | None = None) -> None:
+        super().__init__(titles=titles)
+        self._redo: list[str] = []
+
     def isRedoPossible(self) -> bool:
-        return False
+        return bool(self._redo)
 
     def getCurrentUndoActionTitle(self) -> str:
         return self.titles[0] if self.titles else ""
+
+    def undo(self) -> None:
+        if self.titles:
+            self._redo.append(self.titles.pop(0))
+            self.undone += 1
+
+    def redo(self) -> None:
+        if self._redo:
+            self.titles.insert(0, self._redo.pop())
 
 
 class _PushUndoTitle(ToolBase):
@@ -589,13 +602,155 @@ def test_document_undo_records_are_per_document():
 
 
 def test_document_undo_refuses_when_step_count_cannot_be_measured():
-    from plugin.doc.agent_undo import record_tool_mutation
+    from plugin.doc.agent_undo import record_tool_mutation, tool_undo_record
     from plugin.doc.undo import Undo
 
     doc, um, key = _undo_doc("own-unmeasured", titles=["x", "y"])
     with key:
         record_tool_mutation(doc, ("x", "y"), ("p", "q"))
+        um.titles = ["p", "q"]
+        assert tool_undo_record(doc) is None
         refused = Undo().execute(ToolContext(doc, MagicMock(), "writer", _undo_registry()))
         assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
-        assert um.titles == ["x", "y"]
+        assert um.titles == ["p", "q"]
         assert um.undone == 0
+
+
+class _AsyncPushThenUser(ToolBase):
+    """Async mutating tool that edits, then a user title lands before it returns."""
+
+    name = "async_push_then_user"
+    description = "async edit"
+    parameters = {"type": "object", "properties": {}}
+    is_mutation = True
+
+    def is_async(self) -> bool:
+        return True
+
+    def execute(self, ctx, **kwargs):
+        ctx.doc.getUndoManager().titles.insert(0, "Agent")
+        ctx.doc.getUndoManager().titles.insert(0, "User typed")
+        return {"status": "ok"}
+
+
+class _NestedUndo(ToolBase):
+    """Mutating tool whose body calls ``document_undo``, shrinking the stack."""
+
+    name = "nested_undo"
+    description = "nested undo"
+    parameters = {"type": "object", "properties": {}}
+    is_mutation = True
+
+    def execute(self, ctx, **kwargs):
+        return _undo_registry().execute("document_undo", ctx)
+
+
+class _BoomDisposed(ToolBase):
+    """Mutating tool that raises because the document is closed."""
+
+    name = "boom_edit"
+    description = "boom"
+    parameters = {"type": "object", "properties": {}}
+    is_mutation = True
+
+    def execute(self, ctx, **kwargs):
+        from plugin.framework.errors import DocumentDisposedError
+
+        raise DocumentDisposedError("disposed")
+
+
+def test_document_undo_refuses_user_edit_made_during_async_tool():
+    doc, um, key = _undo_doc("own-async-user")
+    with key:
+        reg = _undo_registry()
+        reg.register(_AsyncPushThenUser())
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        assert reg.execute("async_push_then_user", ctx)["status"] == "ok"
+        refused = reg.execute("document_undo", ctx)
+        assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
+        assert um.titles == ["User typed", "Agent"]
+
+
+def test_document_undo_refuses_after_nested_undo_shrinks_the_stack():
+    doc, um, key = _undo_doc("own-nested-undo", titles=["U2", "U1"])
+    with key:
+        reg = _undo_registry()
+        reg.register(_NestedUndo())
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        assert reg.execute("push_undo_title", ctx, title="A")["status"] == "ok"
+        nested = reg.execute("nested_undo", ctx)
+        assert nested["status"] == "ok"
+        refused = reg.execute("document_undo", ctx, steps=2)
+        assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
+        assert um.titles == ["U2", "U1"]
+
+
+def test_mutating_tool_on_closed_document_returns_document_disposed():
+    from plugin.framework.errors import DocumentDisposedError
+
+    doc, um, key = _undo_doc("own-closed")
+    um.getAllUndoActionTitles = lambda: (_ for _ in ()).throw(DocumentDisposedError("disposed"))
+    with key:
+        reg = _undo_registry()
+        reg.register(_BoomDisposed())
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        res = reg.execute("boom_edit", ctx)
+        assert res["status"] == "error" and res["code"] == "DOCUMENT_DISPOSED"
+
+
+def test_nested_tracking_keeps_earlier_agent_steps():
+    from plugin.doc.agent_undo import record_tool_mutation, tool_undo_record
+
+    class _TwoStep(ToolBase):
+        name = "two_step"
+        description = "two"
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = True
+
+        def execute(self, ctx, **kwargs):
+            ctx.doc.getUndoManager().titles.insert(0, "B1")
+            record_tool_mutation(ctx.doc, ("A", "old"), ("B1", "A", "old"))
+            return {"status": "ok"}
+
+    doc, um, key = _undo_doc("own-nested-track", titles=["old"])
+    with key:
+        reg = _undo_registry()
+        reg.register(_TwoStep())
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        assert reg.execute("push_undo_title", ctx, title="A")["status"] == "ok"
+        assert reg.execute("two_step", ctx)["status"] == "ok"
+        assert tool_undo_record(doc) == (("B1", "A", "old"), 2)
+
+
+def test_document_undo_takes_back_sub_agent_edit():
+    from plugin.chatbot.smol_agent import SmolToolAdapter
+
+    doc, um, key = _undo_doc("own-smol", titles=["old"])
+    with key:
+        inner = _PushUndoTitle()
+        reg = _undo_registry()
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        SmolToolAdapter(inner, ctx, safe=True, inputs_style="specialized").forward(title="A")
+        undone = reg.execute("document_undo", ctx)
+        assert undone["status"] == "ok" and undone["undone"] == 1
+        assert um.titles == ["old"]
+
+
+def test_document_undo_without_agent_steps_does_not_blame_the_user():
+    doc, um, key = _undo_doc("own-no-record", titles=["old"])
+    with key:
+        reg = _undo_registry()
+        ctx = ToolContext(doc, MagicMock(), "writer", reg)
+        refused = reg.execute("document_undo", ctx)
+        assert refused["status"] == "error" and refused["code"] == "UNDO_USER_EDIT"
+        assert "user changed" not in refused["message"].lower()
+        assert um.titles == ["old"]
+
+        assert reg.execute("push_undo_title", ctx, title="A1")["status"] == "ok"
+        assert reg.execute("push_undo_title", ctx, title="A2")["status"] == "ok"
+        assert reg.execute("document_undo", ctx)["status"] == "ok"
+        assert reg.execute("document_redo", ctx)["status"] == "ok"
+        after_redo = reg.execute("document_undo", ctx)
+        assert after_redo["status"] == "error" and after_redo["code"] == "UNDO_USER_EDIT"
+        assert "user changed" not in after_redo["message"].lower()
+        assert um.titles == ["A2", "A1", "old"]

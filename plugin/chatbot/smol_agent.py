@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import functools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 
@@ -47,6 +46,7 @@ from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.specialized_catalog import InnerToolCall
 
 
@@ -185,9 +185,21 @@ class SmolToolAdapter(SmolTool):
                 # are marshalled to the main thread here if they are sync.
                 # This sync-default policy is intentional and the extra hop is acceptable.
                 _spec_log.debug("SmolToolAdapter executing sync tool '%s' on main thread", self.name)
-                # functools.partial keeps tool kwargs out of main.call's timeout/bound_scope
+                # A zero-argument closure keeps tool kwargs out of main.call's timeout/bound_scope
                 # parameters; execute_args / positional-only ctx on ToolBase.execute_safe avoid ctx collisions.
-                result = main.call(functools.partial(runner, *call_args, **call_kw))
+                track_undo = (
+                    ctx.doc is not None
+                    and tool.detects_mutation(kwargs)
+                    and self.name not in ("document_undo", "document_redo")
+                )
+
+                def _run_sync() -> Any:
+                    if not track_undo:
+                        return runner(*call_args, **call_kw)
+                    with track_tool_undo(ctx.doc):
+                        return runner(*call_args, **call_kw)
+
+                result = main.call(_run_sync)
             # Like ToolRegistry.execute: say which arguments were dropped instead of ignoring them silently.
             if prepared.ignored and isinstance(result, dict):
                 result.setdefault("ignored_parameters", prepared.ignored)

@@ -9,17 +9,17 @@ current stack no longer matches the recorded ``after`` snapshot. When the undo
 stack hits LibreOffice's cap (default 100, ``Office.Common/Undo/Steps`` in
 ``officecfg/registry/schema/org/openoffice/Office/Common.xcs``) and a new
 step's title matches a step that fell off the bottom, ``after`` can equal
-``before`` and we record nothing. ``document_undo`` keeps a separate record of
-how many steps at the top of each document's stack are the agent's.
+``before`` and ``/undo`` records nothing. ``document_undo`` keeps a separate
+record of how many steps at the top of each document's stack are the agent's.
 Module-level entries are tiny and are not pruned when a document closes.
 """
 
 from __future__ import annotations
 
 import logging
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Generator
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.document_helpers import compute_doc_key, is_cacheable_doc_key
@@ -56,13 +56,22 @@ _tool_records: dict[str, _ToolUndoRecord] = {}
 
 
 def compute_undo_steps(before: tuple[str, ...], after: tuple[str, ...]) -> int:
-    """Smallest k>0 with after[k:] == before[:len(after) - k] (newest-first stacks)."""
+    """Smallest k>0 with after[k:] == before[:len(after) - k] (newest-first stacks).
+
+    An empty overlap proves nothing about who made the remaining steps, so k
+    is accepted only when nothing fell off the bottom
+    (``len(after) - k == len(before)``) or steps fell off at the undo-list
+    limit (``len(after) >= len(before)`` and ``len(after) - k > 0``).
+    Otherwise the count is unknown and this returns 0.
+    """
     # Match prefix of ``before`` to suffix of ``after``: new undo steps sit at the
     # front of the newest-first title list; k is how many were pushed on top.
     for k in range(1, len(after) + 1):
         tail = len(after) - k
         if after[k:] == before[:tail]:
-            return k
+            if tail == len(before) or (len(after) >= len(before) and tail > 0):
+                return k
+            return 0
     return 0
 
 
@@ -75,9 +84,12 @@ def record_tool_mutation(
 
     When *before* equals the remembered list, the new steps add to the count.
     When it does not, the user changed the document in between, so the count
-    starts again with the new steps. Unreadable titles, or a stack change
-    ``compute_undo_steps`` cannot measure, drop the record so ``document_undo``
-    refuses.
+    starts again with the new steps. An unchanged list keeps the record,
+    because a tool that changed nothing must not cost the agent its earlier
+    steps. When the remembered titles already equal *after*, a nested outer
+    bracket leaves the inner record alone. Unreadable titles, or a stack
+    change ``compute_undo_steps`` cannot measure, drop the record so
+    ``document_undo`` refuses.
     """
     key = compute_doc_key(doc)
     if not is_cacheable_doc_key(key):
@@ -87,13 +99,46 @@ def record_tool_mutation(
         return
     if after == before:
         return
+    prev = _tool_records.get(key)
+    if prev is not None and prev.titles == after:
+        return
     new_steps = compute_undo_steps(before, after)
     if new_steps <= 0:
         _tool_records.pop(key, None)
         return
-    prev = _tool_records.get(key)
     own = prev.steps + new_steps if prev is not None and before == prev.titles else new_steps
     _tool_records[key] = _ToolUndoRecord(titles=after, steps=min(own, len(after)))
+
+
+def _undo_titles_or_unknown(doc: Any) -> tuple[str, ...] | None:
+    """Undo titles, or None when the read fails, including a closed document.
+
+    Tracking must never decide a tool's result, so disposal is treated as
+    unknown titles and the runner reports the closed document.
+    """
+    try:
+        return undo_titles(doc)
+    except Exception:
+        log.exception("Could not read undo titles for document_undo tracking")
+        return None
+
+
+@contextmanager
+def track_tool_undo(doc: Any) -> Generator[None]:
+    """Record undo titles around UI-thread work that may edit *doc*.
+
+    Never raises and never replaces the tool's result. Call this only around
+    work that holds the UI thread; wrapping an async tool as a whole would
+    count the user's edits made while it ran.
+    """
+    before = _undo_titles_or_unknown(doc)
+    try:
+        yield
+    finally:
+        try:
+            record_tool_mutation(doc, before, _undo_titles_or_unknown(doc))
+        except Exception:
+            log.exception("Could not record undo titles after a mutating tool")
 
 
 def tool_undo_record(doc: Any) -> tuple[tuple[str, ...], int] | None:
