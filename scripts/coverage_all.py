@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Prepare, combine, and report coverage data for ``make coverage-all``.
 
-``prepare`` clears leftover ``.coverage*`` files in the data directory and
+``prepare`` clears leftover ``.coverage.*`` files in the data directory and
 stops if LibreOffice's Python does not import the coverage version pinned in
 ``uv.lock``. ``finish`` combines the sources that exist, writes the HTML and
 the term-missing table, and labels the report from those sources. A missing
@@ -81,7 +81,7 @@ def prepare(lo_python: str, data_dir: Path, repo_root: Path = REPO_ROOT) -> int:
     # Only coverage data is ours to replace; a mistaken COVERAGE_DATA=. must
     # not wipe the checkout.
     for path in resolved.iterdir():
-        if path.is_file() and path.name.startswith(".coverage"):
+        if path.is_file() and path.name.startswith(".coverage."):
             path.unlink()
     return 0
 
@@ -107,11 +107,9 @@ def _combine(sources: list[Path], dest: Path) -> int:
         ["combine", "--keep", *[str(path) for path in sources]],
         data_file=dest,
     )
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stdout)
-        sys.stderr.write(proc.stderr)
-        return proc.returncode
-    return 0
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return proc.returncode
 
 
 def _report_total(data_file: Path) -> tuple[int, str]:
@@ -142,10 +140,7 @@ def _missing_uno_files(data_dir: Path, workers: int) -> list[Path]:
 
 def _missing_uno_label(missing: list[Path]) -> str:
     indexes = [path.name.removeprefix(".coverage.uno-") for path in missing]
-    if len(indexes) == 1:
-        return f"Unit only (UNO worker {indexes[0]} data missing)"
-    joined = ", ".join(indexes)
-    return f"Unit only (UNO workers {joined} data missing)"
+    return f"unit only, UNO data missing for worker {', '.join(indexes)}"
 
 
 def _source_label(*, have_unit: bool, have_uno: bool) -> str:
@@ -224,7 +219,6 @@ def finish(
         for idx in range(1, workers + 1)
         if (path := uno_coverage_data_path(resolved, idx)).is_file()
     ]
-    have_uno = bool(uno_files) and not missing
 
     # A hung or crashed worker must not drop the unit HTML master already publishes.
     if missing:
@@ -232,7 +226,7 @@ def finish(
         label = _missing_uno_label(missing)
     else:
         sources = ([unit_file] if have_unit else []) + uno_files
-        label = _source_label(have_unit=have_unit, have_uno=have_uno)
+        label = _source_label(have_unit=have_unit, have_uno=bool(uno_files))
 
     if not sources:
         return status or 1
@@ -253,7 +247,7 @@ def finish(
 
     summary_lines = ["## Coverage totals", ""]
     if unit_pct and label != "unit only" and not missing:
-        summary_lines.append(f"- Unit only: {unit_pct}%")
+        summary_lines.append(f"- unit only: {unit_pct}%")
     summary_lines.append(f"- {label}: {combined_pct}%")
     _append_step_summary(summary_lines)
     return status

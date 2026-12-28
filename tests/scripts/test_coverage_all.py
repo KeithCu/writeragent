@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from coverage import CoverageData
@@ -25,7 +26,6 @@ _MEASURED = str((REPO_ROOT / "plugin" / "__init__.py").resolve())
 
 @pytest.fixture(autouse=True)
 def _isolate_step_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step-summary.md"))
 
 
@@ -73,7 +73,7 @@ def test_finish_missing_uno_worker_writes_unit_only_report(tmp_path: Path) -> No
 
     assert rc != 0
     html = (html_dir / "index.html").read_text(encoding="utf-8")
-    assert (html_dir / "index.html").is_file()
+    assert "UNO data missing for worker 2" in html
     assert "unit + UNO" not in html
     assert (data_dir / UNIT_DATA_NAME).is_file()
 
@@ -116,6 +116,7 @@ def test_finish_no_unit_data_is_not_labelled_unit_plus_uno(
     assert "unit + UNO" not in summary
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires a POSIX executable stub")
 def test_prepare_leaves_unrelated_files_and_rejects_wrong_coverage_version(
     tmp_path: Path,
 ) -> None:
@@ -124,6 +125,8 @@ def test_prepare_leaves_unrelated_files_and_rejects_wrong_coverage_version(
     data_dir.mkdir()
     keep = data_dir / "important.txt"
     keep.write_text("keep me\n", encoding="utf-8")
+    coveragerc = data_dir / ".coveragerc"
+    coveragerc.write_text("[run]\n", encoding="utf-8")
     leftover = data_dir / ".coverage.old"
     leftover.write_text("stale\n", encoding="utf-8")
 
@@ -131,6 +134,7 @@ def test_prepare_leaves_unrelated_files_and_rejects_wrong_coverage_version(
     good = _write_lo_python(tmp_path, pinned)
     assert prepare(good, data_dir) == 0
     assert keep.read_text(encoding="utf-8") == "keep me\n"
+    assert coveragerc.read_text(encoding="utf-8") == "[run]\n"
     assert not leftover.exists()
 
     bad_dir = tmp_path / "bad-python"
