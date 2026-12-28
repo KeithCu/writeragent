@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from scripts import test_incremental as tst
-from scripts.typecheck_incremental import EXIT_FALLBACK_FULL
 from tests.scripts.script_test_support import git
 
 
@@ -37,7 +36,6 @@ def _init_repo(root: Path) -> None:
     ("changed_path", "expected_reason"),
     [
         ("pyproject.toml", "config"),
-        ("Makefile", "config"),
     ],
 )
 def test_find_full_fallback_trigger_matches_config(
@@ -60,6 +58,7 @@ def test_find_full_fallback_trigger_ignores_normal_tests_helpers_uno_and_semgrep
                 "tests/framework/stream_test_helpers.py",
                 "tests/edit_checks/writer_actions.py",
                 "README.md",
+                "Makefile",
             ]
         )
         is None
@@ -205,25 +204,14 @@ def test_conftest_change_selects_only_pytest_files_directly_beside_it(tmp_path: 
     ):
         _touch(tmp_path, rel)
 
-    assert tst.find_full_fallback_trigger(["tests/conftest.py"], repo_root=tmp_path) is None
-    assert tst.find_full_fallback_trigger(["tests/writer/conftest.py"], repo_root=tmp_path) is None
+    assert tst.find_full_fallback_trigger(["tests/conftest.py"]) is None
+    assert tst.find_full_fallback_trigger(["tests/writer/conftest.py"]) is None
     assert tst.select_pytest_files(["tests/conftest.py"], repo_root=tmp_path) == ["tests/test_root.py"]
     assert tst.select_pytest_files(["tests/writer/conftest.py"], repo_root=tmp_path) == [
         "tests/writer/test_writer.py"
     ]
     assert tst.select_uno_files(["tests/conftest.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["tests/writer/conftest.py"], repo_root=tmp_path) == []
-
-
-def test_main_returns_fallback_code_on_makefile_change(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _init_repo(tmp_path)
-    _touch(tmp_path, "Makefile")
-
-    rc = tst.main(["--", sys.executable, "-c", "raise SystemExit(9)"], repo_root=tmp_path)
-    assert rc == EXIT_FALLBACK_FULL
-    assert "falling back to full pytest" in capsys.readouterr().out
 
 
 def test_main_runs_pytest_command_on_selected_files_only(
@@ -308,17 +296,6 @@ def test_main_uno_exits_zero_when_nothing_maps(
     rc = tst.main(["--uno", "--", sys.executable, "-c", "raise SystemExit(9)"], repo_root=tmp_path)
     assert rc == 0
     assert "no matching UNO files" in capsys.readouterr().out
-
-
-def test_main_uno_returns_fallback_code_on_makefile_change(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _init_repo(tmp_path)
-    _touch(tmp_path, "Makefile")
-
-    rc = tst.main(["--uno", "--", sys.executable, "-c", "raise SystemExit(9)"], repo_root=tmp_path)
-    assert rc == EXIT_FALLBACK_FULL
-    assert "falling back to full UNO" in capsys.readouterr().out
 
 
 def test_branch_changed_files_drop_squash_merged_parent_files(tmp_path: Path) -> None:
@@ -457,20 +434,20 @@ def test_main_includes_committed_branch_changes_vs_master_and_origin_master(
     assert capsys.readouterr().out == ""
 
 
-def test_main_fallback_is_not_sticky_after_makefile_commit_and_handles_no_base_ref(
+def test_main_fallback_is_not_sticky_after_conftest_commit_and_handles_no_base_ref(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _init_repo(tmp_path)
     git(tmp_path, "checkout", "-b", "feature")
-    _write(tmp_path, "Makefile", "all:\n")
-    git(tmp_path, "add", "Makefile")
-    git(tmp_path, "commit", "-m", "commit Makefile")
+    _write(tmp_path, "tests/conftest.py", "x = 1\n")
+    git(tmp_path, "add", "tests/conftest.py")
+    git(tmp_path, "commit", "-m", "commit conftest")
 
     _write(tmp_path, "plugin/alpha.py", "x = 1\n")
     _write(tmp_path, "tests/test_alpha.py", "x = 1\n")
     rc = tst.main(["--print-filter"], repo_root=tmp_path)
     assert rc == 0
-    assert capsys.readouterr().out.strip() == "tests/test_alpha.py"
+    assert capsys.readouterr().out.strip() == "tests/test_alpha.py tests/test_base.py"
 
     # When neither origin/master nor master exists, falls back to uncommitted changes.
     git(tmp_path, "branch", "-D", "master")
@@ -498,17 +475,13 @@ def test_select_helper_imports_relative_plugin_tests_patch_and_transitive(
     _write(tmp_path, "tests/sub/conftest.py", "from tests.edit_checks.base import helper\n")
     _write(tmp_path, "tests/sub/test_via_conftest.py", "x = 1\n")
     _write(tmp_path, "tests/sub/test_via_conftest_uno.py", "x = 1\n")
+    _write(tmp_path, "tests/test_root_level.py", "x = 1\n")
 
-    # Helper used (directly or transitively) by root tests/conftest.py still triggers full fallback.
-    assert tst.find_full_fallback_trigger(["tests/harness/global_hook.py"], repo_root=tmp_path) == (
-        "conftest helper",
-        "tests/harness/global_hook.py",
-    )
-    assert tst.find_full_fallback_trigger(["tests/harness/global_dep.py"], repo_root=tmp_path) == (
-        "conftest helper",
-        "tests/harness/global_dep.py",
-    )
-    assert tst.find_full_fallback_trigger(["tests/edit_checks/base.py"], repo_root=tmp_path) is None
+    # Helpers used (directly or transitively) by root tests/conftest.py select only the tests beside it.
+    for helper in ("tests/harness/global_hook.py", "tests/harness/global_dep.py", "tests/edit_checks/base.py"):
+        assert tst.find_full_fallback_trigger([helper]) is None
+    assert tst.select_pytest_files(["tests/harness/global_hook.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
+    assert tst.select_pytest_files(["tests/harness/global_dep.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
 
     assert tst.select_pytest_files(["tests/edit_checks/base.py"], repo_root=tmp_path) == [
         "tests/edit_checks/test_direct_from.py",
