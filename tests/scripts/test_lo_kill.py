@@ -104,25 +104,35 @@ def test_parse_ps() -> None:
     assert lo_kill._parse_ps(text) == [(101, "soffice.bin", ["/usr/lib/libreoffice/program/soffice.bin", "-env:UserInstallation=file:///t/a", "--headless"]), (7, "init", ["init"])]
 
 
-def test_parse_ps_path_with_spaces() -> None:
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps output")
+def test_parse_ps_path_with_spaces(tmp_path: Path) -> None:
+    prog = tmp_path / "My  LO - dev" / "program"
+    prog.mkdir(parents=True)
+    soffice = prog / "soffice"
+    soffice_bin = prog / "soffice.bin"
+    oosplash = prog / "oosplash"
+    for path in (soffice, soffice_bin, oosplash):
+        path.touch()
     text = "\n".join([
-        "  101 /Applications/LibreOffice 24.8.app/Contents/MacOS/soffice.bin -env:UserInstallation=file:///t/a%20b --headless",
-        "  102 /opt/a  b/program/oosplash",
-        "  103 /Applications/My LibreOffice.app/Contents/MacOS/soffice /tmp/doc.odt",
-        "  104 /Applications/My LibreOffice.app/Contents/MacOS/soffice.bin file:///tmp/doc.odt",
-        "  201 /usr/bin/python3 /Applications/My LibreOffice.app/Contents/MacOS/soffice.bin",
-        "  202 /usr/bin/python3 -c foo /usr/lib/libreoffice/program/soffice",
-        "  203 /tmp/my soffice dir/python3 -c foo",
-        "  204 vim program/soffice",
+        f"  101 {oosplash}",
+        f"  102 {soffice_bin} -env:UserInstallation=file:///t/a%20b --headless",
+        f"  103 {soffice} /tmp/doc.odt",
+        f"  104 {soffice_bin} report.odt",
+        f"  105 {soffice_bin} private:factory/swriter",
+        "  201 /usr/bin/vim program/soffice",
+        "  202 /bin/bash ./dbg.sh program/soffice --writer",
+        f"  203 /usr/bin/python3 {soffice_bin}",
+        "  204 /tmp/my soffice dir/python3 -c foo",
     ])
     parsed = lo_kill._parse_ps(text)
-    assert parsed[:4] == [
-        (101, "soffice.bin", ["/Applications/LibreOffice 24.8.app/Contents/MacOS/soffice.bin", "-env:UserInstallation=file:///t/a%20b", "--headless"]),
-        (102, "oosplash", ["/opt/a  b/program/oosplash"]),
-        (103, "soffice", ["/Applications/My LibreOffice.app/Contents/MacOS/soffice", "/tmp/doc.odt"]),
-        (104, "soffice.bin", ["/Applications/My LibreOffice.app/Contents/MacOS/soffice.bin", "file:///tmp/doc.odt"]),
+    assert parsed[:5] == [
+        (101, "oosplash", [str(oosplash)]),
+        (102, "soffice.bin", [str(soffice_bin), "-env:UserInstallation=file:///t/a%20b", "--headless"]),
+        (103, "soffice", [str(soffice), "/tmp/doc.odt"]),
+        (104, "soffice.bin", [str(soffice_bin), "report.odt"]),
+        (105, "soffice.bin", [str(soffice_bin), "private:factory/swriter"]),
     ]
-    assert [name for _pid, name, _args in parsed[4:]] == ["python3", "python3", "my", "vim"]
+    assert [name for _pid, name, _args in parsed[5:]] == ["vim", "bash", "python3", "my"]
 
 
 def test_parse_cim() -> None:
