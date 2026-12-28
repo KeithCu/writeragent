@@ -38,6 +38,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_elements_limited,
     iter_portions,
+    iter_xtext_paragraphs,
     keep_style_alive,
     record_walk_cap,
     visible_range_text,
@@ -55,15 +56,23 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.uno_context import supports_service
-from . import write_report
+from plugin.framework.uno_context import uno_same
+from . import review_authors, write_report
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write, run_in_review_session
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
 from .surgical_replace import record_preserve_replace
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
-from .edit_locks import raise_if_pending_changes_untracked
+from .edit_locks import (
+    EditLock,
+    append_locked_matches_note,
+    is_value_or_formula_cell,
+    raise_if_pending_changes_untracked,
+)
+from .table_grid import TableFormulaRefresh
+from .table_protection import edit_lock
+from .table_redlines import refuse_edit_over_pending_insertion
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
@@ -1504,20 +1513,22 @@ def _find_region_matches(
     """Return ``(portion, offset_in_portion)`` hits and any walk-cap notes.
 
     The offset counts inside the Text portion holding the match's first character. A match may
-    span portions (mixed bold). It does not span a paragraph break, and skips tables and struck text.
+    span portions (mixed bold). It does not span a paragraph break, and skips struck text.
+    ``iter_xtext_paragraphs`` walks table cells in reading order, including nested tables, so
+    ``occurrence`` and ``all_matches`` count those matches with the region's own paragraphs.
     """
     hits: list[tuple[Any, int]] = []
     notes: list[str] = []
-    enum = uno_read(text_obj.createEnumeration, None)
-    if enum is None:
-        return hits, notes
     state = TrackedDeletions(doc).state_at(text_obj)
     seen = 0
-    for para in iter_elements_limited(enum, _SCAN_PARA_LIMIT):
+    for para, para_state in iter_xtext_paragraphs(text_obj, state):
+        if seen >= _SCAN_PARA_LIMIT:
+            msg = walk_cap_warning("paragraphs", seen, _SCAN_PARA_LIMIT)
+            log.warning("%s", msg)
+            notes.append(msg)
+            break
         seen += 1
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        runs = _paragraph_runs(para, state)
+        runs = _paragraph_runs(para, para_state)
         if runs is None:
             continue
         hay = "".join(text for _p, text in runs)
@@ -1528,7 +1539,6 @@ def _find_region_matches(
                     hits.append((portion, rem))
                     break
                 rem -= len(text)
-    record_walk_cap(enum, seen, _SCAN_PARA_LIMIT, "paragraphs", notes)
     return hits, notes
 
 
@@ -1543,9 +1553,11 @@ def _grow_cursor(cursor: Any, offset: int, length: int) -> bool:
     return True
 
 
-def _cursor_for_match(text_obj: Any, portion: Any, offset: int, length: int) -> Any | None:
+def _cursor_for_match(portion: Any, offset: int, length: int) -> Any | None:
     """Collapsed cursor grown to the match. None when goRight cannot land there."""
-    cursor = uno_read(lambda: text_obj.createTextCursorByRange(portion.getStart()), None)
+    # SwXTextPortion::getText returns the parent XText the portion was built with
+    # (sw/source/core/unocore/unoport.cxx:143).
+    cursor = uno_read(lambda: portion.getText().createTextCursorByRange(portion.getStart()), None)
     if cursor is None or not uno_read(lambda: _grow_cursor(cursor, offset, length), False):
         return None
     return cursor
@@ -1577,13 +1589,20 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
         if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) != AT_CHARACTER:
             continue
         for cursor in cursors:
-            if _anchor_point_in_match(text_obj, anchor, cursor):
+            # A cell match lives on the cell's XText. SwXText::ComparePositions
+            # (sw/source/core/unocore/unotext.cxx) throws when a range is not in this text.
+            if _anchor_point_in_match(cursor.getText(), anchor, cursor):
                 return shape_name(shape)
     return None
 
 
 def _apply_match_cursors(
-    session: EditReviewSession, doc: Any, text_obj: Any, cursors: list[Any], new_text: str
+    session: EditReviewSession,
+    doc: Any,
+    text_obj: Any,
+    cursors: list[Any],
+    new_text: str,
+    uno_ctx: Any,
 ) -> tuple[int, int, write_report.FormattingOutcome]:
     """Replace from the last match backward. Returns (fields, shapes, formatting outcome).
 
@@ -1591,6 +1610,9 @@ def _apply_match_cursors(
     ``record_preserve_replace``, which narrows the write to the changed words so unchanged
     words keep their formatting and links, and records its own change.
     An unrecorded replace over another author's pending insertion raises before anything is written.
+    While recording, a cell match over another author's pending table or row insertion raises
+    ``CELL_IN_PENDING_INSERTION`` before anything is written.
+    A cell edit recalculates Writer table formulas that read that cell, including on Undo and Redo.
     A locked undo manager raises ``UNDO_UNAVAILABLE`` before anything is written.
     A failed replace rolls back and raises ToolExecutionError with the replace's own code
     (such as ``OBJECT_IN_REPLACE_RANGE``) or the undo layer's code.
@@ -1601,14 +1623,34 @@ def _apply_match_cursors(
         for code in unrecorded_replace_refusals(doc, TrackedDeletions(doc), cursors):
             if code is not None:
                 raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+    elif in_cells := [c for c in cursors if not uno_same(c.getText(), text_obj)]:
+        # Another author's deletion stacked on a pending table or row insertion splits that
+        # Insert, so Reject All would keep an empty table or row
+        # (SwTableLine::UpdateTextChangesOnly, sw/source/core/table/swtable.cxx).
+        author = review_authors.office_author(uno_ctx)
+        for cursor in in_cells:
+            refuse_edit_over_pending_insertion(doc, cursor, author)
     before = _scan_region_content(doc, text_obj)
     after_box: list[dict[str, Any]] = [before]
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        for cursor in reversed(cursors):
-            report.note_formatting(record_preserve_replace(session, doc, cursor, new_text, session.enabled))
+        with TableFormulaRefresh(doc) as refresh:
+            for cursor in reversed(cursors):
+                # A match never leaves one paragraph, so it cannot span a nested table in the host cell.
+                in_cell = not uno_same(cursor.getText(), text_obj)
+                report.note_formatting(
+                    record_preserve_replace(
+                        session,
+                        doc,
+                        cursor,
+                        new_text,
+                        session.enabled,
+                        allow_host_cell=True,
+                        before_write=refresh.before_write if in_cell else None,
+                    )
+                )
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
@@ -1766,8 +1808,11 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             chosen = [hits[occurrence]]
 
         cursors: list[Any] = []
+        locks: list[EditLock] = []
         for portion, offset in chosen:
-            cursor = _cursor_for_match(text_obj, portion, offset, len(old_content))
+            # A header cursor steps past a table, never into a cell (`SwUnoCursor::IsSelOvr`,
+            # `sw/source/core/unocore/unocrsr.cxx`), so the match is selected on the portion's own XText.
+            cursor = _cursor_for_match(portion, offset, len(old_content))
             if cursor is None:
                 return self._tool_error(
                     "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
@@ -1780,7 +1825,29 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                     "The match for '%s' did not line up with the text (a field or control may sit inside it). "
                     "Nothing was changed." % old_content
                 )
+            match_text = cursor.getText()
+            if not uno_same(match_text, text_obj):
+                lock = edit_lock(doc, cursor, replacing=True)
+                if lock is None and is_value_or_formula_cell(match_text):
+                    # An in-place text replace leaves the stored number or formula, so an .odt
+                    # reload would restore the old value. table_set_cell rewrites those cells.
+                    cell_name = str(match_text.CellName)
+                    table_name = str(cursor.getPropertyValue("TextTable").getName())
+                    subject = "%s of table '%s'" % (cell_name, table_name)
+                    lock = EditLock(
+                        "VALUE_OR_FORMULA_CELL",
+                        subject,
+                        "Cell %s holds a number or formula, so replacing the displayed text would leave "
+                        "the stored value unchanged. Nothing was changed. Use table_set_cell to edit "
+                        "number and formula cells. While Track Changes is on, table_set_cell refuses "
+                        "these cells too; tell the user." % subject,
+                    )
+                if lock is not None:
+                    locks.append(lock)
+                    continue
             cursors.append(cursor)
+        if not cursors:
+            return self._tool_error(locks[0].message, code=locks[0].code)
 
         blocked = _character_anchor_in_matches(doc, text_obj, cursors)
         if blocked:
@@ -1791,7 +1858,9 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         try:
             (fields_preserved, shapes_preserved, formatting), recording = run_in_review_session(
-                doc, ctx.ctx, lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text)
+                doc,
+                ctx.ctx,
+                lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text, ctx.ctx),
             )
         except ToolExecutionError as e:
             return self._tool_error(
@@ -1810,8 +1879,13 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             result["warning"] = notes[0]
         if formatting == write_report.FORMATTING_UNCHANGED:
             result.update(replaced_count=0, message=write_report.NO_CHANGE_MESSAGE)
+            append_locked_matches_note(result, locks)
             return result
+        if locks:
+            # append_locked_matches_note only appends; Track Changes off leaves this result without a message.
+            result["message"] = "Replaced %d match(es)." % len(cursors)
         write_report.apply_formatting_outcome(result, formatting)
+        append_locked_matches_note(result, locks)
         if recording:
             flag_tracked(result)
         return result

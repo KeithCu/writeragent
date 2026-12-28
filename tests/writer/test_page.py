@@ -652,7 +652,7 @@ def test_region_graphics_report_counts_and_skips():
 def fake_cursor_replace(monkeypatch):
     """The fake cursors have no portions for the real replace; record the write on the cursor."""
 
-    def replace(_session, _doc, cursor, text, _review):
+    def replace(_session, _doc, cursor, text, _review, **_kwargs):
         cursor.setString(text)
         return write_report.FORMATTING_KEPT
 
@@ -662,11 +662,12 @@ def fake_cursor_replace(monkeypatch):
 class _ReplaceCursor:
     """goRight cursor over a portion-index string. ``\\x01`` is one field step."""
 
-    def __init__(self, hay, pos=0):
+    def __init__(self, hay, pos=0, text=None):
         self.hay = hay
         self.pos = pos
         self.anchor = pos
         self.written = None
+        self.text = text
 
     def goRight(self, count, expand):
         count = int(count)
@@ -689,6 +690,9 @@ class _ReplaceCursor:
     def setString(self, value):
         self.written = value
 
+    def getText(self):
+        return self.text
+
     def getStart(self):
         return ("start", self.anchor)
 
@@ -706,8 +710,12 @@ def _text_portion(text, start=0):
 def _replace_doc(portions, shapes=(), hay=""):
     """Page style whose footer enumerates *portions*. Cursors walk *hay*."""
     text_obj = MagicMock()
+    for portion in portions:
+        portion.getText.return_value = text_obj
     text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph(portions)])
-    text_obj.createTextCursorByRange.side_effect = lambda rng: _ReplaceCursor(hay, rng if isinstance(rng, int) else 0)
+    text_obj.createTextCursorByRange.side_effect = lambda rng: _ReplaceCursor(
+        hay, rng if isinstance(rng, int) else 0, text_obj
+    )
     doc, _style = _page_style_doc(text_obj, shapes=shapes)
     return doc, text_obj
 
@@ -717,7 +725,7 @@ def _cursors_for(text_obj, hay):
     seen = []
 
     def make(rng):
-        cursor = _ReplaceCursor(hay, rng if isinstance(rng, int) else 0)
+        cursor = _ReplaceCursor(hay, rng if isinstance(rng, int) else 0, text_obj)
         seen.append(cursor)
         return cursor
 
@@ -848,6 +856,7 @@ def test_replace_header_footer_refused_write_is_not_reported_as_written():
     doc, text_obj = _replace_doc([_text_portion("Annex")], hay="Annex")
     failing_cursor = MagicMock()
     failing_cursor.getString.return_value = "Annex"
+    failing_cursor.getText.return_value = text_obj
     failing_cursor.setString.side_effect = RuntimeError("write boom")
     text_obj.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
     um = doc.getUndoManager.return_value
@@ -1484,6 +1493,7 @@ def test_replace_header_footer_codes():
     doc3, text_obj3 = _replace_doc([_text_portion("Annex")], hay="Annex")
     failing_cursor = MagicMock()
     failing_cursor.getString.return_value = "Annex"
+    failing_cursor.getText.return_value = text_obj3
     failing_cursor.setString.side_effect = RuntimeError("write boom")
     text_obj3.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
     um3 = doc3.getUndoManager.return_value
@@ -1592,14 +1602,23 @@ def test_replace_header_footer_skips_struck_portions():
     hits2, _ = _find_region_matches(doc2, t2, "Annex", True)
     assert [(h[0], h[1]) for h in hits2] == [(p2a_first, 0), (p2b_last, 1)]
 
-    # Case 3: a TextTable before the paragraph is skipped without createEnumeration().
-    tbl = _cursor_para([], is_table=True)
+    # Case 3: a table cell is searched in reading order after the paragraph before it.
     p3_text = _cursor_portion("Text", "Annex")
     p3 = _cursor_para([p3_text])
+    cell_text = _cursor_portion("Text", "Annex")
+    cell_para = _cursor_para([cell_text])
+    cell = MagicMock()
+    cell.createEnumeration.side_effect = lambda: _enum_of([cell_para])
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    tbl.getCellNames.return_value = ("A1", "B1")
+    empty_cell = MagicMock()
+    empty_cell.createEnumeration.side_effect = lambda: _enum_of([_cursor_para([_cursor_portion("Text", "Logo")])])
+    tbl.getCellByName.side_effect = lambda name: cell if name == "B1" else empty_cell
     t3 = MagicMock()
-    t3.createEnumeration.return_value = _enum_of([tbl, p3])
+    t3.createEnumeration.side_effect = lambda: _enum_of([p3, tbl])
     hits3, _ = _find_region_matches(doc2, t3, "Annex", True)
-    assert [(h[0], h[1]) for h in hits3] == [(p3_text, 0)]
+    assert [(h[0], h[1]) for h in hits3] == [(p3_text, 0), (cell_text, 0)]
 
 
 def test_scan_region_content_sees_nested_fields_and_redlines_in_content_control():
