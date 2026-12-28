@@ -21,7 +21,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Callable
 from com.sun.star.sheet.Border import BOTTOM, LEFT, RIGHT, TOP
-from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
+from com.sun.star.table.CellContentType import EMPTY
 
 from plugin.calc.address_utils import (
     MAX_COL,
@@ -36,7 +36,7 @@ from plugin.calc.address_utils import (
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.calc_utils import CELL_CONTENT_FLAGS, range_args
-from plugin.calc.formula_dialect import CONV_OOO, FormulaDialects, make_cell_address, to_api
+from plugin.calc.formula_dialect import FormulaDialects, make_cell_address, to_api
 from plugin.calc.manipulator import (
     SheetRefs,
     check_editable,
@@ -111,6 +111,11 @@ _NAME_CELL_REF = "Invalid name. Reference to a cell, or a range of cells not all
 # R1C1 forms that use only name characters (brackets are not Name chars).
 # RC is the current cell. Bare R or C is not a reference.
 _R1C1_CELL_NAME = re.compile(r"^(?:R[0-9]*C[0-9]*|R[0-9]+|C[0-9]+)$", re.IGNORECASE)
+
+# Compiler syntax errors from include/formula/errorcodes.hxx. Runtime codes
+# such as 502, 512, 516, 518, 522 and 533 depend on the data or on where the
+# name is used (sc/source/core/tool/interpr1.cxx, interpr4.cxx, interpr5.cxx).
+_SYNTAX_ERROR_CODES = frozenset({501, 507, 508, 509, 510, 511, 520, 539})
 
 
 def _defined_name_char_ok(ch: str, *, start: bool) -> bool:
@@ -215,37 +220,6 @@ def _parse_base_address(doc: Any, base_cell: str | None, sheet_obj: Any = None) 
     return make_cell_address(sheet_idx, col_idx, row_idx)
 
 
-def _api_formula_parser(doc: Any) -> Any:
-    """FormulaParser in the English API grammar named-range content uses.
-
-    ``ScNamedRangeObj`` compiles content with ``GRAM_API``
-    (``sc/source/ui/unoobj/nameuno.cxx``, ``getContent`` / ``setContent`` /
-    ``addNewByName``). ``parseFormula`` is ``ScFormulaParserObj::parseFormula``
-    (``sc/source/ui/unoobj/tokenuno.cxx``).
-    """
-    parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
-    parser.CompileEnglish = True
-    parser.FormulaConvention = CONV_OOO
-    return parser
-
-
-def _bad_formula_opcode(parser: Any, pos: Any) -> int:
-    """Opcode Calc uses for text it cannot read, taken from the parser itself.
-
-    ``???`` cannot be a defined name, a reference, or a number, so
-    ``parseFormula`` stores it as one bad token whose Data is that text.
-    """
-    tokens = parser.parseFormula("???", pos)
-    return int(tokens[0].OpCode)
-
-
-def _unreadable_formula_parts(doc: Any, content: str, pos: Any) -> list[str]:
-    """Parts of *content* that Calc's formula parser stores as bad tokens."""
-    parser = _api_formula_parser(doc)
-    bad = _bad_formula_opcode(parser, pos)
-    return [str(token.Data) for token in parser.parseFormula(content, pos) if int(token.OpCode) == bad]
-
-
 def _part_begins_like_sheet_name(part: str) -> bool:
     """True when an unread formula part looks like it was meant as a sheet prefix."""
     text = part.strip()
@@ -258,78 +232,116 @@ def _part_begins_like_sheet_name(part: str) -> bool:
     return bool(text.startswith("$") and body[:1].isalpha() and "$" not in body and not any(ch.isdigit() for ch in body))
 
 
+def _unread_part_followed_by_bang(part: str, content: str) -> bool:
+    """True when *part* is used as an Excel-style ``Sheet!`` prefix in *content*.
+
+    The parser returns unread parts in lower case, so the search ignores case.
+    """
+    haystack = content.lower()
+    needle = part.lower()
+    start = 0
+    while needle:
+        idx = haystack.find(needle, start)
+        if idx < 0:
+            return False
+        end = idx + len(needle)
+        if end < len(haystack) and haystack[end] == "!":
+            return True
+        start = idx + 1
+    return False
+
+
+def _replace_unquoted(text: str, needle: str, replacement: str) -> str:
+    """Replace every *needle* that is not already inside a quoted sheet name."""
+    out: list[str] = []
+    start = 0
+    while True:
+        idx = text.find(needle, start)
+        if idx < 0:
+            out.append(text[start:])
+            return "".join(out)
+        if idx > 0 and text[idx - 1] == "'":
+            out.append(text[start : idx + len(needle)])
+        else:
+            out.append(text[start:idx])
+            out.append(replacement)
+        start = idx + len(needle)
+
+
 def _quoted_sheet_spelling(content: str, sheets: list[str]) -> str | None:
-    """Rewrite *content* so a sheet name that needs quotes is quoted."""
-    for sheet in sheets:
+    """Rewrite *content* so every sheet name that needs quotes is quoted.
+
+    Longer names run first so ``Q1 Data 2`` is not rewritten as ``Q1 Data``.
+    """
+    rewritten = content
+    for sheet in sorted(sheets, key=len, reverse=True):
         quoted = quote_sheet_name(sheet)
-        if quoted != sheet and sheet in content:
-            return content.replace(sheet, quoted, 1)
-    return None
+        if quoted == sheet:
+            continue
+        rewritten = _replace_unquoted(rewritten, sheet + ".", quoted + ".")
+        rewritten = _replace_unquoted(rewritten, sheet + "!", quoted + "!")
+    if rewritten == content:
+        return None
+    return rewritten
 
 
-def _unreadable_content_error(doc: Any, content: str, parts: list[str]) -> tuple[str, dict[str, Any]]:
+def _unreadable_content_error(doc: Any, content: str, parts: list[str], pos: Any) -> tuple[str, dict[str, Any]]:
     """INVALID_PARAM text for unread named-range content, plus sheet-list details."""
-    named = ", ".join("'%s'" % part for part in parts)
+    named = ", ".join('"%s"' % part for part in parts)
     message = _("Could not read %s in the named range content.") % named
     details: dict[str, Any] = {}
-    if any(_part_begins_like_sheet_name(part) for part in parts):
+    if any(_part_begins_like_sheet_name(part) or _unread_part_followed_by_bang(part, content) for part in parts):
         available = filter_agent_sheet_names(doc.getSheets().getElementNames())
         message += " " + _("Available: %s.") % ", ".join(available)
         spelling = _quoted_sheet_spelling(content, available)
-        if spelling is not None and spelling != content:
-            message += " " + _("Use %s.") % spelling
+        if spelling is not None:
+            api_spelling = to_api(doc, spelling, pos)
+            if not FormulaDialects(doc).unreadable_parts(api_spelling, pos):
+                message += " " + _("Use %s.") % spelling
         details["available"] = available
     return message, details
 
 
-def _snapshot_cell(cell: Any) -> tuple[Any, Any]:
-    kind = cell.getType()
-    if kind == FORMULA:
-        return (FORMULA, cell.getFormula())
-    if kind == VALUE:
-        return (VALUE, cell.getValue())
-    if kind == TEXT:
-        return (TEXT, cell.getString())
-    return (EMPTY, None)
-
-
-def _restore_cell(cell: Any, snapshot: tuple[Any, Any]) -> None:
-    kind, value = snapshot
-    if kind == FORMULA:
-        cell.setFormula(value)
-    elif kind == VALUE:
-        cell.setValue(value)
-    elif kind == TEXT:
-        cell.setString(value)
-    else:
-        cell.clearContents(CELL_CONTENT_FLAGS)
-
-
 def _formula_syntax_warning(doc: Any, nr: Any, name: str, sheet_obj: Any) -> Diagnostic | None:
-    """Warn when a formula name's value is a syntax error (``Err:5xx``).
+    """Warn when a formula name's value is a compiler syntax error.
 
     A plain range has referred cells and is skipped: reading a multi-cell
     range as one cell yields ``#VALUE!``, which is not a syntax error.
-    ``#DIV/0!`` and other ``#`` errors are ordinary results.
-    ``ScGlobal::GetErrorString`` (``sc/source/core/data/global.cxx``) prints
-    ``Err:NNN`` when Calc has no ``#`` form.
+    The check is also skipped when Record Changes is on (the scratch write
+    would be saved as a tracked change), the sheet is protected
+    (``ScDocFunc::DeleteContents`` honours protection,
+    ``sc/source/ui/docshell/docfunc.cxx``), the last cell is not empty, or a
+    sheet-local name would shadow a global one. ``#DIV/0!`` and other ``#``
+    errors are ordinary results. ``ScGlobal::GetErrorString``
+    (``sc/source/core/data/global.cxx``) prints a localized ``Err:`` prefix,
+    so the decision uses ``getError()`` and ``_SYNTAX_ERROR_CODES``.
     """
     if uno_read(nr.getReferredCells, None) is not None:
         return None
+    if doc.RecordChanges:
+        return None
     pos = nr.getReferencePosition()
     sheet = sheet_obj if sheet_obj is not None else doc.getSheets().getByIndex(int(pos.Sheet))
+    if sheet.isProtected():
+        return None
+    if sheet_obj is None and sheet.NamedRanges.hasByName(name):
+        return None
     # The last cell is almost never an input of the name. Writing ``=Name`` into
     # the base cell makes a formula that reads that cell circular (Err:522).
     cell = sheet.getCellByPosition(MAX_COL, MAX_ROW)
-    snapshot = _snapshot_cell(cell)
-    with UndoLock(doc):
-        try:
+    if cell.getType() != EMPTY:
+        return None
+    try:
+        # One UndoLock does not hold across two cell writes: the manager is
+        # unlocked after the first setFormula (plugin/calc/sheets.py move_to).
+        with UndoLock(doc):
             cell.setFormula("=" + name)
-            err = int(cell.getError())
-            shown = str(cell.getString())
-        finally:
-            _restore_cell(cell, snapshot)
-    if 500 <= err < 600 and shown.startswith("Err:"):
+        err = int(cell.getError())
+        shown = str(cell.getString())
+    finally:
+        with UndoLock(doc):
+            cell.clearContents(CELL_CONTENT_FLAGS)
+    if err in _SYNTAX_ERROR_CODES:
         return Diagnostic(
             code="NAMED_RANGE_SYNTAX",
             message=_("Named range '%s' has a syntax error (%s). Formulas that use it will show that error.") % (name, shown),
@@ -473,9 +485,9 @@ class NamedRangeAdd(ToolCalcRangeBase):
             return self._tool_error(f"Invalid base_cell address '{base_cell}': {ve}", code="INVALID_BASE_CELL")
 
         content = to_api(doc, content, pos)
-        unread = _unreadable_formula_parts(doc, content, pos)
+        unread = FormulaDialects(doc).unreadable_parts(content, pos)
         if unread:
-            message, details = _unreadable_content_error(doc, content, unread)
+            message, details = _unreadable_content_error(doc, content, unread, pos)
             return self._tool_error(message, code="INVALID_PARAM", **details)
         container.addNewByName(name, content, pos, type_mask)
         warning = _formula_syntax_warning(doc, container.getByName(name), name, sheet_obj)
@@ -561,9 +573,9 @@ class NamedRangeEdit(ToolCalcRangeBase):
         if content is not None:
             ref_pos = pos if pos is not None else nr.getReferencePosition()
             api_content = to_api(doc, content.strip(), ref_pos)
-            unread = _unreadable_formula_parts(doc, api_content, ref_pos)
+            unread = FormulaDialects(doc).unreadable_parts(api_content, ref_pos)
             if unread:
-                message, details = _unreadable_content_error(doc, api_content, unread)
+                message, details = _unreadable_content_error(doc, api_content, unread, ref_pos)
                 return self._tool_error(message, code="INVALID_PARAM", **details)
             pending.append((nr.setContent, api_content))
         if type_mask is not None:
