@@ -786,6 +786,7 @@ def picture_undo_names(model: Any, graphic: Any, *, new_graphic: bool) -> tuple[
 
     *new_graphic* is for an edit that replaces the picture data.
     """
+    names: tuple[str, ...]
     if visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
         # Writer records the rest of a picture frame itself, but not the crop. For a draw-page
         # picture it records only the title and description.
