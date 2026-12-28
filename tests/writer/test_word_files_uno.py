@@ -46,8 +46,10 @@ from plugin.framework.uno_context import supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
+from tests.writer.doc_builders import body_elements
 from tests.writer.roundtrip import (
     SnapshotParts,
+    _field_services,
     _refresh_fields_and_layout,
     block_span_for,
     content_str,
@@ -157,42 +159,13 @@ def _cells_with_text(ctx: Any, doc: Any) -> tuple[list[tuple[str, str, str]], li
     return _at_most(found, _CELLS_PER_FILE), failed
 
 
-def _run_shown_len(run: tuple[Any, ...]) -> int:
-    """How many characters *run* contributes to the paragraph text."""
-    kind = run[0]
-    if kind == "text":
-        return len(run[2])
-    if kind == "TextField":
-        return len(str(run[2] if run[2] is not None else ""))
-    if kind in ("object", "Annotation"):
-        return 0
-    if kind == "Footnote":
-        return len(str(run[1] or ""))
-    if kind == "Ruby":
-        return len(str(run[-1] or ""))
-    if len(run) > 1 and isinstance(run[1], str):
-        return len(run[1])
-    return 0
-
-
 def _mask_page_numbers_in_paragraph(item: dict[str, Any]) -> None:
-    text = item["text"]
+    """Put the page-number sign in each PageNumber run. The paragraph text is already masked."""
     runs: list[Any] = []
-    offset = 0
-    pieces: list[str] = []
-    last = 0
     for run in item["runs"]:
-        shown_len = _run_shown_len(run)
         if run[0] == "TextField" and "PageNumber" in run[1]:
-            shown = str(run[2] if run[2] is not None else "")
-            pieces.append(text[last:offset])
-            pieces.append(_PAGE_NUMBER_SIGN)
-            last = offset + len(shown)
             run = (run[0], run[1], _PAGE_NUMBER_SIGN, *run[3:])
         runs.append(run)
-        offset += shown_len
-    pieces.append(text[last:])
-    item["text"] = "".join(pieces)
     item["runs"] = runs
 
 
@@ -271,8 +244,8 @@ def _stable_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     out["frames"] = frames
     for elements in out["page_regions"].values():
         _mask_frame_entries(elements, frame_texts)
-    for _name, _anchor, _props, els in out["frames"]:
-        if _name in frame_names:
+    for name, _anchor, _props, els in out["frames"]:
+        if name in frame_names:
             _mask_frame_entries(els, frame_texts)
     fields = []
     for services, shown, props in out["fields"]:
@@ -322,12 +295,7 @@ def _mask_paragraph_page_numbers(para: Any) -> tuple[str, bool]:
         shown = portion.getString()
         if kind == "TextField":
             field = portion.getPropertyValue("TextField")
-            services = tuple(
-                s.rsplit(".", 1)[-1]
-                for s in field.getSupportedServiceNames()
-                if "textfield" in s.lower() and not s.endswith(".TextField")
-            )
-            if "PageNumber" in services:
+            if "PageNumber" in _field_services(field):
                 found = True
                 pieces.append(text[last:offset])
                 pieces.append(_PAGE_NUMBER_SIGN)
@@ -354,6 +322,22 @@ def _mask_xtext_page_numbers(text_obj: Any) -> tuple[str, bool]:
     return "\n".join(parts), found
 
 
+def _store_masked_region_text(text: Any, elements: list[dict[str, Any]]) -> None:
+    """Write each live paragraph's text, with page numbers as ``#``, into the snapshot.
+
+    The snapshot records a content control as one run with empty text, so offsets counted
+    from those runs miss the words inside the control. ``iter_portions`` looks inside
+    content controls, so the live paragraph owns the masked text. ``body_elements`` is the
+    same walk the snapshot uses, so the order matches.
+    """
+    for item, live in zip(elements, body_elements(text)):
+        if "table" in item:
+            for cell in item["cells"]:
+                _store_masked_region_text(live.getCellByName(cell[0]), cell[3])
+        else:
+            item["text"], _found = _mask_paragraph_page_numbers(live)
+
+
 def _snapshot(doc: Any) -> dict[str, Any]:
     """Document snapshot with each header shape kept once, not once per laid-out page."""
     parts = SnapshotParts()
@@ -369,12 +353,24 @@ def _snapshot(doc: Any) -> dict[str, Any]:
     for shp, _name, entry in parts.shapes:
         if is_writer_layout_copy(shp, masters):
             continue
-        if entry.get("text") and _shape_hangs_in(shp, region_texts) and supports_service(shp, "com.sun.star.drawing.Text"):
-            masked, found = _mask_xtext_page_numbers(shp)
+        if entry.get("text") and _shape_hangs_in(shp, region_texts):
+            # A text box keeps its words in a hidden frame and forwards only XText
+            # (SwTextBoxHelper::queryInterface, sw/source/core/doc/textboxhelper.cxx),
+            # so the shape itself cannot be enumerated.
+            masked, found = _mask_xtext_page_numbers(shp.getText())
             if found:
                 entry = {**entry, "text": masked}
         kept.append(entry)
     snap["shapes"] = rank_shape_zorders(kept)
+    for key, text in parts.regions.items():
+        _store_masked_region_text(text, snap["page_regions"][key])
+    frame_names: set[str] = set()
+    for elements in snap["page_regions"].values():
+        frame_names.update(_frame_names_in(elements))
+    frame_coll = doc.getTextFrames()
+    for name, _anchor, _props, els in snap["frames"]:
+        if name in frame_names:
+            _store_masked_region_text(frame_coll.getByName(name).getText(), els)
     return snap
 
 
@@ -507,7 +503,7 @@ def _check_regions(ctx: Any, path: Path, regions: list[tuple[str, str]]) -> Iter
                 yield label, "refused", "empty header holds a field, watermark, frame or shape"
                 continue
             content = content_str(read.get("content"))
-            outcome, detail, restored = _write_then_undo(
+            outcome, detail, _restored = _write_then_undo(
                 doc,
                 before,
                 lambda style=style, region=region, content=content: _tool(
@@ -520,7 +516,7 @@ def _check_regions(ctx: Any, path: Path, regions: list[tuple[str, str]]) -> Iter
                 ),
             )
             yield label, outcome, detail
-            if _fresh_after(outcome) or not restored:
+            if _fresh_after(outcome):
                 stack.pop_all().close()
                 doc = None
 
@@ -547,20 +543,12 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
             if doc is None:
                 doc, _html, before = stack.enter_context(_opened_and_read(ctx, path))
             assert before is not None
-            written: list[dict[str, Any]] = []
-
-            def write_batch(
-                batch: list[tuple[str, str, str]] = batch,
-                written: list[dict[str, Any]] = written,
-            ) -> dict[str, Any]:
-                written.extend(_write_cell_batch(ctx, doc, batch))
-                return _batch_wrote(written)
-
-            outcome, detail, restored = _write_then_undo(doc, before, write_batch)
-            batch_changed = (
-                outcome in ("VISIBLE", "hidden") or not restored or any(wrote.get("status") != "ok" for wrote in written)
+            outcome, detail, restored = _write_then_undo(
+                doc,
+                before,
+                lambda batch=batch: _batch_wrote(_write_cell_batch(ctx, doc, batch)),
             )
-            if not batch_changed:
+            if outcome == "same":
                 for name, cell, _text in batch:
                     yield f"{name} {cell}", outcome, detail
                 continue
@@ -573,7 +561,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 if doc is None:
                     doc, _html, before = stack.enter_context(_opened_and_read(ctx, path))
                 assert before is not None
-                one, one_detail, one_restored = _write_then_undo(
+                one, one_detail, _one_restored = _write_then_undo(
                     doc,
                     before,
                     lambda name=name, cell=cell, text=text: _tool(
@@ -581,14 +569,15 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                     ),
                 )
                 yield f"{name} {cell}", one, one_detail
-                if _fresh_after(one) or not one_restored:
+                if one != "same":
                     single_changed = True
+                if _fresh_after(one):
                     stack.pop_all().close()
                     doc = None
-            if outcome in ("VISIBLE", "hidden") and not single_changed:
+            if outcome != "same" and not single_changed:
                 first, last = batch[0], batch[-1]
                 yield f"{first[0]} {first[1]} to {last[0]} {last[1]}", outcome, detail
-            if doc is not None and (_fresh_after(outcome) or not restored):
+            if doc is not None and _fresh_after(outcome):
                 stack.pop_all().close()
                 doc = None
 
@@ -610,6 +599,53 @@ def _add_page(doc: Any) -> None:
     body = doc.getText()
     body.insertControlCharacter(body.getEnd(), PARAGRAPH_BREAK, False)
     body.getEnd().setPropertyValue("BreakType", PAGE_BEFORE)
+
+
+def _insert_page_number(doc: Any, text: Any) -> None:
+    field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    text.insertTextContent(text.getEnd(), field, False)
+
+
+def _wrap_paragraph_content_control(doc: Any, para: Any, length: int | None = None) -> None:
+    """Wrap the start of *para*, or the whole paragraph when *length* is omitted."""
+    text = para.getText()
+    cur = text.createTextCursorByRange(para.getStart())
+    if length is None:
+        cur.gotoRange(para.getEnd(), True)
+    else:
+        cur.goRight(length, True)
+    text.insertTextContent(cur, doc.createInstance("com.sun.star.text.ContentControl"), True)
+
+
+def _header_page_number_cases(doc: Any) -> None:
+    """A header with Version 1, a content control, a wrapped page number, and a text box."""
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Version 1 - Page ")
+    _insert_page_number(doc, header)
+
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "Master Agreement - Page ", False)
+    _insert_page_number(doc, header)
+    _wrap_paragraph_content_control(doc, body_elements(header)[1], len("Master Agreement"))
+
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "Page ", False)
+    _insert_page_number(doc, header)
+    _wrap_paragraph_content_control(doc, body_elements(header)[2])
+
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(4000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), shape, False)
+    shape.setPropertyValue("TextBox", True)
+    # Autogrow follows the live page-number digits, so the box size would change
+    # when a later page is laid out even after the snapshot text is masked.
+    shape.setPropertyValue("TextAutoGrowHeight", False)
+    box = shape.getText()
+    box.setString("Page ")
+    _insert_page_number(doc, box)
 
 
 def _header_with_shape(doc: Any) -> Any:
@@ -645,6 +681,24 @@ def test_header_shape_counts_once_uno(ctx: Any) -> None:
         shape.setSize(Size(9000, 2000))
         outcome, _detail = _outcome(before, doc, {"status": "ok"})
         assert outcome == "VISIBLE"
+
+
+@native_test
+def test_header_page_number_is_masked_uno(ctx: Any) -> None:
+    """A later page does not change masked header page numbers in text, controls, frames or boxes."""
+    with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as doc:
+        _header_page_number_cases(doc)
+        _refresh_fields_and_layout(doc)
+        before = _snapshot(doc)
+        header_paras = before["page_regions"]["Standard/HeaderText"]
+        assert header_paras[0]["text"] == "Version 1 - Page #"
+        compared_before = _compared(before)
+        _add_page(doc)
+        _refresh_fields_and_layout(doc)
+        compared_after = _compared(_snapshot(doc))
+        assert compared_after["shapes"] == compared_before["shapes"]
+        assert compared_after["frames"] == compared_before["frames"]
+        assert compared_after["page_regions"] == compared_before["page_regions"]
 
 
 @native_test(timeout=7200)

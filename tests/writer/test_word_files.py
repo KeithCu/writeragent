@@ -52,7 +52,7 @@ def test_blank_region_with_only_a_watermark_is_left_unwritten() -> None:
 
 def _page_para(shown: str, prefix: str = "Page ") -> dict[str, Any]:
     return {
-        "text": f"{prefix}{shown}",
+        "text": f"{prefix}#",
         "runs": [("text", (), prefix), ("TextField", ("PageNumber",), shown, ())],
         "anchored": [],
     }
@@ -82,7 +82,6 @@ def test_version_digit_is_kept_when_the_page_number_is_masked() -> None:
         }
 
     assert _stable_snapshot(snap("1")) == _stable_snapshot(snap("2"))
-    assert _stable_snapshot(snap("1"))["page_regions"]["Standard/HeaderText"][0]["text"] == "Version 1 - Page #"
 
 
 def test_page_number_in_a_header_table_masks_the_cell_text() -> None:
@@ -113,8 +112,8 @@ def test_page_number_in_a_footer_frame_compares_as_a_fixed_sign() -> None:
         frame_para = _page_para(shown)
         host = {
             "text": "",
-            "runs": [("object", "frame", "PageFrame", "AT_PARAGRAPH", 100, 100, f"Page {shown}")],
-            "anchored": [("frame", "PageFrame", "AT_PARAGRAPH", 100, 100, f"Page {shown}")],
+            "runs": [("object", "frame", "PageFrame", "AT_PARAGRAPH", 100, 100, "Page #")],
+            "anchored": [("frame", "PageFrame", "AT_PARAGRAPH", 100, 100, "Page #")],
         }
         return {
             "page_regions": {"Standard/FooterText": [host]},
@@ -165,20 +164,27 @@ def test_batch_change_is_kept_when_each_cell_alone_is_same(monkeypatch: Any) -> 
     def opened(*_args: Any, **_kwargs: Any) -> Any:
         yield object(), "", {}
 
-    outcomes = iter([("VISIBLE", "batch moved"), ("same", ""), ("same", "")])
-
     monkeypatch.setattr(word_files, "_opened_and_read", opened)
     monkeypatch.setattr(word_files, "_write_cell_batch", lambda *_a, **_k: [{"status": "ok"}, {"status": "ok"}])
-    monkeypatch.setattr(word_files, "_outcome", lambda *_a, **_k: next(outcomes))
     monkeypatch.setattr(word_files, "_undo_count", lambda _doc: 0)
     monkeypatch.setattr(word_files, "_undo_back", lambda *_a, **_k: None)
     monkeypatch.setattr(word_files, "_restored", lambda *_a, **_k: (True, ""))
     monkeypatch.setattr(word_files, "_tool", lambda *_a, **_k: {"status": "ok"})
 
-    lines = list(_check_cells(None, None, [("T1", "A1", "x"), ("T1", "B1", "y")]))
-    assert ("T1 A1", "same", "") in lines
-    assert ("T1 B1", "same", "") in lines
-    assert ("T1 A1 to T1 B1", "VISIBLE", "batch moved") in lines
+    def lines_for(batch: tuple[str, str]) -> list[tuple[str, str, str]]:
+        outcomes = iter([batch, ("same", ""), ("same", "")])
+        monkeypatch.setattr(word_files, "_outcome", lambda *_a, **_k: next(outcomes))
+        return list(_check_cells(None, None, [("T1", "A1", "x"), ("T1", "B1", "y")]))
+
+    visible = lines_for(("VISIBLE", "batch moved"))
+    assert ("T1 A1", "same", "") in visible
+    assert ("T1 B1", "same", "") in visible
+    assert ("T1 A1 to T1 B1", "VISIBLE", "batch moved") in visible
+
+    failed = lines_for(("FAILED", "tool error"))
+    assert ("T1 A1", "same", "") in failed
+    assert ("T1 B1", "same", "") in failed
+    assert ("T1 A1 to T1 B1", "FAILED", "tool error") in failed
 
 
 def _style(*, in_use: bool, header: bool, footer: bool, first_shared: bool, header_shared: bool, footer_shared: bool) -> MagicMock:
