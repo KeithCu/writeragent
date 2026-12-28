@@ -29,21 +29,22 @@ from plugin.calc.python.addin_values import (
     format_addin_error_for_display,
     helper_error_log_message,
     is_helper_error_dict,
+    matrix_corner,
     matrix_result,
     py_addin_cell_value,
     result_as_spill_grid,
 )
+from plugin.calc.python.deferred_results import queue_result
 from plugin.calc.python.doc_settings import calc_settings_for
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
-from plugin.calc.python.formula_locator_cache import FormulaOrigin, bind_formula_locate_memo, locate_formula_cell_in_doc
+from plugin.calc.python.formula_locator_cache import FormulaOrigin, locate_formula_origins
 from plugin.calc.python.geometric_recalc import ensure_geometric_strip_index_for_eval, maybe_strip_geometric_eval_args
-from plugin.calc.python.image_egress import ImageEgressError, clear_image_results_on_sheet, insert_image_result_on_sheet
+from plugin.calc.python.image_egress import ImageEgressError, clear_image_results_on_sheet, refresh_formula_images
 from plugin.calc.python.spill import (
     PreparedSpill,
     cell_is_matrix,
     prepare_auto_spill,
     queue_deferred_spill_write,
-    queue_off_main_auto_spill,
 )
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.doc.text_helpers import get_document_directory
@@ -78,6 +79,8 @@ class CellContext:
     code: str = ""
     # The document's settings block, read once per document and kept on state (no UNO after that).
     calc_settings: dict[str, Any] | None = None
+    data: Any = None
+    deferred: bool = False
 
 
 def _init_kwargs_for_doc(doc: Any, *, shared_session: bool) -> dict[str, Any]:
@@ -88,13 +91,14 @@ def _init_kwargs_for_doc(doc: Any, *, shared_session: bool) -> dict[str, Any]:
     return best_effort(lambda: build_python_eval_init_kwargs(doc, shared_session=shared_session), "get_python_init_kwargs", {})
 
 
-def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellContext:
+def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool, data: Any = None) -> CellContext:
     if on_main and doc is not None:
         # Explicit on_main: use for_doc on UI thread; off-main callers use known() only (no UNO create).
         state = WorkbookState.for_doc(doc)
         session_id = best_effort(lambda: workbook_session_id(doc), "workbook session id", None) or None
-        located = best_effort(lambda: locate_formula_cell_in_doc(doc, code), "locate formula cell", None)
-        origin = FormulaOrigin.from_located(located) if located is not None else None
+        origins: list[FormulaOrigin] = best_effort(lambda: locate_formula_origins(doc, code, limit=2), "locate formula cell", [])
+        origin = origins[0] if len(origins) == 1 else None
+        deferred = len(origins) > 1
         # is_matrix is read by finalize_python_return; collapseToCurrentArray takes SolarMutex
         # (which the add-in upcall already holds) and reads ScDocument::GetMatrixFormulaRange
         # (sc/source/ui/unoobj/cursuno.cxx ScCellCursorObj::collapseToCurrentArray).
@@ -108,6 +112,7 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         session_id = None
         origin = None
         is_matrix = False
+        deferred = doc is not None
         init_kwargs = {}
         scoped_dir = None
         diag_workbook_key = "unknown"
@@ -126,6 +131,8 @@ def build_cell_context(ctx: Any, doc: Any, code: str, *, on_main: bool) -> CellC
         diag_workbook_key=diag_workbook_key,
         code=code,
         calc_settings=calc_settings,
+        data=data,
+        deferred=deferred,
     )
 
 
@@ -177,17 +184,13 @@ def _auto_spill_grid(cell: CellContext, result: Any) -> list[list[Any]] | None:
 def _dispatch_auto_spill(cell: CellContext, grid_to_spill: list[list[Any]]) -> Literal["#SPILL!", "dispatched"] | None:
     """Queue a spill write or stale-spill clear.
 
-    Returns ``"#SPILL!"`` when an array spill is blocked, ``"dispatched"`` when a main-thread
-    write or clear was queued, or ``None`` when skipped or queued off-main.
+    Returns ``"#SPILL!"`` when an array spill is blocked, ``"dispatched"`` when a
+    write or clear was queued, or ``None`` when skipped.
     """
     try:
         if not grid_to_spill and (
             cell.state is None or (cell.state.loaded and not cell.state.has_spill_activity())
         ):
-            return None
-        if not cell.on_main:
-            if cell.doc is not None:
-                queue_off_main_auto_spill(cell.ctx, cell.code, grid_to_spill, cell.doc)
             return None
         if cell.origin is not None and cell.state is not None:
             prepared = prepare_auto_spill(cell.ctx, cell.doc, cell.state, cell.origin, cell.code, grid_to_spill)
@@ -208,19 +211,29 @@ def _clear_old_spill(cell: CellContext) -> None:
         _dispatch_auto_spill(cell, grid)
 
 
-def _clear_old_plots(cell: CellContext) -> None:
-    """Remove formula-placed plots and the image note left by an earlier run of *cell*.
+def _return_without_output(cell: CellContext, returned: Any) -> Any:
+    """Return *returned*, a value with nothing beside it, and remove what an earlier run of *cell* left there."""
+    if cell.deferred:
+        queue_result(cell.ctx, cell.doc, cell.code, cell.data, returned, _auto_spill_grid(cell, None), [])
+        return returned
+    _clear_old_spill(cell)
+    if cell.origin is not None:
+        clear_image_results_on_sheet(cell.doc, cell.origin)
+    return returned
 
-    On the UI thread, origin was already decided once: zero or two matching cells must
-    not locate again or delete another cell's plot. Off the UI thread, origin is unset
-    and the clear posts a locate of this cell's code.
-    """
-    if cell.on_main and cell.origin is None:
-        return
-    if cell.on_main:
-        clear_image_results_on_sheet(cell.doc, origin=cell.origin)
-    else:
-        clear_image_results_on_sheet(cell.doc, code=cell.code)
+
+def _return_images(cell: CellContext, images: list[dict[str, Any]]) -> str:
+    """Place the plots of *cell* and return its text. Accompanying cells are not written, to match
+    Collabora, where an image result replaces the cell value (anyjson.cxx:937-949 at e3355da9b804)."""
+    text = _("Image inserted") if len(images) == 1 else _("Images inserted")
+    if cell.deferred:
+        queue_result(cell.ctx, cell.doc, cell.code, cell.data, text, _auto_spill_grid(cell, None), images)
+        return text
+    error = refresh_formula_images(cell.doc, cell.origin, images)
+    if error is not None:
+        raise error
+    _clear_old_spill(cell)
+    return text
 
 
 def finalize_python_return(
@@ -231,30 +244,31 @@ def finalize_python_return(
     result = result_to_calc_grid(result)
 
     grid_to_spill = _auto_spill_grid(cell, result)
-    if grid_to_spill is not None:
+    if grid_to_spill is not None and not cell.deferred:
         status = _dispatch_auto_spill(cell, grid_to_spill)
         if status == "#SPILL!":
             return "#SPILL!"
         if status == "dispatched" and grid_to_spill:
             return py_addin_cell_value(grid_to_spill[0][0])
 
-    if isinstance(result, (list, tuple)):
-        return matrix_result(cell.ctx, result)
-
-    return py_addin_cell_value(result)
+    is_grid = isinstance(result, (list, tuple))
+    returned = matrix_result(cell.ctx, result) if is_grid else py_addin_cell_value(result)
+    if cell.deferred:
+        shown = matrix_corner(result) if is_grid else returned
+        queue_result(cell.ctx, cell.doc, cell.code, cell.data, shown, grid_to_spill, [])
+    return returned
 
 
 def execute_python_addin(ctx: Any, code: str, data: Any = None, *, doc: Any | None = None) -> Any:
     """Run *code* in the user venv and return a Calc-compatible scalar, matrix, or error string."""
     with background_if_dummy_thread("python_addin"):
         with sync_host_dispatch():
-            with bind_formula_locate_memo():
-                return _execute_python_addin_impl(ctx, code, data, doc=doc)
+            return _execute_python_addin_impl(ctx, code, data, doc=doc)
 
 
 def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: Any | None = None) -> Any:
     on_main = main.is_current()
-    cell_ctx = build_cell_context(ctx, doc, code, on_main=on_main)
+    cell_ctx = build_cell_context(ctx, doc, code, on_main=on_main, data=data)
 
     try:
         args = split_python_addin_data_args(data)
@@ -268,9 +282,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             if size_err:
                 ret = f"Error: {size_err}"
                 _record_py_diagnostic(code, None, status="error", message=ret, workbook_key=cell_ctx.diag_workbook_key)
-                _clear_old_spill(cell_ctx)
-                _clear_old_plots(cell_ctx)
-                return ret
+                return _return_without_output(cell_ctx, ret)
             worker_data = pack_calc_multi_data_for_wire(py_data) if is_multi else pack_calc_data_for_wire(py_data)
         else:
             worker_data = None
@@ -300,35 +312,13 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 err_text = helper_error_log_message(result)
                 addin_val = py_addin_cell_value(result)
                 _record_py_diagnostic(code, res, status="error", message=err_text, workbook_key=cell_ctx.diag_workbook_key)
-                _clear_old_spill(cell_ctx)
-                _clear_old_plots(cell_ctx)
-                return addin_val
+                return _return_without_output(cell_ctx, addin_val)
             _record_py_diagnostic(code, res, status="ok", workbook_key=cell_ctx.diag_workbook_key)
             images = find_image_payloads(result)
             if images:
-                # Every slot is processed even when one fails, so later plots still refresh
-                # instead of keeping the previous run's pictures. The first failure is then
-                # raised and becomes the cell's error text. Accompanying cells are not written,
-                # to match Collabora, where an image result replaces the cell value
-                # (anyjson.cxx:937-949 at e3355da9b804).
-                first_error: ImageEgressError | None = None
-                for i, img in enumerate(images):
-                    try:
-                        insert_image_result_on_sheet(
-                            img,
-                            code=code,
-                            doc=doc,
-                            image_index=i,
-                            image_count=len(images),
-                            notify_cell=True,
-                        )
-                    except ImageEgressError as err:
-                        first_error = first_error or err
-                if first_error is not None:
-                    raise first_error
-                _clear_old_spill(cell_ctx)
-                return _("Image inserted") if len(images) == 1 else _("Images inserted")
-            _clear_old_plots(cell_ctx)
+                return _return_images(cell_ctx, images)
+            if not cell_ctx.deferred and cell_ctx.origin is not None:
+                clear_image_results_on_sheet(cell_ctx.doc, cell_ctx.origin)
             return finalize_python_return(cell_ctx, result)
 
         raw_message = str(res.get("message") or res.get("error") or "")
@@ -337,17 +327,14 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
         _record_py_diagnostic(code, res, status="error", message=message, workbook_key=cell_ctx.diag_workbook_key)
         # Setup and stop codes (returned as str: VENV_NOT_FOUND, timeouts, USER_STOPPED) never
         # produced a result, so keep any prior spilled values and plots intact.
-        if not isinstance(addin_cell, str):
-            _clear_old_spill(cell_ctx)
-            _clear_old_plots(cell_ctx)
-        return addin_cell
+        return addin_cell if isinstance(addin_cell, str) else _return_without_output(cell_ctx, addin_cell)
     except Exception as e:
         log.exception("PYTHON unexpected error during execution")
         err_msg = format_addin_error_for_display(e)
         _record_py_diagnostic(code, None, status="error", message=err_msg, traceback=str(e), workbook_key=cell_ctx.diag_workbook_key)
-        _clear_old_spill(cell_ctx)
         # An ImageEgressError from the image loop already refreshed later slots and swept
         # extras; clearing plots here would wipe the pictures that loop kept.
-        if not isinstance(e, ImageEgressError):
-            _clear_old_plots(cell_ctx)
-        return err_msg
+        if isinstance(e, ImageEgressError):
+            _clear_old_spill(cell_ctx)
+            return err_msg
+        return _return_without_output(cell_ctx, err_msg)

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from plugin.calc.python.formula_locator_cache import locate_formula_cell_in_doc
+from plugin.calc.python.formula_locator_cache import locate_formula_origins
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 
@@ -16,14 +16,14 @@ from plugin.tests.testing_utils import with_native_doc
 def test_locate_fill_down_ambiguous_and_array_formula_unique(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
 
-    # 1. Fill A1:A3 with the same =PY() formula -> locate must be ambiguous (None)
+    # 1. Fill A1:A3 with the same =PY() formula -> locate returns every fill-down cell
     code_fill = "result = 10"
     formula_fill = f'=PY("{code_fill}")'
     for r in range(3):
         sheet.getCellByPosition(0, r).setFormula(formula_fill)
 
-    located_fill = locate_formula_cell_in_doc(doc, code_fill)
-    assert located_fill is None, f"Expected ambiguous locate for fill-down, got: {located_fill}"
+    located_fill = locate_formula_origins(doc, code_fill)
+    assert [(o.row, o.col) for o in located_fill] == [(0, 0), (1, 0), (2, 0)], located_fill
 
     # 2. Enter an array formula over A5:B6 -> locate must return top-left A5 (col=0, row=4)
     code_arr = "result = [[1, 2], [3, 4]]"
@@ -31,7 +31,6 @@ def test_locate_fill_down_ambiguous_and_array_formula_unique(ctx, doc):
     arr_range = sheet.getCellRangeByPosition(0, 4, 1, 5)
     arr_range.setArrayFormula(formula_arr)
 
-    located_arr = locate_formula_cell_in_doc(doc, code_arr)
-    assert located_arr is not None, "Expected array formula to be located"
-    found_sheet, found_cell, (r, c) = located_arr
-    assert (r, c) == (4, 0), f"Expected top-left (row 4, col 0), got: ({r}, {c})"
+    located_arr = locate_formula_origins(doc, code_arr)
+    assert len(located_arr) == 1, located_arr
+    assert (located_arr[0].row, located_arr[0].col) == (4, 0)
