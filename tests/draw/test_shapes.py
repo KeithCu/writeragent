@@ -3285,3 +3285,60 @@ def test_text_box_objects_includes_non_picture_shapes_and_tables():
 
     assert names == ["Chart1", "Frame1", "Rect1", "Table1"]
     assert struck is True
+
+
+@pytest.mark.parametrize("action", ["group", "ungroup"])
+@pytest.mark.parametrize("anchor_attr", ["AT_PARAGRAPH", "AT_CHARACTER"])
+def test_group_crash_refusal_rejects_unrendered_anchor(action: str, anchor_attr: str) -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    anchor = MagicMock()
+    anchor.getPropertyValue.side_effect = lambda name: "" if name == "PageStyleName" else None
+    shape = MagicMock()
+    shape.getName.return_value = "HdrShape"
+    shape.getPropertyValue.side_effect = lambda name: anchor_attr if name == "AnchorType" else None
+    shape.getAnchor.return_value = anchor
+
+    with (
+        patch.multiple(shapes_mod, AT_PARAGRAPH="AT_PARAGRAPH", AT_CHARACTER="AT_CHARACTER", AT_PAGE="AT_PAGE"),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[]),
+    ):
+        res = shapes_mod._group_crash_refusal(action, [(0, shape)], parameter="indices")
+
+    assert res is not None
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "HdrShape (0)" in res["message"]
+    assert action in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("anchor_attr", "page_style"),
+    [
+        ("AT_PARAGRAPH", "Standard"),
+        ("AT_CHARACTER", "Standard"),
+        ("AT_PAGE", ""),
+    ],
+)
+def test_group_crash_refusal_allows_rendered_or_at_page_anchor(anchor_attr: str, page_style: str) -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    anchor = MagicMock()
+    anchor.getPropertyValue.side_effect = lambda name: page_style if name == "PageStyleName" else None
+    shape = MagicMock()
+    shape.getName.return_value = "OkShape"
+    shape.getPropertyValue.side_effect = lambda name: anchor_attr if name == "AnchorType" else None
+    shape.getAnchor.return_value = anchor
+
+    with (
+        patch.multiple(shapes_mod, AT_PARAGRAPH="AT_PARAGRAPH", AT_CHARACTER="AT_CHARACTER", AT_PAGE="AT_PAGE"),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[]),
+    ):
+        assert shapes_mod._group_crash_refusal("group", [(0, shape)]) is None
+
+
+def test_group_crash_refusal_allows_unconfigured_mock_shape() -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    with patch("plugin.draw.shapes.shape_text_boxes", return_value=[]):
+        assert shapes_mod._group_crash_refusal("group", [(0, MagicMock())]) is None

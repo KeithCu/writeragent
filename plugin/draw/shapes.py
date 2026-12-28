@@ -29,7 +29,7 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
-from com.sun.star.text.TextContentAnchorType import AT_PAGE
+from com.sun.star.text.TextContentAnchorType import AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import (
@@ -2291,28 +2291,58 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
-def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
-    """Refuse to group or ungroup Writer shapes that are, or hold at any depth, a Word text box.
+def _anchor_without_layout(shape: Any) -> bool:
+    """True when a Writer shape's anchor has no layout frame.
 
-    LibreOffice's undo step for grouping (SwUndoDrawGroup / SwUndoDrawUnGroup,
-    sw/source/core/undo/undraw.cxx) keeps the old shape formats, which still list the boxes'
-    hidden TextFrames. Dropping the step deletes those frames while the document uses them, so
-    LibreOffice crashes when the undo list is next emptied or the document closed (seen on 26.8.3).
-    Locking the undo manager does not avoid it.
+    SwFmDrawPage::group and SwFmDrawPage::ungroup (sw/source/core/unocore/unodraw.cxx:843,868)
+    both call SwDoc::ChgAnchor (sw/source/core/doc/docfly.cxx:805), which dereferences
+    pOldAnchorFrame without a null check for AT_PARAGRAPH and AT_CHARACTER anchors.
+    GetCurPageStyle (sw/source/core/unocore/unocrsrhelper.cxx:966-983) returns an empty
+    PageStyleName when the anchor's content node has no layout frame, such as inside an
+    unused page style's header or footer or an unshown left/right/first region.
+    """
+    if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) not in (AT_PARAGRAPH, AT_CHARACTER):
+        return False
+    anchor = uno_read(lambda: shape.getAnchor(), None)
+    return anchor is not None and uno_read(lambda: anchor.getPropertyValue("PageStyleName"), None) == ""
+
+
+def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
+    """Refuse to group or ungroup Writer shapes that crash LibreOffice.
+
+    Word text boxes: SwUndoDrawGroup / SwUndoDrawUnGroup (sw/source/core/undo/undraw.cxx) keep
+    the old shape formats, which still list the boxes' hidden TextFrames. Dropping the step
+    deletes those frames while the document uses them, crashing LibreOffice when the undo list
+    is next emptied or the document closed (seen on 26.8.3). Locking undo does not avoid it.
+
+    Unrendered anchors: see _anchor_without_layout.
     """
     boxes = [
         f"{shape_name(box)} ({address})"
         for addr, shape in addressed
         for address, box, _frame in shape_text_boxes(int(addr), shape)
     ]
-    if not boxes:
-        return None
-    return make_tool_error(
-        f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
-        "so move, align or edit the shapes one by one instead.",
-        code="INVALID_PARAM",
-        **details,
-    )
+    if boxes:
+        return make_tool_error(
+            f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
+            "so move, align or edit the shapes one by one instead.",
+            code="INVALID_PARAM",
+            **details,
+        )
+    unrendered = [
+        f"{shape_name(shape)} ({addr})"
+        for addr, shape in addressed
+        if _anchor_without_layout(shape)
+    ]
+    if unrendered:
+        return make_tool_error(
+            f"Cannot {action} ({', '.join(unrendered)}) because the anchor is in a header, footer, or page style "
+            "that is not shown on any page, which crashes LibreOffice. Apply that page style or make that "
+            "header/footer shown on a page first.",
+            code="INVALID_PARAM",
+            **details,
+        )
+    return None
 
 
 class GroupShapes(_AnyDocumentShapeTool):
@@ -2399,11 +2429,10 @@ class GroupShapes(_AnyDocumentShapeTool):
                 parameter="indices",
             )
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
-            if refusal is not None:
-                return refusal
             # A group takes one anchor, so members from other places would move there: a body shape
             # would repeat on every page, or a header shape would leave all pages but one.
+            # Check this before _group_crash_refusal so mixed-region errors keep their clearer message
+            # (for example, a first-page header and an unshown default header on a one-page document).
             lookup = WriterHeaderFooterLookup(ctx.doc)
             places = [lookup.region(shape) for shape in resolved_shapes]
             # A place is None for the body. Two page styles each have their own header text.
@@ -2422,6 +2451,9 @@ class GroupShapes(_AnyDocumentShapeTool):
                     code="INVALID_PARAM",
                     parameter="indices",
                 )
+            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
+            if refusal is not None:
+                return refusal
         for shape in resolved_shapes:
             shape_collection.add(shape)
         # Grouping, the group's Name and Writer's connector style changes are one undo step.

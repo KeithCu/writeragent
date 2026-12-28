@@ -5260,6 +5260,65 @@ def test_writer_shape_group_refuses_two_headers_uno(ctx, doc):
     assert re.search(r"One \(\d+\), Two \(\d+\) are in different headers", res["message"]), res
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_group_and_ungroup_refuse_unrendered_header_footer_uno(ctx, doc):
+    """Unused page-style headers/footers and unshown left headers crash SwDoc::ChgAnchor on group and ungroup."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+
+    # 1. Unused page style header and footer.
+    unused = doc.createInstance("com.sun.star.style.PageStyle")
+    styles.insertByName("UnusedHF", unused)
+    unused.setPropertyValue("HeaderIsOn", True)
+    unused.setPropertyValue("FooterIsOn", True)
+    for region, names in [("HeaderText", ("UH1", "UH2")), ("FooterText", ("UF1", "UF2"))]:
+        text = unused.getPropertyValue(region)
+        _anchored_rectangle(doc, text, names[0], 1000)
+        _anchored_rectangle(doc, text, names[1], 5000)
+        undo_before = undo_titles(doc)
+        res = GroupShapes().execute(tctx, indices=list(names))
+        assert res["status"] == "error", (region, res)
+        assert res["code"] == "INVALID_PARAM", (region, res)
+        assert "not shown on any page" in res["message"], (region, res)
+        assert undo_titles(doc) == undo_before
+
+    # 2. Unshown left header on an in-use page style (one-page document shows only the right page).
+    std = styles.getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    std.setPropertyValue("HeaderIsShared", False)
+    left_header = std.getPropertyValue("HeaderTextLeft")
+    _anchored_rectangle(doc, left_header, "LH1", 1000)
+    _anchored_rectangle(doc, left_header, "LH2", 5000)
+    undo_before = undo_titles(doc)
+    res = GroupShapes().execute(tctx, indices=["LH1", "LH2"])
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    assert "not shown on any page" in res["message"], res
+    assert undo_titles(doc) == undo_before
+
+    # 3. Ungroup a group created while a page style was in use, after switching the page away.
+    temp = doc.createInstance("com.sun.star.style.PageStyle")
+    styles.insertByName("TempHF", temp)
+    temp.setPropertyValue("HeaderIsOn", True)
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.setPropertyValue("PageDescName", "TempHF")
+    temp_header = temp.getPropertyValue("HeaderText")
+    _anchored_rectangle(doc, temp_header, "TH1", 1000)
+    _anchored_rectangle(doc, temp_header, "TH2", 5000)
+    grouped = GroupShapes().execute(tctx, indices=["TH1", "TH2"], name="TempGrp")
+    assert grouped["status"] == "ok", grouped
+    cur.gotoStart(False)
+    cur.setPropertyValue("PageDescName", "Standard")
+    undo_before = undo_titles(doc)
+    res = UngroupShape().execute(tctx, name="TempGrp")
+    assert res["status"] == "error", res
+    assert res["code"] == "INVALID_PARAM", res
+    assert "TempGrp" in res["message"] and "not shown on any page" in res["message"], res
+    assert undo_titles(doc) == undo_before
+
+
 _TABLE_TEXT_WARNING = "Text in the table inside the box was not changed."
 
 
