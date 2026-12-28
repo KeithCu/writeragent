@@ -367,6 +367,45 @@ def _inline_style_name(bg: int | None, font: int | None, bold: bool | None) -> s
     return " ".join(parts)
 
 
+def _inline_style_has_look(style: Any, bg: int | None, font: int | None, bold: bool | None) -> bool:
+    """True when *style* already has the requested inline colours and weight.
+
+    A style can exist without any values of its own.
+    """
+    if bg is not None and (
+        style.getPropertyState("CellBackColor").value != "DIRECT_VALUE"
+        or int(style.getPropertyValue("CellBackColor")) != bg
+    ):
+        return False
+    if font is not None and (
+        style.getPropertyState("CharColor").value != "DIRECT_VALUE"
+        or int(style.getPropertyValue("CharColor")) != font
+    ):
+        return False
+    if bold is not None:
+        want = FontWeight.BOLD if bold else FontWeight.NORMAL
+        if (
+            style.getPropertyState("CharWeight").value != "DIRECT_VALUE"
+            or float(style.getPropertyValue("CharWeight")) != float(want)
+        ):
+            return False
+    return True
+
+
+def _protected_sheet_name(doc: Any) -> str | None:
+    """Name of the first protected sheet, or None.
+
+    ``ScStyleObj`` refuses every cell-style change while any sheet is protected
+    (``lcl_AnyTabProtected``, ``sc/source/ui/unoobj/styleuno.cxx:424``).
+    """
+    sheets = doc.getSheets()
+    for idx in range(sheets.getCount()):
+        sheet = sheets.getByIndex(idx)
+        if sheet.isProtected():
+            return str(sheet.getName())
+    return None
+
+
 class AddConditionalFormat(ToolCalcConditionalBase):
     """Add a conditional formatting rule to a cell range."""
 
@@ -467,27 +506,37 @@ class AddConditionalFormat(ToolCalcConditionalBase):
         created: bool | None = None
         if inline:
             resolved_style = _inline_style_name(bg, font, bold)
-            if cell_styles.hasByName(resolved_style):
-                st = cell_styles.getByName(resolved_style)
-                created = False
-            else:
-                st = ctx.doc.createInstance("com.sun.star.style.CellStyle")
-                cell_styles.insertByName(resolved_style, st)
-                created = True
-            # Re-apply properties even on reuse so user edits to the hidden style do not stick.
-            if bg is not None:
-                st.setPropertyValue("CellBackColor", bg)
-                clear_complex_color(st, "CellBackgroundComplexColor", doc=ctx.doc)
-            if font is not None:
-                st.setPropertyValue("CharColor", font)
-                clear_complex_color(st, "CharComplexColor", doc=ctx.doc)
-            if bold is not None:
-                st.setPropertyValue("CharWeight", FontWeight.BOLD if bold else FontWeight.NORMAL)
-            # Hidden keeps the Styles deck clean while Calc's Conditional Formatting dialog
-            # still lists the style (condformatdlgentry.cxx FillStyleListBox uses SfxStyleSearchBits::All,
-            # include/svl/style.hxx). Style insertion is not undoable (styleuno.cxx
-            # ScStyleFamilyObj::insertByName), so Ctrl+Z removes the rule and leaves the unused style.
-            st.setPropertyValue("Hidden", True)
+            st = cell_styles.getByName(resolved_style) if cell_styles.hasByName(resolved_style) else None
+            created = st is None
+            if st is None or not _inline_style_has_look(st, bg, font, bold):
+                # Creating or rewriting a cell style fails while any sheet is protected
+                # (``ScStyleObj::setPropertyValue_Impl``, ``styleuno.cxx:1542``). Values set
+                # before ``insertByName`` are dropped, so refuse before inserting.
+                protected_name = _protected_sheet_name(ctx.doc)
+                if protected_name is not None:
+                    return self._tool_error(
+                        f"Sheet '{protected_name}' is protected. LibreOffice doesn't allow new colors "
+                        "for rules while a sheet is protected. "
+                        'Pass style with an existing cell style such as "Good" or "Bad".',
+                        code="CELLS_PROTECTED",
+                    )
+                if st is None:
+                    st = ctx.doc.createInstance("com.sun.star.style.CellStyle")
+                    cell_styles.insertByName(resolved_style, st)
+                # Re-apply properties on reuse so user edits to the hidden style do not stick.
+                if bg is not None:
+                    st.setPropertyValue("CellBackColor", bg)
+                    clear_complex_color(st, "CellBackgroundComplexColor", doc=ctx.doc)
+                if font is not None:
+                    st.setPropertyValue("CharColor", font)
+                    clear_complex_color(st, "CharComplexColor", doc=ctx.doc)
+                if bold is not None:
+                    st.setPropertyValue("CharWeight", FontWeight.BOLD if bold else FontWeight.NORMAL)
+                # Hidden keeps the Styles deck clean while Calc's Conditional Formatting dialog
+                # still lists the style (condformatdlgentry.cxx FillStyleListBox uses SfxStyleSearchBits::All,
+                # include/svl/style.hxx). Style insertion is not undoable (styleuno.cxx
+                # ScStyleFamilyObj::insertByName), so Ctrl+Z removes the rule and leaves the unused style.
+                st.setPropertyValue("Hidden", True)
         else:
             assert isinstance(style_name, str)
             resolved_style = style_name

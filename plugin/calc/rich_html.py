@@ -44,7 +44,7 @@ from plugin.framework.scratch_writer import (
 )
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView
+from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView, merged_areas
 from plugin.calc.manipulator import (
     CellManipulator,
     check_editable,
@@ -298,29 +298,6 @@ def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
     return cols, max(1, rows)
 
 
-def _merged_ranges_in(
-    sheet: Any, col: int, row: int, end_col: int, end_row: int
-) -> list[tuple[int, int, int, int]]:
-    """Merged ranges overlapping ``(col, row)..(end_col, end_row)`` (clamped to sheet bounds)."""
-    target = sheet.getCellRangeByPosition(col, row, end_col, end_row)
-    cursor = sheet.createCursorByRange(target)
-    cursor.collapseToMergedArea()
-    if not cursor.getIsMerged():
-        return []
-    bounds = cursor.getRangeAddress()
-    seen: list[tuple[int, int, int, int]] = []
-    for r in range(bounds.StartRow, bounds.EndRow + 1):
-        for c in range(bounds.StartColumn, bounds.EndColumn + 1):
-            if any(c1 <= c <= c2 and r1 <= r <= r2 for c1, r1, c2, r2 in seen):
-                continue
-            cell_cursor = sheet.createCursorByRange(sheet.getCellByPosition(c, r))
-            cell_cursor.collapseToMergedArea()
-            addr = cell_cursor.getRangeAddress()
-            if addr.EndColumn > addr.StartColumn or addr.EndRow > addr.StartRow:
-                seen.append((addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow))
-    return seen
-
-
 def _unmerge_ranges(sheet: Any, merged: list[tuple[int, int, int, int]]) -> None:
     """Unmerge *merged* before pasting so RTF2Doc cannot leave stale ScMF::Hor/Ver flags.
 
@@ -540,7 +517,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         # test (sc/source/ui/docshell/docfunc.cxx), so it would unmerge locked cells whose
         # paste and re-merge are then refused; when the paste does run on a protected sheet
         # it locks the cells it writes, so the re-merge would be refused anyway.
-        merged = [] if is_protected else _merged_ranges_in(sheet, addr.Column, addr.Row, end_col, end_row)
+        merged = [] if is_protected else list(merged_areas(sheet, addr.Column, addr.Row, end_col, end_row))
 
         # Hidden Writer docs must not use getViewCursor() — it can crash the
         # process (no real view). Select after the guard paragraph with a text

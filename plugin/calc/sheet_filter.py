@@ -24,18 +24,24 @@
 
 from __future__ import annotations
 
+import io
 import logging
+import re
+import zipfile
 from typing import TYPE_CHECKING, Any
+
 import uno
 
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import query_interface, range_args
+from plugin.calc.manipulator import check_editable
 from plugin.calc.sheet_filter_criteria import (
     FILTER_OPERATOR2_LABELS,
     parse_sheet_filter_criterion,
 )
 from plugin.framework.errors import ToolExecutionError, make_tool_ok, uno_read
+from plugin.framework.uno_context import create_property_value
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -116,6 +122,58 @@ def _filter_descriptor(
     return xf, fd, fd2
 
 
+def _sheet_protection_allows_autofilter(ctx: ToolContext, cell_range: Any) -> bool:
+    """True when the live sheet's Protect Sheet settings allow AutoFilter.
+
+    UNO exposes ``isProtected`` and not the per-option flags. An ODS copy
+    (``calc8``) asks to re-type SHA-512 sheet passwords
+    (``ScDocShell::SaveAs``, ``sc/source/ui/docshell/docsh.cxx:1899``) and
+    omits ``loext:table-protection`` when LibreOffice saves plain ODF 1.3,
+    so the option is read from an in-memory xlsx copy. LibreOffice writes
+    ``autoFilter="false"`` when Use AutoFilter is on
+    (``XclExpSheetProtection::SaveXml``, ``sc/source/filter/excel/excrecds.cxx:464``).
+    The worksheet part number is the sheet index plus one
+    (``sc/source/filter/excel/excdoc.cxx:696``).
+    """
+    # xlsx export temporarily renames sheet names longer than 31 UTF-16 units
+    # (``XclExpXmlStream::validateTabNames`` uses ``OUString::getLength()``,
+    # ``sc/source/filter/excel/xestream.cxx:1218``). LibreOffice counts UTF-16
+    # units, so an emoji is two. A formula waiting to recalculate that names
+    # the sheet in text, such as INDIRECT, can keep #REF! after the names
+    # are restored.
+    if any(len(name.encode("utf-16-le")) // 2 > 31 for name in ctx.doc.getSheets().getElementNames()):
+        return False
+    manager = ctx.ctx.getServiceManager()
+    written = manager.createInstance("com.sun.star.io.SequenceOutputStream")
+    ctx.doc.storeToURL(
+        "private:stream",
+        (
+            create_property_value("FilterName", "Calc MS Excel 2007 XML"),
+            create_property_value("OutputStream", written),
+        ),
+    )
+    part = f"xl/worksheets/sheet{cell_range.getRangeAddress().Sheet + 1}.xml"
+    with zipfile.ZipFile(io.BytesIO(bytes(written.getWrittenBytes()))) as archive:
+        tag = re.search(rb"<sheetProtection\b[^>]*>", archive.read(part))
+    return tag is not None and b'autoFilter="false"' in tag.group(0)
+
+
+def _refuse_protected_filter(ctx: ToolContext, cell_range: Any) -> None:
+    """Refuse filter edits on a protected sheet unless Use AutoFilter is on.
+
+    Calc's Data menu disables AutoFilter in that case
+    (``ScCellShell::GetDBState``, ``sc/source/ui/view/cellsh2.cxx:1186``).
+    ``ScCellRangeObj::filter`` (``sc/source/ui/unoobj/cellsuno.cxx:5323``) does not
+    check protection, so the UNO call would hide rows anyway.
+    """
+    sheet = cell_range.getSpreadsheet()
+    if not sheet.isProtected():
+        return
+    if _sheet_protection_allows_autofilter(ctx, cell_range):
+        return
+    check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+
+
 def _run_filter(
     ctx: ToolContext,
     kwargs: dict[str, Any],
@@ -132,6 +190,7 @@ def _run_filter(
         has_header=has_header,
     )
     fields = _build_filter_fields2(criteria, range_width=range_width)
+    _refuse_protected_filter(ctx, cell_range)
     fd2.setFilterFields2(fields)
     xf.filter(fd)
     return range_name
