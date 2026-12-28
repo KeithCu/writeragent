@@ -27,7 +27,8 @@ Normalisations (and nothing else):
 - Autostyle names (``P1``, ``T1``) are omitted, and automatic numbering style names not present in
   the document's ``NumberingStyles`` family (other than ``"Outline"``) are normalised to ``"<auto>"``.
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
-- A ``ContentControl`` portion keeps its marker, then the snapshot records the inner portions.
+- A ``ContentControl`` is recorded with a start marker, its inner portions, and an end marker.
+  Without the end marker, text at the end of the control reads the same inside and outside.
   LibreOffice leaves the outer portion's string empty and puts those inner runs in a child
   enumeration (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx:818-846``;
   ``SwXContentControl::createEnumeration``, ``unocontentcontrol.cxx:1393``).
@@ -970,9 +971,6 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
     """Runs of one paragraph or content-control portion enumeration."""
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
-    # Text after a content control must stay its own run, even when the look matches
-    # the last inner run; otherwise moving a word in or out of the control is invisible.
-    separate_next_text = False
     while enum_has_more(portions):
         portion = portions.nextElement()
         kind = portion.getPropertyValue("TextPortionType")
@@ -1003,22 +1001,22 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
                 bool(_get(field, "Resolved")),
             ))
         elif kind == "ContentControl":
-            # Keep the marker so unwrapping the control is still a snapshot change, then
-            # record the inner runs LibreOffice hid behind the empty outer portion.
-            runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
+            # Start marker: unwrapping the control is still a snapshot change. Inner runs
+            # follow, because LibreOffice leaves the outer portion's string empty.
+            runs.append((kind, "", True, None))
             runs.extend(_collect_runs(portion.getPropertyValue("ContentControl").createEnumeration(), state))
-            separate_next_text = True
+            # End marker: without it, text at the end of the control reads the same inside and outside.
+            runs.append((kind, "", False, None))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
         elif text := portion.getString():
             if open_ruby is not None:
                 open_ruby[-1] += text
             look = tuple(_read_look(portion, _CHAR, state.include_direct))
-            if not separate_next_text and runs and runs[-1][:2] == ("text", look):
+            if runs and runs[-1][:2] == ("text", look):
                 runs[-1] = ("text", look, runs[-1][2] + text)
             else:
                 runs.append(("text", look, text))
-            separate_next_text = False
     return runs
 
 

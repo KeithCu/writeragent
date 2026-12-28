@@ -1990,6 +1990,21 @@ def test_roundtrip_snapshot_records_content_control_runs_uno(ctx: Any, doc: Any)
     assert snapshot(doc) != before
     assert visible(snapshot(doc)) != before_shown
 
+    # Stretching the control over the bold tail must change the snapshot; the page looks the same.
+    paras = _seed(doc, [("Standard", "Lead INNER tail")])
+    _format(doc, paras[0], 0, 15, "CharWeight", 100.0)
+    _format(doc, paras[0], 10, 5, "CharWeight", 150.0)
+    _wrap_content_control(doc, paras[0], 5, 5)
+    inner_wide, inner_basic, inner_shown = snapshot(doc), snapshot(doc, wide=False), visible(snapshot(doc))
+    paras = _seed(doc, [("Standard", "Lead INNER tail")])
+    _format(doc, paras[0], 0, 15, "CharWeight", 100.0)
+    _format(doc, paras[0], 10, 5, "CharWeight", 150.0)
+    _wrap_content_control(doc, paras[0], 5, 10)
+    moved_wide, moved_basic, moved_shown = snapshot(doc), snapshot(doc, wide=False), visible(snapshot(doc))
+    assert moved_wide != inner_wide, (inner_wide["body"][0]["runs"], moved_wide["body"][0]["runs"])
+    assert moved_basic != inner_basic, (inner_basic["body"][0]["runs"], moved_basic["body"][0]["runs"])
+    assert moved_shown == inner_shown, (inner_shown["body"][0]["runs"], moved_shown["body"][0]["runs"])
+
 
 @native_test
 @with_native_doc("writer")
