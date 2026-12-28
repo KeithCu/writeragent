@@ -104,7 +104,8 @@ def test_parse_cloudflare_url():
     # Generic marketing/doc URLs logged by cloudflared banner must be ignored
     assert parse_cloudflare_url("INF Visit https://www.cloudflare.com to manage tunnels") is None
     assert parse_cloudflare_url("INF Docs at https://developers.cloudflare.com/pages") is None
-    # Token tunnels may log a custom hostname.
+    # The box is the quick tunnel's; its host need not be under trycloudflare.com
+    # because the quick service returns it.
     assert parse_cloudflare_url("INF | https://mcp.example.com") == "https://mcp.example.com"
     assert parse_cloudflare_url("INF connected https://1.1.1.1") is None
     assert parse_cloudflare_url("INF | https://1.1.1.1") is None
@@ -120,10 +121,27 @@ _CLOUDFLARE_TOKEN_CONFIG_LINE = (
 )
 
 
-def test_parse_cloudflare_config():
+_CLOUDFLARE_WILDCARD_THEN_HOST_CONFIG_LINE = (
+    '2026-12-28T10:00:00Z INF Updated to new configuration config="'
+    '{\\"ingress\\":[{\\"hostname\\":\\"*.example.com\\",\\"originRequest\\":{},'
+    '\\"service\\":\\"http://localhost:18765\\"},{\\"hostname\\":\\"wa.example.com\\",'
+    '\\"originRequest\\":{},\\"service\\":\\"http://localhost:18765\\"},'
+    '{\\"service\\":\\"http_status:404\\"}],'
+    '\\"warp-routing\\":{\\"enabled\\":false}}" version=2'
+)
+
+
+def test_parse_cloudflare_config(caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
     assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18765) == "https://wa.example.com"
     assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18766) is None
-    assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE[:90], 18765) is None
+    assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE[:120], 18765) is None
+    # The cut line is unreadable; the warning must not carry the hostname.
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert "wa.example.com" not in caplog.text
+    assert parse_cloudflare_config(_CLOUDFLARE_WILDCARD_THEN_HOST_CONFIG_LINE, 18765) == "https://wa.example.com"
     assert CloudflareProvider().parse_line(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18765) == "https://wa.example.com"
     assert CloudflareProvider().parse_line(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18766) is None
 
@@ -360,6 +378,64 @@ def test_later_tunnel_url_replaces_snippet_same_url_does_not_notify(monkeypatch)
     finally:
         mcp_ui._tested_provider_tunnel_urls.clear()
         mcp_ui._active_settings_dialog_ref = None
+
+
+_CLOUDFLARE_REQUEST_FAILED = (
+    '2026-12-28T10:01:00Z ERR Request failed error="Incoming request ended abruptly: context canceled" dest=%s type=http'
+)
+
+
+def test_token_tunnel_keeps_config_address_when_request_fails(monkeypatch):
+    """A visitor dest= URL must not replace the token tunnel's dashboard hostname."""
+    from plugin.mcp_server.cors import is_safe_host
+
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    stdout_cb_ref: dict = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(stdout_cb_ref=stdout_cb_ref),
+        ),
+    ):
+        assert mgr.start(18765, "cloudflare", provider_token="cf-tok") is True
+        feed = stdout_cb_ref["fn"]
+        assert callable(feed)
+        feed(_CLOUDFLARE_TOKEN_CONFIG_LINE)
+        assert mgr.mcp_public_url() == "https://wa.example.com/mcp"
+        with patch("plugin.mcp_server.current_tunnel", return_value=mgr):
+            assert is_safe_host("wa.example.com")
+        feed(_CLOUDFLARE_REQUEST_FAILED % "https://wa.example.com/mcp?x=https://evil.trycloudflare.com")
+        assert mgr.mcp_public_url() == "https://wa.example.com/mcp"
+        mgr.stop()
+
+
+def test_quick_tunnel_keeps_box_address_when_request_fails(monkeypatch):
+    """A visitor dest= URL must not replace the quick tunnel's box hostname."""
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    stdout_cb_ref: dict = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(
+                stdout_cb_ref=stdout_cb_ref,
+                on_start=lambda _c, _out, err: err
+                and err("2026-12-28T10:00:00Z INF |  https://real.trycloudflare.com                    |"),
+            ),
+        ),
+    ):
+        assert mgr.start(18765, "cloudflare") is True
+        assert mgr.mcp_public_url() == "https://real.trycloudflare.com/mcp"
+        feed = stdout_cb_ref["fn"]
+        assert callable(feed)
+        feed(_CLOUDFLARE_REQUEST_FAILED % "http://real.trycloudflare.com/mcp?x=https://evil.trycloudflare.com")
+        assert mgr.mcp_public_url() == "https://real.trycloudflare.com/mcp"
+        mgr.stop()
 
 
 def test_start_passes_provider_config_per_provider(monkeypatch):

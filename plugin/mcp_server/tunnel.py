@@ -55,10 +55,11 @@ def normalize_provider(name: str | None) -> str:
 
 # ── Provider helpers (pure build/parse) ───────────────────────────────
 
-_CLOUDFLARE_QUICK_URL_RE = re.compile(r"(https://[\w.-]+\.trycloudflare\.com)")
-# cloudflared's route box is a line like "INF |  https://host". Any other
-# https:// on the line (docs, 1.1.1.1, API hosts) must not become the MCP URL.
-_CLOUDFLARE_BANNER_URL_RE = re.compile(r"\|\s*(https://[\w.-]+)")
+# RunQuickTunnel writes the public host in a box line like "INF |  https://host"
+# (cmd/cloudflared/tunnel/quick_tunnel.go:215). Request-failure lines carry dest=
+# URLs a visitor controls (connection/quic_connection.go:211), and this address
+# is also the allowed Host the MCP server accepts.
+_CLOUDFLARE_BOX_URL_RE = re.compile(r"^(?:\S+ )?INF \|\s*(https://[\w.-]+)")
 _BORE_URL_RE = re.compile(r"listening at ([\w.\-]+:\d+)")
 # Real `tailscale funnel` (cmd/tailscale/cli/serve_v2.go messageForPort,
 # msgFunnelAvailable) prints the header and the URL on different lines:
@@ -113,13 +114,14 @@ def _cloudflare_host_ok(url: str) -> bool:
 
 
 def parse_cloudflare_url(line: str) -> Optional[str]:
-    """Quick-tunnel host, or a hostname printed in cloudflared's route box."""
-    quick = _CLOUDFLARE_QUICK_URL_RE.search(line)
-    if quick and _cloudflare_host_ok(quick.group(1)):
-        return quick.group(1)
-    banner = _CLOUDFLARE_BANNER_URL_RE.search(line)
-    if banner and _cloudflare_host_ok(banner.group(1)):
-        return banner.group(1)
+    """Quick-tunnel hostname from cloudflared's route box.
+
+    The box is written only by RunQuickTunnel (quick_tunnel.go:215). The host
+    need not be under trycloudflare.com because the quick service returns it.
+    """
+    match = _CLOUDFLARE_BOX_URL_RE.search(line)
+    if match and _cloudflare_host_ok(match.group(1)):
+        return match.group(1)
     return None
 
 
@@ -143,13 +145,14 @@ def parse_cloudflare_config(line: str, port: int) -> Optional[str]:
             service = rule["service"]
             if service.endswith(suffix):
                 hostname = rule.get("hostname")
-                if hostname:
-                    return "https://%s" % hostname
-                return None
-    except (json.JSONDecodeError, TypeError, ValueError, KeyError, AttributeError):
+                # cloudflared allows *.example.com as a rule hostname
+                # (ingress/ingress.go:182, :484); a wildcard is not a usable address.
+                if not hostname or hostname.startswith("*"):
+                    continue
+                return "https://%s" % hostname
+    except (TypeError, ValueError, KeyError, AttributeError):
         # The public hostname is a credential, so the unreadable line stays out of the log.
         log.warning("Could not read Cloudflare tunnel configuration")
-        return None
     return None
 
 
