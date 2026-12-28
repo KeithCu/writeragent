@@ -1371,7 +1371,7 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     assert uno_word.getPropertyValue("CharPosture") == ITALIC
     assert float(uno_word.getPropertyValue("CharWeight")) == 100.0
 
-    # A sentence in a character style keeps that style on text after a nested replace.
+    # A sentence in a character style keeps that style on text after a two-paragraph replace.
     styles = doc.getStyleFamilies().getByName("CharacterStyles")
     if not styles.hasByName("Defined"):
         style = doc.createInstance("com.sun.star.style.CharacterStyle")
@@ -1392,6 +1392,28 @@ def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc:
     two = find_first(doc, "Two")
     assert two.getPropertyValue("CharStyleName") == "Defined", two.getPropertyValue("CharStyleName")
     assert two.getPropertyValue("CharPosture") == ITALIC
+
+    # <strong> over a shaded word keeps the word's font.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharFontName", "DejaVu Sans")
+    paid.setPropertyValue("CharShadingValue", 0)
+    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert paid.getPropertyValue("CharFontName") == "DejaVu Sans", paid.getPropertyValue("CharFontName")
+    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
+
+    # A hand-set colour on a character style stays after <b>.
+    styles.getByName("Defined").setPropertyValue("CharColor", 0x0000FF)
+    reset_body(doc, ctx, "Net Amount")
+    amount = find_first(doc, "Net Amount")
+    amount.setPropertyValue("CharStyleName", "Defined")
+    amount.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<b>Net Amount</b>")
+    assert res.get("status") == "ok", res
+    amount = find_first(doc, "Net Amount")
+    assert int(amount.getPropertyValue("CharColor")) == 0xFF0000, amount.getPropertyValue("CharColor")
 
     # Nested <strong> and <em> keep both looks over a word that is directly not bold.
     for content in ("<strong><em>$700</em></strong>", "<em><strong>$700</strong></em>"):

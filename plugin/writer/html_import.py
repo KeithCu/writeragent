@@ -1489,19 +1489,18 @@ def _char_style_props(model: Any, style_names: Sequence[str], names: Sequence[st
     Tags such as ``<code>``, ``<strong>`` and ``<em>`` get font, weight or posture from a
     character style, which a text portion's ``getPropertyStates`` does not report as direct.
     Nested tags leave every style on ``CharStyleNames``; ``CharStyleName`` names only the last.
-    ``CharStyleName`` is not a property of a character style
-    (``SwXStyle::getPropertyStates``, ``sw/source/core/unocore/unostyle.cxx:2641-2642``).
+    A text run has names a character style lacks, so each style is asked only for the names
+    it has (``SwXStyle::getPropertyStates``, ``sw/source/core/unocore/unostyle.cxx:2641-2642``).
     """
-    wanted = tuple(name for name in names if name != "CharStyleName")
-    if not style_names or not wanted:
+    if not style_names or not names:
         return set()
     found: set[str] = set()
     families = model.getStyleFamilies().getByName("CharacterStyles")
     for style_name in style_names:
-        if not style_name:
-            continue
         style = families.getByName(style_name)
         keep_style_alive(style)
+        info = style.getPropertySetInfo()
+        wanted = tuple(name for name in names if info.hasPropertyByName(name))
         found.update(
             name
             for name, state in zip(wanted, style.getPropertyStates(wanted))
@@ -1561,8 +1560,16 @@ def _apply_missing_char_props(
                 states = portion.getPropertyStates(keys)
                 # CharStyleNames is void when the text node has no attributes
                 # (FN_UNO_CHARFMT_SEQUENCE, sw/source/core/unocore/unocrsrhelper.cxx:744-750).
+                # The old text's own style must not win over direct changes made on top of it.
+                own_style = names.get("CharStyleName")
                 style_props = _char_style_props(
-                    model, portion.getPropertyValue("CharStyleNames") or (), keys
+                    model,
+                    tuple(
+                        style_name
+                        for style_name in (portion.getPropertyValue("CharStyleNames") or ())
+                        if style_name != own_style
+                    ),
+                    keys,
                 )
                 # DrawBackBrush paints CharHighlight when it is set and only then CharBackColor
                 # (sw/source/core/text/inftxt.cxx:1329-1337). The import leaves CharBackColor
