@@ -1850,8 +1850,12 @@ def test_off_caller_timeout_cancels_worker_and_releases_lock() -> None:
     _ready_runtime(client)
 
     t0 = time.monotonic()
-    with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
+        patch("plugin.writer.locale.harper.harper_ensure_ready_async") as mock_ensure,
+    ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
+    mock_ensure.assert_called_once()
     assert time.monotonic() - t0 < 3.0
     assert harper_module.runtime.lock.acquire(timeout=0.5)
     harper_module.runtime.lock.release()

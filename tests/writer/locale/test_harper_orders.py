@@ -447,6 +447,10 @@ def _run_orders(
 
 
 def _patch_harper(monkeypatch: pytest.MonkeyPatch) -> None:
+    leftover = _join_harper_threads()
+    assert not leftover, (
+        f"Harper start job left over from an earlier test: {leftover}"
+    )
     monkeypatch.setattr(harper_module, "_LINT_BUDGET_SEC", 1.0)
     monkeypatch.setattr(harper_module, "_DIALOG_LINT_BUDGET_SEC", 1.0)
     monkeypatch.setattr(harper_module, "_INIT_BUDGET_SEC", 1.0)
