@@ -10,6 +10,7 @@ worker / trusted RPC path used by LanguageTool and Vale).
 
 from __future__ import annotations
 
+import collections
 import enum
 import logging
 import os
@@ -114,6 +115,7 @@ def _harper_lsp_settings(bcp47: str, user_config_dir: str) -> dict[str, Any]:
 
 
 _HARPER_FAIL_COOLDOWN_SEC = 30.0
+_MAX_LINT_FAILURES = 3
 
 
 class HarperRuntimeState(enum.Enum):
@@ -142,6 +144,7 @@ class HarperRuntime:
     state: HarperRuntimeState
     failed_at: float
     linting_client: HarperLSClient | None
+    failed_lints: collections.Counter[str]
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -149,6 +152,7 @@ class HarperRuntime:
         self.state = HarperRuntimeState.IDLE
         self.failed_at = 0.0
         self.linting_client = None
+        self.failed_lints = collections.Counter()
 
     def shutdown(self) -> None:
         """Close every cached harper-ls client.
@@ -170,6 +174,7 @@ class HarperRuntime:
         try:
             clients = list(self.clients.values())
             self.clients.clear()
+            self.failed_lints.clear()
             self.state = HarperRuntimeState.IDLE
             self.failed_at = 0.0
         finally:
@@ -568,18 +573,18 @@ class HarperLSClient:
             else:
                 self._write(_lsp_response(msg["id"], None))
 
-    def _send_request(self, method: str, params: dict[str, Any], *, deadline: float) -> dict[str, Any] | None:
+    def _send_request(self, method: str, params: dict[str, Any], *, deadline: float) -> dict[str, Any]:
         self.request_id += 1
         req_id = self.request_id
         self._write(_lsp_request(req_id, method, params))
 
         while _deadline_remaining(deadline) > 0:
             msg = self._read_and_handle(deadline)
-            if not msg:
-                break
+            if msg is None:
+                raise RuntimeError(f"harper-ls closed before {method} response")
             if msg.get("id") == req_id:
                 return msg
-        return None
+        raise TimeoutError("Harper LSP operation timed out")
 
     def _sync_document(self, text: str, version: int) -> None:
         if not self._doc_opened:
@@ -635,20 +640,17 @@ class HarperLSClient:
 
     def _suggestions_for_diagnostic(self, diag: dict[str, Any], deadline: float) -> list[str]:
         suggestions: list[str] = []
-        try:
-            res = self._send_request("textDocument/codeAction", {"textDocument": {"uri": self.uri}, "range": diag["range"], "context": {"diagnostics": [diag]}}, deadline=deadline)
-            if res and isinstance(res.get("result"), list):
-                for action in res["result"]:
-                    if action.get("kind") == "quickfix":
-                        edit = action.get("edit", {})
-                        changes = edit.get("changes", {})
-                        for change_list in changes.values():
-                            for chg in change_list:
-                                new_text = chg.get("newText")
-                                if new_text is not None and new_text not in suggestions:
-                                    suggestions.append(new_text)
-        except Exception:
-            log.exception("[harper] Failed to fetch codeActions")
+        res = self._send_request("textDocument/codeAction", {"textDocument": {"uri": self.uri}, "range": diag["range"], "context": {"diagnostics": [diag]}}, deadline=deadline)
+        if isinstance(res.get("result"), list):
+            for action in res["result"]:
+                if action.get("kind") == "quickfix":
+                    edit = action.get("edit", {})
+                    changes = edit.get("changes", {})
+                    for change_list in changes.values():
+                        for chg in change_list:
+                            new_text = chg.get("newText")
+                            if new_text is not None and new_text not in suggestions:
+                                suggestions.append(new_text)
         return suggestions
 
     def lint(
@@ -837,13 +839,19 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         grammar_obs("harper_try_lint_none", reason="lock_timeout", ensure_submitted=False)
         return None
     except Exception:
-        # Do not restart harper-ls (Popen) on the linguistic thread: this walk
-        # returns empty and the background ensure below restarts it. Leave the
-        # state IDLE; FAILED would start the 30 s cooldown and that ensure
-        # call would no-op.
+        # Do not restart harper-ls (Popen) on the linguistic thread: the
+        # background ensure below restarts it. Leave the state IDLE; FAILED
+        # would start the 30 s cooldown and that ensure call would no-op.
+        # After _MAX_LINT_FAILURES consecutive failures on the same text, return
+        # a give-up marker so the caller caches it in memory only (not saved
+        # with the document) and moves on to sentences behind it.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
         runtime.mark_idle()
         harper_ensure_ready_async(user_config_dir, bcp47)
+        runtime.failed_lints[text] += 1
+        if runtime.failed_lints[text] >= _MAX_LINT_FAILURES:
+            log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
+            return {"errors": [], "gave_up": True}
         return None
 
     if res is None:
@@ -851,6 +859,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         if none_reason != "dead_client":
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
         return None
+    runtime.failed_lints.pop(text, None)
     return res
 
 

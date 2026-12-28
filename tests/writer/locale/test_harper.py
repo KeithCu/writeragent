@@ -1418,6 +1418,98 @@ def test_harper_try_lint_returns_none_and_kicks_ensure_on_lint_exception(ensure_
     assert ensure_jobs == ["harper-ensure-ready"]
 
 
+def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: list[str]) -> None:
+    mock_client = MagicMock()
+    mock_client.is_alive.return_value = True
+    mock_client.lint.side_effect = RuntimeError("harper crashed")
+    _ready_runtime(mock_client)
+
+    bad = "Bad sentence that crashes harper."
+    other = "Another sentence."
+    assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) == {"errors": [], "gave_up": True}
+    _ready_runtime(mock_client)
+    assert harper_try_lint(other, "/tmp", bcp47="en-US", ctx=object()) is None
+    assert len(ensure_jobs) == 4
+
+
+def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
+    mock_client = MagicMock()
+    mock_client.is_alive.return_value = True
+    mock_client.lint.side_effect = [
+        RuntimeError("harper crashed"),
+        RuntimeError("harper crashed"),
+        [],
+        RuntimeError("harper crashed"),
+    ]
+    sentence = "Flaky sentence."
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) == {"errors": []}
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    assert len(ensure_jobs) == 3
+
+
+def test_harper_lock_timeout_does_not_count_as_failed_lint(ensure_jobs: list[str]) -> None:
+    harper_module.runtime.lock.acquire()
+    try:
+        with patch("plugin.writer.locale.harper._LINT_BUDGET_SEC", 0.05), \
+             patch("plugin.writer.locale.harper._DIALOG_LINT_BUDGET_SEC", 0.05):
+            for _ in range(3):
+                assert harper_try_lint("Never reached harper.", "/tmp", bcp47="en-US", ctx=object()) is None
+    finally:
+        harper_module.runtime.lock.release()
+    assert ensure_jobs == []
+    assert harper_module.runtime.failed_lints == {}
+
+
+def _publish_one_diagnostic(client: HarperLSClient) -> None:
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": client.uri,
+                "version": 1,
+                "diagnostics": [
+                    {
+                        "code": "SentenceCapitalization",
+                        "message": "Start with capital letter",
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}},
+                    }
+                ],
+            },
+        }
+    )
+
+
+def test_lint_eof_after_publish_diagnostics_raises() -> None:
+    """EOF during codeAction must fail the lint instead of storing empty suggestions."""
+    client = _bare_harper_client()
+    _publish_one_diagnostic(client)
+    client.stdout_queue.put(None)
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(RuntimeError, match="closed before textDocument/codeAction response"):
+        client.lint("this is text.", bcp47="en-US")
+    assert client.proc is None
+
+
+def test_lint_code_action_timeout_raises() -> None:
+    """Timeout during codeAction must fail the lint instead of storing empty suggestions."""
+    client = _bare_harper_client()
+    _publish_one_diagnostic(client)
+    sent: list[str] = []
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
+        client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
+    assert "textDocument/codeAction" in sent
+    assert client.proc is None
+
+
 def _ready_harper_client(lint_side_effect: object) -> MagicMock:
     mock_client = MagicMock()
     mock_client.is_alive.return_value = True
