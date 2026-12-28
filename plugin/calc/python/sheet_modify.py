@@ -307,14 +307,13 @@ class SheetModifyDispatcher(BaseModifyListener):
         self.ctx = ctx
         self.doc = doc
         self.sheet_name = sheet_name
-        # Keep the exact sheet object passed to addModifyListener for two reasons:
-        # detach() must remove the listener from it because
-        # ScTableSheetsObj::GetObjectByName_Impl returns a new ScTableSheetObj on
-        # every call (sc/source/ui/unoobj/docuno.cxx:4240-4246) and each object stores
-        # its own aValueListeners (sc/source/ui/unoobj/cellsuno.cxx:3258-3307); and on
-        # LibreOffice 26.8.3.1 dropping Python's last reference to the sheet stops
-        # modified() callbacks immediately (even in-process, with no disposing()),
-        # despite acquire() in ScCellRangesBase::addModifyListener (cellsuno.cxx:3275).
+        # Keep the exact sheet object passed to addModifyListener, for two reasons.
+        # 1. Since LibreOffice 26.8 (core commit 338b119e23a6) the caller must keep it alive:
+        #    ScCellRangesBase::addModifyListener (sc/source/ui/unoobj/cellsuno.cxx) takes no
+        #    reference. A dropped sheet is destroyed, and modified() stops with no disposing().
+        # 2. detach() must remove the listener from this same object: each sheet object has its
+        #    own listener list, and ScTableSheetsObj::GetObjectByName_Impl
+        #    (sc/source/ui/unoobj/docuno.cxx) returns a new object on every call.
         self.sheet = sheet
 
     def detach(self) -> None:
