@@ -1240,8 +1240,7 @@ def test_handle_waiting_messages_preserves_editor_fifo_across_interleaved_work()
 
 
 def test_handle_waiting_messages_stops_at_wall_clock_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Continuous editor work must stop at _FLUSH_WALL_SEC instead of running unbounded."""
-    monkeypatch.setattr(launch_mod, "_FLUSH_WALL_SEC", 0.08)
+    """Continuous editor work must stop at _marshal_timeout() instead of running unbounded."""
     monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 5.0)
     pe = launch_mod._PERSISTENT_EDITOR
     _reset_persistent_editor()
@@ -1277,10 +1276,12 @@ def test_handle_waiting_messages_stops_at_wall_clock_ceiling(monkeypatch: pytest
         _wait_until_marshal_parked(parked)
 
         pe.executor.post(lambda: ran.append("chat_1"), force_queue=True)
+        # Shorten only the flush wait's ceiling after both reader calls have already taken the real timeout.
+        monkeypatch.setattr(pe, "_marshal_timeout", lambda: 0.08)
 
         pe.handle_waiting_messages()
 
-        # ed_1 exceeded _FLUSH_WALL_SEC so ed_2 and chat_1 must remain queued.
+        # ed_1 exceeded the wall-clock ceiling so ed_2 and chat_1 must remain queued.
         assert ran == ["ed_1"]
         assert pe.executor.pending_work_count() == 2
     finally:
@@ -1288,6 +1289,65 @@ def test_handle_waiting_messages_stops_at_wall_clock_ceiling(monkeypatch: pytest
             pe.executor.process_queue()
         for t in started:
             t.join(5)
+        _reset_persistent_editor()
+
+
+def test_handle_waiting_messages_answers_queued_ask_unsaved() -> None:
+    """A queued ask_unsaved post must be answered inside handle_waiting_messages while chat work stays queued."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    pe.register_session(
+        launch_mod.EditorSessionState("sid", "run_script", {"script_name": "A"}, on_save=MagicMock())
+    )
+
+    MainThread.install(Policy.test_marshal, poke=lambda _mt: None)
+    sent: list[dict[str, object]] = []
+    asked: list[str] = []
+    ran: list[str] = []
+    reply_threads: list[threading.Thread] = []
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        sent.append(dict(message))
+        if message.get("type") == "flush":
+            reply = threading.Thread(
+                target=pe._dispatch_incoming,
+                args=({"type": "flushed", "seq": message.get("seq")},),
+            )
+            reply_threads.append(reply)
+            reply.start()
+
+    pe.send = _send  # type: ignore[method-assign]
+
+    try:
+        pe.executor.post(lambda: ran.append("chat_1"), force_queue=True)
+        reader = threading.Thread(
+            target=pe._dispatch_incoming,
+            args=({"type": "ask_unsaved", "name": "A", "session_id": "sid"},),
+        )
+        reader.start()
+        reader.join(5)
+        assert not reader.is_alive()
+
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", side_effect=lambda _ctx, name: asked.append(name) or "discard"):
+            pe.handle_waiting_messages()
+
+        assert asked == ["A"]
+        assert any(msg.get("type") == "unsaved_choice" and msg.get("choice") == "discard" for msg in sent)
+        assert ran == []
+        assert pe.executor.pending_work_count() == 1
+
+        pe.executor.process_queue()
+        assert ran == ["chat_1"]
+    finally:
+        for reply in reply_threads:
+            reply.join(5)
+        while pe.executor.pending_work_count():
+            pe.executor.process_queue()
         _reset_persistent_editor()
 
 

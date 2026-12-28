@@ -457,7 +457,7 @@ def test_post_pending_full_waits_until_a_slot_opens(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mt, "_PENDING_POST_WAIT_SEC", 2.0)
     executor = mt.MainThread()
     for _index in range(mt._PENDING_POST_CAP):
-        executor._pending_posts.append((lambda: None, (), {}, None))
+        executor._pending_posts.append((lambda: None, (), {}, None, None))
     errors: list[BaseException] = []
     done = threading.Event()
 
@@ -498,7 +498,7 @@ def test_post_pending_full_raises_when_callback_never_arrives(monkeypatch: pytes
     executor._initialized = True
     executor._async_callback_service = None
     for _index in range(mt._PENDING_POST_CAP):
-        executor._pending_posts.append((lambda: None, (), {}, None))
+        executor._pending_posts.append((lambda: None, (), {}, None, None))
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="pending list is full"):
         with (
@@ -1208,9 +1208,9 @@ def test_cancel_drops_pending_posts_for_that_scope_only():
     qe = MainThread()
     scope = SendCancellation()
     other = SendCancellation()
-    qe._pending_posts.append((lambda: None, (), {}, scope))
-    qe._pending_posts.append((lambda: None, (), {}, other))
-    qe._pending_posts.append((lambda: None, (), {}, None))
+    qe._pending_posts.append((lambda: None, (), {}, scope, None))
+    qe._pending_posts.append((lambda: None, (), {}, other, None))
+    qe._pending_posts.append((lambda: None, (), {}, None, None))
     qe.cancel_pending_work(scope)
     assert len(qe._pending_posts) == 2
     assert qe._pending_posts[0][3] is other
@@ -1293,7 +1293,7 @@ def test_pending_post_drops_cancelled_scope_and_binds_live_scope(monkeypatch: py
 
         # Even with a full pending list, a cancelled scope returns without waiting or raising.
         for _idx in range(mt._PENDING_POST_CAP):
-            qe._pending_posts.append((lambda: None, (), {}, None))
+            qe._pending_posts.append((lambda: None, (), {}, None, None))
         qe.post(ran.append, "cancelled-full", bound_scope=cancelled)
         assert len(qe._pending_posts) == mt._PENDING_POST_CAP
         qe._pending_posts.clear()
@@ -1331,16 +1331,16 @@ def test_flush_pending_posts_keeps_original_scope():
     scope = SendCancellation()
     seen: list[object] = []
 
-    def capture(fn, args, kwargs, blocking=True, *, bound_scope=None, **_kw):  # type: ignore[no-untyped-def]
-        seen.append(bound_scope)
+    def capture(fn, args, kwargs, blocking=True, *, bound_scope=None, work_tag=None, **_kw):  # type: ignore[no-untyped-def]
+        seen.append((bound_scope, work_tag))
         return None
 
     qe._enqueue_work = capture  # type: ignore[method-assign]
     qe._initialized = True
     qe._async_callback_service = object()
-    qe._pending_posts.append((lambda: None, (), {}, scope))
+    qe._pending_posts.append((lambda: None, (), {}, scope, "editor_host"))
     qe._flush_pending_posts()
-    assert seen == [scope]
+    assert seen == [(scope, "editor_host")]
 
 
 def test_flush_pending_posts_keeps_unenqueued_tail():
@@ -1363,20 +1363,20 @@ def test_flush_pending_posts_keeps_unenqueued_tail():
     def newcomer() -> str:
         return "newcomer"
 
-    qe._pending_posts.append((first, (), {}, None))
-    qe._pending_posts.append((second, (), {}, None))
-    qe._pending_posts.append((third, (), {}, None))
+    qe._pending_posts.append((first, (), {}, None, None))
+    qe._pending_posts.append((second, (), {}, None, None))
+    qe._pending_posts.append((third, (), {}, None, None))
     real_enqueue = qe._enqueue_work
     calls = {"n": 0}
 
-    def flaky(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True):  # type: ignore[no-untyped-def]
+    def flaky(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True, work_tag=None):  # type: ignore[no-untyped-def]
         calls["n"] += 1
         if calls["n"] > 1:
             # A waiter notified by the swap can append before this raise.
             with qe._pending_lock:
-                qe._pending_posts.append((newcomer, (), {}, None))
+                qe._pending_posts.append((newcomer, (), {}, None, None))
             raise RuntimeError("enqueue failed")
-        return real_enqueue(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke)
+        return real_enqueue(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke, work_tag=work_tag)
 
     qe._enqueue_work = flaky  # type: ignore[method-assign]
     qe._flush_pending_posts()
@@ -1397,7 +1397,7 @@ def test_flush_failure_logs_after_order_lock_released(monkeypatch: pytest.Monkey
     def pending_fn() -> None:
         pass
 
-    qe._pending_posts.append((pending_fn, (), {}, None))
+    qe._pending_posts.append((pending_fn, (), {}, None, None))
 
     class ProbeRLock:
         def __init__(self) -> None:
@@ -1425,7 +1425,16 @@ def test_flush_failure_logs_after_order_lock_released(monkeypatch: pytest.Monkey
 
     fail_exc = RuntimeError("enqueue failed")
 
-    def failing_enqueue(fn: object, args: object, kwargs: object, blocking: bool = True, *, bound_scope: object = None, poke: bool = True) -> object:
+    def failing_enqueue(
+        fn: object,
+        args: object,
+        kwargs: object,
+        blocking: bool = True,
+        *,
+        bound_scope: object = None,
+        poke: bool = True,
+        work_tag: str | None = None,
+    ) -> object:
         raise fail_exc
 
     qe._enqueue_work = failing_enqueue  # type: ignore[method-assign]
@@ -1464,7 +1473,7 @@ def test_execute_post_and_set_context_proceed_when_pending_flush_fails():
     mt.MainThread.install(mt.Policy.test_marshal)
     qe_exec._initialized = True
     qe_exec._async_callback_service = object()
-    qe_exec._pending_posts.append((old, (), {}, None))
+    qe_exec._pending_posts.append((old, (), {}, None, None))
     real_enqueue_exec = qe_exec._enqueue_work
     calls_exec = {"n": 0}
     enqueued_items_exec = []
@@ -1491,16 +1500,16 @@ def test_execute_post_and_set_context_proceed_when_pending_flush_fails():
     mt.MainThread.install(mt.Policy.test_marshal)
     qe_post._initialized = True
     qe_post._async_callback_service = object()
-    qe_post._pending_posts.append((old, (), {}, None))
+    qe_post._pending_posts.append((old, (), {}, None, None))
     real_enqueue_post = qe_post._enqueue_work
     calls_post = {"n": 0}
     enqueued_items_post = []
 
-    def flaky_post(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True):  # type: ignore[no-untyped-def]
+    def flaky_post(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True, work_tag=None):  # type: ignore[no-untyped-def]
         calls_post["n"] += 1
         if calls_post["n"] == 1:
             raise RuntimeError("enqueue failed")
-        item = real_enqueue_post(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke)
+        item = real_enqueue_post(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke, work_tag=work_tag)
         enqueued_items_post.append(item)
         return item
 
@@ -1518,14 +1527,14 @@ def test_execute_post_and_set_context_proceed_when_pending_flush_fails():
     qe_ctx._ctx = ctx_obj
     qe_ctx._initialized = True
     qe_ctx._async_callback_service = object()
-    qe_ctx._pending_posts.append((old, (), {}, None))
+    qe_ctx._pending_posts.append((old, (), {}, None, None))
     calls_ctx = {"n": 0}
 
-    def flaky_ctx(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True):  # type: ignore[no-untyped-def]
+    def flaky_ctx(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True, work_tag=None):  # type: ignore[no-untyped-def]
         calls_ctx["n"] += 1
         if calls_ctx["n"] == 1:
             raise RuntimeError("enqueue failed")
-        return qe_ctx._enqueue_work(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke)
+        return qe_ctx._enqueue_work(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke, work_tag=work_tag)
 
     qe_ctx._enqueue_work = flaky_ctx  # type: ignore[method-assign]
     qe_ctx.set_context(ctx_obj)
@@ -1592,8 +1601,8 @@ def test_flush_pending_posts_order_concurrent_enqueue():
     qe._async_callback_service = object()  # fake callback service
 
     # Pre-populate pending posts
-    qe._pending_posts.append((lambda: "pending1", (), {}, None))
-    qe._pending_posts.append((lambda: "pending2", (), {}, None))
+    qe._pending_posts.append((lambda: "pending1", (), {}, None, None))
+    qe._pending_posts.append((lambda: "pending2", (), {}, None, None))
 
     enqueued_items = []
 
@@ -1639,7 +1648,7 @@ def test_set_context_wakes_pending_posts():
 
     qe = MainThread()
     # Add a pending post
-    qe._pending_posts.append((lambda: "pending", (), {}, None))
+    qe._pending_posts.append((lambda: "pending", (), {}, None, None))
 
     mock_ctx = MagicMock()
     mock_smgr = MagicMock()
@@ -2119,17 +2128,19 @@ def test_pump_tagged_work_queue_selective_fifo_and_no_repoke() -> None:
 
     ex = MainThread()
     ran: list[str] = []
-    ex._enqueue_work(lambda: ran.append("chat_1"), (), {}, blocking=False, poke=False)
-    ex._enqueue_work(lambda: ran.append("ed_1"), (), {}, blocking=False, poke=False, work_tag="editor")
-    ex._enqueue_work(lambda: ran.append("other_1"), (), {}, blocking=False, poke=False, work_tag="other")
-    ex._enqueue_work(lambda: ran.append("ed_2"), (), {}, blocking=False, poke=False, work_tag="editor")
-    ex._enqueue_work(lambda: ran.append("chat_2"), (), {}, blocking=False, poke=False)
+    ex.post(lambda: ran.append("chat_1"), force_queue=True)
+    ex.post(lambda: ran.append("ed_1"), force_queue=True, work_tag="editor")
+    ex.post(lambda: ran.append("other_1"), force_queue=True, work_tag="other")
+    ex.post(lambda: ran.append("ed_2"), force_queue=True, work_tag="editor")
+    ex.post(lambda: ran.append("chat_2"), force_queue=True)
 
     with patch.object(ex, "_poke_main_thread") as mock_poke:
-        drained = pump_tagged_work_queue("editor", max_items=10, executor=ex)
+        drained = 0
+        while pump_tagged_work_queue("editor", executor=ex):
+            drained += 1
         assert drained == 2
         assert ran == ["ed_1", "ed_2"]
-        assert pump_tagged_work_queue("editor", max_items=10, executor=ex) == 0
+        assert pump_tagged_work_queue("editor", executor=ex) is False
         mock_poke.assert_not_called()
 
     assert ex.pending_work_count() == 3
@@ -2140,29 +2151,33 @@ def test_pump_tagged_work_queue_selective_fifo_and_no_repoke() -> None:
 
 def test_pump_tagged_work_queue_skips_off_main_and_cancelled_items() -> None:
     """Tagged pumping is a no-op off-main and skips cancelled tagged items without dropping others."""
-    from plugin.framework.queue_executor import MainThread, pump_tagged_work_queue
+    from plugin.framework.queue_executor import MainThread, Policy, pump_tagged_work_queue
 
+    mt.MainThread.install(Policy.test_marshal, poke=lambda _mt: None)
     ex = MainThread()
     ran: list[str] = []
-    cancelled_item = ex._enqueue_work(lambda: ran.append("cancelled"), (), {}, blocking=False, poke=False, work_tag="editor")
-    cancelled_item.cancelled = True
-    ex._enqueue_work(lambda: ran.append("chat_1"), (), {}, blocking=False, poke=False)
-    ex._enqueue_work(lambda: ran.append("ed_live"), (), {}, blocking=False, poke=False, work_tag="editor")
+    with pytest.raises(TimeoutError):
+        ex.call(lambda: ran.append("cancelled"), timeout=0.01, bound_scope=None, work_tag="editor")
+    ex.post(lambda: ran.append("chat_1"), force_queue=True)
+    ex.post(lambda: ran.append("ed_live"), force_queue=True, work_tag="editor")
 
-    worker_result: list[int] = []
+    worker_result: list[bool] = []
 
     def _worker() -> None:
-        worker_result.append(pump_tagged_work_queue("editor", max_items=10, executor=ex))
+        worker_result.append(pump_tagged_work_queue("editor", executor=ex))
 
     t = threading.Thread(target=_worker)
     t.start()
     t.join(timeout=2.0)
     assert not t.is_alive()
-    assert worker_result == [0]
+    assert worker_result == [False]
     assert ran == []
     assert ex.pending_work_count() == 3
 
-    assert pump_tagged_work_queue("editor", max_items=10, executor=ex) == 2
+    drained = 0
+    while pump_tagged_work_queue("editor", executor=ex):
+        drained += 1
+    assert drained == 2
     assert ran == ["ed_live"]
     assert ex.pending_work_count() == 1
     ex.process_queue()

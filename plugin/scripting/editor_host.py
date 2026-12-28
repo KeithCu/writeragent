@@ -110,13 +110,17 @@ _WEBVIEW_PROBE_CODE_MONACO = _WEBVIEW_PROBE_CODE.replace("    import webview\n",
 
 EDITOR_BACKENDS = ("codemirror", "monaco")
 
-# Tag for editor reader marshalled work so handle_waiting_messages drains only
-# editor save/close/picker/stop/disconnect items and leaves unrelated work queued.
+# Tag for work that handle_waiting_messages drains on warm reopen:
+# - Every blocking reader marshal through _run_on_main, because the reader thread
+#   waits on it and cannot deliver ``flushed`` until it runs.
+# - The ``ask_unsaved`` post, so the picker's unsaved-changes box runs before the
+#   reopen asks its own question.
+# Run completion posts stay untagged because a Run still in flight at reopen is
+# handled by ``run_in_flight``.
 _EDITOR_WORK_TAG = "editor_host"
 
-# Idle budget and total wall-clock ceiling for handle_waiting_messages.
+# Idle budget for handle_waiting_messages; total wall-clock ceiling is self._marshal_timeout().
 _FLUSH_IDLE_SEC = 1.0
-_FLUSH_WALL_SEC = 5.0
 
 
 def selected_editor_backend() -> str:
@@ -648,8 +652,8 @@ class PersistentEditor:
         finish while unrelated work (such as chat tool calls) stays queued in
         FIFO order until the menu command returns. Idle time with no editor work
         queued counts toward ``_FLUSH_IDLE_SEC``; total elapsed time is capped at
-        ``_FLUSH_WALL_SEC``. A missing window or a silent child leaves the open
-        path as it was.
+        one editor marshal budget (``self._marshal_timeout()``). A missing window
+        or a silent child leaves the open path as it was.
         """
         if not self.is_running or self.focused() is None:
             return
@@ -662,19 +666,26 @@ class PersistentEditor:
         except Exception:
             log.exception("Editor flush could not be sent")
             return
-        wall_deadline = time.monotonic() + _FLUSH_WALL_SEC
+        wall_limit = self._marshal_timeout()
+        wall_deadline = time.monotonic() + wall_limit
         idle = 0.0
-        while not done.is_set() and idle < _FLUSH_IDLE_SEC:
+        while True:
             remaining_wall = wall_deadline - time.monotonic()
-            if remaining_wall <= 0:
-                log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", _FLUSH_WALL_SEC)
+            if self.executor.pending_work_count():
+                if remaining_wall <= 0:
+                    log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", wall_limit)
+                    break
+                if pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
+                    continue
+            if done.is_set() or idle >= _FLUSH_IDLE_SEC:
                 break
-            if pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
-                continue
+            if remaining_wall <= 0:
+                log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", wall_limit)
+                break
             wait_sec = min(0.02, _FLUSH_IDLE_SEC - idle, remaining_wall)
             t0 = time.monotonic()
             if done.wait(wait_sec):
-                break
+                continue
             idle += max(wait_sec, time.monotonic() - t0)
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
@@ -802,7 +813,7 @@ class PersistentEditor:
                 log.exception("Editor could not send unsaved_choice")
 
         # post, not execute: the modal box waits on the user, not a timeout.
-        self.executor.post(_ask, bound_scope=None)
+        self.executor.post(_ask, bound_scope=None, work_tag=_EDITOR_WORK_TAG)
 
     def _take_pending(
         self, state: EditorSessionState
