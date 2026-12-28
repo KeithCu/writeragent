@@ -6175,6 +6175,63 @@ def test_table_set_cell_append_keeps_whole_cell_bold_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_append_keeps_paragraph_level_look_uno(ctx, doc):
+    """Appending keeps bold, Arial and 9 point that sit on the cell paragraph, not on its letters."""
+    table = insert_named_table(doc, "ParaLook", 1, 1)
+    cell = table.getCellByName("A1")
+    cell.setString("Onyx12")
+    para = next(iter_elements(cell.createEnumeration()))
+    para.setPropertyValue("CharWeight", 150.0)
+    para.setPropertyValue("CharFontName", "Arial")
+    para.setPropertyValue("CharHeight", 9.0)
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = TableSetCell().execute(tool_ctx, name="ParaLook", cell="A1", text="Onyx12 more")
+    assert res["status"] == "ok", res
+    assert cell.getString() == "Onyx12 more"
+    looks = [
+        (
+            p.getString(),
+            float(p.getPropertyValue("CharWeight")),
+            p.getPropertyValue("CharFontName"),
+            float(p.getPropertyValue("CharHeight")),
+        )
+        for p in _cell_text_portions(cell)
+    ]
+    assert looks and all(
+        weight == 150.0 and font == "Arial" and height == 9.0
+        for _text, weight, font, height in looks
+    ), looks
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_append_keeps_heading_style_run_uno(ctx, doc):
+    """Appending in a Heading 1 cell leaves one run and does not stamp the style as direct formatting."""
+    table = insert_named_table(doc, "HeadingLook", 1, 1)
+    cell = table.getCellByName("A1")
+    cell.setString("Onyx12")
+    para = next(iter_elements(cell.createEnumeration()))
+    para.setPropertyValue("ParaStyleName", "Heading 1")
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    res = TableSetCell().execute(tool_ctx, name="HeadingLook", cell="A1", text="Onyx12 more")
+    assert res["status"] == "ok", res
+    assert cell.getString() == "Onyx12 more"
+    portions = list(_cell_text_portions(cell))
+    assert len(portions) == 1, [p.getString() for p in portions]
+    run = portions[0]
+    assert run.getString() == "Onyx12 more"
+    direct = [
+        name
+        for name in ("CharWeight", "CharFontName", "CharHeight")
+        if run.getPropertyState(name).value == "DIRECT_VALUE"
+    ]
+    assert not direct, direct
+
+
+@native_test
 def test_table_set_cell_append_keeps_red_underline_uno(ctx):
     """Appending after a red underline keeps the underline colour on the new text."""
     underline = '<w:u w:val="single" w:color="FF0000"/>'
