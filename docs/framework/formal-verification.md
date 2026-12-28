@@ -498,7 +498,7 @@ Maintain a `verification_status.json` file tracking which components have been v
 21. **`plugin/chatbot/skills.py`** — `HUMANIZER_GUIDANCE` constant ([`tests/chatbot/test_skills.py`](../../tests/chatbot/test_skills.py))
 22. **`plugin/chatbot/research_cache_fluff.py`** — `translated_research_cache_fluff` ([`tests/chatbot/test_web_research_cache.py`](../../tests/chatbot/test_web_research_cache.py))
 23. **`plugin/chatbot/web_research_cache.py`** — `snowball_lang_from_locale_tag`, `parse_research_cache_key`, `format_research_cache_key`, `research_cache_similarity` ([`tests/chatbot/test_chatbot_pure_verification.py`](../../tests/chatbot/test_chatbot_pure_verification.py))
-24. **`plugin/scripting/import_policy.py`** — `policy_blocked_imports`, `venv_blocked_modules`, `format_venv_import_policy_for_prompt` ([`tests/scripting/test_import_policy.py`](../../tests/scripting/test_import_policy.py))
+24. **`plugin/scripting/import_policy.py`** — `format_venv_import_policy_for_prompt` ([`tests/scripting/test_import_policy.py`](../../tests/scripting/test_import_policy.py))
 25. **`plugin/scripting/config_limits.py`** — `python_exec_timeout` ([`tests/scripting/test_config_limits.py`](../../tests/scripting/test_config_limits.py))
 26. **`plugin/scripting/calc_range.py`** — `ensure_rectangular_2d`, `pack_calc_range_envelope` ([`tests/scripting/test_calc_range.py`](../../tests/scripting/test_calc_range.py)); **`plugin/scripting/venv/coerce.py`** — `dedupe_column_names` ([`tests/scripting/test_coerce.py`](../../tests/scripting/test_coerce.py))
 27. **`plugin/scripting/helper_domain.py`** — `ScriptFacts` ([`tests/scripting/test_helper_domain.py`](../../tests/scripting/test_helper_domain.py))

@@ -104,6 +104,37 @@ def test_parse_ps() -> None:
     assert lo_kill._parse_ps(text) == [(101, "soffice.bin", ["/usr/lib/libreoffice/program/soffice.bin", "-env:UserInstallation=file:///t/a", "--headless"]), (7, "init", ["init"])]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps output")
+def test_parse_ps_path_with_spaces(tmp_path: Path) -> None:
+    prog = tmp_path / "My  LO - dev" / "program"
+    prog.mkdir(parents=True)
+    soffice = prog / "soffice"
+    soffice_bin = prog / "soffice.bin"
+    oosplash = prog / "oosplash"
+    for path in (soffice, soffice_bin, oosplash):
+        path.touch()
+    text = "\n".join([
+        f"  101 {oosplash}",
+        f"  102 {soffice_bin} -env:UserInstallation=file:///t/a%20b --headless",
+        f"  103 {soffice} /tmp/doc.odt",
+        f"  104 {soffice_bin} report.odt",
+        f"  105 {soffice_bin} private:factory/swriter",
+        "  201 /usr/bin/vim program/soffice",
+        "  202 /bin/bash ./dbg.sh program/soffice --writer",
+        f"  203 /usr/bin/python3 {soffice_bin}",
+        "  204 /tmp/my soffice dir/python3 -c foo",
+    ])
+    parsed = lo_kill._parse_ps(text)
+    assert parsed[:5] == [
+        (101, "oosplash", [str(oosplash)]),
+        (102, "soffice.bin", [str(soffice_bin), "-env:UserInstallation=file:///t/a%20b", "--headless"]),
+        (103, "soffice", [str(soffice), "/tmp/doc.odt"]),
+        (104, "soffice.bin", [str(soffice_bin), "report.odt"]),
+        (105, "soffice.bin", [str(soffice_bin), "private:factory/swriter"]),
+    ]
+    assert [name for _pid, name, _args in parsed[5:]] == ["vim", "bash", "python3", "my"]
+
+
 def test_parse_cim() -> None:
     text = '4242\tsoffice.bin\t"C:\\Program Files\\LibreOffice\\program\\soffice.bin" "-env:UserInstallation=file:///C:/T/a%20b" --headless\r\n4\tSystem\t\r\n'
     procs = lo_kill._parse_cim(text)

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
 
 from plugin.doc.text_helpers import get_selection_text
 from plugin.framework.doc_type import DocumentType, get_document_type
+from plugin.framework.errors import BlockingWaitStopped
 from plugin.framework.i18n import N_, _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope, SendEvent, SendEventKind
@@ -842,6 +843,8 @@ def run_slash_compact_sync(
                 focus=focus or None,
                 cancel=cancel,
             )
+    except BlockingWaitStopped:
+        return "\n" + _("Compaction cancelled.") + "\n", "stopped"
     except Exception as exc:
         mapped = auth_line_for_error(exc)
         if mapped:

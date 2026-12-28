@@ -52,7 +52,7 @@ echo "LO stderr  -> $LOG_FILE"
 echo "Plugin log -> $PLUGIN_LOG"
 
 # Kill existing instances
-pkill -f soffice 2>/dev/null
+python3 "$SCRIPT_DIR/lo_kill.py" --all
 sleep 2
 
 LO_ARGS=""

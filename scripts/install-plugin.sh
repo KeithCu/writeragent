@@ -59,7 +59,7 @@ is_lo_running() {
 stop_libreoffice() {
     echo "[*] Closing LibreOffice..."
     for attempt in 1 2 3; do
-        pkill -f soffice 2>/dev/null || true
+        python3 "$SCRIPT_DIR/lo_kill.py" --all || true
         sleep 2
         if ! is_lo_running; then
             echo "[OK] LibreOffice closed"

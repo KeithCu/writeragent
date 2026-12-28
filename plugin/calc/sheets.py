@@ -42,6 +42,7 @@ from plugin.calc.calc_utils import (
     has_explicit_self_ref,
     retarget_copied_tokens,
     restore_copied_formulas,
+    restore_copied_named_ranges,
 )
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
@@ -393,34 +394,6 @@ def _make_formula_parser(doc: Any, *, english: bool) -> Any:
     return parser
 
 
-def _restore_copied_named_ranges(doc: Any, src_sheet: Any, dst_sheet: Any, src_idx: int, dst_idx: int) -> list[str]:
-    """Fix sheet-local named ranges on *dst_sheet* shifted by ``ScDocument::CopyTab``."""
-    unfixed: list[str] = []
-    src_nrs = src_sheet.NamedRanges
-    dst_nrs = dst_sheet.NamedRanges
-    doc_nrs = doc.NamedRanges
-    for name in dst_nrs.getElementNames():
-        if src_nrs.hasByName(name):
-            src_nr = src_nrs.getByName(name)
-        elif doc_nrs.hasByName(name):
-            # ScDocument::CopyTab copies used global names to local names on the new tab
-            # (bGlobalNamesToLocal = true, sc/source/core/data/documen2.cxx:918-923), and
-            # ScRangeName::CopyUsedNames (sc/source/core/tool/rangenam.cxx:794) rebases
-            # them from *src_idx* to *dst_idx* regardless of the global name's own reference sheet.
-            src_nr = doc_nrs.getByName(name)
-        else:
-            continue
-        dst_nr = dst_nrs.getByName(name)
-        fixed = retarget_copied_tokens(src_nr.getTokens(), dst_nr.getTokens(), src_idx, dst_idx, self_abs_to_dst=True)
-        if fixed is None:
-            continue
-        before = str(dst_nr.getContent())
-        dst_nr.setTokens(fixed)
-        if str(dst_nr.getContent()) == before:
-            unfixed.append(f"named range '{name}'")
-    return unfixed
-
-
 def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
     """True when any rectangle in *addrs_a* intersects any rectangle in *addrs_b*."""
     for a in addrs_a:
@@ -631,7 +604,7 @@ def _restore_copied_sheet_refs(doc: Any, src_sheet: Any, dst_sheet: Any) -> tupl
     api_parser = _make_formula_parser(doc, english=True)
     native_parser = _make_formula_parser(doc, english=False)
     unfixed: list[str] = []
-    unfixed.extend(_restore_copied_named_ranges(doc, src_sheet, dst_sheet, src_idx, dst_idx))
+    unfixed.extend(restore_copied_named_ranges(doc, src_sheet, dst_sheet, src_idx, dst_idx))
     unfixed.extend(restore_copied_formulas(src_sheet, dst_sheet, retarget_self=True))
     cf_unfixed, unchecked = _restore_copied_conditional_formats(
         src_sheet, dst_sheet, src_idx, dst_idx, api_parser, native_parser
