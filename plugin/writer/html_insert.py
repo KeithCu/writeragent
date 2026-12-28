@@ -51,8 +51,10 @@ def _insert_block_at_cursor(
     character style, open a fresh empty paragraph before it and keep only the direct character
     formatting shared by the whole host paragraph (without its bold or character style), so the
     new blocks match the surrounding paragraph look without inheriting the lead-in's bold or
-    character style. The original paragraph (with its runs, links, and bookmarks) is untouched,
-    and the opened paragraph is dropped afterward (or joined forward when nothing was added).
+    character style. The host's numbering restart, start value, and direct keep/split flags stay
+    on the host paragraph, the original paragraph (with its runs, links, and bookmarks) is
+    untouched, and the opened paragraph is dropped afterward (or joined forward when nothing was
+    added).
     """
     if html_import.starts_with_char_formatting(cursor):
         text_obj = cursor.getText()
@@ -63,10 +65,20 @@ def _insert_block_at_cursor(
             for name, value in html_import.uniform_direct_char_props(host).items()
             if not name.startswith("CharWeight") and name != "CharStyleName"
         }
+        # The break below moves the numbering restart and direct keep/split flags onto the opened
+        # paragraph, so read them first and put them back on the host paragraph.
+        saved = html_import.capture_split_start_attrs(model, cursor)
+        # LibreOffice's Redo does not replay a restored uncounted flag here, and restoring it
+        # renumbers an inserted list.
+        saved.pop("NumberingIsNumber", None)
         text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.gotoPreviousParagraph(False)
         reset_direct_char_formatting(cursor, keep)
         leftover = text_obj.createTextCursorByRange(cursor.getStart())
+        if saved:
+            host.gotoRange(cursor.getStart(), False)
+            host.gotoNextParagraph(False)
+            html_import.restore_split_start_attrs(model, text_obj, cursor, host, saved, clear_first=True)
         report = html_import.insert_mixed_or_plain_html(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=exit_list
         )
