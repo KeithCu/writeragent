@@ -23,8 +23,6 @@ import time
 import unittest
 from typing import Any
 
-from com.sun.star.beans import PropertyValue
-
 from plugin.chatbot.dialogs import set_control_text
 from plugin.chatbot.sidebar_test_hooks import (
     adopt_chat_sidebar,
@@ -61,7 +59,7 @@ from tests.chatbot.sidebar_click_checks import (
 _WRITER_RECT = (0, 0, 1100, 1020)
 _CALC_RECT = (1100, 0, 1100, 1020)
 _POSSIZE_ALL = 15
-_CALIBRATION_OFFSETS = (21, 0, 24, 18, 27, 15, 30, 12, 33, 36, 6, -21)
+_CALIBRATION_OFFSETS = (0, 21, 24, 18, 27, 15, 30, 12, 33, 36, 6, -21)
 _CALIBRATION_EDGE_INSET = 4
 _SEND_CONFIRM_TIMEOUT_SEC = 10.0
 _MAX_DEBUG_ERROR_LINES = 6
@@ -71,7 +69,7 @@ _writer_doc: Any = None
 _calc_doc: Any = None
 _writer_controls: dict[str, Any] | None = None
 _calc_controls: dict[str, Any] | None = None
-_y_offset: int = 21
+_y_offset: int = 0
 
 
 def _require_env() -> None:
@@ -158,9 +156,12 @@ def _select_mock_model(controls: dict[str, Any]) -> None:
         set_control_text(controls["model_selector"], MOCK_MODEL_ID)
 
 
-def _probe_ask_click(query: Any, x: int, y: int) -> bool:
+def _probe_ask_click(query: Any, x: int, y: int, *, defocus_ctrl: Any) -> bool:
     """Click ``(x, y)``, type one letter, and return True if it lands in *query*."""
     set_control_text(query, "")
+    # Move focus off *query* before clicking so a miss onto a non-focusable
+    # gap or disabled button cannot inherit focus from a prior probe.
+    defocus_ctrl.setFocus()
     time.sleep(0.05)
     _click_point(x, y)
     _xdotool("type", "--delay", "20", "--clearmodifiers", "z")
@@ -175,15 +176,18 @@ def _probe_ask_click(query: Any, x: int, y: int) -> bool:
 
 
 def _calibrate_y_offset(controls: dict[str, Any]) -> int:
-    """Measure the X11 title-bar offset by probing both top and bottom edges of Ask."""
+    """Find the screen y-offset so both top and bottom edges of Ask take focus."""
     query = controls["query"]
+    defocus_ctrl = controls["send"]
     x, y, w, h = _control_screen_rect(query)
     cx = x + w // 2
     inset = min(_CALIBRATION_EDGE_INSET, max(0, (h - 1) // 2))
     top_y = y + inset
     bottom_y = y + h - 1 - inset
     for dy in _CALIBRATION_OFFSETS:
-        if _probe_ask_click(query, cx, top_y + dy) and _probe_ask_click(query, cx, bottom_y + dy):
+        if _probe_ask_click(query, cx, top_y + dy, defocus_ctrl=defocus_ctrl) and _probe_ask_click(
+            query, cx, bottom_y + dy, defocus_ctrl=defocus_ctrl
+        ):
             return dy
     raise RuntimeError("Could not calibrate Ask box y-offset with xdotool (top and bottom edge probe failed)")
 
@@ -283,13 +287,14 @@ def _open_and_adopt_calc(
 
 def _close_calc_via_uno(ctx: Any, calc_doc: Any, writer_doc: Any) -> None:
     """Close Calc with ``.uno:CloseDoc`` (no save prompt), then focus Writer."""
+    # framework/source/dispatch/closedispatcher.cxx ignores saveChanges and only
+    # reads SynchronMode, while SfxObjectShell::PrepareClose (sfx2/source/doc/
+    # objxtor.cxx:591) prompts synchronously whenever IsModified() is true.
+    calc_doc.setModified(False)
     calc_frame = calc_doc.getCurrentController().getFrame()
     smgr = ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
-    prop = PropertyValue()
-    prop.Name = "saveChanges"
-    prop.Value = False
-    helper.executeDispatch(calc_frame, ".uno:CloseDoc", "", 0, (prop,))
+    helper.executeDispatch(calc_frame, ".uno:CloseDoc", "", 0, ())
 
     deadline = time.monotonic() + 15.0
     while time.monotonic() < deadline and find_calc_component(ctx) is not None:
@@ -716,6 +721,7 @@ def _setup_sidebar_clicks(ctx: Any) -> None:
     _select_mock_model(_writer_controls)
 
     _calc_doc, _calc_controls, _writer_controls = _open_and_adopt_calc(ctx, _writer_doc, _writer_controls)
+    _bring_to_front(ctx, _writer_doc)
     _y_offset = _calibrate_y_offset(_writer_controls)
     _reset_writer_doc(_writer_doc)
     _reset_calc_doc(_calc_doc)
