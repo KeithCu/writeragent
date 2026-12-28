@@ -132,7 +132,7 @@ def test_planted_vcl_pump_without_send_scope() -> None:
 
 @pytest.mark.parametrize(
     ("scenario", "seeds", "failure"),
-    [("image_and_chat", (88, 240), "neither an answer nor a chosen tool failure"), ("selection_and_chat", (117, 237), "errored unexpectedly")],
+    [("image_and_chat", (88, 240), "neither an answer nor a chosen tool failure"), ("selection_and_chat", (384, 580), "errored unexpectedly")],
 )
 def test_planted_late_drain_owner_release(scenario: str, seeds: tuple[int, ...], failure: str) -> None:
     # The other chat's send has closed but still owns the pump, so the refusal is a fault.
