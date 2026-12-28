@@ -85,12 +85,7 @@ from plugin.framework.errors import (
     suggest_call,
     uno_read,
 )
-from plugin.doc.text_helpers import (
-    KeepViewSelection,
-    TrackedDeletions,
-    iter_elements,
-    range_contains_table,
-)
+from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.writer import (
     edit_locks,

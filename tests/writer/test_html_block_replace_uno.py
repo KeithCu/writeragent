@@ -902,7 +902,7 @@ def _one_with_subitems_html(html: str) -> str:
 @native_test
 @with_native_doc("writer")
 def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> None:
-    """Writing a table-cell list, One with its sub-items, or that list nested one level deeper, keeps levels and numbers."""
+    """Writing a table-cell list, One with its sub-items, that list nested deeper, an empty outer item, or a doubled wrapper keeps levels."""
     expected = [("xZero", 0, "1."), ("One", 1, "1."), ("Two", 2, "1."), ("Three", 2, "2."), ("Four", 1, "2.")]
     tool_ctx = _seed_cell_clause_list(ctx, doc)
     assert _cell_list_rows(doc) == expected
@@ -929,6 +929,37 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     assert _cell_list_rows(doc) == expected, _cell_list_rows(doc)
     doc.getUndoManager().undo()
     assert _cell_list_rows(doc) == expected
+
+    empty_outer = "<ol><li><ol><li>One<ol><li>Two</li></ol></li></ol></li></ol>"
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=one_html, content=empty_outer)
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [
+        ("xZero", 0, "1."),
+        ("One", 1, "1."),
+        ("Two", 2, "1."),
+        ("Four", 1, "2."),
+    ], _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+    cell_text = doc.getTextTables().getByIndex(0).getCellByName("A1").getText()
+    cursor = cell_text.createTextCursor()
+    cursor.gotoEnd(True)
+    doc.getCurrentController().select(cursor)
+    seeded = ApplyDocumentContent().execute(
+        tool_ctx, target="selection", content="<ol><li>A</li><li>B</li></ol>"
+    )
+    assert seeded.get("status") == "ok", seeded
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    whole = html[html.find("<ol>") : html.rfind("</ol>") + 5]
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=whole,
+        content="<ol><ol><li>A</li></ol><li>B</li></ol>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [("A", 0, "1."), ("B", 0, "2.")], _cell_list_rows(doc)
 
 
 def _checkbox_para_text(doc: Any) -> tuple[str, list[tuple[str, str]]]:
@@ -1064,4 +1095,3 @@ def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> No
     after_text, after_portions = _checkbox_para_text(doc)
     assert after_text == "Approved: ", (after_text, after_portions)
     assert any(kind == "TextFieldStartEnd" for kind, _text in after_portions), after_portions
-    assert after_text.endswith(" "), after_text

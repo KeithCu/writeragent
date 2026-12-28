@@ -82,21 +82,11 @@ def _direct_list_tag(cursor: Any) -> str | None:
     return "ol" if para.getPropertyValue("ListLabelString") else "ul"
 
 
-def _imported_first_list_level(content: str) -> int:
-    """Level the HTML import already gives the first ``<li>``: extra ``<ol>``/``<ul>`` wrappers beyond the outer list."""
-    first_item = re.search(r"<li\b", content, re.IGNORECASE)
-    if first_item is None:
-        return 0
-    wrappers = len(re.findall(r"<(?:ol|ul)\b", content[: first_item.start()], re.IGNORECASE))
-    return max(0, wrappers - 1)
-
-
 def _rejoin_first_list(
     model: Any,
     elems: Sequence[Any],
     records: Sequence[html_import_styles.BlockRecord],
     explicit_auto_rules: Collection[str],
-    content: str,
 ) -> None:
     """Put later items of a kept-layout list back onto the first item's list rule and ``ListId``.
 
@@ -108,18 +98,17 @@ def _rejoin_first_list(
     would turn its bullet into a number or its number into a bullet.
 
     A table-cell read omits ``data-lo-list-level``, so the import counts nested levels from
-    the ``<ol>``/``<ul>`` wrappers in *content*. The first item keeps the level it already
-    had; later items that also have no level token are shifted by that kept level minus the
-    level those wrappers already gave the first item, including an item put back on its
-    imported rule. Writer numbering levels stop at 9 (``sw/inc/swtypes.hxx``, ``MAXLEVEL = 10``).
+    the ``<ol>``/``<ul>`` wrappers. The first item keeps the level it already had; later
+    items that have no level token are shifted by that kept level minus the depth the parsed
+    record gives the first item. Levels stay between 0 and 9 (``sw/inc/swtypes.hxx``,
+    ``MAXLEVEL = 10``).
     """
     if len(elems) < 2 or not supports_service(elems[0], "com.sun.star.text.Paragraph"):
         return
     list_id, num_style = elems[0].getPropertyValues(("ListId", "NumberingStyleName"))
     if not list_id or not num_style:
         return
-    kept = elems[0].getPropertyValue("NumberingLevel") if records and records[0].list_level is None else 0
-    shift = kept - _imported_first_list_level(content)
+    shift = elems[0].getPropertyValue("NumberingLevel") - max(0, records[0].list_depth - 1) if records else 0
     # records[idx] aligns with elems[idx] while every preceding element is a paragraph
     # (records omit tables and drop empty blocks the same way StarWriter import does).
     auto_rule = ""
@@ -156,7 +145,7 @@ def _rejoin_first_list(
             if bool(el.getPropertyValue("ListLabelString")) != numbered:
                 el.setPropertyValues(names, imported)
             if shift and (idx >= len(records) or records[idx].list_level is None):
-                el.setPropertyValue("NumberingLevel", min(9, el.getPropertyValue("NumberingLevel") + shift))
+                el.setPropertyValue("NumberingLevel", max(0, min(9, el.getPropertyValue("NumberingLevel") + shift)))
 
 
 def _host_styles(rng: Any) -> list[html_import_styles.HostStyle | None]:
@@ -716,7 +705,7 @@ def _replace_whole_paragraphs(
     if layout.rejoin_list:
         if new_elems is None:
             new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
-        _rejoin_first_list(model, new_elems, layout.extracted.records, auto_list_rules.values(), content)
+        _rejoin_first_list(model, new_elems, layout.extracted.records, auto_list_rules.values())
     if kept_fields is not None and report.added_content:
         field_restore.restore_flattened_fields(
             model,
