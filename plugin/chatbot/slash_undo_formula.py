@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import plugin.framework.config as config
 from plugin.framework.errors import (
+    CalcError,
     format_error_for_display,
     format_error_message,
     reraise_if_disposed,
@@ -71,6 +72,21 @@ def _header_row_text(header_range: Any) -> str:
     return " | ".join(parts)
 
 
+def _check_formula_cell_editable(model: Any, cell: Any) -> str | None:
+    """Return user-facing error text when *cell* cannot be edited, else None."""
+    # Lazy: UNO-free boundary (manipulator imports UNO constants).
+    from plugin.calc.manipulator import check_editable, not_editable_user_text
+
+    try:
+        check_editable(model, cell_range=cell)
+    except CalcError as exc:
+        msg = not_editable_user_text(exc)
+        if msg is not None:
+            return msg
+        raise
+    return None
+
+
 def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, Any]:
     """Return (prompt, target_cell_address, cell) for the active Calc cell."""
     # Lazy: UNO-free boundary (calc_utils/address_utils import UNO helpers).
@@ -83,6 +99,9 @@ def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, 
     cell = selection_top_left_cell(view, sheet)
     if cell is None:
         raise SlashFormulaPromptError(_("Select a cell first."))
+    not_editable = _check_formula_cell_editable(model, cell)
+    if not_editable is not None:
+        raise SlashFormulaPromptError(not_editable)
     addr = cell.getCellAddress()
     target = format_address(addr.Column, addr.Row)
 
@@ -133,6 +152,12 @@ def insert_slash_formula_on_main(
     if not formula.startswith("="):
         assign_send_outcome(host, "error")
         host.append_output("\n" + formula + "\n")
+        return
+
+    not_editable = _check_formula_cell_editable(model, cell)
+    if not_editable is not None:
+        assign_send_outcome(host, "error")
+        host.append_output("\n" + not_editable + "\n")
         return
 
     formula = to_api(model, formula, cell.getCellAddress())
