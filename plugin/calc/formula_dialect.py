@@ -117,6 +117,7 @@ class FormulaDialects:
         self._excel: Any = None
         self._excel_refs: Any = None
         self._excel_ooo: Any = None
+        self._read_parser: Any = None
         self._default_pos: Any = None
 
     def _ensure_parsers(self) -> None:
@@ -152,6 +153,28 @@ class FormulaDialects:
         """Format *tokens* in Calc's API grammar at *pos* (without a leading ``=``)."""
         self._ensure_parsers()
         return str(self._api.printFormula(tokens, pos))
+
+    def unreadable_parts(self, text: str, pos: Any = None) -> list[str]:
+        """Parts of *text* that Calc's formula parser stores as bad tokens.
+
+        Uses a parser with no custom ``OpCodeMap``. ``_api`` compiles under
+        ``GRAM_EXTERNAL``, where ``[`` in a table reference such as ``Tbl[Amt]``
+        is a bad token (``ScFormulaParserObj::SetCompilerFlags``,
+        ``sc/source/ui/unoobj/tokenuno.cxx``). Named-range content is compiled
+        with ``GRAM_API`` (``ScNamedRangeObj``, ``sc/source/ui/unoobj/nameuno.cxx``).
+        """
+        self._ensure_parsers()
+        if pos is None:
+            if self._default_pos is None:
+                self._default_pos = make_cell_address()
+            pos = self._default_pos
+        if self._read_parser is None:
+            self._read_parser = self._make_parser(self._doc, CONV_OOO, None)
+        return [
+            str(token.Data)
+            for token in self._read_parser.parseFormula(text, pos)
+            if int(token.OpCode) == self._bad
+        ]
 
     def _clean(self, parser: Any, text: str, pos: Any) -> bool:
         tokens = parser.parseFormula(text, pos)
