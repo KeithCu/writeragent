@@ -375,3 +375,21 @@ def test_refuse_while_user_types_allows_when_nobody_can_be_asked():
 
     uno_ctx, doc, _dispatch = _insert_mode_ctx(insert_mode=True, dispatch=None)
     refuse_while_user_types(uno_ctx, doc)
+
+
+def test_refuse_while_user_types_raises_when_pointing_in_formula_mode():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(
+        insert_mode=False, select_all=False, toggle_relative=True
+    )
+    with pytest.raises(CalcError) as raised:
+        refuse_while_user_types(uno_ctx, doc)
+    assert raised.value.code == "USER_IS_TYPING"
+    dispatch.removeStatusListener.assert_called()
+
+
+def test_refuse_while_user_types_allows_when_select_all_and_toggle_relative_are_off():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(
+        insert_mode=False, select_all=False, toggle_relative=False
+    )
+    refuse_while_user_types(uno_ctx, doc)
+    dispatch.removeStatusListener.assert_called()

@@ -191,6 +191,32 @@ def test_document_undo_keeps_calc_range_cursor_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("calc", hidden=False)
+def test_document_undo_keeps_calc_cursor_after_row_insert_uno(ctx, doc):
+    """Undo of a row insert leaves the user's B7 cursor and B5:B9 range in place."""
+    controller = doc.getCurrentController()
+    sheet = controller.getActiveSheet()
+
+    _goto_cell(ctx, controller, "B7")
+    sheet.getRows().insertByIndex(0, 1)
+    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    addr = controller.getSelection().getRangeAddress()
+    assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 6, 1, 6)
+    assert _calc_cursor(controller) == (1, 6)
+
+    _goto_cell(ctx, controller, "$B$5:$B$9")
+    execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
+    execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
+    sheet.getRows().insertByIndex(0, 1)
+    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    addr = controller.getSelection().getRangeAddress()
+    assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 4, 1, 8)
+    assert _calc_cursor(controller) == (1, 6)
+
+
+@native_test
 @with_native_doc("writer")
 def test_document_undo_keeps_writer_cursor_uno(ctx, doc):
     """document_undo of an edit in the last paragraph leaves the caret in the first."""

@@ -25,7 +25,7 @@ import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 
-from plugin.calc.address_utils import format_address, format_range, parse_address, split_sheet_prefix
+from plugin.calc.address_utils import format_address, format_range, index_to_column, parse_address, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
@@ -138,6 +138,7 @@ class PreserveCalcView:
     _controller: Any
     _sheet: Any
     _selection: Any
+    _selection_address: Any
     _cursor: tuple[int, int] | None
 
     def __init__(self, doc: Any, *, when: Callable[[], bool] | None = None) -> None:
@@ -146,6 +147,7 @@ class PreserveCalcView:
         self._controller = None
         self._sheet = None
         self._selection = None
+        self._selection_address = None
         self._cursor = None
 
     def __enter__(self) -> PreserveCalcView:
@@ -156,6 +158,14 @@ class PreserveCalcView:
             # getActiveSheet/getSelection; resolve the attributes inside the lambdas.
             self._sheet = uno_read(lambda: ctrl.getActiveSheet(), None)
             self._selection = uno_read(lambda: ctrl.getSelection(), None)
+            # A live SheetCellRange (a single cell is one too) moves when an undo
+            # inserts or deletes rows or columns; the user's cursor does not.
+            # Saving the address lets restore put the selection back on the same
+            # cells. SheetCellRanges and shapes stay as the live objects.
+            if self._selection is not None and supports_service(
+                self._selection, "com.sun.star.sheet.SheetCellRange"
+            ):
+                self._selection_address = uno_read(lambda: self._selection.getRangeAddress(), None)
             if self._sheet is not None:
                 self._cursor = _calc_view_cursor(ctrl, self._sheet)
         return self
@@ -176,6 +186,21 @@ class PreserveCalcView:
     def _restore_selection(self) -> None:
         ctrl = self._controller
         selection = self._selection
+        if self._selection_address is not None:
+            a = self._selection_address
+            # Rebuild on the saved sheet object. An undo can remove a sheet in
+            # front of the user's, and the address's Sheet number would then
+            # name a different sheet. A 1x1 ``getCellRangeByPosition`` is
+            # ``ScCellRangeObj``, which does not support SheetCell
+            # (``sc/source/ui/unoobj/cellsuno.cxx``
+            # ``ScCellRangeObj::getSupportedServiceNames``); ``getCellByPosition``
+            # returns ``ScCellObj`` so the unmark path below still runs.
+            if a.StartColumn == a.EndColumn and a.StartRow == a.EndRow:
+                selection = self._sheet.getCellByPosition(a.StartColumn, a.StartRow)
+            else:
+                selection = self._sheet.getCellRangeByPosition(
+                    a.StartColumn, a.StartRow, a.EndColumn, a.EndRow
+                )
         ctrl.select(selection)
         # ``ScTabViewObj::select`` marks the range (``sc/source/ui/unoobj/viewuno.cxx``),
         # so a plain cell comes back as a one-cell mark and Enter stays on that cell
@@ -191,11 +216,16 @@ class PreserveCalcView:
             or supports_service(selection, "com.sun.star.sheet.SheetCellRanges")
         ):
             col, row = self._cursor
+            # Absolute A1 (`$C$5`). ``lcl_ParseRangeOrAddress`` tries the
+            # document's address syntax first (``sc/source/ui/view/tabvwsh3.cxx``);
+            # with Excel R1C1, ``C5`` means column 5. R1C1 cannot parse ``$C$5``,
+            # so LibreOffice falls through to the A1 parser.
+            bookmark = f"${index_to_column(col)}${row + 1}"
             execute_dispatch(
                 get_ctx(),
                 ctrl,
                 ".uno:JumpToMark",
-                (create_property_value("Bookmark", format_address(col, row)),),
+                (create_property_value("Bookmark", bookmark),),
             )
 
 
