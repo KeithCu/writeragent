@@ -874,9 +874,10 @@ def _rejoin_recorded_tail(
 ) -> None:
     """Join the host paragraph's tail onto the last imported block of a recorded partial block write.
 
-    ``SwHTMLParser::CallParser`` (sw/source/filter/html/swhtml.cxx) ends block HTML with a paragraph
-    break, so *tail* (the import cursor, which the import leaves right after the imported content)
-    starts a new paragraph and Accept All would keep the tail split off. That break lies inside the
+    ``SwHTMLParser::CallParser`` (sw/source/filter/html/swhtml.cxx:571-574) splits the host node
+    and ``SwHTMLParser::Continue`` (:821-906) leaves the tail in its own paragraph after block HTML,
+    so *tail* (the import cursor, which the import leaves right after the imported content) starts a
+    new paragraph and Accept All would keep the tail split off. That break lies inside the
     agent's own pending insertion, and a deletion by the insertion's author inside it removes the text
     instead of recording a Delete (``DocumentRedlineManager::PreAppendDeleteRedline``, Insert case,
     sw/source/core/doc/DocumentRedlineManager.cxx). The join keeps the last imported paragraph and drops
@@ -973,12 +974,12 @@ def import_block_range_replace(
                 skip_last_style=plan.skip_last_style,
                 old_table_names=old_table_names,
             )
-            # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) ends block HTML with a
-            # paragraph break, pushing the host paragraph's surviving tail onto a new paragraph.
-            # Untracked, right_mark marks the tail and deleting that break rejoins it, restoring
-            # the tail's pre-clear format below. While recording, IsolateInlineImportCursor does
-            # nothing, and _rejoin_recorded_tail joins at the import cursor and restores the end
-            # paragraph's pre-clear format onto the tail.
+            # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx:571-574) splits the host
+            # node and SwHTMLParser::Continue (:821-906) leaves the surviving tail in its own
+            # paragraph after block HTML. Untracked, right_mark marks the tail and deleting that
+            # break rejoins it, restoring the tail's pre-clear format below. While recording,
+            # IsolateInlineImportCursor does nothing, and _rejoin_recorded_tail joins at the import
+            # cursor and restores the end paragraph's pre-clear format onto the tail.
             if iso.right_mark is not None and report.added_content:
                 if uno_read(lambda: iso.right_mark.isStartOfParagraph(), False):
                     html_import.delete_preceding_break(text_obj.createTextCursorByRange(iso.right_mark.getStart()))
