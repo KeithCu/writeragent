@@ -827,3 +827,55 @@ def test_insert_cell_html_keeps_merged_cells_uno(ctx, doc):
     )
     assert r_arr.get("status") == "error", r_arr
     assert sheet.getCellRangeByName("O5").getString() == "keep"
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_on_array_cell_is_refused_uno(ctx, doc):
+    """insert_html on a cell of an array formula answers an error and leaves the array intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "G4", "html": "<p>nope</p>"})
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_array_footprint_and_one_cell_array_uno(ctx, doc):
+    """A multi-row HTML paste refuses an array in the footprint; a one-cell array may be replaced."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("J2:J9").setArrayFormula("=B2:B9+C2:C9")
+    sheet.getCellRangeByName("G2:G3").setArrayFormula("=B2:B3+C2:C3")
+    doc.calculateAll()
+    j_before = sheet.getCellRangeByName("J2:J9").getFormulaArray()
+    g_before = sheet.getCellRangeByName("G2:G3").getFormulaArray()
+
+    two = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J1", "html": "<p>a</p><p>b</p>"})
+    assert two.get("status") == "error", two
+    assert "J2 is part of array J2:J9" in (two.get("message") or ""), two
+    assert sheet.getCellRangeByName("J2:J9").getFormulaArray() == j_before
+
+    three = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "G1", "html": "<p>a</p><p>b</p><p>c</p>"})
+    assert three.get("status") == "error", three
+    assert "G2 is part of array G2:G3" in (three.get("message") or ""), three
+    assert sheet.getCellRangeByName("G2:G3").getFormulaArray() == g_before
+
+    sheet.getCellRangeByName("J1").setArrayFormula("=SUM(B2:B4*C2:C4)")
+    doc.calculateAll()
+    one = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J1", "html": "<p><b>Total</b> x</p>"})
+    assert one.get("status") == "ok", one
+    assert not str(sheet.getCellRangeByName("J1").getFormula()).startswith("{=")
+    assert "Total" in sheet.getCellRangeByName("J1").getString()

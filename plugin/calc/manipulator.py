@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, Sequence, 
 
 from com.sun.star.awt import FontWeight
 from com.sun.star.awt.FontSlant import ITALIC, NONE
-from com.sun.star.document import EmptyUndoStackException
+from com.sun.star.document import EmptyUndoStackException, XUndoManagerListener
 from com.sun.star.table import BorderLineStyle, TableSortField
 from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, LEFT, RIGHT, STANDARD
 from com.sun.star.uno import RuntimeException
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from plugin.calc.python.formula_edit import PyFormula
 
 import uno
+import unohelper
 
 from plugin.calc.address_utils import (
     MAX_COL,
@@ -80,19 +81,20 @@ from plugin.calc.datetime_wire import (
     match_iso_temporal,
     should_preserve_temporal_format,
 )
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import UndoStepOrRollback, is_undo_locked
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException, best_effort, is_disposal, suggest_call, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.thread_guard import unwrap_uno
-from plugin.framework.uno_context import get_ctx, uno_any
+from plugin.framework.uno_context import enum_has_more, get_ctx, uno_any
 
 
 log = logging.getLogger("writeragent.calc")
 
 MAX_WRITE_CELLS = 250_000
 _CELL_FLAG_ANNOTATION = 8  # com.sun.star.sheet.CellFlags.ANNOTATION (offapi/com/sun/star/sheet/CellFlags.idl)
+_CELL_FLAG_FORMATTED = 512  # com.sun.star.sheet.CellFlags.FORMATTED (offapi/com/sun/star/sheet/CellFlags.idl:83)
 _ARRAY_PREVIEW_ROWS = 5
 _ARRAY_PREVIEW_COLS = 10
 _MAX_REPORTED_CELLS = 10
@@ -123,6 +125,59 @@ class MergeOutcome(NamedTuple):
     merged: bool
     hidden_count: int
     hidden_cells: list[str]
+
+
+class _UndoAddedWatch(unohelper.Base, XUndoManagerListener):
+    """Note whether LibreOffice recorded an undo action during one UNO call.
+
+    ``getAllUndoActionTitles`` lists only top-level actions, so while
+    ``UndoStepOrRollback`` holds a context open the titles stay unchanged even
+    after a nested ``Copy`` (``UndoManagerHelper::getAllUndoActionTitles``,
+    ``framework/source/fwe/helper/undomanagerhelper.cxx``).
+    ``XUndoManagerListener.undoActionAdded`` still fires for that nested action
+    (``offapi/com/sun/star/document/XUndoManagerListener.idl``).
+    """
+
+    added: bool
+
+    def __init__(self) -> None:
+        self.added = False
+
+    def disposing(self, Source: Any) -> None:
+        return None
+
+    def undoActionAdded(self, iEvent: Any) -> None:
+        self.added = True
+
+    def actionUndone(self, iEvent: Any) -> None:
+        return None
+
+    def actionRedone(self, iEvent: Any) -> None:
+        return None
+
+    def allActionsCleared(self, iEvent: Any) -> None:
+        return None
+
+    def redoActionsCleared(self, iEvent: Any) -> None:
+        return None
+
+    def resetAll(self, iEvent: Any) -> None:
+        return None
+
+    def enteredContext(self, iEvent: Any) -> None:
+        return None
+
+    def enteredHiddenContext(self, iEvent: Any) -> None:
+        return None
+
+    def leftContext(self, iEvent: Any) -> None:
+        return None
+
+    def leftHiddenContext(self, iEvent: Any) -> None:
+        return None
+
+    def cancelledContext(self, iEvent: Any) -> None:
+        return None
 
 
 class _DeleteHeldBack(CalcError):
@@ -1514,7 +1569,7 @@ class _WriteErrors:
             return None
         try:
             _cell_range, addr, sheet = self._manipulator._resolve_range_sheet(self._range_str)
-            self._manipulator._raise_if_intersects_array(
+            self._manipulator.raise_if_intersects_array(
                 sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False
             )
         except CalcError:
@@ -1542,7 +1597,7 @@ def filtered_copy_note(filtered: int, *, cleared_first_row: bool = False) -> str
     return note
 
 
-def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
+def count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
     start_row = int(source_ra.StartRow)
     end_row = int(source_ra.EndRow)
     # queryVisibleCells() omits rows hidden by either a filter or manual hide
@@ -1559,6 +1614,46 @@ def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
             filtered += sum(1 for row_idx in range(next_row, span_start) if sheet_rows.getByIndex(row_idx).IsFiltered)
         next_row = max(next_row, span_end + 1)
     return filtered
+
+
+def _edit_char_props(
+    *,
+    bold: bool | None,
+    italic: bool | None,
+    font_color: int | None,
+    font_size: float | None,
+) -> list[tuple[str, Any]]:
+    """Character properties ``set_style`` asked for, including Asian and complex-script variants."""
+    props: list[tuple[str, Any]] = []
+    if bold is not None:
+        weight = FontWeight.BOLD if bold else FontWeight.NORMAL
+        props.extend((name, weight) for name in ("CharWeight", "CharWeightAsian", "CharWeightComplex"))
+    if italic is not None:
+        posture = ITALIC if italic else NONE
+        props.extend((name, posture) for name in ("CharPosture", "CharPostureAsian", "CharPostureComplex"))
+    if font_color is not None:
+        props.append(("CharColor", font_color))
+    if font_size is not None:
+        props.extend((name, font_size) for name in ("CharHeight", "CharHeightAsian", "CharHeightComplex"))
+    return props
+
+
+def _direct_requested_char_names(cell: Any, names: Sequence[str]) -> tuple[str, ...]:
+    """Names in *names* that at least one text portion of *cell* holds as DIRECT_VALUE.
+
+    Painting a requested property that no run holds would stamp it onto every
+    run, so a later conditional format could no longer change that look.
+    """
+    found: set[str] = set()
+    paragraphs = cell.createEnumeration()
+    while enum_has_more(paragraphs):
+        portions = paragraphs.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            for name, state in zip(names, portion.getPropertyStates(tuple(names))):
+                if state.value == "DIRECT_VALUE":
+                    found.add(name)
+    return tuple(name for name in names if name in found)
 
 
 class CellManipulator:
@@ -1662,7 +1757,7 @@ class CellManipulator:
                     return format_address(c, r), format_range(ec0, er0, ec1, er1)
         return None
 
-    def _raise_if_intersects_array(
+    def raise_if_intersects_array(
         self,
         sheet: Any,
         start_col: int,
@@ -1756,6 +1851,15 @@ class CellManipulator:
             autofit: Autofit mode ("columns", "rows", "both").
         """
         target = self.bridge.resolve_range_or_address(address_or_range)
+        # Cell properties do not change hard run attributes
+        # (ScDocFunc::ApplyAttributes passes nullptr for ScEditDataArray,
+        # sc/source/ui/docshell/docfunc.cxx:1530). Paint those runs first:
+        # ScDocFunc::PutData can move the runs' shared look onto the cell
+        # (sc/source/ui/docshell/docfunc.cxx:1266-1279), so the requested
+        # cell values must be written last.
+        self._apply_char_style_to_hard_formatted_text(
+            target, bold=bold, italic=italic, font_color=font_color, font_size=font_size
+        )
         if bold is not None:
             target.setPropertyValue("CharWeight", FontWeight.BOLD if bold else FontWeight.NORMAL)
         if italic is not None:
@@ -1796,6 +1900,48 @@ class CellManipulator:
             target.getRows().setPropertyValue("OptimalHeight", True)
         log.info("%s style updated.", address_or_range.upper())
 
+    def _apply_char_style_to_hard_formatted_text(
+        self,
+        target: Any,
+        *,
+        bold: bool | None,
+        italic: bool | None,
+        font_color: int | None,
+        font_size: float | None,
+    ) -> None:
+        """Write requested character properties onto text parts that have their own formatting.
+
+        ``insert_html`` stamps direct colour, size, weight and posture on every
+        run, so those runs keep the old look after the cell properties change.
+        A cursor over the whole cell text updates every part and leaves
+        unmentioned attributes (a bold word stays bold when only colour is set).
+        """
+        cursor_props = _edit_char_props(bold=bold, italic=italic, font_color=font_color, font_size=font_size)
+        if not cursor_props:
+            return
+        requested = dict(cursor_props)
+        names = tuple(requested)
+        sheets = self.bridge.doc.getSheets()
+        # FORMATTED (512) matches CELLTYPE_EDIT only: cells with hard-formatted
+        # runs or more than one paragraph. STRING (4) also returns every plain
+        # text cell (ScCellRangesBase::queryContentCells,
+        # sc/source/ui/unoobj/cellsuno.cxx:3409-3411).
+        for addr in target.queryContentCells(_CELL_FLAG_FORMATTED).getRangeAddresses():
+            sheet = sheets.getByIndex(int(addr.Sheet))
+            for row in range(int(addr.StartRow), int(addr.EndRow) + 1):
+                for col in range(int(addr.StartColumn), int(addr.EndColumn) + 1):
+                    cell = sheet.getCellByPosition(col, row)
+                    direct = _direct_requested_char_names(cell, names)
+                    if not direct:
+                        continue
+                    cursor = cell.createTextCursor()
+                    cursor.gotoStart(False)
+                    cursor.gotoEnd(True)
+                    for name in direct:
+                        cursor.setPropertyValue(name, requested[name])
+                    if "CharColor" in direct:
+                        clear_complex_color(cursor, "CharComplexColor", doc=self.bridge.doc)
+
     def number_format_key(self, format_str: str) -> int:
         """Resolve a preset name or en-US format code to a document NumberFormat key."""
         doc = self.bridge.doc
@@ -1829,7 +1975,7 @@ class CellManipulator:
         cell_range, addr, sheet = self._resolve_range_sheet(range_str)
         # clearContents on part of an array formula silently does nothing, so
         # refuse with a clear message unless the range covers the whole array.
-        self._raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
+        self.raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
         cell_range.clearContents(CELL_CONTENT_FLAGS)
         log.info("Range %s cleared.", range_str.upper())
 
@@ -2226,7 +2372,7 @@ class CellManipulator:
             if in_array[idx]:
                 changed.add((start[0] + idx % num_cols, start[1] + idx // num_cols))
         if changed:
-            self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=changed)
+            self.raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=changed)
 
     def _clear_existing_arrays(
         self,
@@ -2259,7 +2405,7 @@ class CellManipulator:
                 array_coords.add((col, row))
         if array_mask is None:
             return
-        self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
+        self.raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
         sheet_index = sheet.getRangeAddress().Sheet
         addrs = tuple(
             uno.createUnoStruct(
@@ -2592,7 +2738,7 @@ class CellManipulator:
             # during planning before any earlier range changes.
             if values is None or values == "" or values == [] or values == "[]" or values == "{}":
                 _cell_range, addr, sheet = self._resolve_range_sheet(range_str)
-                self._raise_if_intersects_array(
+                self.raise_if_intersects_array(
                     sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True
                 )
                 return WritePlan("clear", range_str)
@@ -3020,7 +3166,7 @@ class CellManipulator:
                 # writes nothing over part of another array and does not raise:
                 # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx) returns false, and
                 # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
-                self._raise_if_intersects_array(sheet, c1, r1, c1, r1)
+                self.raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
         refuse_occupied_cells(
             sheet,
@@ -3092,11 +3238,33 @@ class CellManipulator:
             rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
             cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
 
-            filtered = _count_filtered_rows(source_obj, source_ra)
+            filtered = count_filtered_rows(source_obj, source_ra)
 
-            dest_cell = make_cell_address(dest_ra.Sheet, dest_ra.StartColumn, dest_ra.StartRow)
+            dest_col = int(dest_ra.StartColumn)
+            dest_row = int(dest_ra.StartRow)
+            dest_cell = make_cell_address(dest_ra.Sheet, dest_col, dest_row)
+            watch = _UndoAddedWatch()
+            undo_mgr = self.bridge.doc.getUndoManager()
+            # Sample before copyRange: ScTableSheetObj::copyRange
+            # (sc/source/ui/unoobj/cellsuno.cxx:6839) leaves the manager unlocked
+            # even when it was locked before the call. A locked manager records
+            # nothing, so the listener can't tell whether the copy happened.
+            undo_was_locked = is_undo_locked(undo_mgr)
+            undo_mgr.addUndoManagerListener(watch)
+            try:
+                dest_sheet.copyRange(dest_cell, source_ra)
+            finally:
+                undo_mgr.removeUndoManagerListener(watch)
 
-            dest_sheet.copyRange(dest_cell, source_ra)
+            # ScTableSheetObj::copyRange ignores MoveBlock's bool. A refused copy
+            # records no undo action: a source merge that lands on an already
+            # merged destination returns false (ScDocFunc::MoveBlock,
+            # sc/source/ui/docshell/docfunc.cxx:3047-3053).
+            if not watch.added and not undo_was_locked:
+                raise CalcError(
+                    f"LibreOffice refused to copy {source_str} onto {dest_str}, usually because merged cells in the source would land on merged cells or an array formula. Pick another place or unmerge them.",
+                    code="INVALID_PARAM",
+                )
 
             if rows == 1 and filtered == 1:
                 # ScDocument::CopyFromClip tries CopyOneCellFromClip
