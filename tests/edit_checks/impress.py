@@ -1215,12 +1215,16 @@ def _save_rule(
             # XMLComplexColorExport::doExport (xmloff/source/text/XMLComplexColorExport.cxx:38-40)
             # skips ThemeColorType::Unknown, so .odp/.odg reload re-inherits the parent style's
             # fill/line theme even when an explicit RGB color saved faithfully (including on newly
-            # added masters/shapes where sb is _MISSING, such as design_apply).
+            # added masters/shapes where sb is _MISSING, such as design_apply, or on a fill/outline
+            # that was NONE before the edit).
             if (
                 is_odf
                 and key == "theme"
                 and oa.get("theme") == -1
-                and (sb is _MISSING or (isinstance(sb, dict) and sa.get("theme") == sb.get("theme")))
+                and (
+                    sb is _MISSING
+                    or (isinstance(sb, dict) and (sb.get("style") == "NONE" or sa.get("theme") == sb.get("theme")))
+                )
                 and "color" in oa
                 and sa.get("color") == oa.get("color")
             ):
