@@ -35,16 +35,18 @@ _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 # Unsaved question named a script the window was not showing:
 #   busy 106, 112; busy_any 106, 112
 #   (D: the unsaved question comes from the page after the window moved on)
+#   busy 12
+#   (F: a refused Save of a built-in helper puts the earlier script's name back)
+# Open claimed ok while the window stayed on another document:
+#   busy 32
+#   (G: a Save answer's queued load fires after a later open ended its session)
 # Not traced:
 #   idle 150 (stored text the window never showed)
-#   busy 12 (unsaved question named a script the window was not showing)
-#   busy 32 (open claimed ok while the window stayed on another document)
-#   busy_kill 181 (unsaved window text replaced)
 _SKIP_SEEDS = {
     "idle": frozenset({150}),
     "busy": frozenset({12, 32, 44, 94, 106, 112, 122}),
     "busy_any": frozenset({44, 106, 112, 122}),
-    "busy_kill": frozenset({181, 193}),
+    "busy_kill": frozenset({193}),
 }
 
 

@@ -69,6 +69,11 @@ _BURST_PAUSE_SEC = (0.0, 0.02, 0.04)
 _PAGE_PROC: subprocess.Popen[str] | None = None
 _CHILD_SEQ = 0
 _SESSION_WAIT_SEC = 3.0
+# Logged exception types that belong to an order and are not a product fault:
+# RuntimeError is a send to an editor process that was killed or has exited,
+# TimeoutError is the disconnect handler waiting for the LibreOffice loop after
+# the order closed it, and AssertionError is one of this harness's own failed
+# checks raised inside a LibreOffice callback (it is already in world.failures).
 _EXPECTED_LOG_EXC = (RuntimeError, TimeoutError, AssertionError)
 
 EDITOR_SEED_ENV = "WRITERAGENT_EDITOR_SEED"
@@ -414,6 +419,7 @@ class EditorWorld:
         self.last_open_ok = False
         self.cancel_or_save_fail = False
         self.save_asked_session: str | None = None
+        self.delete_request: int | None = None
         self.last_open_at = -1.0
         self.focus = "lo"
         self.failures: list[str] = []
@@ -507,6 +513,11 @@ class EditorWorld:
                     payload["result"] = result
                 answered = self.page.cmd(payload)
                 self._absorb_page(answered)
+                # The page numbers each Delete; its reply reaches the page in a poll.
+                if call["name"] == "delete_script":
+                    self.delete_request = call["args"][3]
+                elif call["name"] == "poll_messages" and self.delete_request is not None and any(m.get("reply_to") == self.delete_request for m in result):
+                    self.delete_request = None
                 next_calls.extend(answered.get("calls") or [])
             calls = next_calls
 
@@ -866,29 +877,30 @@ def _do_action(world: EditorWorld, action: int) -> str | None:
         if action == 7:
             if not manager:
                 return None
-            before_state = world.snapshot_page()
-            before_name = str(before_state.get("script") or "")
-            before_text = str(before_state.get("text") or "")
+            session = str(state.get("session") or "")
+            world.delete_request = None
             world.pending_new_or_delete = True
             world.deleted = True
             world.page_cmd({"cmd": "click", "id": "btn-delete-script"})
             world.record("delete")
-            after_name = str(world.snapshot_page().get("script") or "")
-            # A delete is on its way only when the page had a name and cleared it.
-            # Built-in helpers and an empty picker leave the name in place.
-            if not before_name or after_name:
+            # Built-in helpers and an empty picker send no delete.
+            if world.delete_request is None:
                 world.pending_new_or_delete = False
                 world.deleted = False
                 return None
-            # Wait for the reply; a busy LibreOffice can take longer than 3 s.
-            # Leave deleted set: _absorb_page clears it on the replace it excuses,
-            # on a new session, and the next keystroke clears it too.
+            # Wait until the page has the reply, or a load has ended the session
+            # the delete was sent for (LibreOffice drops that delete).
             deadline = world.sched.now + 12.0
-            while world.sched.now < deadline:
+            while world.delete_request is not None:
+                if world.sched.now >= deadline:
+                    world.fail("delete reply never came")
                 time.sleep(0.05)
-                state = world.snapshot_page()
-                if str(state.get("script") or "") and str(state.get("text") or "") != before_text:
+                if str(world.snapshot_page().get("session") or "") != session:
                     break
+            else:
+                # The reply has replaced the buffer, so Delete excuses nothing later.
+                world.deleted = False
+            world.delete_request = None
             world.pending_new_or_delete = False
             return None
         world.closed_window = True

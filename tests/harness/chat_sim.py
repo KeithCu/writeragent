@@ -781,7 +781,6 @@ class ChatWorld:
     def __init__(self, run: OrderRun, sched: Scheduler, *, spec: _ScenarioSpec, fresh_context: bool) -> None:
         self.run = run
         self.spec = spec
-        self.fresh_context = fresh_context
         self.sched = sched
         self.chats: dict[str, Chat] = {}
         self.sends: list[SendRecord] = []
