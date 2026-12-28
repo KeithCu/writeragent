@@ -69,7 +69,7 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     assert exc_off.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert "Wide" in str(exc_off.value)
 
-    # 4. Shrunk or grown element count without partial_last raises with requested error code / full_document hint.
+    # 4. Shrunk or grown element count without partial_last still raises when later hosts stay unmapped.
     with pytest.raises(ToolExecutionError) as exc_full:
         host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
     assert exc_full.value.code == "OBJECT_IN_REPLACE_RANGE"
@@ -99,6 +99,113 @@ def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
     with pytest.raises(ToolExecutionError) as exc_collapse:
         host_para_props.raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
     assert exc_collapse.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_raise_if_direct_breaks_lost_pairs_surviving_lines_when_count_changes():
+    """A full-region rewrite that adds a line still finds a later paragraph's restored break."""
+    from types import SimpleNamespace
+    from plugin.framework.errors import ToolExecutionError
+
+    class _FakePara:
+        def __init__(self, text: str, direct: dict[str, Any] | None = None):
+            self.text = text
+            self.direct: dict[str, Any] = dict(direct or {})
+
+        def supportsService(self, svc: str) -> bool:
+            return svc == "com.sun.star.text.Paragraph"
+
+        def getString(self) -> str:
+            return self.text
+
+        def getPropertyStates(self, names):
+            return tuple(
+                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
+                for n in names
+            )
+
+        def getPropertyValues(self, names):
+            return tuple(self.direct[n] for n in names)
+
+        def getPropertyValue(self, name: str):
+            if name == "ParaStyleName":
+                return "Standard"
+            if name == "FillStyle":
+                return SimpleNamespace(value="NONE")
+            return self.direct.get(name)
+
+        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+            for name, value in zip(names, values):
+                self.direct[name] = value
+
+    page_before = SimpleNamespace(value="PAGE_BEFORE")
+    hosts = (
+        host_para_props.HostPara("Standard", {}, "Alpha"),
+        host_para_props.HostPara("Standard", {"BreakType": page_before}, "Bravo"),
+    )
+
+    # Add a line at the end: restore pairs Bravo and puts the break back, so the check passes.
+    end0 = _FakePara("Alpha")
+    end1 = _FakePara("Bravo")
+    end2 = _FakePara("Added")
+    _run_restore(
+        [end0, end1, end2],
+        hosts,
+        "<p>Alpha</p><p>Bravo</p><p>Added</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert end1.direct["BreakType"] == page_before
+    host_para_props.raise_if_direct_breaks_lost(
+        hosts, [end0, end1, end2], first_host_kept=False, full_document=True
+    )
+
+    # Add a line at the start: Bravo is no longer index 1, and pairing still finds it.
+    start0 = _FakePara("Added")
+    start1 = _FakePara("Alpha")
+    start2 = _FakePara("Bravo")
+    _run_restore(
+        [start0, start1, start2],
+        hosts,
+        "<p>Added</p><p>Alpha</p><p>Bravo</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert start2.direct["BreakType"] == page_before
+    host_para_props.raise_if_direct_breaks_lost(
+        hosts, [start0, start1, start2], first_host_kept=False, full_document=True
+    )
+
+    # The paired paragraph lost the break: still refuse.
+    lost = _FakePara("Bravo")
+    with pytest.raises(ToolExecutionError) as exc_lost:
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts,
+            [_FakePara("Alpha"), lost, _FakePara("Added")],
+            first_host_kept=False,
+            full_document=True,
+        )
+    assert exc_lost.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Bravo's text is gone, so pairing cannot keep the break.
+    with pytest.raises(ToolExecutionError) as exc_drop:
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts,
+            [_FakePara("Alpha"), _FakePara("Added")],
+            first_host_kept=False,
+            full_document=True,
+        )
+    assert exc_drop.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A range replace that keeps the first host does not pair later lines, so a count
+    # change still refuses even when Bravo's text survives.
+    kept1 = _FakePara("Bravo", {"BreakType": page_before})
+    with pytest.raises(ToolExecutionError) as exc_kept:
+        host_para_props.raise_if_direct_breaks_lost(
+            hosts,
+            [_FakePara("Alpha"), kept1, _FakePara("Added")],
+            first_host_kept=True,
+        )
+    assert exc_kept.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
 def test_restore_host_para_props_maps_paragraphs_one_to_one():

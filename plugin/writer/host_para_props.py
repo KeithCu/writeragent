@@ -11,11 +11,11 @@ write clears it, including a direct empty ``NumberingStyleName`` (numbering
 turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
-direct break or page style on paragraph 2 or later. The direct paragraph
-property tables and the shared-item reset helper here are also used by the
-StarWriter import engine in ``html_import``. This module does not import
-``html_import``. LibrePy ships it because ``html_import`` and
-``html_block_replace`` import it.
+direct break or page style on paragraph 2 or later, using the same paragraph
+pairing as restore. The direct paragraph property tables and the shared-item
+reset helper here are also used by the StarWriter import engine in
+``html_import``. This module does not import ``html_import``. LibrePy ships
+it because ``html_import`` and ``html_block_replace`` import it.
 """
 
 from __future__ import annotations
@@ -305,14 +305,7 @@ def restore_host_para_props(
     Its top and bottom margins do count, because ``apply_block_lo_styles`` writes them itself.
     """
     elems = list(new_elems)
-    if len(elems) == len(hosts):
-        pairs: list[tuple[Any, HostPara | None]] = list(zip(elems, hosts))
-    elif first_host_kept:
-        # No paragraph style is named "", so an unmapped element only loses the stamp.
-        unmapped = HostPara("", {})
-        pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-    else:
-        pairs = _pair_hosts_when_count_differs(elems, hosts)
+    pairs = _host_pairs(elems, hosts, first_host_kept=first_host_kept)
     block_records = html_import_styles.extract_block_lo_styles(content).records
     # Read before the block below turns recording off.
     recording = record_changes.is_recording_changes(model)
@@ -410,6 +403,27 @@ def _match_para_text(text: str) -> str:
     if any(ch.isdigit() for ch in text):
         return "#"
     return ""
+
+
+def _host_pairs(
+    elems: Sequence[Any],
+    hosts: Sequence[HostPara | None],
+    *,
+    first_host_kept: bool,
+) -> list[tuple[Any, HostPara | None]]:
+    """Pair each imported element with the host whose properties restore should apply.
+
+    Equal counts pair by position. When the counts differ and *first_host_kept* is
+    true, only element 0 takes ``hosts[0]`` and later elements stay unmapped. When
+    *first_host_kept* is false, surviving lines pair by text.
+    """
+    if len(elems) == len(hosts):
+        return list(zip(elems, hosts))
+    if first_host_kept:
+        # No paragraph style is named "", so an unmapped element only loses the stamp.
+        unmapped = HostPara("", {})
+        return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
+    return _pair_hosts_when_count_differs(elems, hosts)
 
 
 def _pair_hosts_when_count_differs(
@@ -533,17 +547,20 @@ def raise_if_direct_breaks_lost(
     new_elems: Sequence[Any] | Callable[[], Sequence[Any]],
     *,
     partial_last: bool = False,
+    first_host_kept: bool = True,
     code: str = "OBJECT_IN_REPLACE_RANGE",
     full_document: bool = False,
 ) -> None:
     """Raise inside the write's undo group when an untracked replace drops a direct break or page style on paragraph 2+.
 
     *hosts* is the pre-clear element snapshot; index 0 keeps its host paragraph's break and
-    page style, so indices ``1..len(hosts)-1`` are checked against *new_elems*. When
-    *partial_last* is true, the last replaced paragraph's surviving tail is rejoined onto
-    ``new_elems[-1]`` whenever at least two elements remain, so ``hosts[-1]`` maps to
-    ``new_elems[-1]`` even when the total element count changed. Callers run this inside the
-    write's undo group so raising rolls the edit back cleanly.
+    page style, so indices ``1..len(hosts)-1`` are checked against *new_elems*. Pairing is
+    the same as ``restore_host_para_props``: equal counts by position, *first_host_kept*
+    leaving later hosts unmapped when the counts differ, and a full-region rewrite pairing
+    surviving lines by text. When *partial_last* is true and the counts differ, the last
+    replaced paragraph's surviving tail is rejoined onto ``new_elems[-1]`` whenever at
+    least two elements remain, so ``hosts[-1]`` maps to ``new_elems[-1]``. Callers run this
+    inside the write's undo group so raising rolls the edit back cleanly.
     """
     expected = [
         (idx, brks)
@@ -553,16 +570,22 @@ def raise_if_direct_breaks_lost(
     if not expected:
         return
     elems = list(new_elems) if isinstance(new_elems, Sequence) else list(new_elems())
-    same_count = len(elems) == len(hosts)
+    paired: dict[int, Any] = {}
+    if partial_last and len(elems) != len(hosts):
+        if len(elems) >= 2:
+            paired[len(hosts) - 1] = elems[-1]
+    else:
+        host_index = {id(host): idx for idx, host in enumerate(hosts) if host is not None}
+        for elem, host in _host_pairs(elems, hosts, first_host_kept=first_host_kept):
+            if host is None:
+                continue
+            host_idx = host_index.get(id(host))
+            if host_idx is not None:
+                paired[host_idx] = elem
     lost_labels: list[str] = []
     dropped_break = False
     for idx, wanted in expected:
-        if same_count:
-            target = elems[idx]
-        elif partial_last and idx == len(hosts) - 1 and len(elems) >= 2:
-            target = elems[-1]
-        else:
-            target = None
+        target = paired.get(idx)
         if target is not None and supports_service(target, "com.sun.star.text.Paragraph"):
             actual = set(_direct_para_breaks(direct_para_values(target, BREAK_CHECK_PROPS)))
         else:

@@ -323,6 +323,7 @@ def replace_full_document(
             host_para_props.raise_if_direct_breaks_lost(
                 hosts,
                 (lambda: html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+                first_host_kept=False,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
