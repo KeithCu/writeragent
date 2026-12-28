@@ -88,6 +88,6 @@ Other pairs in Calc that read something and write it back:
 
 - `[eng S many]` Send every sheet of the real Excel files through a `=PY()` that returns its input, and compare the values.
 - `[eng S many]` Send each chart's and each name's own settings back in the real Excel files and expect no change.
-- `[eng M many]` Make real edits in real Excel files with the fuzzer: `run.py --files` takes Writer documents only.
+- `[eng M many]` Make real edits in real Excel files with the fuzzer: `run.py --files` takes Writer documents only. Done once with throwaway scripts, see Document fuzzing.
 - `[eng S few]` Add files where a filter hides rows; the set has two.
 - `[feature S many]` Accept whole columns and rows such as `B:B` and `3:3` in the Calc tools, which answer "Invalid start cell address" today; `B1:B1048576` works.
