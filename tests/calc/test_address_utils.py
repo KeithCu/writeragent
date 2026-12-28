@@ -12,6 +12,8 @@
 
 import pytest
 
+from plugin.calc.address_utils import match_known_sheet_prefix
+
 
 def test_address_utils():
     from plugin.calc.address_utils import (
@@ -72,6 +74,14 @@ def test_address_utils():
     assert split_sheet_prefix("'Q1 Sales''s'.A1:B2") == ("Q1 Sales's", "A1:B2")
     assert split_sheet_prefix("''''.A1") == ("'", "A1")
     assert split_sheet_prefix("'O'Brien'.C5:D6") == (None, "'O'Brien'.C5:D6")
+    names = ("Sheet1", "Bob's list")
+    assert match_known_sheet_prefix("Bob's list.B1", names) == ("Bob's list", "B1")
+    assert match_known_sheet_prefix("'Bob's list'.B1", names) == ("Bob's list", "B1")
+    assert match_known_sheet_prefix("Bob's list!B1", names) == ("Bob's list", "B1")
+    assert match_known_sheet_prefix("$Bob's list.B1", names) == ("Bob's list", "B1")
+    assert match_known_sheet_prefix("Q1", ("Q1",)) is None
+    assert match_known_sheet_prefix("Other.B1", names) is None
+    assert match_known_sheet_prefix("Bob's list.B1", ("Bob's", "Bob's list")) == ("Bob's list", "B1")
     assert parse_range_string(split_sheet_prefix("Sheet1.A1:C5")[1]) == ((0, 0), (2, 4))
 
     try:
@@ -209,6 +219,9 @@ def test_a1_cell_re_skips_function_and_sheet_names():
     assert A1_CELL_RE.findall("=SUM($A$1:B2)+C3") == [("A", "1"), ("B", "2"), ("C", "3")]
     assert A1_CELL_RE.findall("=SALES2024") == []
     assert A1_CELL_RE.findall("=a1+b2") == [("a", "1"), ("b", "2")]
+    assert A1_CELL_RE.findall("=SUM(Q1_Sales)+B3") == [("B", "3")]
+    assert A1_CELL_RE.findall("=SUM(Año2)+B3") == [("B", "3")]
+    assert A1_CELL_RE.findall("=SUM(Größe1)+B3") == [("B", "3")]
 
 
 def test_parse_address_rejects_rows_past_calc_max():

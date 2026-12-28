@@ -14,7 +14,7 @@ Sheet filter tools live in the **specialized** tier with domain **`sheets`**. Th
 | `sheet_clear_filter` | Remove the filter on that range (show all rows again). |
 | `sheet_get_filter` | Read back active criteria (round-trip / debugging). |
 
-`write_range` with `source` leaves out rows hidden by a filter (matching Calc Copy/Paste) and reports them in `rows_filtered_out`, while rows hidden by hand are copied.
+`write_range` with `source` leaves out rows hidden by a filter (matching Calc Copy/Paste) and reports them in `rows_filtered_out`, while rows hidden by hand are copied. `search_cells` and `replace_cells` include rows a filter hides; see [search-replace.md](search-replace.md).
 
 Implementation: [`plugin/calc/sheet_filter.py`](../../plugin/calc/sheet_filter.py). Base class: `ToolCalcSheetBase` in [`plugin/calc/base.py`](../../plugin/calc/base.py). Operator labels and JSON → `TableFilterField2` parsing: [`plugin/calc/sheet_filter_criteria.py`](../../plugin/calc/sheet_filter_criteria.py).
 

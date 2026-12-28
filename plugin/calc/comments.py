@@ -126,7 +126,16 @@ class AddCellComment(ToolCalcCommentBase):
                     lambda: sheet.getCellByPosition(col, row).getAnnotation().setString(text),
                 )
         else:
+            # ScDocFunc::ReplaceNote (sc/source/ui/docshell/docfunc.cxx:1389) returns
+            # without inserting when ScEditableTester::CreateAndTestBlock finds a matrix
+            # fragment, and ScAnnotationsObj::insertNew (sc/source/ui/unoobj/docuno.cxx:5192)
+            # ignores that. Read the note back so a silent refusal is an error.
             sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
+            if not _annotation_text(sheet, col, row)[1]:
+                return self._tool_error(
+                    f"{format_address(col, row)} is a cell of an array formula and can't hold a comment.",
+                    code="INVALID_PARAM",
+                )
 
         return make_tool_ok(cell=cell_ref, text=text, sheet=sheet.getName())
 

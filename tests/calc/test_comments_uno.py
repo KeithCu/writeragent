@@ -191,3 +191,25 @@ def test_calc_comment_update_undo_after_cell_move_uno(ctx, doc):
     um.redo()
     assert sheet.getCellByPosition(2, 2).getAnnotation().getString() == "new"
     assert sheet.getCellByPosition(5, 8).getAnnotation().getString() == "other comment"
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_comment_add_on_array_cell_is_refused_uno(ctx, doc):
+    """cell_comment_add on a cell of an array formula answers an error and adds no comment."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+
+    res = _execute_calc_tool(doc, ctx, "cell_comment_add", {"cell": "G4", "text": "nope"})
+    assert res.get("status") == "error", res
+    assert "can't hold a comment" in (res.get("message") or ""), res
+    assert sheet.getCellByPosition(6, 3).getAnnotation().getString() == ""
+    assert sheet.getAnnotations().getCount() == 0
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data
