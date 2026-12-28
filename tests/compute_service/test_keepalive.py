@@ -470,12 +470,37 @@ def test_health_answers_while_every_listener_waits() -> None:
                 time.sleep(0.01)
             assert server.executor._pending == 3
             socks[3].sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # never finishes its headers
-            with _client(port) as h:
-                h.sock.sendall(_HEALTH)
-                assert h.read_response(timeout=1.0)[1] == 200
+            deadline = time.monotonic() + 2.0
+            while server.executor._pending < 4 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert server.executor._pending == 4
+            with _client(port) as p:
+                p.sock.sendall(_HEALTH + _execute("piped", timeout_ms=3000))
+                assert p.read_response(timeout=1.0)[1] == 200
+                deadline = time.monotonic() + 2.0
+                while server.executor._pending < 5 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert server.executor._pending == 5
+                for probe in (_HEALTH, _HEALTH.replace(b"/health ", b"/health?x=1 ")):
+                    with _client(port) as h:
+                        h.sock.sendall(probe)
+                        assert h.read_response(timeout=1.0)[1] == 200
         finally:
             for sock in socks:
                 sock.close()
+
+
+def test_health_falls_back_to_listener_pool_when_health_lane_fails() -> None:
+    """If starting the health thread fails, /health falls through to the listener pool instead of killing the accept loop."""
+    with _server() as (server, port):
+
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("can't start new thread")
+
+        server._health_lane.submit = _boom  # type: ignore[method-assign]
+        with _client(port) as h:
+            h.sock.sendall(_HEALTH)
+            assert h.read_response(timeout=1.0)[1] == 200
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the listen backlog limit differs per system")

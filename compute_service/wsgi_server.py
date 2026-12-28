@@ -73,7 +73,11 @@ def listener_thread_count(threads: int) -> int:
 
 
 def admission_permits(settings: ComputeSettings) -> int:
-    """Permits shared by execute, session reset and vision; ``GET /health`` has a thread of its own."""
+    """Permits shared by execute, session reset and vision.
+
+    Two fewer than the base listeners, so a request can still be read or
+    refused while every permit is held. ``GET /health`` has a thread of its own.
+    """
     return listener_thread_count(settings.threads) - 2
 
 
@@ -122,7 +126,7 @@ def _is_whole_health_request(sock: socket.socket) -> bool:
         head = sock.recv(4096, socket.MSG_PEEK)
     except OSError:
         return False
-    return head.startswith(b"GET /health ") and b"\r\n\r\n" in head
+    return head.startswith((b"GET /health ", b"GET /health?")) and b"\r\n\r\n" in head
 
 
 def _drain_queue(q: queue.SimpleQueue[ConnState]) -> list[ConnState]:
@@ -372,8 +376,11 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
         self._accept_times[state.sock] = time.monotonic()
         # Listeners can all be waiting for a permit; a health check must not queue behind them.
         if _is_whole_health_request(state.sock):
-            self._health_lane.submit(self.process_request_thread, state.sock, state.client_address, True, established=True)
-            return
+            try:
+                self._health_lane.submit(self.process_request_thread, state.sock, state.client_address, True, established=True)
+                return
+            except Exception as exc:
+                log.warning("Health lane submit failed (%s); queueing on listener pool", exc)
         self.process_request(state.sock, state.client_address, established=True)
 
     def _close_parked(self, state: ConnState, selector: selectors.BaseSelector) -> None:

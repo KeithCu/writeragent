@@ -443,8 +443,8 @@ class TestComputeHttp:
     def test_health_never_starved_when_worker_semaphore_is_saturated(self) -> None:
         """When calculation requests wait on the worker semaphore, /health must still respond immediately.
 
-        Admission waits until the request deadline instead of returning 503. A short
-        queue still leaves a listener thread for /health. The overflow calls return
+        Admission waits until the request deadline instead of returning 503. /health
+        has a thread of its own. The overflow calls return
         200 once the in-flight calculation releases the permit.
         """
         from compute_service.server import WSGIDualStackServer
@@ -3154,6 +3154,17 @@ def test_drain_restores_socket_timeout() -> None:
     _drain_body_before_error(env3)
     assert unread.set_calls == 0
     assert unread.timeout == 30.0
+
+
+def test_drain_body_uses_read_start_clock() -> None:
+    """A queued request whose accept_time is past the body-read limit still drains its body."""
+    import compute_service.server as cs
+
+    env = {"CONTENT_LENGTH": "5", "wsgi.input": io.BytesIO(b"12345")}
+    request_conn(env).accept_time = time.monotonic() - cs.REQUEST_READ_TIMEOUT_SEC - 1
+    cs._drain_body_before_error(env)
+    assert env["wsgi.input"].tell() == 5
+    assert request_conn(env).close_connection is False
 
 
 def test_app_close_connection_on_request_conn_reaches_handler_after_run() -> None:
