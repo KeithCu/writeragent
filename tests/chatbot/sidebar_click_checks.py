@@ -274,7 +274,6 @@ def _question_windows(doc_actions: list[dict[str, Any]]) -> list[dict[str, Any]]
     for pos, idx in enumerate(ask_indices):
         ask = doc_actions[idx]
         next_idx = ask_indices[pos + 1] if pos + 1 < len(ask_indices) else len(doc_actions)
-        next_t = float(doc_actions[next_idx]["t"]) if next_idx < len(doc_actions) else float("inf")
         between = doc_actions[idx + 1 : next_idx]
         effective_stops = [
             float(a["t"])
@@ -291,8 +290,6 @@ def _question_windows(doc_actions: list[dict[str, Any]]) -> list[dict[str, Any]]
             {
                 "action_idx": idx,
                 "question": str(ask["question"]),
-                "t_ask": float(ask["t"]),
-                "t_next_ask": next_t,
                 "sent": ask.get("sent", True),
                 "effective_stops": effective_stops,
                 "grey_stops": grey_stops,

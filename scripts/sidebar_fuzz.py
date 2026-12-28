@@ -23,6 +23,7 @@ from pathlib import Path
 import random
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -250,6 +251,7 @@ def _run_runner_batch(
         env=run_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        start_new_session=True,
     )
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
@@ -291,11 +293,20 @@ def _run_runner_batch(
                     break
                 if time.monotonic() - last_activity > session_timeout:
                     timed_out = True
-                    proc.terminate()
+                    # Kill the whole runner process group so lo_paths.py's child
+                    # testing_runner process does not outlive the wrapper; soffice
+                    # runs in its own session so the hung window stays up for screenshot.
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     try:
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
-                        proc.kill()
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                         proc.wait(timeout=5)
                     break
     finally:

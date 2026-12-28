@@ -26,7 +26,6 @@ from typing import Any
 from com.sun.star.beans import PropertyValue
 
 from plugin.chatbot.dialogs import set_control_text
-from plugin.chatbot.history_db import get_chat_history
 from plugin.chatbot.sidebar_test_hooks import (
     adopt_chat_sidebar,
     chat_dialog_controls,
@@ -36,6 +35,7 @@ from plugin.chatbot.sidebar_test_hooks import (
     ensure_sidebar_chat_mode,
     find_calc_component,
 )
+from plugin.doc.udprops import read_document_property
 from plugin.framework.config import init_config, user_config_dir
 from plugin.testing_runner import native_test, setup, teardown
 from scripts.mock_llm_server import Completion, MOCK_MODEL_ID, MockLLMConfig
@@ -123,9 +123,8 @@ def _click_control(ctrl: Any, y_offset: int) -> None:
     _click_point(x, y)
 
 
+# A UNO error from a dead control is meant to propagate and end the batch with a traceback.
 def _control_text(ctrl: Any) -> str:
-    if ctrl is None:
-        return ""
     if hasattr(ctrl, "getText"):
         return str(ctrl.getText() or "")
     model = ctrl.getModel()
@@ -133,26 +132,18 @@ def _control_text(ctrl: Any) -> str:
 
 
 def _button_label(ctrl: Any) -> str:
-    if ctrl is None:
-        return ""
     return str(getattr(ctrl.getModel(), "Label", "") or "")
 
 
-def _stop_enabled(controls: dict[str, Any] | None) -> bool:
-    if not controls:
-        return False
+def _stop_enabled(controls: dict[str, Any]) -> bool:
     return control_enabled(controls.get("stop")) is True
 
 
-def _is_at_rest(controls: dict[str, Any] | None) -> bool:
-    if not controls:
-        return False
-    return (not _stop_enabled(controls)) and (_button_label(controls.get("send")) in VALID_IDLE_LABELS)
+def _is_at_rest(controls: dict[str, Any]) -> bool:
+    return (not _stop_enabled(controls)) and (_button_label(controls["send"]) in VALID_IDLE_LABELS)
 
 
-def _shown_text(controls: dict[str, Any] | None) -> str:
-    if not controls:
-        return ""
+def _shown_text(controls: dict[str, Any]) -> str:
     for name in ("response_rich", "response"):
         ctrl = controls.get(name)
         if ctrl is not None:
@@ -162,8 +153,8 @@ def _shown_text(controls: dict[str, Any] | None) -> str:
     return ""
 
 
-def _select_mock_model(controls: dict[str, Any] | None) -> None:
-    if controls and "model_selector" in controls:
+def _select_mock_model(controls: dict[str, Any]) -> None:
+    if "model_selector" in controls:
         set_control_text(controls["model_selector"], MOCK_MODEL_ID)
 
 
@@ -227,37 +218,30 @@ def _calc_doc_text(doc: Any) -> str:
     return "\n".join(vals)
 
 
-def _doc_session_id(doc: Any) -> str:
-    props = doc.getDocumentProperties().getUserDefinedProperties()
-    if props.getPropertySetInfo().hasPropertyByName("WriterAgentSessionID"):
-        return str(props.getPropertyValue("WriterAgentSessionID") or "")
-    return ""
-
-
 def _read_stored_rows(session_id: str) -> list[dict[str, Any]]:
     """Read persisted history rows for *session_id* from the isolated profile's DB."""
     if not session_id:
         return []
     db_path = Path(user_config_dir()) / "writeragent_history.db"
-    if db_path.is_file():
-        rows: list[dict[str, Any]] = []
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            cursor = conn.execute(
-                "SELECT message FROM message_store WHERE session_id = ? ORDER BY id ASC",
-                (session_id,),
-            )
-            for (raw,) in cursor.fetchall():
-                try:
-                    parsed = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict):
-                    rows.append(parsed)
-            return rows
-        finally:
-            conn.close()
-    return list(get_chat_history(session_id).get_messages())
+    if not db_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        cursor = conn.execute(
+            "SELECT message FROM message_store WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        )
+        for (raw,) in cursor.fetchall():
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                rows.append(parsed)
+        return rows
+    finally:
+        conn.close()
 
 
 def _debug_log_path() -> Path:
@@ -350,12 +334,12 @@ def _wait_both_at_rest(
     deadline = t0 + max(0.0, timeout)
     settled: dict[str, float] = {}
     pending = [doc for doc in controls_by_doc if doc not in hung]
-    while pending and time.monotonic() <= deadline:
+    while pending:
         for doc in list(pending):
             if _is_at_rest(controls_by_doc[doc]):
                 settled[doc] = round(time.monotonic() - t0, 3)
                 pending.remove(doc)
-        if not pending:
+        if not pending or time.monotonic() >= deadline:
             break
         time.sleep(0.15)
     elapsed = round(time.monotonic() - t0, 3)
@@ -649,8 +633,8 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
             "at_rest": writer_at_rest,
             "rest_wait_s": writer_wait,
             "stop_enabled": _stop_enabled(_writer_controls),
-            "send_label": _button_label(_writer_controls.get("send")),
-            "stored_rows": _read_stored_rows(_doc_session_id(_writer_doc)),
+            "send_label": _button_label(_writer_controls["send"]),
+            "stored_rows": _read_stored_rows(str(read_document_property(_writer_doc, "WriterAgentSessionID", "") or "")),
             "shown_text": _shown_text(_writer_controls),
             "doc_text": _writer_doc_text(_writer_doc),
             "closed": False,
@@ -659,8 +643,8 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
             "at_rest": calc_at_rest,
             "rest_wait_s": calc_wait,
             "stop_enabled": _stop_enabled(_calc_controls),
-            "send_label": _button_label(_calc_controls.get("send")),
-            "stored_rows": _read_stored_rows(_doc_session_id(_calc_doc)),
+            "send_label": _button_label(_calc_controls["send"]),
+            "stored_rows": _read_stored_rows(str(read_document_property(_calc_doc, "WriterAgentSessionID", "") or "")),
             "shown_text": _shown_text(_calc_controls),
             "doc_text": _calc_doc_text(_calc_doc),
             "closed": calc_closed,

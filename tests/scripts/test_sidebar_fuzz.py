@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import signal
+import sys
+import time
 from types import SimpleNamespace
 from typing import Any
 import pytest
@@ -146,34 +150,106 @@ def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
 def test_run_runner_batch_flushes_multiline_chunk_immediately(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import os
-
+    """Keep the pipe open while asserting so buffered readline loops fail this test."""
     r_fd, w_fd = os.pipe()
+    w_closed = False
     os.write(w_fd, b"SIDEBAR_FUZZ seed=1 FAIL\n  debug_log: one\n  debug_log: two\nother line\n")
-    os.close(w_fd)
+    select_calls = 0
+
+    def fake_select(rlist: list[Any], _w: list[Any], _e: list[Any], _timeout: float) -> tuple[list[Any], list[Any], list[Any]]:
+        nonlocal select_calls, w_closed
+        select_calls += 1
+        if select_calls == 1:
+            return rlist, [], []
+        # Before the writer closes, every line from the first pipe read must already be flushed.
+        assert capsys.readouterr().out.splitlines() == [
+            "SIDEBAR_FUZZ seed=1 FAIL",
+            "  debug_log: one",
+            "  debug_log: two",
+        ]
+        if not w_closed:
+            os.close(w_fd)
+            w_closed = True
+        return rlist, [], []
+
     fake_proc = SimpleNamespace(
+        pid=999999,
         stdout=os.fdopen(r_fd, "rb"),
-        poll=lambda: 0,
-        terminate=lambda: None,
+        poll=lambda: 0 if w_closed else None,
         wait=lambda timeout=None: 0,
-        kill=lambda: None,
     )
     monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: fake_proc)
-    code, timed_out, tail = sf._run_runner_batch(
-        lo_python="py",
-        env={},
+    monkeypatch.setattr(sf.select, "select", fake_select)
+    try:
+        code, timed_out, tail = sf._run_runner_batch(
+            lo_python="py",
+            env={},
+            out_dir=tmp_path,
+            state_file=tmp_path / "state.json",
+            seed=1,
+            deadline=sf.time.time() + 60,
+            replay_tries=0,
+            tries_done=0,
+            session_timeout=10.0,
+        )
+    finally:
+        if not w_closed:
+            os.close(w_fd)
+    assert code == 0 and timed_out is False
+    assert select_calls == 2
+    assert tail == ["SIDEBAR_FUZZ seed=1 FAIL", "  debug_log: one", "  debug_log: two", "other line"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux /proc and process-group kill")
+def test_run_runner_batch_timeout_kills_wrapped_child_process_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Timeout kills the lo_paths.py wrapper AND its wrapped lo-python child process."""
+    pid_file = tmp_path / "child.pid"
+    stub_lo_python = tmp_path / "stub_lo_python.sh"
+    stub_lo_python.write_text(
+        f"#!/bin/sh\necho $$ > {str(pid_file)!r}\nexec {sys.executable!r} -c 'import time; time.sleep(30)'\n",
+        encoding="utf-8",
+    )
+    stub_lo_python.chmod(0o755)
+
+    def fake_select(
+        _rlist: list[Any], _w: list[Any], _e: list[Any], _timeout: float
+    ) -> tuple[list[Any], list[Any], list[Any]]:
+        for _idx in range(100):
+            if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip().isdigit():
+                break
+            time.sleep(0.05)
+        return [], [], []
+
+    monkeypatch.setattr(sf.select, "select", fake_select)
+    _code, timed_out, _tail = sf._run_runner_batch(
+        lo_python=str(stub_lo_python),
+        env=dict(os.environ),
         out_dir=tmp_path,
         state_file=tmp_path / "state.json",
         seed=1,
-        deadline=sf.time.time() + 60,
+        deadline=time.time() + 60,
         replay_tries=0,
         tries_done=0,
-        session_timeout=10.0,
+        session_timeout=0.0,
     )
-    printed = capsys.readouterr().out.splitlines()
-    assert code == 0 and timed_out is False
-    assert printed == ["SIDEBAR_FUZZ seed=1 FAIL", "  debug_log: one", "  debug_log: two"]
-    assert tail == ["SIDEBAR_FUZZ seed=1 FAIL", "  debug_log: one", "  debug_log: two", "other line"]
+    assert timed_out is True
+    raw_pid = pid_file.read_text(encoding="utf-8").strip()
+    assert raw_pid.isdigit()
+    child_pid = int(raw_pid)
+    # Wait briefly for kernel reaping of the signaled child.
+    for _idx in range(40):
+        if not Path(f"/proc/{child_pid}").exists():
+            break
+        time.sleep(0.05)
+    alive = Path(f"/proc/{child_pid}").exists()
+    if alive:
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    assert not alive, f"wrapped child pid {child_pid} survived timeout group kill"
 
 
 def test_main_prints_one_line_when_tools_missing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
