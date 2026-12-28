@@ -942,9 +942,9 @@ def test_run_stream_drain_loop_tool_call_and_tool_result():
     )
 
     assert outcome.done is True
-    assert any("[Tool call]" in t for t, th in applied if not th)
-    assert any("[Tool result]" in t for t, th in applied if not th)
-    assert any(payload_call["name"] in t for t, th in applied if not th)
+    assert any("[Tool call]" in t for t, th in applied if th)
+    assert any("[Tool result]" in t for t, th in applied if th)
+    assert any(payload_call["name"] in t for t, th in applied if th)
 
 
 def test_stream_queue_terminal_subscribers_are_independent():
@@ -1003,6 +1003,13 @@ def test_stream_queue_terminal_subscribers_are_independent():
 def test_format_agent_tool_stream_line_basic() -> None:
     res = _format_agent_tool_stream_line("TOOL:", {"arg": 1})
     assert '"arg": 1' in res
+
+
+def test_format_agent_tool_stream_line_caps_long_payload() -> None:
+    body = "x" * 600
+    res = _format_agent_tool_stream_line("[Tool result]", {"rawOutput": body})
+    assert body not in res
+    assert res.endswith("...\n")
 
 
 @pytest.mark.verification

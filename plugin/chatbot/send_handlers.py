@@ -35,7 +35,7 @@ from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
 from plugin.chatbot.tool_loop import PanelDescriptor
-from plugin.chatbot.tool_loop_state import OUTCOME_STATUS_TEXT
+from plugin.chatbot.tool_loop_state import NO_TEXT_FROM_MODEL_BANNER, OUTCOME_STATUS_TEXT
 from plugin.chatbot.tool_loop_actions import (
     TurnController,
     turn_session_or_stop,
@@ -61,6 +61,16 @@ from plugin.framework.tool import ToolContext
 from plugin.doc.visual_helpers import selected_graphic_object
 
 log = logging.getLogger(__name__)
+
+
+def _mcp_server_running() -> bool:
+    """True when the shared HTTP/MCP server is up.
+
+    Lazy: plugin.mcp_server owns the HTTP host and is not needed until an agent send.
+    """
+    from plugin.mcp_server import is_mcp_server_running
+
+    return is_mcp_server_running()
 
 
 def _direct_image_source_arg(model: Any) -> str | None:
@@ -171,8 +181,12 @@ class SendHandlersMixin:
                 return
             # External-agent text is persisted once on STREAM_DONE / stop;
             # writing each chunk from the worker would race the UI drain.
-            if handler_type == "agent" and not is_thinking and chunk_text:
-                agent_parts.append(chunk_text)
+            if handler_type == "agent" and chunk_text:
+                if not is_thinking:
+                    agent_parts.append(chunk_text)
+                elif agent_parts and not agent_parts[-1].endswith("\n"):
+                    # A tool line or thinking came between two pieces of the answer.
+                    agent_parts.append("\n\n")
             self._panel._append_response(chunk_text, is_thinking=is_thinking)
 
         def _finish_specialized_session(payload: dict[str, Any]) -> None:
@@ -199,8 +213,11 @@ class SendHandlersMixin:
                 _finish_specialized_session(payload)
             if handler_type == "agent":
                 text = "".join(agent_parts).strip()
-                if text:
-                    persist_assistant_on_turn(self._panel, content=text)
+                if not text:
+                    text = NO_TEXT_FROM_MODEL_BANNER
+                    self._panel._append_response("\n" + text + "\n")
+                # Without a row here, the next Built-in request has two user messages in a row.
+                persist_assistant_on_turn(self._panel, content=text)
             if not ended():
                 status = "done"
                 assign_send_outcome(self._panel, "ready")
@@ -208,13 +225,13 @@ class SendHandlersMixin:
 
         def on_stopped() -> None:
             nonlocal status
-            # close_stopped commits the open assistant row (every chunk already painted,
-            # for web and image too) and then writes the stop line. The agent's accumulated
-            # answer text is passed only as a fallback for when nothing was painted.
+            # Web and image commit the open assistant row, then the stop line.
+            # An agent turn's open row also holds tool lines and thinking, so
+            # close_stopped stores the accumulated answer text instead.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
-                turn.close_stopped(self._panel, partial)
+                turn.close_stopped(self._panel, partial, replace_open=handler_type == "agent")
             if ended():
                 return
             status = "stopped"
@@ -234,8 +251,10 @@ class SendHandlersMixin:
             # _fail_handler already shows. The tool loop stores that banner
             # with persist_assistant_on_turn. Painting the banner and storing
             # the user row without this write leaves the next send a hole
-            # where the assistant row should be.
-            persist_assistant_on_turn(self._panel, append_text)
+            # where the assistant row should be. An agent's text so far is
+            # kept: storing the banner alone replaces the open row that holds
+            # it, and the answer vanishes from the chat.
+            persist_assistant_on_turn(self._panel, "".join(agent_parts).strip() + append_text)
 
         try:
             # worker_fn closes over StreamQueue. Putting on a different object
@@ -384,6 +403,10 @@ class SendHandlersMixin:
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
         self._panel._append_response("\n" + _("[Using external agent backend.]") + "\n")
+        if not _mcp_server_running():
+            self._panel._append_response(
+                _("[The MCP server is off, so this agent can't edit the document. Turn it on in Settings → MCP → Enable MCP Server.]") + "\n"
+            )
         self._panel._append_response("AI: ")
         self._panel._set_status(_("Starting agent..."))
         self._execute_agent_backend_effect(query_text, model, doc_type_str)
@@ -459,22 +482,9 @@ class SendHandlersMixin:
 
         def run_agent() -> None:
             try:
-                from plugin.mcp_server import is_mcp_server_running
-
-                # Pass mcp_url only when is_mcp_server_running(); a dead server omits MCP from the prompt.
-                mcp_running = is_mcp_server_running()
+                # Pass mcp_url only when the MCP server is running; a dead server omits MCP from the prompt.
+                mcp_running = _mcp_server_running()
                 mcp_url = self._get_mcp_url() if mcp_running else None
-
-                # ACP session/new cannot attach per-request headers; when MCP is off or down the
-                # model still gets full_manual but has no in-chat hint that edits require the server.
-                if mcp_url is None:
-                    turn.put((
-                        StreamQueueKind.STATUS,
-                        _(
-                            "MCP server is off: LibreOffice edits from this agent require the MCP server. "
-                            "Enable it in Settings → MCP → Enable MCP Server."
-                        ),
-                    ))
 
                 mcp_instructions = ""
                 if mcp_url:
