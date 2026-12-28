@@ -17,9 +17,9 @@ from tests.edit_checks.core import Action, PlantedFault, check_edits, edit_rng, 
 _BY_NAME = {action.name: action for action in CALC_RANDOM_ACTIONS}
 # Three edits that can run on every everyday workbook and are not known Undo failures.
 _CHAIN_EDITS: dict[str, tuple[str, str, str]] = {
-    "budget": ("random_write_value", "random_sheet_rename", "random_name"),
-    "ledger": ("random_write_value", "random_sheet_rename", "random_name"),
-    "mixed": ("random_write_value", "random_sheet_rename", "random_name"),
+    "budget": ("random_sort", "random_sheet_copy", "random_clear"),
+    "ledger": ("random_clear_filter", "random_sort", "random_sheet_copy"),
+    "mixed": ("random_sheet_copy", "random_clear", "random_rename_name"),
 }
 _CHAIN_SEED = 11
 

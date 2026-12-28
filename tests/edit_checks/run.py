@@ -101,17 +101,6 @@ TARGETS: dict[str, AppTarget[Any, Any]] = {
     target.name: target
     for target in (WRITER_TARGET, CALC_TARGET, CALC_RANDOM_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
 }
-def known_table_for_each(
-    app_name: str,
-    known: Mapping[tuple[str, CheckName], str],
-    observed: Sequence[Failure],
-) -> Mapping[tuple[str, CheckName], str]:
-    """For calc-random ``--each``, keep only known keys that this draw actually hit."""
-    if app_name != "calc-random":
-        return known
-    observed_keys = {(fail.action, fail.check) for fail in observed}
-    return {key: why for key, why in known.items() if key in observed_keys}
-
 
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
@@ -551,6 +540,18 @@ def filter_known_failures(
         omitted += rec_omitted
         filtered.append(replace(rec, failures=kept, omitted_known=rec.omitted_known + rec_omitted))
     return filtered, omitted
+
+
+def known_table_for_each(
+    app_name: str,
+    known: Mapping[tuple[str, CheckName], str],
+    observed: Sequence[Failure],
+) -> Mapping[tuple[str, CheckName], str]:
+    """For calc-random ``--each``, keep only known keys that this draw actually hit."""
+    if app_name != "calc-random":
+        return known
+    observed_keys = {(fail.action, fail.check) for fail in observed}
+    return {key: why for key, why in known.items() if key in observed_keys}
 
 
 def resolve_recipes(

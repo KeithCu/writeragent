@@ -13,6 +13,7 @@ from typing import Any
 from plugin.calc.address_utils import parse_address, parse_range_string
 from tests.edit_checks.calc import Allowed, apply_row_delete, calc_differences
 from tests.edit_checks.calc_random import (
+    _cells_match,
     _make_clear,
     _make_filter,
     _make_insert,
@@ -346,24 +347,37 @@ def test_copy_skips_a_source_that_overlaps_an_array() -> None:
     assert any(_make_copy_block(plain, random.Random(seed)) is not None for seed in range(40))
 
 
-def test_replay_cases_are_pinned_without_relying_on_seed_draws() -> None:
-    """Pin the cases the listed replays hit, because changing draws changes what a seed picks."""
+def test_write_beside_the_used_area_is_allowed() -> None:
     write_before = _snap({"A1": _cell("1", 1.0, "1")}, used="A1:A1")
     write_after = copy.deepcopy(write_before)
     write_after["by_sheet"]["Budget"]["cells"]["B1"] = _cell("9", 9.0, "9")
     assert calc_differences(write_before, write_after, Allowed(content=frozenset({("Budget", "B1")}))) == []
 
+
+def test_clear_of_a_plain_cell_is_allowed() -> None:
     clear_before = _snap({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")}, used="A1:A1")
     clear_after = copy.deepcopy(clear_before)
     del clear_after["by_sheet"]["Budget"]["cells"]["A1"]
     assert calc_differences(clear_before, clear_after, Allowed(content=frozenset({("Budget", "A1")}))) == []
 
-    style_view = _snap({"A1": _cell("1", 1.0, "1"), "H10": _cell("=1", 16002.0, "16002", cell_type="FORMULA")}, used="A1:H10")
+
+def test_style_can_change_a_formula_format_that_reads_the_styled_cell() -> None:
+    style_view = _snap(
+        {"F10": _cell("1", 1.0, "1"), "H10": _cell("=F10", 1.0, "1", cell_type="FORMULA")},
+        used="A1:H10",
+    )
     style_after = copy.deepcopy(style_view)
     style_after["by_sheet"]["Budget"]["cells"]["H10"]["look"]["number_format"] = "0%"
-    style_after["by_sheet"]["Budget"]["cells"]["H10"]["shown"] = "1600200.00%"
+    style_after["by_sheet"]["Budget"]["cells"]["H10"]["shown"] = "100.00%"
     assert calc_differences(style_view, style_after, Allowed(look=frozenset({("Budget", "F10")}), formula_results=True)) == []
+    unread = copy.deepcopy(style_view)
+    unread["by_sheet"]["Budget"]["cells"]["H10"]["formula"] = "=1"
+    unread_after = copy.deepcopy(unread)
+    unread_after["by_sheet"]["Budget"]["cells"]["H10"]["look"]["number_format"] = "0%"
+    assert calc_differences(unread, unread_after, Allowed(look=frozenset({("Budget", "F10")}), formula_results=True)) != []
 
+
+def test_fill_formula_keeps_range_corners_in_order() -> None:
     fill_view = _snap(
         {
             "A1": _cell("1", 1.0, "1"),
@@ -381,11 +395,16 @@ def test_replay_cases_are_pinned_without_relying_on_seed_draws() -> None:
         assert left_col <= right_col and left_row <= right_row
     fill = expected_fill(fill_formula, 0, 0, 0, 1, "Budget")
     assert fill["A1"] == fill_formula
+    assert fill["A2"] != ""
 
+
+def test_copy_of_a_formula_off_the_sheet_marks_ref() -> None:
     copy_view = _snap({"B1": _cell("=A1", 1.0, "1", cell_type="FORMULA")}, used="A1:B1")
     copied = expected_copy(copy_view, "Budget", 1, 0, 1, 0, "Budget", 0, 0)
-    assert "#REF!" in copied["A1"]["formula"]
+    assert copied["A1"]["formula"] == "=#REF!1"
 
+
+def test_sort_moves_the_blank_with_its_row() -> None:
     sort_view = _snap(
         {
             "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
@@ -397,26 +416,99 @@ def test_replay_cases_are_pinned_without_relying_on_seed_draws() -> None:
     sort_view["by_sheet"]["Budget"]["cells"]["A3"]["type"] = "EMPTY"
     sorted_cells = expected_sort(sort_view, "Budget", 0, 0, 0, 2, 0, has_header=True)
     assert sorted_cells["A2"]["shown"] == "Pear"
+    assert sorted_cells["A3"]["shown"] == ""
 
+
+def test_merge_draw_returns_a_range() -> None:
     merge_view = _snap({"A1": _cell("1", 1.0, "1"), "B1": _cell("2", 2.0, "2")}, used="A1:B1")
     merge_call = _make_merge(merge_view, random.Random(1))
     assert merge_call is not None
+    assert merge_call.args["range"]
 
+
+def test_row_delete_rewrites_a_formula_that_read_the_deleted_row() -> None:
     delete_view = _snap({"A1": _cell("1", 1.0, "1"), "A2": _cell("=A1", 1.0, "1", cell_type="FORMULA")}, used="A1:A2")
     deleted = apply_row_delete(delete_view, "Budget", 1)
     assert deleted["by_sheet"]["Budget"]["cells"]["A1"]["formula"] == "1"
+    gone = apply_row_delete(delete_view, "Budget", 0)
+    assert "#REF!" in gone["by_sheet"]["Budget"]["cells"]["A1"]["formula"]
 
+
+def test_filter_draw_returns_criteria() -> None:
     filter_view = _snap(
         {"A1": _cell("Qty", "Qty", "Qty", cell_type="TEXT"), "A2": _cell("4", 4.0, "4"), "A3": _cell("5", 5.0, "5")},
         used="A1:A3",
     )
     filter_call = _make_filter(filter_view, random.Random(0))
     assert filter_call is not None
+    assert filter_call.args["criteria"]
 
-    insert_view = _snap({"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": {**_look(), "CharWeight": 150.0}}}, used="A1:A1")
+
+def test_insert_draw_returns_a_row_or_column() -> None:
+    insert_view = _snap(
+        {"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": {**_look(), "CharWeight": 150.0}}},
+        used="A1:A1",
+    )
     insert_call = _make_insert(insert_view, random.Random(1))
     assert insert_call is not None
+    assert insert_call.args["structure_type"] in ("rows", "columns")
 
+
+def test_write_and_clear_draws_return_a_range() -> None:
+    write_before = _snap({"A1": _cell("1", 1.0, "1")}, used="A1:A1")
+    clear_before = _snap({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")}, used="A1:A1")
     write_call = _make_write_value(write_before, random.Random(1))
     clear_call = _make_clear(clear_before, random.Random(10))
-    assert write_call is not None and clear_call is not None
+    assert write_call is not None and write_call.args["range"]
+    assert clear_call is not None and clear_call.args["range"]
+
+
+def test_cells_match_compares_type_and_data_for_plain_cells() -> None:
+    number = {"A1": _cell("5", 5.0, "5")}
+    text = {"A1": _cell("5", "5", "5", cell_type="TEXT")}
+    assert _cells_match(text, number) is False
+    shown = {"A1": {**_cell("0.123", 0.123, "12%"), "look": {**_look(), "number_format": "0%"}}}
+    drifted = {"A1": {**_cell("0.119", 0.119, "12%"), "look": {**_look(), "number_format": "0%"}}}
+    assert _cells_match(drifted, shown) is False
+    assert _cells_match(number, number) is True
+
+
+def test_copy_landed_rejects_a_missing_conditional_format() -> None:
+    rule = {"type": 0, "operator": 0, "formula1": "C3>0", "formula2": "", "style": "Result"}
+    view = _snap({"A1": _cell("1", 1.0, "1"), "C3": _cell("2", 2.0, "2")}, used="A1:C3")
+    view["by_sheet"]["Budget"]["conditional"] = [{"ranges": ["C3"], "rules": [rule]}]
+    call = None
+    dest_addr = ""
+    for seed in range(120):
+        drawn = _make_copy_block(view, random.Random(seed))
+        if drawn is None:
+            continue
+        source = str(drawn.args["source"])
+        dest = str(drawn.args["range"][0])
+        if source == "Budget.C3:C3":
+            call = drawn
+            dest_addr = dest.split(".", 1)[1]
+            break
+    assert call is not None
+    after = copy.deepcopy(view)
+    after["by_sheet"]["Budget"]["cells"][dest_addr] = copy.deepcopy(view["by_sheet"]["Budget"]["cells"]["C3"])
+    assert call.landed(view, after) is False
+    dest_rule = {**rule, "formula1": f"{dest_addr}>0"}
+    after["by_sheet"]["Budget"]["conditional"].append({"ranges": [dest_addr], "rules": [dest_rule]})
+    assert call.landed(view, after) is True
+
+
+def test_style_landed_rejects_an_extra_look_change() -> None:
+    view = _snap({"A1": _cell("1", 1.0, "1")}, used="A1:A1")
+    call = None
+    for seed in range(40):
+        drawn = _make_style(view, random.Random(seed))
+        if drawn is not None and drawn.args.get("bold"):
+            call = drawn
+            break
+    assert call is not None
+    after = copy.deepcopy(view)
+    after["by_sheet"]["Budget"]["cells"]["A1"]["look"]["CharWeight"] = 150.0
+    assert call.landed(view, after) is True
+    after["by_sheet"]["Budget"]["cells"]["A1"]["look"]["CharHeight"] = 30.0
+    assert call.landed(view, after) is False

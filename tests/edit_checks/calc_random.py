@@ -26,6 +26,7 @@ from tests.edit_checks.calc import (
     _apply_col_delete,
     _apply_col_insert,
     _apply_row_insert,
+    _conditional_by_cell,
     _rewrite_formula,
     apply_row_delete,
     delete_adds_ref_error,
@@ -162,6 +163,7 @@ def _shift_formula(formula: str, sheet: str, dcol: int, drow: int, *, keep_absol
         mapper,
         relative_to_origin=not keep_absolute_rows,
         keep_absolute_rows=keep_absolute_rows,
+        off_sheet_ref=True,
     )
 
 
@@ -282,7 +284,7 @@ def _cells_match(after_cells: dict[str, Any], expected: dict[str, dict[str, Any]
                     return False
             elif got_formula != want_formula:
                 return False
-        elif want.get("shown") not in (None, "") and got.get("shown") != want.get("shown") and got.get("data") != want.get("data"):
+        elif want.get("type") != got.get("type") or want.get("data") != got.get("data"):
             return False
         if want.get("look") is not None and got.get("look") != want.get("look"):
             return False
@@ -480,15 +482,7 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         for item in src_body["validation"]
         if item["cell"] in set(_rect_addrs(ssc, ssr, sec, ser))
     }
-    src_cf_ranges = _copied_labels(
-        [label for item in src_body["conditional"] for label in item.get("ranges", [])],
-        ssc,
-        ssr,
-        sec,
-        ser,
-        dsc,
-        dsr,
-    )
+    src_cf = _conditional_by_cell(src_body["conditional"], src_sheet)
     expected_merges = _copied_labels(src_body["merges"], ssc, ssr, sec, ser, dsc, dsr)
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
@@ -506,14 +500,21 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         for src_addr, item in src_validation.items():
             col, row = parse_address(src_addr)
             dest_item = dest_validation.get(format_address(col + dcol, row + drow))
-            if dest_item is None or dest_item.get("formula1") != item.get("formula1"):
+            if dest_item is None:
+                return False
+            want = {key: value for key, value in item.items() if key != "cell"}
+            got = {key: value for key, value in dest_item.items() if key != "cell"}
+            if got != want:
                 return False
         dest_merges = set(dest_body.get("merges", []))
         if any(label not in dest_merges for label in expected_merges):
             return False
-        dest_cf_ranges = {label for item in dest_body.get("conditional", []) for label in item.get("ranges", [])}
-        if any(label not in dest_cf_ranges for label in src_cf_ranges):
-            return False
+        dest_cf = _conditional_by_cell(dest_body.get("conditional", []), dest_sheet)
+        for src_addr in _rect_addrs(ssc, ssr, sec, ser):
+            col, row = parse_address(src_addr)
+            dest_addr = format_address(col + dcol, row + drow)
+            if dest_cf.get(dest_addr, []) != src_cf.get(src_addr, []):
+                return False
         return True
 
     return _call(
@@ -573,6 +574,8 @@ def _styled_look(look: dict[str, Any], kind: str, args: dict[str, Any]) -> dict[
 
 
 def _make_style(view: CalcSnap, rng: random.Random) -> CalcCall | None:
+    # Formatted blank cells outside the used area are not in the snapshot, so a
+    # style draw has to stay inside that area or landed cannot see the look.
     drawn = draw_block(view, rng, max_w=2, max_h=2, used_only=True)
     if drawn is None:
         return None
@@ -606,16 +609,9 @@ def _make_style(view: CalcSnap, rng: random.Random) -> CalcCall | None:
                     return False
                 continue
             want = _styled_look(old, kind, args)
-            if kind == "bold" and float(look.get("CharWeight", 0)) != float(want["CharWeight"]):
-                return False
-            if kind == "color" and (
-                look.get("CellBackColor") != want["CellBackColor"]
-                or look.get("IsCellBackgroundTransparent") != want["IsCellBackgroundTransparent"]
-            ):
-                return False
-            if kind == "size" and look.get("CharHeight") != want["CharHeight"]:
-                return False
-            if kind == "number_format" and str(look.get("number_format", "")) != str(want["number_format"]):
+            got_look = {key: value for key, value in look.items() if key != "borders"}
+            want_look = {key: value for key, value in want.items() if key != "borders"}
+            if got_look != want_look:
                 return False
         return True
 

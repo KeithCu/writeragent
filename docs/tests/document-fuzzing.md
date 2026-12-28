@@ -51,8 +51,6 @@ A plain unit test ([`test_guard.py`](../../tests/edit_checks/test_guard.py)) fai
 | The same change [in two ways](#two-ways-to-make-the-same-change) | `--two-ways` |
 | What the snapshots don't notice | not `run.py` but `python -m tests.edit_checks.blind_spots` |
 
-`--files` on a Calc workbook creates comment captions before the first snapshot, so a comment's text is not empty until the first save. `.ods` files with conditional-format styles named `ConditionalStyle_N` stay `.ods` when the save format is already known.
-
 Useful with all of them: `--workers 4`, `--known` (leave out known failures), `--timeout SEC` for one chain, and `--out FILE`, then `--summary FILE`. `--seed N` gives other targets, except with `--two-ways`, which draws nothing. A failure prints the shortest command that replays it.
 
 The checks run inside LibreOffice, which is [many times faster](document-fuzzing-speed.md) than over its connection. A crash or a hang costs that one chain, and the next runs in a new LibreOffice. `--urp` goes over the connection instead, for bugs that only happen there; add it to a replay command when the failing run used it.

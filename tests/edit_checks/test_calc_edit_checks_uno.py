@@ -793,7 +793,7 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     c2 = _cell('=$Sales.A1&"Sales.A1"&ERROR.TYPE(A1)', 1.0, "1", cell_type="FORMULA")
     dollar_open_1["by_sheet"]["Sales"]["cells"]["C2"] = c2
     dollar_saved_1["by_sheet"]["Sales"]["cells"]["C2"] = copy.deepcopy(c2)
-    assert calc_save_differences([dollar_open, dollar_open_1], dollar_saved, dollar_saved_1) == []
+    assert calc_save_differences([dollar_open, dollar_open_1], dollar_saved, dollar_saved_1, ".xlsx") == []
 
     broken_open = _with_formula(before, '=IFERROR(A1;"#REF!")')
     broken_open_1 = _with_formula(before, '=IFERROR(B1;"#REF!")')
@@ -820,7 +820,7 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     dr_after["by_sheet"]["Sales"]["cells"]["C1"]["error"] = 524
     dr_after["by_sheet"]["Sales"]["hidden_rows"] = [8]
     dr_after["by_sheet"]["Sales"]["charts"] = [{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 0)]}]
-    dr_after["names"][0]["content"] = "$Sales.$B#REF!"
+    dr_after["names"][0]["content"] = "$Sales.$B$#REF!"
     assert calc_differences(dr_before, dr_after, Allowed(delete_row=("Sales", 1), formula_results=True)) == []
 
     nr_before = _with_formula(before, '=SUM(QtyBlock)&"QtyBlock"')
