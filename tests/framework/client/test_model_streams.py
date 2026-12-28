@@ -539,7 +539,7 @@ def _is_untouched_head_stop_bug(plan: WirePlan) -> bool:
         return True
     if plan.framing == "content_length" and (cut == plan.header_end or plan.wire_bytes[cut - 1] == ord("\n")):
         return True
-    if plan.reply.tool_calls and cut >= plan.finish_payload_end:
+    if plan.reply.tool_calls and cut >= plan.finish_line_end:
         return True
     return False
 
@@ -592,8 +592,8 @@ def test_stream_seed_reproducible_bytes() -> None:
                         pass
                 finally:
                     client.close_connection()
-                assert srv.sent_writes, f"seed={seed} mode={mode} recorded no writes"
-                first_writes.append(list(srv.sent_writes[0]))
+            assert srv.sent_writes and srv.sent_writes[0], f"seed={seed} mode={mode} recorded no writes"
+            first_writes.append(list(srv.sent_writes[0]))
         assert first_writes[0] == first_writes[1], f"seed={seed} mode={mode} sent different writes across runs"
 
 

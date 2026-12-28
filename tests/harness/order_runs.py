@@ -99,7 +99,11 @@ def resolve_seeds(
     orders_env: str = COMPUTE_ORDERS_ENV,
     skip: Callable[[int], bool] | None = None,
 ) -> list[int]:
-    """Resolve the seed sequence, applying *seed_env*, *orders_env*, and *skip*."""
+    """Resolve the seed sequence, applying *seed_env*, *orders_env*, and *skip*.
+
+    *skip* filters counts (an int or *orders_env*); an explicit seed list and
+    *seed_env* are used as given.
+    """
     if respect_env:
         seed_raw = os.environ.get(seed_env, "").strip()
         if seed_raw:
