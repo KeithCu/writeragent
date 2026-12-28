@@ -36,12 +36,16 @@ from plugin.scripting.venv_worker import (
 )
 import plugin.scripting.host_rpc as host_rpc
 import plugin.scripting.venv_worker as venv_worker_module
-from tests.harness.order_runs import OrderFailure, OrderRun, run_orders
+from tests.harness.order_runs import OrderFailure, OrderRun, record_started_pids, run_orders
 from tests.testing_utils import pid_is_alive
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
-_DEFAULT_ORDERS = 5
+# Seed 0 sends several signals and catches the planted replay. Seed 44 hits
+# EXECUTION_TIMEOUT and a venv path change. The others keep two or more orders
+# at four or more delivered signals, including another path change on seed 11.
+_DEFAULT_SEEDS = (0, 11, 25, 44, 52)
+_PLANTED_SEEDS = (0,)
 _SEED_ENV = "WRITERAGENT_KILLED_CHILD_SEED"
 _ORDERS_ENV = "WRITERAGENT_KILLED_CHILD_ORDERS"
 _KINDS = ("quick", "slow", "timeout", "session", "tool", "big", "heartbeat", "reset")
@@ -86,6 +90,12 @@ def _names_written(path: Path) -> list[str]:
     return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+def _append_name(path: Path, name: str) -> None:
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(name + "\n")
+        fh.flush()
+
+
 def _script_code(kind: str, name: str, runs_path: str) -> str:
     write = (
         f"with open({runs_path!r}, 'a', encoding='utf-8') as _f:\n"
@@ -112,8 +122,6 @@ def _script_code(kind: str, name: str, runs_path: str) -> str:
 def _expected_ok(kind: str, name: str) -> Any:
     if kind == "big":
         return name + ("x" * 120000)
-    if kind == "reset":
-        return None
     return name
 
 
@@ -127,10 +135,14 @@ def _wait_for_name(path: Path, seen: int, timeout: float, stop: threading.Event)
     return len(_names_written(path))
 
 
-def _record_pid(mgr: PythonWorkerManager, seen: set[int]) -> None:
-    pid = _child_pid(mgr)
-    if pid is not None:
-        seen.add(pid)
+def _wait_for_first_name(path: Path, callers: list[threading.Thread], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if _names_written(path):
+            return
+        if all(not thread.is_alive() for thread in callers):
+            return
+        time.sleep(0.01)
 
 
 def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
@@ -144,12 +156,12 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
         os.symlink(exe_a, exe_b)
 
     shutdown_venv_workers_for_tests()
-    current: dict[str, Any] = {"mgr": PythonWorkerManager.get(exe_a, env), "exe": exe_a}
+    current: dict[str, Any] = {"mgr": PythonWorkerManager.get(exe_a, env)}
     lock = threading.Lock()
-    pids: set[int] = set()
     errors: list[BaseException] = []
-    outcomes: list[tuple[str, str, dict[str, Any]]] = []
+    outcomes: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
     outcomes_lock = threading.Lock()
+    stopped_pids: set[int] = set()
 
     n_callers = rng.randint(1, 4)
     scripts_per = [rng.randint(3, 7) for _ in range(n_callers)]
@@ -162,31 +174,35 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
     killer_rng = random.Random(rng.randrange(1 << 30))
 
     def killer() -> None:
-        seen_names = 0
+        sent = 0
         try:
-            for i in range(n_signals):
+            while sent < n_signals:
                 if stop_killer.is_set():
-                    return
+                    break
                 if killer_rng.random() < 0.8:
-                    seen_names = _wait_for_name(runs_path, seen_names, _NAME_WAIT_SEC, stop_killer)
+                    seen_names = len(_names_written(runs_path))
+                    _wait_for_name(runs_path, seen_names, _NAME_WAIT_SEC, stop_killer)
                     if stop_killer.is_set():
-                        return
+                        break
                     time.sleep(killer_rng.uniform(0.0, 0.3))
                 with lock:
                     mgr = current["mgr"]
                     pid = _child_pid(mgr)
-                    if pid is not None:
-                        pids.add(pid)
                 if pid is None:
+                    time.sleep(0.02)
                     continue
                 sig = _pick_signal(killer_rng)
-                run.record(f"signal {i} pid={pid} sig={sig}")
+                run.record(f"signal {sent} pid={pid} sig={sig}")
                 try:
                     os.kill(pid, sig)
                 except ProcessLookupError:
                     pass
+                sent += 1
+                if sig == signal.SIGSTOP:
+                    stopped_pids.add(pid)
         except BaseException as exc:
             errors.append(exc)
+        run.record(f"sent {sent} of {n_signals}")
 
     def caller(caller_idx: int, n_scripts: int) -> None:
         session_id = f"sess-{run.seed}-{caller_idx}"
@@ -198,15 +214,29 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
                 name = f"c{caller_idx}-s{script_idx}-{kind}"
                 stop = SendCancellation() if local.random() < 0.25 else None
                 stopper: threading.Thread | None = None
+                execute_done = threading.Event()
+                beats: list[dict[str, Any]] = []
                 if stop is not None:
-                    def _stop_later(scope: SendCancellation = stop, written: str = name) -> None:
+                    def _stop_later(
+                        scope: SendCancellation = stop,
+                        written: str = name,
+                        reset: bool = kind == "reset",
+                        done: threading.Event = execute_done,
+                    ) -> None:
+                        if reset:
+                            time.sleep(local.uniform(0.0, 0.05))
+                            scope.cancel()
+                            return
                         deadline = time.monotonic() + 2.0
-                        while time.monotonic() < deadline:
+                        while time.monotonic() < deadline and not done.is_set():
                             if written in _names_written(runs_path):
                                 break
                             time.sleep(0.01)
+                        if done.is_set():
+                            return
                         time.sleep(local.uniform(0.0, 0.05))
-                        scope.cancel()
+                        if not done.is_set():
+                            scope.cancel()
 
                     stopper = threading.Thread(target=_stop_later, name=f"stop-{name}")
                     stopper.start()
@@ -220,20 +250,42 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
                         timeout_sec=timeout_sec,
                         cancel=stop,
                     )
+                    result = mgr.execute(req, lease_wait_sec=30.0, spawn=False)
+                elif kind == "heartbeat":
+                    listing = tmp_path / f"hb-{run.seed}-{name}"
+                    listing.mkdir()
+
+                    def on_heartbeat(payload: dict[str, Any], written: str = name) -> None:
+                        beats.append(payload)
+                        if payload.get("phase") == "start":
+                            _append_name(runs_path, written)
+
+                    req = ExecRequest(
+                        action="run_trusted_action",
+                        data={
+                            "domain": "embeddings_index",
+                            "helper": "maintain_folder_index",
+                            "params": {"listing_root": str(listing), "model": "x"},
+                        },
+                        timeout_sec=5,
+                        allow_heartbeat=True,
+                        on_heartbeat=on_heartbeat,
+                        cancel=stop,
+                    )
+                    result = mgr.execute(req, lease_wait_sec=30.0)
                 else:
                     req = ExecRequest(
                         code=_script_code(kind, name, str(runs_path)),
                         timeout_sec=timeout_sec,
                         session_id=session_id if kind == "session" else None,
-                        allow_heartbeat=kind == "heartbeat",
                         python_tool_domain=None,
                         sandbox_policy=_SANDBOX,
                         cancel=stop,
                     )
-                result = mgr.execute(req, lease_wait_sec=30.0)
-                _record_pid(mgr, pids)
+                    result = mgr.execute(req, lease_wait_sec=30.0)
+                execute_done.set()
                 with outcomes_lock:
-                    outcomes.append((name, kind, result))
+                    outcomes.append((name, kind, result, beats))
                 run.record(f"{name} -> {result.get('status')} {result.get('code', '')}")
                 if stopper is not None:
                     stoppers.append(stopper)
@@ -249,60 +301,89 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
         threading.Thread(target=caller, args=(i, scripts_per[i]), name=f"caller-{i}")
         for i in range(n_callers)
     ]
-    try:
-        killer_thread.start()
-        for thread in callers:
-            thread.start()
-        if change_path:
-            time.sleep(rng.uniform(0.05, 0.4))
+    live: list[int] = []
+    with record_started_pids() as started:
+        try:
+            killer_thread.start()
+            for thread in callers:
+                thread.start()
+            if change_path:
+                _wait_for_first_name(runs_path, callers, _NAME_WAIT_SEC)
+                with lock:
+                    current["mgr"] = PythonWorkerManager.get(exe_b, env)
+                run.record("venv path changed")
+            for thread in callers:
+                thread.join(timeout=25.0)
+                assert not thread.is_alive(), f"caller {thread.name} still running"
+            stop_killer.set()
+            killer_thread.join(timeout=10.0)
+            assert not killer_thread.is_alive(), "killer still running"
+            if errors:
+                raise errors[0]
+
+            counts = Counter(_names_written(runs_path))
+            doubled = [name for name, n in counts.items() if n > 1]
+            assert not doubled, f"script ran twice: {doubled} counts={dict(counts)}"
+
+            for name, kind, result, beats in outcomes:
+                if kind == "reset":
+                    continue
+                if result.get("status") == "ok":
+                    assert counts[name] == 1, f"{name} ok but ran {counts[name]} times"
+                    if kind == "heartbeat":
+                        assert beats, f"{name} ok with no heartbeat"
+                    else:
+                        assert result.get("result") == _expected_ok(kind, name), (
+                            f"{name} ok with another script's answer: {result.get('result')!r}"
+                        )
+
             with lock:
-                current["mgr"] = PythonWorkerManager.get(exe_b, env)
-                current["exe"] = exe_b
-            run.record("venv path changed")
-        for thread in callers:
-            thread.join(timeout=25.0)
-            assert not thread.is_alive(), f"caller {thread.name} still running"
-        stop_killer.set()
-        killer_thread.join(timeout=10.0)
-        assert not killer_thread.is_alive(), "killer still running"
-        if errors:
-            raise errors[0]
-
-        counts = Counter(_names_written(runs_path))
-        doubled = [name for name, n in counts.items() if n > 1]
-        assert not doubled, f"script ran twice: {doubled} counts={dict(counts)}"
-
-        for name, kind, result in outcomes:
-            if kind == "reset":
-                continue
-            if result.get("status") == "ok":
-                assert counts[name] == 1, f"{name} ok but ran {counts[name]} times"
-                assert result.get("result") == _expected_ok(kind, name), (
-                    f"{name} ok with another script's answer: {result.get('result')!r}"
+                mgr = current["mgr"]
+            recovery_pid = _child_pid(mgr)
+            # A SIGSTOP that lands on the idle child stays in effect after the
+            # last script. SIGTERM or SIGSEGV do not resume it, so the recovery
+            # script hits VENV_TIMEOUT; that timeout restarts the worker.
+            stopped_idle = recovery_pid is not None and recovery_pid in stopped_pids
+            recovery = mgr.execute(
+                ExecRequest(
+                    code=_script_code("quick", "recovery", str(runs_path)),
+                    timeout_sec=_RECOVERY_TIMEOUT_SEC,
+                    sandbox_policy=_SANDBOX,
+                ),
+                lease_wait_sec=30.0,
+            )
+            if recovery.get("status") != "ok":
+                assert stopped_idle and recovery.get("code") == "VENV_TIMEOUT", (
+                    f"script after last signal failed: {recovery}"
                 )
-
-        with lock:
-            mgr = current["mgr"]
-        recovery = mgr.execute(
-            ExecRequest(
-                code=_script_code("quick", "recovery", str(runs_path)),
-                timeout_sec=_RECOVERY_TIMEOUT_SEC,
-                sandbox_policy=_SANDBOX,
-            ),
-            lease_wait_sec=30.0,
-        )
-        _record_pid(mgr, pids)
-        assert recovery.get("status") == "ok", f"script after last signal failed: {recovery}"
-        assert recovery.get("result") == "recovery"
-        assert Counter(_names_written(runs_path))["recovery"] == 1
-    finally:
-        stop_killer.set()
-        killer_thread.join(timeout=2.0)
-        for thread in callers:
-            thread.join(timeout=2.0)
-        shutdown_venv_workers_for_tests()
-        live = [pid for pid in pids if pid_is_alive(pid)]
-        assert not live, f"child still alive: {live}"
+                follow = mgr.execute(
+                    ExecRequest(
+                        code=_script_code("quick", "recovery-after-stop", str(runs_path)),
+                        timeout_sec=_RECOVERY_TIMEOUT_SEC,
+                        sandbox_policy=_SANDBOX,
+                    ),
+                    lease_wait_sec=30.0,
+                )
+                assert follow.get("status") == "ok", f"script after stopped-child timeout failed: {follow}"
+                assert follow.get("result") == "recovery-after-stop"
+                assert Counter(_names_written(runs_path))["recovery-after-stop"] == 1
+            else:
+                assert recovery.get("result") == "recovery"
+                assert Counter(_names_written(runs_path))["recovery"] == 1
+        finally:
+            stop_killer.set()
+            killer_thread.join(timeout=2.0)
+            for thread in callers:
+                thread.join(timeout=2.0)
+            shutdown_venv_workers_for_tests()
+            live = [pid for pid in set(started) if pid_is_alive(pid)]
+            for pid in live:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    assert not live, f"child still alive: {live}"
 
 
 @contextmanager
@@ -332,17 +413,21 @@ def _run_orders(
     )
 
 
+def _patch_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(venv_worker_module, "HOST_IPC_READ_GRACE_SEC", 0.4)
+    monkeypatch.setattr(venv_worker_module, "WARM_WORKER_TIMEOUT_SEC", 6)
+    monkeypatch.setattr(host_rpc, "execute_tool", lambda *args, **kwargs: "tool-ok")
+
+
+@pytest.mark.nightly
 def test_killed_child_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(venv_worker_module, "HOST_IPC_READ_GRACE_SEC", 0.4)
-    monkeypatch.setattr(venv_worker_module, "WARM_WORKER_TIMEOUT_SEC", 6)
-    monkeypatch.setattr(host_rpc, "execute_tool", lambda *args, **kwargs: "tool-ok")
-    _run_orders(tmp_path, _DEFAULT_ORDERS, respect_env=True)
+    _patch_worker(monkeypatch)
+    _run_orders(tmp_path, _DEFAULT_SEEDS, respect_env=True)
 
 
+@pytest.mark.nightly
 def test_planted_may_have_run_always_false(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(venv_worker_module, "HOST_IPC_READ_GRACE_SEC", 0.4)
-    monkeypatch.setattr(venv_worker_module, "WARM_WORKER_TIMEOUT_SEC", 6)
-    monkeypatch.setattr(host_rpc, "execute_tool", lambda *args, **kwargs: "tool-ok")
+    _patch_worker(monkeypatch)
     with _plant_may_have_run_false():
         with pytest.raises(OrderFailure, match="ran twice"):
-            _run_orders(tmp_path, (0, 1, 2), respect_env=False)
+            _run_orders(tmp_path, _PLANTED_SEEDS, respect_env=False)

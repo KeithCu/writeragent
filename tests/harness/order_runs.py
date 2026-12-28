@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared seeded order-run runner, diagnostics, and planted-fault helper.
+"""Shared seeded order-run runner, diagnostics, planted-fault helper, and child-pid recorder.
 
 Used by both compute-service and chat/main-thread concurrency fuzz tests.
 """
@@ -19,6 +19,7 @@ import sys
 import textwrap
 from typing import Any
 
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from tests.harness.thread_scheduler import Scheduler
 
 COMPUTE_SEED_ENV = "WRITERAGENT_COMPUTE_SEED"
@@ -77,6 +78,30 @@ def planted(owner: Any, method: str, old: str, new: str) -> Generator[None, None
         yield
     finally:
         setattr(owner, method, raw_orig)
+
+
+@contextmanager
+def record_started_pids() -> Generator[list[int], None, None]:
+    """Record every ``ManagedSubprocess`` pid started while this context is open.
+
+    Harper and the Python worker both spawn through ``ManagedSubprocess.start``.
+    Reading ``popen.pid`` after that call catches a child that the manager later
+    drops, including a worker retired by a venv path change.
+    """
+    started: list[int] = []
+    orig = ManagedSubprocess.start
+
+    def start(self: ManagedSubprocess, *args: Any, **kwargs: Any) -> None:
+        orig(self, *args, **kwargs)
+        popen = self.popen
+        if popen is not None:
+            started.append(int(popen.pid))
+
+    ManagedSubprocess.start = start  # type: ignore[method-assign]
+    try:
+        yield started
+    finally:
+        ManagedSubprocess.start = orig  # type: ignore[method-assign]
 
 
 def resolve_seeds(

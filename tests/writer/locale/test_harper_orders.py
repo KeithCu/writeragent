@@ -26,12 +26,12 @@ from typing import Any
 import pytest
 
 from plugin.writer.locale.harper import (
-    HarperRuntimeState,
+    HarperRuntime,
     harper_ensure_ready_async,
     shutdown_harper_runtime,
 )
 import plugin.writer.locale.harper as harper_module
-from tests.harness.order_runs import OrderRun, planted, run_orders
+from tests.harness.order_runs import OrderRun, planted, record_started_pids, run_orders
 from tests.testing_utils import pid_is_alive
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX harper-ls signals")
@@ -70,7 +70,6 @@ def _write(payload):
 def _cut():
     sys.stdout.buffer.write(b"Content-Length: 80\r\n\r\n{\"jsonrpc\":")
     sys.stdout.buffer.flush()
-    time.sleep(30)
 
 def _garbage():
     sys.stdout.buffer.write(b"not-an-lsp-frame\r\n\r\n")
@@ -78,6 +77,7 @@ def _garbage():
 
 plan_path = os.environ["HARPER_ORDER_PLAN"]
 state_path = plan_path + ".state"
+log_path = plan_path + ".log"
 with open(plan_path, encoding="utf-8") as fh:
     plan = json.load(fh)
 kill_token = plan.get("kill_token") or ""
@@ -94,6 +94,11 @@ def _save_steps():
     with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(steps, fh)
 
+def _log(kind):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"kind": kind, "text": text}) + "\n")
+        fh.flush()
+
 def _apply(when):
     while steps and steps[0].get("when") not in (when, "any"):
         # A start-only fault that missed initialize must not stall later phases.
@@ -107,6 +112,8 @@ def _apply(when):
     step = steps.pop(0)
     _save_steps()
     action = step.get("do") or "ok"
+    if action not in ("ok", "slow"):
+        _log("fault")
     if action == "slow":
         time.sleep(0.25)
         return "ok"
@@ -153,6 +160,7 @@ while True:
             text = (changes[0] or {}).get("text") or ""
             version = int(doc.get("version") or version + 1)
         if kill_token and kill_token in text:
+            _log("killed")
             os._exit(1)
         if _apply("errors") == "skip":
             continue
@@ -211,15 +219,6 @@ def _fake_harper_binary(*_args: object, **_kwargs: object) -> str:
     return path
 
 
-def _client_pids() -> list[int]:
-    pids: list[int] = []
-    for client in harper_module.runtime.clients.values():
-        proc = client.proc
-        if proc is not None:
-            pids.append(int(proc.pid))
-    return pids
-
-
 def _assert_fake_clients(binary: Path) -> None:
     expected = str(binary)
     for client in harper_module.runtime.clients.values():
@@ -243,8 +242,26 @@ def _expected_errors(sentence: str) -> int:
     return sentence.count("eror")
 
 
-def _check_result(sentence: str, res: dict[str, Any]) -> None:
+def _log_rows(log_path: Path) -> list[dict[str, Any]]:
+    if not log_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if line:
+            rows.append(json.loads(line))
+    return rows
+
+
+def _logged_for(log_path: Path, sentence: str) -> int:
+    return sum(1 for row in _log_rows(log_path) if row.get("text") == sentence)
+
+
+def _check_result(sentence: str, res: dict[str, Any], log_path: Path) -> None:
     if res.get("gave_up"):
+        logged = _logged_for(log_path, sentence)
+        assert logged >= 3, (
+            f"{sentence!r} gave up after {logged} logged faults; production retries 3 times"
+        )
         return
     errors = res.get("errors")
     assert isinstance(errors, list), f"{sentence!r} result has no errors list: {res}"
@@ -269,64 +286,43 @@ def _walk(
     cfg: str,
     ctx: object,
     got: dict[str, dict[str, Any]],
-    lint_times: list[float],
     got_lock: threading.Lock,
+    log_path: Path,
 ) -> None:
     for sentence in sentences:
         with got_lock:
             if sentence in got:
                 continue
         res, elapsed = _lint_once(sentence, cfg, ctx)
-        lint_times.append(elapsed)
         assert elapsed <= _LINT_LIMIT_SEC, f"lint of {sentence!r} took {elapsed:.2f}s"
         if res is None:
             return
-        _check_result(sentence, res)
+        _check_result(sentence, res, log_path)
         with got_lock:
             got[sentence] = res
 
 
-def _wait_ensure_settled() -> None:
-    """Wait until a background ensure job is no longer installing a client."""
-    deadline = time.monotonic() + 2.0
-    quiet_since: float | None = None
-    while time.monotonic() < deadline:
-        if harper_module.runtime.state is HarperRuntimeState.RESOLVING:
-            quiet_since = None
-        elif quiet_since is None:
-            quiet_since = time.monotonic()
-        elif time.monotonic() - quiet_since >= 0.05:
-            return
-        time.sleep(0.01)
+def _join_harper_threads() -> None:
+    """Wait for in-flight ensure and lint workers before shutting the runtime down.
 
-
-def _release_runtime() -> None:
-    """Close cached clients and wait until a stuck lint worker drops runtime.lock.
-
-    ``shutdown`` returns without clearing ``clients`` when the lint worker still
-    holds the lock, so retry once that lock is free. An ensure job that finishes
-    after shutdown can install the previous order's harper-ls, so wait for that
-    job first and shut down again if a client reappears.
+    ``mark_idle()`` can clear RESOLVING while a start job is still running, so
+    joining these threads is what stops a late client install after shutdown.
     """
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 5.0
     while True:
-        _wait_ensure_settled()
-        shutdown_harper_runtime()
-        if harper_module.runtime.lock.acquire(timeout=0.05):
-            leftover = list(harper_module.runtime.clients.values())
-            harper_module.runtime.clients.clear()
-            harper_module.runtime.lock.release()
-            for client in leftover:
-                client.close()
-            if (
-                not harper_module.runtime.clients
-                and harper_module.runtime.state is not HarperRuntimeState.RESOLVING
-            ):
-                return
-        if time.monotonic() >= deadline:
+        pending = [
+            thread
+            for thread in threading.enumerate()
+            if thread.name in ("harper-ensure-ready", "harper-lint-wait")
+        ]
+        if not pending:
             return
-        harper_module.runtime.abort_lint()
-        time.sleep(0.02)
+        for thread in pending:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if time.monotonic() >= deadline:
+            alive = [thread.name for thread in pending if thread.is_alive()]
+            assert not alive, f"Harper threads still running: {alive}"
+            return
 
 
 def _await_ready(cfg: str, timeout: float = 0.8) -> None:
@@ -358,85 +354,93 @@ def _fault_steps(rng: random.Random, n: int) -> list[dict[str, str]]:
     return steps
 
 
-def run_harper_order(run: OrderRun, tmp_path: Path) -> None:
+def _sentence(rng: random.Random, seed: int, index: int) -> str:
+    if rng.random() >= 0.6:
+        return f"Sentence {seed}-{index} is clean."
+    n_err = rng.choice((1, 1, 2, 3))
+    return f"Sentence {seed}-{index} has " + " ".join(["eror"] * n_err) + "."
+
+
+def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rng = random.Random(run.seed)
     order_dir = tmp_path / f"harper-{run.seed}"
     order_dir.mkdir()
     binary = order_dir / "harper-ls"
     _write_fake_harper(binary)
     n_sentences = rng.randint(2, 8)
-    sentences = []
-    for i in range(n_sentences):
-        if rng.random() < 0.6:
-            sentences.append(f"Sentence {run.seed}-{i} has an eror.")
-        else:
-            sentences.append(f"Sentence {run.seed}-{i} is clean.")
+    sentences = [_sentence(rng, run.seed, i) for i in range(n_sentences)]
     plan = {"steps": _fault_steps(rng, rng.randint(3, 8))}
     plan_path = order_dir / "plan.json"
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
-    os.environ["HARPER_ORDER_PLAN"] = str(plan_path)
+    log_path = Path(str(plan_path) + ".log")
+    log_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("HARPER_ORDER_PLAN", str(plan_path))
     _ACTIVE_BINARY["path"] = str(binary)
-    _release_runtime()
-    pids: list[int] = []
+    monkeypatch.setattr(harper_module, "runtime", HarperRuntime())
     got: dict[str, dict[str, Any]] = {}
-    lint_times: list[float] = []
     ctx = object()
     two_walks = rng.random() < 0.35
     run.record(f"sentences={sentences} two_walks={two_walks} steps={plan['steps']}")
-    try:
-        _await_ready(str(order_dir))
-        _assert_fake_clients(binary)
-        pids.extend(_client_pids())
-        deadline = time.monotonic() + _SENTENCE_WAIT_SEC
-        walk_errors: list[BaseException] = []
-        got_lock = threading.Lock()
+    live: list[int] = []
+    leftover_clients: list[str] = []
+    with record_started_pids() as started:
+        try:
+            _await_ready(str(order_dir))
+            _assert_fake_clients(binary)
+            deadline = time.monotonic() + _SENTENCE_WAIT_SEC
+            walk_errors: list[BaseException] = []
+            got_lock = threading.Lock()
 
-        def walker() -> None:
-            try:
-                while True:
-                    with got_lock:
-                        pending = [s for s in sentences if s not in got]
-                    if not pending:
-                        return
-                    if time.monotonic() > deadline:
-                        raise AssertionError(f"no result within 25s: {pending}")
-                    _walk(sentences, str(order_dir), ctx, got, lint_times, got_lock)
-                    with got_lock:
-                        pending = [s for s in sentences if s not in got]
-                    if pending:
-                        harper_ensure_ready_async(str(order_dir), "en-US")
-                        time.sleep(0.01)
-            except BaseException as exc:
-                walk_errors.append(exc)
+            def walker() -> None:
+                try:
+                    while True:
+                        with got_lock:
+                            pending = [s for s in sentences if s not in got]
+                        if not pending:
+                            return
+                        if time.monotonic() > deadline:
+                            raise AssertionError(f"no result within 25s: {pending}")
+                        _walk(sentences, str(order_dir), ctx, got, got_lock, log_path)
+                        with got_lock:
+                            pending = [s for s in sentences if s not in got]
+                        if pending:
+                            harper_ensure_ready_async(str(order_dir), "en-US")
+                            time.sleep(0.01)
+                except BaseException as exc:
+                    walk_errors.append(exc)
 
-        threads = [threading.Thread(target=walker, name=f"walk-{run.seed}-0")]
-        if two_walks:
-            threads.append(threading.Thread(target=walker, name=f"walk-{run.seed}-1"))
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=_SENTENCE_WAIT_SEC + 5.0)
-            assert not thread.is_alive(), f"{thread.name} still running"
-        if walk_errors:
-            raise walk_errors[0]
-        missing = [s for s in sentences if s not in got]
-        assert not missing, f"no result within 25s: {missing}"
-        _assert_fake_clients(binary)
-        pids.extend(_client_pids())
-    finally:
-        pids.extend(_client_pids())
-        _release_runtime()
-        os.environ.pop("HARPER_ORDER_PLAN", None)
-        live = [pid for pid in set(pids) if pid_is_alive(pid)]
-        leftover_clients = list(harper_module.runtime.clients)
-        _reap_pids(pids)
-        assert not live, f"harper-ls still alive: {live}"
-        assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
+            threads = [threading.Thread(target=walker, name=f"walk-{run.seed}-0")]
+            if two_walks:
+                threads.append(threading.Thread(target=walker, name=f"walk-{run.seed}-1"))
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=_SENTENCE_WAIT_SEC + 5.0)
+                assert not thread.is_alive(), f"{thread.name} still running"
+            if walk_errors:
+                raise walk_errors[0]
+            missing = [s for s in sentences if s not in got]
+            assert not missing, f"no result within 25s: {missing}"
+            _assert_fake_clients(binary)
+        finally:
+            _join_harper_threads()
+            shutdown_harper_runtime()
+            live = [pid for pid in set(started) if pid_is_alive(pid)]
+            leftover_clients = list(harper_module.runtime.clients)
+            _reap_pids(started)
+    assert not live, f"harper-ls still alive: {live}"
+    assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
 
 
-def _run_orders(tmp_path: Path, orders: int | tuple[int, ...], *, respect_env: bool) -> None:
+def _run_orders(
+    tmp_path: Path,
+    orders: int | tuple[int, ...],
+    *,
+    respect_env: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     run_orders(
-        lambda run: run_harper_order(run, tmp_path),
+        lambda run: run_harper_order(run, tmp_path, monkeypatch),
         orders,
         respect_env=respect_env,
         seed_env=_SEED_ENV,
@@ -449,18 +453,19 @@ def _patch_harper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(harper_module, "_LINT_BUDGET_SEC", 1.0)
     monkeypatch.setattr(harper_module, "_DIALOG_LINT_BUDGET_SEC", 1.0)
     monkeypatch.setattr(harper_module, "_INIT_BUDGET_SEC", 1.0)
+    # The real 30 s cooldown is longer than the 25 s sentence limit.
     monkeypatch.setattr(harper_module, "_HARPER_FAIL_COOLDOWN_SEC", 0.0)
-    monkeypatch.setattr(harper_module, "_HARPER_CANCEL_JOIN_SEC", 0.2)
     monkeypatch.setattr(harper_module.main, "post", lambda *args, **kwargs: None)
     monkeypatch.setattr(harper_module, "get_harper_binary", _fake_harper_binary)
 
 
+@pytest.mark.nightly
 def test_harper_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_harper(monkeypatch)
-    _run_orders(tmp_path, _DEFAULT_ORDERS, respect_env=True)
+    _run_orders(tmp_path, _DEFAULT_ORDERS, respect_env=True, monkeypatch=monkeypatch)
 
 
-def _fixed_kill_case(tmp_path: Path, *, wait_sec: float) -> None:
+def _fixed_kill_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, wait_sec: float) -> None:
     order_dir = tmp_path / "fixed"
     order_dir.mkdir(exist_ok=True)
     binary = order_dir / "harper-ls"
@@ -469,53 +474,56 @@ def _fixed_kill_case(tmp_path: Path, *, wait_sec: float) -> None:
     others = ["Clean sentence one.", "Another eror here.", "Clean sentence two."]
     plan_path = order_dir / "plan.json"
     plan_path.write_text(json.dumps({"kill_token": "KILLTOKEN", "steps": []}), encoding="utf-8")
-    os.environ["HARPER_ORDER_PLAN"] = str(plan_path)
+    log_path = Path(str(plan_path) + ".log")
+    log_path.write_text("", encoding="utf-8")
+    monkeypatch.setenv("HARPER_ORDER_PLAN", str(plan_path))
     _ACTIVE_BINARY["path"] = str(binary)
-    _release_runtime()
+    monkeypatch.setattr(harper_module, "runtime", HarperRuntime())
     ctx = object()
-    pids: list[int] = []
-    try:
-        _await_ready(str(order_dir))
-        _assert_fake_clients(binary)
-        pids.extend(_client_pids())
-        sentences = [others[0], killer, others[1], others[2]]
-        got: dict[str, dict[str, Any]] = {}
-        deadline = time.monotonic() + wait_sec
-        while any(s not in got for s in sentences):
-            if time.monotonic() > deadline:
-                missing = [s for s in sentences if s not in got]
-                raise AssertionError(f"no result within {wait_sec:g}s: {missing}")
-            for sentence in sentences:
-                if sentence in got:
-                    continue
-                res, elapsed = _lint_once(sentence, str(order_dir), ctx)
-                pids.extend(_client_pids())
-                assert elapsed <= _LINT_LIMIT_SEC, f"lint of {sentence!r} took {elapsed:.2f}s"
-                if res is None:
-                    harper_ensure_ready_async(str(order_dir), "en-US")
-                    break
-                _check_result(sentence, res)
-                got[sentence] = res
-        assert got[killer].get("gave_up") is True
-        for sentence in others:
-            assert sentence in got
-            assert not got[sentence].get("gave_up")
-    finally:
-        pids.extend(_client_pids())
-        _release_runtime()
-        os.environ.pop("HARPER_ORDER_PLAN", None)
-        live = [pid for pid in set(pids) if pid_is_alive(pid)]
-        leftover_clients = list(harper_module.runtime.clients)
-        _reap_pids(pids)
-        assert not live, f"harper-ls still alive: {live}"
-        assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
+    live: list[int] = []
+    leftover_clients: list[str] = []
+    with record_started_pids() as started:
+        try:
+            _await_ready(str(order_dir))
+            _assert_fake_clients(binary)
+            sentences = [others[0], killer, others[1], others[2]]
+            got: dict[str, dict[str, Any]] = {}
+            deadline = time.monotonic() + wait_sec
+            while any(s not in got for s in sentences):
+                if time.monotonic() > deadline:
+                    missing = [s for s in sentences if s not in got]
+                    raise AssertionError(f"no result within {wait_sec:g}s: {missing}")
+                for sentence in sentences:
+                    if sentence in got:
+                        continue
+                    res, elapsed = _lint_once(sentence, str(order_dir), ctx)
+                    assert elapsed <= _LINT_LIMIT_SEC, f"lint of {sentence!r} took {elapsed:.2f}s"
+                    if res is None:
+                        harper_ensure_ready_async(str(order_dir), "en-US")
+                        break
+                    _check_result(sentence, res, log_path)
+                    got[sentence] = res
+            assert got[killer].get("gave_up") is True
+            deaths = sum(1 for row in _log_rows(log_path) if row.get("kind") == "killed")
+            assert deaths == 3, f"killer sentence died {deaths} times, expected 3"
+            for sentence in others:
+                assert sentence in got
+                assert not got[sentence].get("gave_up")
+        finally:
+            _join_harper_threads()
+            shutdown_harper_runtime()
+            live = [pid for pid in set(started) if pid_is_alive(pid)]
+            leftover_clients = list(harper_module.runtime.clients)
+            _reap_pids(started)
+    assert not live, f"harper-ls still alive: {live}"
+    assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
 
 
 def test_sentence_that_kills_harper_is_given_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_harper(monkeypatch)
-    _fixed_kill_case(tmp_path, wait_sec=_SENTENCE_WAIT_SEC)
+    _fixed_kill_case(tmp_path, monkeypatch, wait_sec=_SENTENCE_WAIT_SEC)
 
 
 def test_planted_failed_tries_are_not_counted(
@@ -529,4 +537,4 @@ def test_planted_failed_tries_are_not_counted(
         "pass",
     ):
         with pytest.raises(AssertionError, match="no result within"):
-            _fixed_kill_case(tmp_path, wait_sec=2.5)
+            _fixed_kill_case(tmp_path, monkeypatch, wait_sec=2.5)
