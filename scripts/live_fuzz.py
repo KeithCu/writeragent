@@ -19,6 +19,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any, Callable, Sequence
 
 from scripts.lo_kill import kill as kill_pids, office_pids
@@ -76,7 +77,6 @@ def isolated_env(home_dir: Path, base_env: dict[str, str] | None = None) -> dict
     env["WRITERAGENT_KEYSTORE"] = "0"
     env.pop("WAYLAND_DISPLAY", None)
     env["XDG_SESSION_TYPE"] = "x11"
-    env.setdefault("LANG", "en_US.UTF-8")
     return env
 
 
@@ -88,7 +88,9 @@ def office_pids_for_home(home_dir: Path) -> list[int]:
     """PIDs of LibreOffice processes running with ``HOME=<home_dir>`` (Linux ``/proc``).
 
     Matching ``HOME`` in ``/proc/<pid>/environ`` targets only this fuzzer's
-    office and never touches the user's LibreOffice.
+    office and never touches the user's LibreOffice. ``testing_runner
+    --user-profile`` does not pass ``-env:UserInstallation=``, so HOME is
+    the identifier that stays unique.
     """
     wanted = f"HOME={home_dir.resolve()}".encode("utf-8")
     matched: list[int] = []
@@ -184,6 +186,7 @@ def start_openbox(env: dict[str, str]) -> subprocess.Popen[bytes]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    time.sleep(0.5)
     return proc
 
 

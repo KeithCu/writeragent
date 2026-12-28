@@ -15,9 +15,11 @@ Linux only. Not part of ``make test``, PR CI, or the nightly run.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
+import queue
 import random
 import socket
 import subprocess
@@ -56,112 +58,176 @@ CALL_LIMIT_SEC = 8.0
 PING_LIMIT_SEC = 3.0
 UNDO_START_SKIP = 95
 XDOTOOL_TIMEOUT_SEC = 5.0
+DIALOG_WAIT_SEC = 3.0
+# One session in four leaves Undo and Redo out so the strict checks still run.
+UNDO_SKIP_EVERY = 4
 _ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+_XCU_CAPITAL_ITEM = (
+    '<item oor:path="/org.openoffice.Office.Common/AutoCorrect">'
+    '<prop oor:name="CapitalAtStartSentence" oor:op="fuse">'
+    "<value>false</value></prop></item>"
+)
 
 
-def _occurrences(text: str, name: str) -> int:
-    """Count *name* as a whole token so ``b17q`` does not match inside ``b17qx``."""
+def _count(text: str, name: str) -> int:
+    """Count *name* as a plain substring. Names are four characters."""
     if not name:
         return 0
-    count = 0
-    start = 0
-    while True:
-        idx = text.find(name, start)
-        if idx < 0:
-            return count
-        before = text[idx - 1] if idx else ""
-        after = text[idx + len(name)] if idx + len(name) < len(text) else ""
-        if (not before.isalnum()) and (not after.isalnum()):
-            count += 1
-        start = idx + 1
+    return text.count(name)
+
+
+def _writer_first_line(dump: str) -> str:
+    return dump.splitlines()[0] if dump else ""
+
+
+def _expected_user_line(user_line: str, words: Sequence[str]) -> str:
+    if not words:
+        return user_line
+    return user_line + "".join(" " + word for word in words)
 
 
 def check_session(record: dict[str, Any]) -> list[str]:
     """Return the problems in one session record. Empty means the session passed."""
     problems: list[str] = []
-    docs = {doc["id"]: doc for doc in record.get("docs") or []}
-    relaxed = bool(record.get("relaxed"))
-    authors: dict[str, str] = dict(record.get("authors") or {})
+    docs = {doc["id"]: doc for doc in record["docs"]}
+    authors: dict[str, str] = dict(record["authors"])
+    planned = [doc for doc in record["docs"] if not doc["extra"]]
+    any_relaxed_or_closed = any(doc["relaxed"] or doc["closed"] for doc in planned)
 
-    if not record.get("lo_running"):
+    if not record["lo_running"]:
         problems.append("LibreOffice is not running")
 
-    for call in record.get("calls") or []:
-        if call.get("timeout") or float(call.get("elapsed") or 0) > CALL_LIMIT_SEC:
-            problems.append("call took over 8 s: %s" % call.get("tool"))
-    for ping in record.get("pings") or []:
-        if (not ping.get("ok")) or float(ping.get("elapsed") or 0) > PING_LIMIT_SEC:
+    for call in record["calls"]:
+        if call["timeout"] or call["elapsed"] > CALL_LIMIT_SEC:
+            problems.append("call took over 8 s: %s" % call["tool"])
+        if call["disconnected"]:
+            problems.append("call lost the connection: %s" % call["tool"])
+    for ping in record["pings"]:
+        if (not ping["ok"]) or ping["elapsed"] > PING_LIMIT_SEC:
             problems.append("LibreOffice did not answer within 3 s")
             break
-    if not record.get("server_ok"):
+    if not record["server_ok"]:
         problems.append("MCP server did not answer at the end")
 
-    for call in record.get("calls") or []:
-        name = call.get("name")
-        if not name or not call.get("mutation"):
+    replaced_ok = {call["replaces"] for call in record["calls"] if call["ok"] and call["replaces"]}
+
+    for call in record["calls"]:
+        name = call["name"]
+        if not name or not call["mutation"]:
             continue
-        target = call.get("doc")
-        named = call.get("named", True)
+        target = call["doc"]
+        named = call["named"]
         counts = {
-            doc_id: _occurrences(doc.get("end") or "", name)
+            doc_id: _count(doc["end"], name)
             for doc_id, doc in docs.items()
-            if not doc.get("closed")
+            if not doc["closed"]
         }
-        in_target = counts.get(target, 0)
-        total = sum(counts.values())
-        elsewhere = total - in_target if named else 0
-        if named and elsewhere:
+        in_target = counts[target] if target in counts else 0
+        holders = [doc_id for doc_id, n in counts.items() if n]
+        if named and any(doc_id != target and counts[doc_id] for doc_id in counts):
             problems.append("edit %s is in another document" % name)
-        if (not named) and total > 1:
+        if (not named) and len(holders) > 1:
             problems.append("edit %s is in another document" % name)
-        if (in_target if named else max(counts.values(), default=0)) > 1:
+        if named and in_target > 1:
             problems.append("edit %s is in its document twice" % name)
-        if relaxed:
-            continue
-        target_doc = docs.get(target) or {}
-        if named and target_doc.get("closed"):
-            continue
-        present = in_target if named else total
-        if call.get("ok") and present != 1:
+        if (not named) and any(counts[doc_id] > 1 for doc_id in holders):
+            problems.append("edit %s is in its document twice" % name)
+        target_doc = docs[target]
+        unknown = call["timeout"] or call["disconnected"]
+        if named:
+            if target_doc["closed"] or target_doc["relaxed"]:
+                continue
+            present = in_target
+        else:
+            if any_relaxed_or_closed:
+                continue
+            present = sum(counts.values())
+        expected = 0 if name in replaced_ok else 1
+        if call["ok"] and present != expected:
             problems.append("ok edit %s is not in its document once" % name)
-        if (not call.get("ok")) and present != 0:
+        if (not call["ok"]) and (not unknown) and present != 0:
             problems.append("failed edit %s changed the document" % name)
-        replaced = call.get("replaces")
-        if call.get("ok") and replaced:
-            replaced_left = (
-                _occurrences(target_doc.get("end") or "", replaced)
-                if named
-                else sum(_occurrences(doc.get("end") or "", replaced) for doc in docs.values() if not doc.get("closed"))
-            )
+        replaced = call["replaces"]
+        if call["ok"] and replaced:
+            if named:
+                replaced_left = _count(target_doc["end"], replaced)
+            else:
+                replaced_left = sum(
+                    _count(doc["end"], replaced) for doc in docs.values() if not doc["closed"]
+                )
             if replaced_left != 0:
                 problems.append("replaced edit %s is still in the document" % replaced)
 
-    if not relaxed:
-        for action in record.get("user") or []:
-            if action.get("kind") != "type":
-                continue
-            name = action["name"]
-            typed = action["text"]
-            doc = docs.get(action.get("doc")) or {}
-            if doc.get("closed"):
-                continue
-            end = doc.get("end") or ""
-            if typed not in end or end.count(typed) != 1:
-                problems.append("user text %s is missing or split" % name)
-            if (doc.get("user_place") or {}).get(name) != typed:
+    typed_by_doc: dict[str, list[str]] = {}
+    for action in record["user"]:
+        if action["kind"] == "no_window":
+            problems.append("user window was not found: %s" % action["doc"])
+        if action["kind"] == "xdotool_timeout":
+            problems.append("xdotool timed out")
+        if action["kind"] != "type":
+            continue
+        typed_by_doc.setdefault(action["doc"], []).append(action["text"])
+        name = action["name"]
+        typed = action["text"]
+        doc = docs[action["doc"]]
+        if doc["closed"] or doc["relaxed"]:
+            continue
+        end = doc["end"]
+        if typed not in end or end.count(typed) != 1:
+            problems.append("user text %s is missing or split" % name)
+        if doc["kind"] == "calc":
+            cell = "%s.A%d:%s" % (action["sheet"], action["row"], typed)
+            if cell not in end.splitlines():
                 problems.append("user text %s is not in its place" % name)
 
-        for doc in record.get("docs") or []:
-            if doc.get("closed"):
-                continue
-            for step in doc.get("undo_steps") or []:
-                removed = list(step.get("removed") or [])
-                owners = {authors.get(token, token) for token in removed}
-                if len(owners) > 1:
-                    problems.append("undo step took back more than one author")
-            if int(doc.get("undo_count") or 0) < UNDO_START_SKIP:
-                if (doc.get("after_undo") or "") != (doc.get("start") or ""):
-                    problems.append("document %s is not as it was at the start" % doc["id"])
+    for doc in planned:
+        if doc["kind"] == "writer" and not doc["closed"] and not doc["relaxed"]:
+            words = typed_by_doc[doc["id"]] if doc["id"] in typed_by_doc else []
+            expected_line = _expected_user_line(doc["user_line"], words)
+            if words and _writer_first_line(doc["end"]) != expected_line:
+                problems.append("user text is not in its place in %s" % doc["id"])
+        if doc["closed"]:
+            if not doc["user_closed"]:
+                problems.append("document %s disappeared" % doc["id"])
+            continue
+        if doc["error"]:
+            problems.append("document %s could not be read: %s" % (doc["id"], doc["error"]))
+        if doc["relaxed"]:
+            continue
+        prev = doc["end"]
+        user_texts = [
+            action["text"]
+            for action in record["user"]
+            if action["kind"] == "type" and action["doc"] == doc["id"]
+        ]
+        for step in doc["undo_steps"]:
+            after = step["after"]
+            owners: set[str] = set()
+            for token, owner in authors.items():
+                if token in prev and token not in after:
+                    owners.add(owner)
+            for typed in user_texts:
+                if typed in prev and typed not in after:
+                    owners.add("user")
+            if len(owners) > 1:
+                problems.append("undo step took back more than one author")
+            prev = after
+        if doc["undo_count"] < UNDO_START_SKIP:
+            if doc["after_undo"] != doc["start"]:
+                problems.append("document %s is not as it was at the start" % doc["id"])
+
+    for extra in record["docs"]:
+        if extra["extra"] and extra["error"]:
+            problems.append("document %s could not be read: %s" % (extra["id"], extra["error"]))
+
+    ok_edits = [call for call in record["calls"] if call["ok"] and call["mutation"]]
+    user_actions = [action for action in record["user"] if action["kind"] != "no_window"]
+    if not ok_edits:
+        problems.append("session had no successful edit")
+    if not user_actions:
+        problems.append("session had no user action")
+    for err in record["thread_errors"]:
+        problems.append(err)
     return problems
 
 
@@ -174,8 +240,9 @@ def _free_port() -> int:
 
 
 def _token(rng: random.Random, prefix: str, used: set[str]) -> str:
+    width = 4 - len(prefix)
     while True:
-        name = prefix + "".join(rng.choice(_ALPHABET) for _idx in range(3))
+        name = prefix + "".join(rng.choice(_ALPHABET) for _idx in range(width))
         if name not in used:
             used.add(name)
             return name
@@ -206,8 +273,14 @@ def _http_json(
         raw = exc.read().decode("utf-8", errors="replace")
         status = int(exc.code)
         resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
-    except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+    except (TimeoutError, socket.timeout) as exc:
         raise TimeoutError(str(exc)) from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            raise TimeoutError(str(exc)) from exc
+        raise ConnectionError(str(exc)) from exc
+    except (http.client.RemoteDisconnected, ConnectionError, OSError) as exc:
+        raise ConnectionError(str(exc)) from exc
     parsed: Any = None
     if raw.strip():
         try:
@@ -303,7 +376,7 @@ class McpClient:
     def health(self, timeout: float) -> bool:
         try:
             status, data, _headers = _http_json(self.health_url, timeout=timeout, method="GET")
-        except TimeoutError:
+        except (TimeoutError, ConnectionError):
             return False
         return status == 200 and isinstance(data, dict) and data.get("status") == "healthy"
 
@@ -314,25 +387,37 @@ class UnoPipe:
     def __init__(self, proc: subprocess.Popen[str]) -> None:
         self.proc = proc
         self._lock = threading.Lock()
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._dead = False
+        self._reader = threading.Thread(target=self._read_stdout, name="uno-stdout", daemon=True)
+        self._reader.start()
+
+    def _read_stdout(self) -> None:
+        stdout = self.proc.stdout
+        if stdout is None:
+            self._lines.put(None)
+            return
+        for line in stdout:
+            self._lines.put(line)
+        self._lines.put(None)
 
     def request(self, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
-        if self.proc.stdin is None or self.proc.stdout is None:
+        if self._dead:
+            raise RuntimeError("UNO helper pipe is dead")
+        if self.proc.stdin is None:
             raise RuntimeError("UNO helper pipes are closed")
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         with self._lock:
             self.proc.stdin.write(line)
             self.proc.stdin.flush()
-            deadline = time.monotonic() + timeout
-            buf = ""
-            while time.monotonic() < deadline:
-                if self.proc.poll() is not None:
-                    raise RuntimeError("UNO helper exited")
-                chunk = self.proc.stdout.readline()
-                if chunk:
-                    buf = chunk
-                    break
-            if not buf:
+            try:
+                buf = self._lines.get(timeout=timeout)
+            except queue.Empty:
+                # A late answer would otherwise be taken as the next reply.
+                self._dead = True
                 raise TimeoutError("UNO helper did not answer")
+            if buf is None:
+                raise RuntimeError("UNO helper exited")
         data = json.loads(buf)
         if not isinstance(data, dict):
             raise RuntimeError("UNO helper returned a non-object")
@@ -340,10 +425,12 @@ class UnoPipe:
 
     def close(self) -> None:
         try:
-            self.request({"op": "quit"}, timeout=2)
+            if not self._dead:
+                self.request({"op": "quit"}, timeout=2)
         except Exception:
             pass
         stop_process(self.proc)
+        self._reader.join(timeout=2)
 
 
 def _xdotool(env: dict[str, str], *args: str) -> None:
@@ -383,23 +470,73 @@ def _activate(env: dict[str, str], title: str) -> bool:
     return True
 
 
+def _active_window_name(env: dict[str, str]) -> str:
+    try:
+        proc = subprocess.run(
+            ["xdotool", "getactivewindow", "getwindowname"],
+            env=env,
+            check=False,
+            timeout=XDOTOOL_TIMEOUT_SEC,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return ""
+    return (proc.stdout or "").strip()
+
+
+def _wait_until(predicate: Any, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return bool(predicate())
+
+
 def _write_mcp_config(profile: Path, port: int) -> None:
     cfg_dir = profile / "user" / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     path = cfg_dir / "writeragent.json"
-    data: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except json.JSONDecodeError:
-            data = {}
-    data["mcp.mcp_enabled"] = True
-    data["mcp.mcp_port"] = port
-    data["mcp.tool_exposure_mode"] = "direct_flat"
-    data["mcp.tunnel_enabled"] = False
+    data = {
+        "mcp.mcp_enabled": True,
+        "mcp.mcp_port": port,
+        "mcp.tool_exposure_mode": "direct_flat",
+        "mcp.tunnel_enabled": False,
+    }
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _disable_capital_at_start_sentence(profile: Path) -> None:
+    """Turn off sentence-start capitals so typed names stay as typed.
+
+    Calc turns AutoCorrect on for cell entry (``sc/source/ui/app/inputhdl.cxx``,
+    ``ScInputHandler::UpdateAutoCorrFlag``). At the start of a cell there is no
+    previous paragraph, so ``SvxAutoCorrect::FnCapitalStartSentence``
+    (``editeng/source/misc/svxacorr.cxx``) replaces the first letter. The
+    default is on (``officecfg/registry/schema/org/openoffice/Office/Common.xcs``
+    ``CapitalAtStartSentence``). Writer does the same when the paragraph
+    before is a heading. Keep whatever ``unopkg`` already wrote to the file.
+    """
+    path = profile / "user" / "registrymodifications.xcu"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+    else:
+        text = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+            'xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+            "</oor:items>\n"
+        )
+    if "CapitalAtStartSentence" in text and "/org.openoffice.Office.Common/AutoCorrect" in text:
+        return
+    if "</oor:items>" in text:
+        text = text.replace("</oor:items>", _XCU_CAPITAL_ITEM + "\n</oor:items>", 1)
+    else:
+        text = text + _XCU_CAPITAL_ITEM + "\n"
+    path.write_text(text, encoding="utf-8")
 
 
 def _start_soffice(soffice: Path, env: dict[str, str], accept: str) -> subprocess.Popen[bytes]:
@@ -424,62 +561,38 @@ def _wait_health(client: McpClient, timeout: float) -> bool:
     return False
 
 
-def _removed_tokens(before: str, after: str, tokens: Sequence[str]) -> list[str]:
-    gone: list[str] = []
-    for token in tokens:
-        if token in before and token not in after:
-            gone.append(token)
-    return gone
-
-
-def _user_place(kind: str, dump: str, typed: str) -> str:
-    if typed and typed in dump:
-        if kind == "calc":
-            for line in dump.splitlines():
-                if line.startswith("R") and typed in line.split(":", 1)[-1].split("|")[0]:
-                    return typed
-            return ""
-        return typed
-    return ""
-
-
 class Session:
     def __init__(
         self,
         *,
-        rng: random.Random,
         env: dict[str, str],
         uno: UnoPipe,
         base_url: str,
-        files_dir: Path,
-        seed: int,
+        allow_undo: bool,
     ) -> None:
-        self.rng = rng
         self.env = env
         self.uno = uno
         self.base_url = base_url
-        self.files_dir = files_dir
-        self.seed = seed
-        self.used: set[str] = set()
+        self.allow_undo = allow_undo
         self.authors: dict[str, str] = {}
         self.calls: list[dict[str, Any]] = []
         self.user: list[dict[str, Any]] = []
         self.pings: list[dict[str, Any]] = []
         self.docs: list[dict[str, Any]] = []
-        self.agent_names: dict[int, list[str]] = {}
+        self.body_names: dict[tuple[int, str], list[str]] = {}
         self.calc_rows: dict[str, int] = {}
-        self.relaxed = False
         self.lock = threading.Lock()
         self.init_errors: list[str] = []
+        self.thread_errors: list[str] = []
 
-    def _pick_doc(self, kind: str | None = None) -> dict[str, Any] | None:
+    def _pick_doc(self, rng: random.Random, kind: str | None = None) -> dict[str, Any] | None:
         live = [doc for doc in self.docs if not doc.get("closed") and (kind is None or doc["kind"] == kind)]
         if not live:
             return None
-        return self.rng.choice(live)
+        return rng.choice(live)
 
-    def _target(self, doc: dict[str, Any]) -> tuple[str | None, str | None]:
-        mode = self.rng.choice(("uid", "url", "none"))
+    def _target(self, rng: random.Random, doc: dict[str, Any]) -> tuple[str | None, str | None]:
+        mode = rng.choice(("uid", "url", "none"))
         if mode == "uid":
             return doc["uid"], None
         if mode == "url" and doc.get("url"):
@@ -490,7 +603,11 @@ class Session:
         with self.lock:
             self.calls.append(entry)
 
-    def run_agent(self, agent_idx: int, deadline: float) -> None:
+    def _record_user(self, entry: dict[str, Any]) -> None:
+        with self.lock:
+            self.user.append(entry)
+
+    def run_agent(self, agent_idx: int, deadline: float, rng: random.Random) -> None:
         client = McpClient(self.base_url)
         try:
             client.initialize(CALL_LIMIT_SEC)
@@ -498,28 +615,38 @@ class Session:
             with self.lock:
                 self.init_errors.append("agent%d initialize failed: %s" % (agent_idx, exc))
             return
-        self.agent_names[agent_idx] = []
+        used: set[str] = set()
+        prefix = "b%d" % agent_idx
         col = chr(ord("B") + agent_idx * 3)
         block_col = chr(ord("B") + agent_idx * 3 + 1)
         row = 1
         while time.monotonic() < deadline:
-            time.sleep(self.rng.uniform(0.0, 0.5))
-            doc = self._pick_doc()
+            time.sleep(rng.uniform(0.0, 0.5))
+            doc = self._pick_doc(rng)
             if doc is None:
                 break
-            arg_url, header_url = self._target(doc)
+            arg_url, header_url = self._target(rng, doc)
             named = bool(arg_url or header_url)
-            name = _token(self.rng, "b", self.used)
-            tool, arguments, mutation, replaces = self._plan_call(doc, agent_idx, name, col, block_col, row)
+            name = _token(rng, prefix, used)
+            tool, arguments, mutation, replaces, body = self._plan_call(
+                rng, doc, agent_idx, name, col, block_col, row
+            )
             if arg_url:
                 arguments = dict(arguments)
                 arguments["document_url"] = arg_url
             t0 = time.monotonic()
             timeout = False
+            disconnected = False
             try:
                 result, elapsed = client.call(tool, arguments, document_url=header_url, timeout=CALL_LIMIT_SEC)
             except TimeoutError:
                 result, elapsed, timeout = {"status": "error", "code": "TIMEOUT"}, time.monotonic() - t0, True
+            except ConnectionError:
+                result, elapsed, disconnected = (
+                    {"status": "error", "code": "DISCONNECTED"},
+                    time.monotonic() - t0,
+                    True,
+                )
             ok = result.get("status") == "ok"
             code = result.get("code")
             self._record_call(
@@ -534,6 +661,7 @@ class Session:
                     "code": code,
                     "elapsed": elapsed,
                     "timeout": timeout,
+                    "disconnected": disconnected,
                     "mutation": mutation,
                     "answer": result,
                 }
@@ -541,39 +669,46 @@ class Session:
             if mutation and ok:
                 with self.lock:
                     self.authors[name] = "agent%d" % agent_idx
-                    self.agent_names[agent_idx].append(name)
-                    if replaces and replaces in self.authors:
-                        self.authors.pop(replaces, None)
+                    if body:
+                        self.body_names.setdefault((agent_idx, doc["id"]), []).append(name)
+                    if replaces:
+                        owned = self.body_names.get((agent_idx, doc["id"])) or []
+                        if replaces in owned:
+                            owned.remove(replaces)
+                        if replaces in self.authors:
+                            self.authors.pop(replaces, None)
             if doc["kind"] == "calc":
                 row += 2
 
     def _plan_call(
         self,
+        rng: random.Random,
         doc: dict[str, Any],
         agent_idx: int,
         name: str,
         col: str,
         block_col: str,
         row: int,
-    ) -> tuple[str, dict[str, Any], bool, str | None]:
+    ) -> tuple[str, dict[str, Any], bool, str | None, bool]:
         if doc["kind"] == "writer":
-            own = list(self.agent_names.get(agent_idx) or [])
-            choice = self.rng.choice(
+            own = list(self.body_names.get((agent_idx, doc["id"])) or [])
+            choice = rng.choice(
                 ("end_plain", "end_heading", "before", "replace", "comment", "footnote", "style", "get")
             )
             if choice == "replace" and not own:
                 choice = "end_plain"
             if choice == "end_plain":
-                return "apply_content", {"content": [name], "target": "end"}, True, None
+                return "apply_content", {"content": [name], "target": "end"}, True, None, True
             if choice == "end_heading":
                 html = "<h1>%s</h1><ul><li>item</li></ul>" % name
-                return "apply_content", {"content": [html], "target": "end"}, True, None
+                return "apply_content", {"content": [html], "target": "end"}, True, None, True
             if choice == "before":
                 return (
                     "apply_content",
                     {"content": [name], "target": "search", "old_content": doc["anchor"], "position": "before"},
                     True,
                     None,
+                    True,
                 )
             if choice == "replace":
                 old = own[-1]
@@ -582,11 +717,12 @@ class Session:
                     {"content": [name], "target": "search", "old_content": old},
                     True,
                     old,
+                    True,
                 )
             if choice == "comment":
-                return "comment_add", {"content": name, "search": doc["anchor"]}, True, None
+                return "comment_add", {"content": name, "search": doc["anchor"]}, True, None, False
             if choice == "footnote":
-                return "footnote_insert", {"note": "footnote", "text": name, "insert_after": doc["anchor"]}, True, None
+                return "footnote_insert", {"note": "footnote", "text": name, "insert_after": doc["anchor"]}, True, None, False
             if choice == "style":
                 target = own[-1] if own else doc["anchor"]
                 return (
@@ -594,22 +730,23 @@ class Session:
                     {"properties": {"CharWeight": 150}, "target": "search", "old_content": target},
                     False,
                     None,
+                    False,
                 )
-            return "get_content", {"scope": "full"}, False, None
+            return "get_content", {"scope": "full"}, False, None, False
 
-        choice = self.rng.choice(("cell", "block", "html", "comment", "style", "chart", "sheet", "read"))
+        choice = rng.choice(("cell", "block", "html", "comment", "style", "chart", "sheet", "read"))
         cell = "%s%d" % (col, row)
         if choice == "cell":
-            return "write_range", {"range": [cell], "values": [[name]]}, True, None
+            return "write_range", {"range": [cell], "values": [[name]]}, True, None, False
         if choice == "block":
             other = "%s%d" % (block_col, row)
-            return "write_range", {"range": ["%s:%s" % (cell, other)], "values": [[name, "blk"]]}, True, None
+            return "write_range", {"range": ["%s:%s" % (cell, other)], "values": [[name, "blk"]]}, True, None, False
         if choice == "html":
-            return "insert_html", {"cell": cell, "html": "<b>%s</b>" % name}, True, None
+            return "insert_html", {"cell": cell, "html": "<b>%s</b>" % name}, True, None, False
         if choice == "comment":
-            return "cell_comment_add", {"cell": cell, "text": name}, True, None
+            return "cell_comment_add", {"cell": cell, "text": name}, True, None, False
         if choice == "style":
-            return "set_style", {"range": [cell], "bold": True}, False, None
+            return "set_style", {"range": [cell], "bold": True}, False, None, False
         if choice == "chart":
             data = "%s%d:%s%d" % (col, row, block_col, row + 1)
             return (
@@ -617,75 +754,121 @@ class Session:
                 {"name": name, "chart_type": "bar", "data_range": data, "title": name},
                 True,
                 None,
+                False,
             )
         if choice == "sheet":
-            return "sheet_create", {"sheet": name}, True, None
-        return "read_range", {"range": [cell]}, False, None
+            return "sheet_create", {"sheet": name}, True, None, False
+        return "read_range", {"range": [cell]}, False, None, False
 
-    def run_user(self, deadline: float) -> None:
+    def run_user(self, deadline: float, rng: random.Random) -> None:
+        used: set[str] = set()
+        actions = ["type", "type", "type", "switch", "bold", "save", "dialog", "close"]
+        if self.allow_undo:
+            actions.extend(("undo", "redo"))
         while time.monotonic() < deadline:
             live = [doc for doc in self.docs if not doc.get("closed")]
             if not live:
                 break
-            doc = self.rng.choice(live)
-            if not _activate(self.env, doc["title"]):
+            doc = rng.choice(live)
+            try:
+                found = _activate(self.env, doc["title"])
+            except subprocess.TimeoutExpired:
+                self._record_user({"kind": "xdotool_timeout", "doc": doc["id"]})
+                continue
+            if not found:
+                self._record_user({"kind": "no_window", "doc": doc["id"]})
                 time.sleep(0.1)
                 continue
-            action = self.rng.choice(
-                ("type", "type", "type", "switch", "undo", "redo", "bold", "save", "dialog", "close")
-            )
-            if action == "type":
-                self._user_type(doc)
-            elif action == "undo":
-                _xdotool(self.env, "key", "--clearmodifiers", "ctrl+z")
-                self.user.append({"kind": "undo", "doc": doc["id"]})
-                self.relaxed = True
-            elif action == "redo":
-                _xdotool(self.env, "key", "--clearmodifiers", "ctrl+y")
-                self.user.append({"kind": "redo", "doc": doc["id"]})
-                self.relaxed = True
-            elif action == "bold":
-                _xdotool(self.env, "key", "--clearmodifiers", "ctrl+b")
-                self.user.append({"kind": "bold", "doc": doc["id"]})
-            elif action == "save":
-                _xdotool(self.env, "key", "--clearmodifiers", "ctrl+s")
-                self.user.append({"kind": "save", "doc": doc["id"]})
-            elif action == "dialog":
-                self._user_dialog(doc)
-            elif action == "close":
-                self._user_close(doc)
-            else:
-                self.user.append({"kind": "switch", "doc": doc["id"]})
-            time.sleep(self.rng.uniform(0.05, 0.25))
+            action = rng.choice(actions)
+            try:
+                if action == "type":
+                    self._user_type(doc, rng, used)
+                elif action == "undo":
+                    _xdotool(self.env, "key", "--clearmodifiers", "ctrl+z")
+                    self._record_user({"kind": "undo", "doc": doc["id"]})
+                    doc["relaxed"] = True
+                elif action == "redo":
+                    _xdotool(self.env, "key", "--clearmodifiers", "ctrl+y")
+                    self._record_user({"kind": "redo", "doc": doc["id"]})
+                    doc["relaxed"] = True
+                elif action == "bold":
+                    _xdotool(self.env, "key", "--clearmodifiers", "ctrl+b")
+                    self._record_user({"kind": "bold", "doc": doc["id"]})
+                elif action == "save":
+                    self._user_save(doc)
+                elif action == "dialog":
+                    self._user_dialog(doc, rng)
+                elif action == "close":
+                    self._user_close(doc)
+                else:
+                    self._record_user({"kind": "switch", "doc": doc["id"]})
+            except subprocess.TimeoutExpired:
+                self._record_user({"kind": "xdotool_timeout", "doc": doc["id"]})
+            time.sleep(rng.uniform(0.05, 0.25))
 
-    def _user_type(self, doc: dict[str, Any]) -> None:
-        name = _token(self.rng, "u", self.used)
-        word = name + " " + "".join(self.rng.choice(_ALPHABET) for _idx in range(3))
-        delay = str(self.rng.choice((8, 20, 40, 80)))
+    def _user_type(self, doc: dict[str, Any], rng: random.Random, used: set[str]) -> None:
+        name = _token(rng, "u", used)
+        word = name + " " + "".join(rng.choice(_ALPHABET) for _idx in range(3))
+        delay = str(rng.choice((8, 20, 40, 80)))
+        row = 0
+        sheet = ""
         if doc["kind"] == "writer":
-            _xdotool(self.env, "key", "--clearmodifiers", "ctrl+End")
-            pause_at = self.rng.randrange(1, max(2, len(word)))
-            _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", word[:pause_at])
-            time.sleep(self.rng.uniform(0.05, 0.3))
-            _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", word[pause_at:])
-            _xdotool(self.env, "key", "--clearmodifiers", "Return")
+            # User line is the first paragraph: Home, End, space, word. No Return,
+            # so a later agent insert at the end cannot glue onto the typed text.
+            _xdotool(self.env, "key", "--clearmodifiers", "ctrl+Home")
+            _xdotool(self.env, "key", "--clearmodifiers", "End")
+            typed = " " + word
+            pause_at = rng.randrange(1, max(2, len(typed)))
+            _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", typed[:pause_at])
+            time.sleep(rng.uniform(0.05, 0.3))
+            _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", typed[pause_at:])
         else:
             row = self.calc_rows.get(doc["id"], 1)
+            sheet = "Sheet1"
             # Column A, next free cell: Home then Down (row-1) times from A1.
             _xdotool(self.env, "key", "--clearmodifiers", "ctrl+Home")
             for _idx in range(row - 1):
                 _xdotool(self.env, "key", "--clearmodifiers", "Down")
-            pause_at = self.rng.randrange(1, max(2, len(word)))
+            pause_at = rng.randrange(1, max(2, len(word)))
             _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", word[:pause_at])
-            time.sleep(self.rng.uniform(0.05, 0.3))
+            time.sleep(rng.uniform(0.05, 0.3))
             _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", word[pause_at:])
             _xdotool(self.env, "key", "--clearmodifiers", "Return")
             self.calc_rows[doc["id"]] = row + 1
-        self.authors[name] = "user"
-        self.user.append({"kind": "type", "doc": doc["id"], "name": name, "text": word, "place": "end" if doc["kind"] == "writer" else "A"})
+        with self.lock:
+            self.authors[name] = "user"
+        self._record_user(
+            {
+                "kind": "type",
+                "doc": doc["id"],
+                "name": name,
+                "text": word,
+                "row": row,
+                "sheet": sheet,
+            }
+        )
 
-    def _user_dialog(self, doc: dict[str, Any]) -> None:
-        which = self.rng.choice(("saveas", "find", "props"))
+    def _wait_dialog_cycle(self, doc: dict[str, Any]) -> None:
+        title = doc["title"]
+        _wait_until(lambda: _active_window_name(self.env) != title, DIALOG_WAIT_SEC)
+        _wait_until(
+            lambda: _find_window(self.env, title) is not None
+            and _active_window_name(self.env) == title
+            or _find_window(self.env, title) is None,
+            DIALOG_WAIT_SEC,
+        )
+
+    def _user_save(self, doc: dict[str, Any]) -> None:
+        # Save on a document without a file opens Save As
+        # (sfx2/source/doc/guisaveas.cxx CheckStateForSave) and leaves it open.
+        if not doc.get("saved"):
+            self._record_user({"kind": "save_skipped", "doc": doc["id"]})
+            return
+        _xdotool(self.env, "key", "--clearmodifiers", "ctrl+s")
+        self._record_user({"kind": "save", "doc": doc["id"]})
+
+    def _user_dialog(self, doc: dict[str, Any], rng: random.Random) -> None:
+        which = rng.choice(("saveas", "find", "props"))
         if which == "saveas":
             _xdotool(self.env, "key", "--clearmodifiers", "ctrl+shift+s")
         elif which == "find":
@@ -694,22 +877,31 @@ class Session:
             _xdotool(self.env, "key", "--clearmodifiers", "alt+f")
             time.sleep(0.1)
             _xdotool(self.env, "key", "--clearmodifiers", "i")
-        time.sleep(0.2)
+        _wait_until(lambda: _active_window_name(self.env) != doc["title"], DIALOG_WAIT_SEC)
         _xdotool(self.env, "key", "--clearmodifiers", "Escape")
-        self.user.append({"kind": "dialog", "doc": doc["id"], "dialog": which})
+        self._wait_dialog_cycle(doc)
+        self._record_user({"kind": "dialog", "doc": doc["id"], "dialog": which})
 
     def _user_close(self, doc: dict[str, Any]) -> None:
         live = [item for item in self.docs if not item.get("closed")]
         if len(live) < 2:
             return
         _xdotool(self.env, "key", "--clearmodifiers", "ctrl+w")
-        time.sleep(0.2)
-        # Discard unsaved changes if LibreOffice asks.
-        _xdotool(self.env, "key", "--clearmodifiers", "alt+d")
-        _xdotool(self.env, "key", "--clearmodifiers", "Escape")
-        doc["closed"] = True
-        self.user.append({"kind": "close", "doc": doc["id"]})
-        self.relaxed = True
+        # An unchanged document closes at once. The Save question uses
+        # Don't Save (sfx2/uiconfig/ui/querysavedialog.ui discard, Do_n't Save),
+        # so the mnemonic is alt+n. Press it only when that window is still there.
+        _wait_until(
+            lambda: _find_window(self.env, doc["title"]) is None
+            or _active_window_name(self.env) != doc["title"],
+            DIALOG_WAIT_SEC,
+        )
+        if _find_window(self.env, doc["title"]) is not None:
+            _xdotool(self.env, "key", "--clearmodifiers", "alt+n")
+        gone = _wait_until(lambda: _find_window(self.env, doc["title"]) is None, DIALOG_WAIT_SEC)
+        if gone:
+            doc["closed"] = True
+            doc["user_closed"] = True
+        self._record_user({"kind": "close", "doc": doc["id"], "gone": gone})
 
     def ping_loop(self, deadline: float) -> None:
         while time.monotonic() < deadline:
@@ -725,10 +917,14 @@ class Session:
 
 def _plan_docs(rng: random.Random, files_dir: Path, seed: int) -> list[dict[str, Any]]:
     count = rng.randint(1, 3)
+    kinds = [rng.choice(("writer", "calc")) for _idx in range(count)]
+    if count > 1 and all(kind == "writer" for kind in kinds):
+        kinds[-1] = "calc"
+    if count > 1 and all(kind == "calc" for kind in kinds):
+        kinds[0] = "writer"
     specs: list[dict[str, Any]] = []
     files_dir.mkdir(parents=True, exist_ok=True)
-    for idx in range(count):
-        kind = rng.choice(("writer", "calc"))
+    for idx, kind in enumerate(kinds):
         saved = rng.random() < 0.5
         doc_id = "d%d" % idx
         title = "WAFuzz-%s-%s" % (seed, doc_id)
@@ -737,20 +933,111 @@ def _plan_docs(rng: random.Random, files_dir: Path, seed: int) -> list[dict[str,
             "kind": kind,
             "title": title,
             "anchor": "ANCHOR%s" % doc_id,
+            "user_line": "USER%s" % doc_id,
         }
         if saved:
             suffix = ".odt" if kind == "writer" else ".ods"
             spec["save_path"] = str((files_dir / (title + suffix)).resolve())
         specs.append(spec)
-    if all(spec["kind"] == "writer" for spec in specs) and count > 1:
-        specs[-1]["kind"] = "calc"
-        if specs[-1].get("save_path"):
-            specs[-1]["save_path"] = str((files_dir / (specs[-1]["title"] + ".ods")).resolve())
-    if all(spec["kind"] == "calc" for spec in specs) and count > 1:
-        specs[0]["kind"] = "writer"
-        if specs[0].get("save_path"):
-            specs[0]["save_path"] = str((files_dir / (specs[0]["title"] + ".odt")).resolve())
     return specs
+
+
+def _empty_doc_fields(doc: dict[str, Any]) -> None:
+    doc.setdefault("closed", False)
+    doc.setdefault("user_closed", False)
+    doc.setdefault("relaxed", False)
+    doc.setdefault("error", "")
+    doc.setdefault("extra", False)
+    doc.setdefault("start", "")
+    doc.setdefault("end", "")
+    doc.setdefault("user_line", "")
+    doc.setdefault("undo_steps", [])
+    doc.setdefault("after_undo", "")
+    doc.setdefault("undo_count", 0)
+    doc.setdefault("saved", bool(doc.get("url")))
+
+
+def _merge_snapshot(
+    planned: list[dict[str, Any]],
+    snap_docs: list[dict[str, Any]],
+    *,
+    field: str,
+) -> list[dict[str, Any]]:
+    by_id = {item["id"]: item for item in snap_docs if not item.get("extra")}
+    extras = [item for item in snap_docs if item.get("extra")]
+    for doc in planned:
+        snap = by_id.get(doc["id"])
+        if snap is None:
+            doc["closed"] = True
+            doc[field] = ""
+            continue
+        if snap.get("error"):
+            doc["error"] = snap["error"]
+        doc[field] = snap.get("text") or ""
+        if field == "end" and snap.get("closed"):
+            doc["closed"] = True
+    extra_docs: list[dict[str, Any]] = []
+    for item in extras:
+        extra_docs.append(
+            {
+                "id": item["id"],
+                "kind": item.get("kind") or "writer",
+                "closed": False,
+                "user_closed": False,
+                "relaxed": False,
+                "extra": True,
+                "error": item.get("error") or "",
+                "start": item.get("text") or "" if field == "start" else "",
+                "end": item.get("text") or "" if field == "end" else "",
+                "user_line": "",
+                "undo_steps": [],
+                "after_undo": "",
+                "undo_count": 0,
+                "saved": False,
+            }
+        )
+    return extra_docs
+
+
+def _record_from_session(
+    session: Session,
+    *,
+    seed: int,
+    extras: list[dict[str, Any]],
+    home_dir: Path,
+    server_ok: bool,
+) -> dict[str, Any]:
+    docs = []
+    for doc in session.docs:
+        _empty_doc_fields(doc)
+        docs.append(doc)
+    for extra in extras:
+        _empty_doc_fields(extra)
+        docs.append(extra)
+    return {
+        "seed": seed,
+        "docs": docs,
+        "calls": session.calls,
+        "user": session.user,
+        "pings": session.pings,
+        "authors": session.authors,
+        "server_ok": server_ok,
+        "lo_running": bool(office_pids_for_home(home_dir)),
+        "thread_errors": list(session.init_errors) + list(session.thread_errors),
+    }
+
+
+def _session_counts(record: dict[str, Any]) -> tuple[int, dict[str, int], int]:
+    edits_ok = 0
+    refused: dict[str, int] = {}
+    for call in record["calls"]:
+        if call["ok"] and call["mutation"]:
+            edits_ok += 1
+        elif not call["ok"]:
+            code = str(call["code"] or "error")
+            refused[code] = refused.get(code, 0) + 1
+    words = sum(1 for action in record["user"] if action["kind"] == "type")
+    return edits_ok, refused, words
 
 
 def run_session(
@@ -763,100 +1050,160 @@ def run_session(
     home_dir: Path,
 ) -> tuple[dict[str, Any], list[str]]:
     rng = random.Random(seed)
-    session = Session(rng=rng, env=env, uno=uno, base_url=base_url, files_dir=files_dir, seed=seed)
-    specs = _plan_docs(rng, files_dir, seed)
-    created = uno.request({"op": "create_docs", "docs": specs}, timeout=30)
-    if not created.get("ok"):
-        record = {"lo_running": bool(office_pids_for_home(home_dir)), "server_ok": False, "docs": [], "calls": [], "user": [], "pings": []}
-        return record, ["could not create documents: %s" % created.get("error")]
-    session.docs = created["docs"]
-    start = uno.request({"op": "snapshot"}, timeout=15)
-    start_by_id = {item["id"]: item for item in start.get("docs") or []}
-    for doc in session.docs:
-        snap = start_by_id.get(doc["id"]) or {}
-        doc["start"] = snap.get("text") or ""
-        doc["closed"] = False
-
-    deadline = time.monotonic() + SESSION_SEC
-    agent_count = rng.randint(2, 3)
-    threads = [
-        threading.Thread(target=session.run_agent, args=(idx, deadline), name="mcp-agent-%d" % idx)
-        for idx in range(agent_count)
-    ]
-    user_thread = threading.Thread(target=session.run_user, args=(deadline,), name="mcp-user")
-    ping_thread = threading.Thread(target=session.ping_loop, args=(deadline,), name="mcp-ping")
-    for thread in threads:
-        thread.start()
-    user_thread.start()
-    ping_thread.start()
-    for thread in threads:
-        thread.join()
-    user_thread.join()
-    ping_thread.join()
-
-    uno.request({"op": "refresh_open"}, timeout=10)
-    end = uno.request({"op": "snapshot"}, timeout=15)
-    end_by_id = {item["id"]: item for item in end.get("docs") or []}
-    tokens = list(session.authors)
-    for doc in session.docs:
-        snap = end_by_id.get(doc["id"])
-        if snap is None or snap.get("closed"):
-            doc["closed"] = True
-            doc["end"] = ""
-            continue
-        doc["end"] = snap.get("text") or ""
-        place: dict[str, str] = {}
-        for action in session.user:
-            if action.get("kind") == "type" and action.get("doc") == doc["id"]:
-                place[action["name"]] = _user_place(doc["kind"], doc["end"], action["text"])
-        doc["user_place"] = place
-
-    undone = uno.request({"op": "undo_all"}, timeout=60)
-    undo_by_id = {item["id"]: item for item in undone.get("docs") or []}
-    for doc in session.docs:
-        if doc.get("closed"):
-            doc["undo_steps"] = []
-            doc["after_undo"] = ""
-            doc["undo_count"] = 0
-            continue
-        info = undo_by_id.get(doc["id"]) or {}
-        steps = []
-        for step in info.get("steps") or []:
-            steps.append({"removed": _removed_tokens(step.get("before") or "", step.get("after") or "", tokens)})
-        doc["undo_steps"] = steps
-        doc["after_undo"] = info.get("after") or ""
-        doc["undo_count"] = int(info.get("undo_count") or 0)
-
+    allow_undo = (seed % UNDO_SKIP_EVERY) != 0
+    session = Session(env=env, uno=uno, base_url=base_url, allow_undo=allow_undo)
+    extras: list[dict[str, Any]] = []
     try:
-        uno.request({"op": "close_all"}, timeout=15)
-    except Exception:
-        pass
+        specs = _plan_docs(rng, files_dir, seed)
+        created = uno.request({"op": "create_docs", "docs": specs}, timeout=30)
+        if not created.get("ok"):
+            record = {
+                "seed": seed,
+                "lo_running": bool(office_pids_for_home(home_dir)),
+                "server_ok": False,
+                "docs": [],
+                "calls": [],
+                "user": [],
+                "pings": [],
+                "authors": {},
+                "thread_errors": [],
+            }
+            return record, ["could not create documents: %s" % created.get("error")]
+        session.docs = created["docs"]
+        for doc in session.docs:
+            _empty_doc_fields(doc)
+        start = uno.request({"op": "snapshot"}, timeout=15)
+        extras = _merge_snapshot(session.docs, start.get("docs") or [], field="start")
+        extra_start = {item["id"]: item for item in extras}
 
-    health = McpClient(base_url)
-    record = {
-        "seed": seed,
-        "docs": session.docs,
-        "calls": session.calls,
-        "user": session.user,
-        "pings": session.pings,
-        "authors": session.authors,
-        "relaxed": session.relaxed,
-        "server_ok": health.health(PING_LIMIT_SEC),
-        "lo_running": bool(office_pids_for_home(home_dir)),
-    }
-    problems = check_session(record)
-    problems.extend(session.init_errors)
-    return record, problems
+        deadline = time.monotonic() + SESSION_SEC
+        agent_count = rng.randint(2, 3)
+
+        def _agent(idx: int) -> None:
+            try:
+                session.run_agent(idx, deadline, random.Random("%s-agent-%s" % (seed, idx)))
+            except Exception as exc:
+                with session.lock:
+                    session.thread_errors.append("agent%d thread died: %s" % (idx, exc))
+
+        def _user() -> None:
+            try:
+                session.run_user(deadline, random.Random("%s-user" % seed))
+            except Exception as exc:
+                with session.lock:
+                    session.thread_errors.append("user thread died: %s" % exc)
+
+        def _ping() -> None:
+            try:
+                session.ping_loop(deadline)
+            except Exception as exc:
+                with session.lock:
+                    session.thread_errors.append("ping thread died: %s" % exc)
+
+        threads = [
+            threading.Thread(target=_agent, args=(idx,), name="mcp-agent-%d" % idx)
+            for idx in range(agent_count)
+        ]
+        user_thread = threading.Thread(target=_user, name="mcp-user")
+        ping_thread = threading.Thread(target=_ping, name="mcp-ping")
+        for thread in threads:
+            thread.start()
+        user_thread.start()
+        ping_thread.start()
+        for thread in threads:
+            thread.join()
+        user_thread.join()
+        ping_thread.join()
+
+        refreshed = uno.request({"op": "refresh_open"}, timeout=10)
+        for doc_id, err in (refreshed.get("errors") or {}).items():
+            session.thread_errors.append("document %s refresh failed: %s" % (doc_id, err))
+        end = uno.request({"op": "snapshot"}, timeout=15)
+        end_extras = _merge_snapshot(session.docs, end.get("docs") or [], field="end")
+        extras = []
+        for item in end_extras:
+            started = extra_start.get(item["id"]) or {}
+            item["start"] = started.get("start") or started.get("end") or ""
+            extras.append(item)
+        # Start-up extras that vanished still need to be in the record for unnamed edits.
+        end_ids = {item["id"] for item in extras}
+        for item in extra_start.values():
+            if item["id"] not in end_ids:
+                gone = dict(item)
+                gone["end"] = ""
+                gone["closed"] = True
+                extras.append(gone)
+
+        undone = uno.request({"op": "undo_all"}, timeout=60)
+        undo_by_id = {item["id"]: item for item in undone.get("docs") or []}
+        for doc in session.docs:
+            if doc.get("closed"):
+                doc["undo_steps"] = []
+                doc["after_undo"] = ""
+                doc["undo_count"] = 0
+                continue
+            info = undo_by_id.get(doc["id"]) or {}
+            if info.get("error"):
+                doc["error"] = info["error"]
+            doc["undo_steps"] = [{"after": step["after"]} for step in info.get("steps") or []]
+            doc["after_undo"] = info.get("after") or ""
+            doc["undo_count"] = int(info.get("undo_count") or 0)
+
+        health = McpClient(base_url)
+        record = _record_from_session(
+            session,
+            seed=seed,
+            extras=extras,
+            home_dir=home_dir,
+            server_ok=health.health(PING_LIMIT_SEC),
+        )
+        problems = check_session(record)
+        if not problems:
+            try:
+                uno.request({"op": "close_all"}, timeout=15)
+            except Exception:
+                pass
+        return record, problems
+    except Exception as exc:
+        try:
+            server_ok = McpClient(base_url).health(PING_LIMIT_SEC)
+        except Exception:
+            server_ok = False
+        record = _record_from_session(
+            session,
+            seed=seed,
+            extras=extras,
+            home_dir=home_dir,
+            server_ok=server_ok,
+        )
+        problems = []
+        try:
+            if record["docs"]:
+                problems = check_session(record)
+        except Exception:
+            problems = []
+        problems.append("session crashed: %s" % exc)
+        return record, problems
 
 
 class Office:
-    def __init__(self, *, env: dict[str, str], home_dir: Path, lo_python: str, port: int) -> None:
+    def __init__(
+        self,
+        *,
+        env: dict[str, str],
+        home_dir: Path,
+        lo_python: str,
+        port: int,
+        out_dir: Path,
+    ) -> None:
         self.env = env
         self.home_dir = home_dir
         self.lo_python = lo_python
         self.port = port
+        self.out_dir = out_dir
         self.soffice_proc: subprocess.Popen[bytes] | None = None
         self.uno: UnoPipe | None = None
+        self.helper_err: Any = None
         self.accept = ""
         soffice = find("soffice")
         if soffice is None:
@@ -867,7 +1214,9 @@ class Office:
         self.stop()
         pipe_name = "wafuzz" + os.urandom(4).hex()
         self.accept = "pipe,name=%s;urp;" % pipe_name
+        client = McpClient("http://127.0.0.1:%d" % self.port)
         # A new profile ends LibreOffice's first start with exit code 81.
+        healthy = False
         for attempt in range(3):
             self.soffice_proc = _start_soffice(self.soffice, self.env, self.accept)
             deadline = time.monotonic() + 8.0
@@ -875,6 +1224,9 @@ class Office:
             while time.monotonic() < deadline:
                 code = self.soffice_proc.poll()
                 if code is not None:
+                    break
+                if client.health(0.5):
+                    healthy = True
                     break
                 time.sleep(0.2)
             if code == 81:
@@ -885,18 +1237,19 @@ class Office:
         else:
             raise RuntimeError("LibreOffice kept exiting 81")
         helper_env = build_child_env(self.lo_python, base_env=self.env)
+        err_path = self.out_dir / "uno-helper.stderr"
+        self.helper_err = err_path.open("a", encoding="utf-8")
         helper = subprocess.Popen(
             [self.lo_python, str(REPO_ROOT / "scripts" / "mcp_live_fuzz_uno.py"), self.accept],
             env=helper_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=self.helper_err,
             text=True,
             bufsize=1,
         )
         self.uno = UnoPipe(helper)
-        client = McpClient("http://127.0.0.1:%d" % self.port)
-        if not _wait_health(client, 45):
+        if not healthy and not _wait_health(client, 45):
             raise RuntimeError("MCP server did not become healthy")
 
     def stop(self) -> None:
@@ -907,6 +1260,9 @@ class Office:
         if self.soffice_proc is not None:
             stop_process(self.soffice_proc)
             self.soffice_proc = None
+        if self.helper_err is not None:
+            self.helper_err.close()
+            self.helper_err = None
 
     def alive(self) -> bool:
         return bool(office_pids_for_home(self.home_dir))
@@ -919,8 +1275,11 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
     debug_log_path = profile_dir(home_dir) / "user" / "config" / "writeragent_debug.log"
     files_dir = out_dir / "docs"
     env = isolated_env(home_dir)
+    # Alt-letter dialog keys need an English LibreOffice UI. setdefault would
+    # leave a German, Spanish, Japanese or Polish LANG from the host in place.
+    env["LANG"] = "en_US.UTF-8"
+    env["LC_ALL"] = "en_US.UTF-8"
     wm = start_openbox(env)
-    time.sleep(0.5)
 
     replay_seed: int | None = args.replay
     replay_tries = int(args.replay_tries) if replay_seed is not None else 0
@@ -933,7 +1292,13 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
     total_run = 0
     total_failed = 0
     tries_done = 0
-    office = Office(env=env, home_dir=home_dir, lo_python=args.lo_python, port=int(args.port))
+    office = Office(
+        env=env,
+        home_dir=home_dir,
+        lo_python=args.lo_python,
+        port=int(args.port),
+        out_dir=out_dir,
+    )
 
     try:
         office.start()
@@ -943,10 +1308,10 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                     break
             elif total_run > 0 and time.time() >= deadline:
                 break
-            if not office.alive() or office.uno is None:
-                office.start()
-            debug_offset = debug_log_path.stat().st_size if debug_log_path.is_file() else 0
             try:
+                if not office.alive() or office.uno is None:
+                    office.start()
+                debug_offset = debug_log_path.stat().st_size if debug_log_path.is_file() else 0
                 record, problems = run_session(
                     seed=current_seed,
                     env=env,
@@ -956,10 +1321,28 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                     home_dir=home_dir,
                 )
             except Exception as exc:
-                record = {"seed": current_seed}
+                record = {
+                    "seed": current_seed,
+                    "docs": [],
+                    "calls": [],
+                    "user": [],
+                    "pings": [],
+                    "authors": {},
+                    "server_ok": False,
+                    "lo_running": False,
+                    "thread_errors": [],
+                }
                 problems = ["session crashed: %s" % exc]
+                debug_offset = 0
             total_run += 1
             tries_done += 1
+            edits_ok, refused, words = (0, {}, 0)
+            if record.get("calls") is not None and record.get("user") is not None:
+                try:
+                    edits_ok, refused, words = _session_counts(record)
+                except Exception:
+                    pass
+            counts = "edits_ok=%s refused=%s words=%s" % (edits_ok, refused, words)
             if problems:
                 total_failed += 1
                 fail_path = save_failure_artifact(
@@ -970,10 +1353,13 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                     debug_log=read_debug_log_since(debug_log_path, debug_offset),
                     record=record,
                 )
-                print("MCP_LIVE_FUZZ seed=%s FAIL %s -> %s" % (current_seed, problems, fail_path), flush=True)
+                print(
+                    "MCP_LIVE_FUZZ seed=%s FAIL %s %s -> %s" % (current_seed, counts, problems, fail_path),
+                    flush=True,
+                )
                 office.stop()
             else:
-                print("MCP_LIVE_FUZZ seed=%s ok" % current_seed, flush=True)
+                print("MCP_LIVE_FUZZ seed=%s ok %s" % (current_seed, counts), flush=True)
             if replay_tries == 0:
                 current_seed += 1
     finally:
@@ -1034,6 +1420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     profile = prepare_isolated_profile(home_dir, REPO_ROOT)
     port = int(args.port) if args.port else _free_port()
     _write_mcp_config(profile, port)
+    _disable_capital_at_start_sentence(profile)
 
     extra: list[str] = [
         "--minutes",

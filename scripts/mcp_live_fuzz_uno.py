@@ -56,6 +56,16 @@ def _walk(enum: Any) -> list[Any]:
     return items
 
 
+def _col_letter(col: int) -> str:
+    """0-based column index to A1 letters (0 -> A, 26 -> AA)."""
+    letters = ""
+    n = col + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
 def _writer_dump(doc: Any) -> str:
     parts = [str(doc.getText().getString() or "")]
     notes = doc.getFootnotes()
@@ -73,27 +83,34 @@ def _writer_dump(doc: Any) -> str:
 
 
 def _calc_dump(doc: Any) -> str:
+    """Dump non-empty cells as ``Sheet1.A3:text``, plus notes and shape names.
+
+    Empty cells are left out so the start/end comparison does not depend on
+    how far the used area grew. Addresses are absolute: ``gotoStartOfUsedArea``
+    starts at the first used column (``sc/source/ui/unoobj/cursuno.cxx``
+    ``gotoStartOfUsedArea``, ``GetDataStart``), not at column A.
+    """
     parts: list[str] = []
     sheets = doc.getSheets()
     for sidx in range(sheets.getCount()):
         sheet = sheets.getByIndex(sidx)
-        parts.append("SHEET:" + str(sheet.getName()))
+        sheet_name = str(sheet.getName())
+        parts.append("SHEET:" + sheet_name)
         cursor = sheet.createCursor()
         cursor.gotoStartOfUsedArea(False)
         cursor.gotoEndOfUsedArea(True)
         addr = cursor.getRangeAddress()
         for row in range(addr.StartRow, addr.EndRow + 1):
-            row_cells: list[str] = []
             for col in range(addr.StartColumn, addr.EndColumn + 1):
                 cell = sheet.getCellByPosition(col, row)
                 text = str(cell.getString() or "")
-                row_cells.append(text)
+                if text:
+                    parts.append("%s.%s%d:%s" % (sheet_name, _col_letter(col), row + 1, text))
                 annotation = cell.getAnnotation()
                 if annotation is not None:
                     note = str(annotation.getString() or "")
                     if note:
                         parts.append("NOTE:" + note)
-            parts.append("R%d:%s" % (row, "|".join(row_cells)))
         draw = sheet.getDrawPage()
         for didx in range(draw.getCount()):
             parts.append("SHAPE:" + str(draw.getByIndex(didx).Name))
@@ -125,6 +142,12 @@ def _set_title(doc: Any, title: str) -> None:
     frame.setTitle(title)
 
 
+def _kind_of(doc: Any) -> str:
+    if doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
+        return "calc"
+    return "writer"
+
+
 class Helper:
     def __init__(self, ctx: Any) -> None:
         self.ctx = ctx
@@ -145,10 +168,13 @@ class Helper:
             doc = self.desktop.loadComponentFromURL(factory, "_blank", 0, hidden)
             title = spec["title"]
             _set_title(doc, title)
+            user_line = spec.get("user_line") or ""
             if kind == "writer":
                 text = doc.getText()
                 cursor = text.createTextCursor()
-                text.insertString(cursor, spec["anchor"] + "\n", False)
+                # First paragraph is the user's line; the anchor sits below it
+                # so agent inserts at the end or before the anchor leave that line alone.
+                text.insertString(cursor, user_line + "\n" + spec["anchor"] + "\n", False)
             url = ""
             save_path = spec.get("save_path") or ""
             if save_path:
@@ -167,25 +193,91 @@ class Helper:
                     "uid": str(doc.RuntimeUID),
                     "url": url,
                     "anchor": spec.get("anchor") or "",
+                    "user_line": user_line,
+                    "saved": bool(save_path),
                 }
             )
         return {"ok": True, "docs": created}
 
+    def _open_models(self) -> list[Any]:
+        models: list[Any] = []
+        enum = self.desktop.getComponents().createEnumeration()
+        for model in _walk(enum):
+            try:
+                if model.supportsService("com.sun.star.document.OfficeDocument"):
+                    models.append(model)
+            except Exception:
+                continue
+        return models
+
     def snapshot(self) -> dict[str, Any]:
+        """Dump planned documents and any other open office document.
+
+        LibreOffice's ``--writer`` start-up window stays open and is not in
+        the plan. An unnamed edit can land there, so the dump includes it.
+        """
         out: list[dict[str, Any]] = []
+        planned_uids: set[str] = set()
         for doc_id, doc in list(self.docs.items()):
             try:
+                planned_uids.add(str(doc.RuntimeUID))
                 out.append(
                     {
                         "id": doc_id,
+                        "kind": _kind_of(doc),
                         "text": _dump(doc),
                         "undo_count": _undo_count(doc),
                         "closed": False,
+                        "extra": False,
                     }
                 )
             except Exception as exc:
-                out.append({"id": doc_id, "text": "", "undo_count": 0, "closed": True, "error": str(exc)})
-                self.docs.pop(doc_id, None)
+                out.append(
+                    {
+                        "id": doc_id,
+                        "kind": "writer",
+                        "text": "",
+                        "undo_count": 0,
+                        "closed": False,
+                        "extra": False,
+                        "error": str(exc),
+                    }
+                )
+        extra_idx = 0
+        for model in self._open_models():
+            try:
+                uid = str(model.RuntimeUID)
+            except Exception:
+                continue
+            if uid in planned_uids:
+                continue
+            extra_id = "other%d" % extra_idx
+            extra_idx += 1
+            try:
+                out.append(
+                    {
+                        "id": extra_id,
+                        "kind": _kind_of(model),
+                        "text": _dump(model),
+                        "undo_count": _undo_count(model),
+                        "closed": False,
+                        "extra": True,
+                        "uid": uid,
+                    }
+                )
+            except Exception as exc:
+                out.append(
+                    {
+                        "id": extra_id,
+                        "kind": "writer",
+                        "text": "",
+                        "undo_count": 0,
+                        "closed": False,
+                        "extra": True,
+                        "uid": uid,
+                        "error": str(exc),
+                    }
+                )
         return {"ok": True, "docs": out}
 
     def undo_all(self) -> dict[str, Any]:
@@ -201,10 +293,8 @@ class Helper:
                 steps: list[dict[str, Any]] = []
                 guard = 0
                 while undo.isUndoPossible() and guard < 120:
-                    before = _dump(doc)
                     undo.undo()
-                    after = _dump(doc)
-                    steps.append({"before": before, "after": after})
+                    steps.append({"after": _dump(doc)})
                     guard += 1
                 out.append(
                     {
@@ -216,8 +306,16 @@ class Helper:
                     }
                 )
             except Exception as exc:
-                out.append({"id": doc_id, "undo_count": 0, "steps": [], "after": "", "closed": True, "error": str(exc)})
-                self.docs.pop(doc_id, None)
+                out.append(
+                    {
+                        "id": doc_id,
+                        "undo_count": 0,
+                        "steps": [],
+                        "after": "",
+                        "closed": False,
+                        "error": str(exc),
+                    }
+                )
         return {"ok": True, "docs": out}
 
     def close_all(self) -> dict[str, Any]:
@@ -235,22 +333,21 @@ class Helper:
     def refresh_open(self) -> dict[str, Any]:
         """Drop documents the user closed from the outside."""
         live: dict[str, Any] = {}
-        enum = self.desktop.getComponents().createEnumeration()
+        errors: dict[str, str] = {}
         open_uids: set[str] = set()
-        for model in _walk(enum):
+        for model in self._open_models():
             try:
-                if model.supportsService("com.sun.star.document.OfficeDocument"):
-                    open_uids.add(str(model.RuntimeUID))
-            except Exception:
-                continue
+                open_uids.add(str(model.RuntimeUID))
+            except Exception as exc:
+                errors["desktop"] = str(exc)
         for doc_id, doc in self.docs.items():
             try:
                 if str(doc.RuntimeUID) in open_uids:
                     live[doc_id] = doc
-            except Exception:
-                continue
+            except Exception as exc:
+                errors[doc_id] = str(exc)
         self.docs = live
-        return {"ok": True, "open": list(live)}
+        return {"ok": True, "open": list(live), "errors": errors}
 
 
 def main() -> int:

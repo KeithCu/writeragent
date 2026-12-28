@@ -184,7 +184,6 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
 
     env = isolated_env(home_dir)
     wm = start_openbox(env)
-    time.sleep(0.5)
 
     replay_seed: int | None = args.replay
     replay_tries = int(args.replay_tries) if replay_seed is not None else 0
