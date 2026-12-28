@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "updated": "2026-09-12",
+  "updated": "2026-12-28",
   "gate_model": "google/gemini-3.8-flash",
   "source_of_truth": "docs/eval/eval-2/headed-failure-autopsy.md",
-  "notes": "Headed sibling of the 17-task string pack (hard / partial / cost). Seeded from in-repo autopsy / sibling notes plus Scrolly AFC catalog stamps (gpt-oss-120b, gpt-5.6-luna, gpt-oss-20b, gemini-3.5-flash-lite, gemma-4-31b-it, gemma-4-26b-a4b-it, nemotron-3.5-lightning, mercury-2.5-preview, grok-4.6, muse-glimmer-30b, muse-spark-1.3-contributor, laguna-s-2.1, laguna-xs-2.1, qwen3.8-27b, qwen3.8-flash, glm-5.3-flash, solar-pro4, granite-4.2-8b, mistral-small-2603, seed-2.0-mini, minimax-m3, deepseek-v4-flash-0731, deepseek-v4.1-flash, nemotron-3-ultra-550b-a55b, nemotron-3-super-120b-a12b). AFC catalog FIFO is complete; paid Ultra/Super now have first-class headed cells (stamps 1506 / 1513). solar-pro4 is BLOCKED infra (Send never ran) \u2014 not a model NOT_HAPPY. The 9-task headed sweep has not happened. Empty (task, model) pairs are omitted \u2014 do not invent HAPPY or oracle scores. Optional cost/token/wall and oracle-partial fields are omitted until a stamp records them \u2014 do not invent run costs, check counts, or partial scores. Slot 7 writer-headed-template is PARKED and omitted. Run artifacts for Ultra/Super stamps are committed (`run_artifacts_committed: true`); earlier catalog run dirs may still be box-local only.",
+  "notes": "Headed sibling of the 17-task string pack (hard / partial / cost). Seeded from in-repo autopsy / sibling notes plus Scrolly AFC catalog stamps (gpt-oss-120b, gpt-5.6-luna, gpt-oss-20b, gemini-3.5-flash-lite, gemma-4-31b-it, gemma-4-26b-a4b-it, nemotron-3.5-lightning, mercury-2.5-preview, grok-4.6, muse-glimmer-30b, muse-spark-1.3-contributor, laguna-s-2.1, laguna-xs-2.1, qwen3.8-27b, qwen3.8-flash, glm-5.3-flash, solar-pro4, granite-4.2-8b, mistral-small-2603, seed-2.0-mini, minimax-m3, deepseek-v4-flash-0731, deepseek-v4.1-flash, nemotron-3-ultra-550b-a55b, nemotron-3-super-120b-a12b). AFC catalog FIFO is complete; paid Ultra/Super now have first-class headed cells (stamps 1506 / 1513). solar-pro4 is BLOCKED infra (Send never ran) \u2014 not a model NOT_HAPPY. The 9-task headed sweep has not happened. Empty (task, model) pairs are omitted \u2014 do not invent HAPPY or oracle scores. Optional cost/token/wall and oracle-partial fields are omitted until a stamp records them \u2014 do not invent run costs, check counts, or partial scores. Slot 7 writer-headed-template is PARKED and omitted. Run artifacts for Ultra/Super stamps are committed (`run_artifacts_committed: true`); earlier catalog run dirs may still be box-local only. December 2026 additions: Claude Sonnet 5.5 (2026-12-14) and Claude Sonnet 5.6 Draw-primary (2026-12-28), both via the direct Anthropic API. Each cell records the latest valid run; earlier runs and their recorded costs are described in its oracle_note.",
   "tasks": [
     {
       "id": "tenant-retention",
@@ -199,6 +199,16 @@
       "openrouter_id": "nvidia/nemotron-3-super-120b-a12b",
       "display_name": "Nemotron 3 Super 120B",
       "role": "catalog"
+    },
+    {
+      "openrouter_id": "anthropic/claude-sonnet-5.5",
+      "display_name": "Claude Sonnet 5.5",
+      "role": "headed"
+    },
+    {
+      "openrouter_id": "anthropic/claude-sonnet-5.6",
+      "display_name": "Claude Sonnet 5.6",
+      "role": "headed"
     }
   ],
   "results": [
@@ -953,6 +963,163 @@
       "total_tokens": 1286686,
       "wall_time_s": 876,
       "total_cost_usd": 0.11893
+    },
+    {
+      "task_id": "tenant-retention",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "NOT_HAPPY",
+      "oracle": "FAIL",
+      "oracle_note": "2026-12-14, direct Anthropic API. Confirmation run: FAIL(3) under the locally fixed oracle. Real agent misses: omitted Stamford and counted rent as 8/20 (40%) instead of 9/20 (45%); misfiled Resident 6's comment. 25 requests. The cell passed 1 of 2 valid runs. Earlier baseline: FAIL(2) on the master 461505c92 oracle, PASS when rescored with the local oracle-only fix (93b711419) accepting 'six months' and enumerated events; 232 s, 30 requests, $0.52. Cell total for the two valid runs $0.85; separate aborted setup runs cost $0.18.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Oracle-only local change (93b711419): accept equivalent number wording and enumerated events. Made as local WIP on 2026-12-14; not included in this benchmark update.",
+      "oracle_passed": false,
+      "oracle_failure_count": 3,
+      "wall_time_s": 222,
+      "total_cost_usd": 0.33
+    },
+    {
+      "task_id": "cadaver-proposal",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. Oracle-only pass: confirmation run FAILed (1) on the master oracle because of the formula layout, and passed only after a local oracle fix accepting the same two-step arithmetic. No WriterAgent product change. 22 requests. Earlier baseline: FAIL(3) on master, still FAIL(1) with the fixed oracle because the model gave 30-48 simple procedures instead of 40-48; 347 s, 46 requests, $1.10. Cell total $1.51.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Oracle-only local change (970e86f4e, ada7d0d4c): accept equivalent two-step fee formula and sentence-scoped exclusions. Made as local WIP on 2026-12-14; not included in this benchmark update.",
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "wall_time_s": 237,
+      "total_cost_usd": 0.41
+    },
+    {
+      "task_id": "afc",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. Oracle-only pass: confirmation run FAILed (1) on the master oracle, which did not recognize qualified 'Required sample size' labels; PASS with the local oracle fix, S=24 and R=22. No WriterAgent product change. 27 requests. Earlier baseline: FAIL(1) on master with S=65, R=None; rescored PASS with R=65; 377 s, 29 requests, $0.54. Invalid first attempt without pandas cost $0.15. Cell total $1.09.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Oracle-only local change (77e354f1f, ad1c9765b): accept qualified 'Required sample size' labels. Made as local WIP on 2026-12-14; not included in this benchmark update.",
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "afc_s_flags": 24,
+      "afc_r_required": 22,
+      "wall_time_s": 297,
+      "total_cost_usd": 0.4
+    },
+    {
+      "task_id": "gmp-change-control",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. PASS on the master oracle with no change (regression check). Memo 1412 words; 10 Draw form fields filled. 32 requests. Wall time is Send to both documents idle.",
+      "stamp": "20261214-1425-gmp-sonnet-baseline",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": null,
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "wall_time_s": 336,
+      "total_cost_usd": 0.84
+    },
+    {
+      "task_id": "reverse-tenant",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. Confirmation run PASS with a local general WriterAgent retry when reasoning consumes the whole output budget; retry fired 3 times. 5 sheets, 1641 formulas, 0 errors, all 7 payroll categories and 9 instruments. 46 requests. Earlier baseline on master 461505c92: FAIL, empty workbook after the build turn hit the 16384 max_tokens limit; 296 s, 19 requests, $0.44. Cell total $2.43.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Local product change 019f88ff9 (2026-12-14): retry once at low reasoning effort when reasoning consumed the whole output budget; not included in this benchmark update.",
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "wall_time_s": 1127,
+      "total_cost_usd": 1.99
+    },
+    {
+      "task_id": "long-writer-pack",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. PASS on the master oracle with no fix; single run. Brief of 540 words, 9 headings, a TOC and 3 comments. 28 requests. The local low-effort retry change did not fire.",
+      "stamp": "20261214-1510-long-sonnet-baseline",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": null,
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "wall_time_s": 180,
+      "total_cost_usd": 0.32
+    },
+    {
+      "task_id": "writer-calc-peer-write",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. Final confirmation run PASS with the one-clause peer prompt fix and max_tokens 32768; slower run, 89 requests, n=1. Earlier runs: baseline FAIL at max_tokens 16384 (workbook had 2 cells, needs at least 8; no original/revised comparison), 590 s, 68 requests, $1.34 (run 20261214-1516-floor-sonnet-baseline); replay $0.04; superseded first prompt fix 8442feaad PASS, 479 s, 43 requests, $0.99. Cell total $4.78.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Local product changes 019f88ff9 (low-effort retry; did not fire) and e3345eae9 (one-clause peer delegate hint), 2026-12-14; not included in this benchmark update.",
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "prior_stamps": [
+        {
+          "stamp": "20261214-1516-floor-sonnet-baseline",
+          "product_bar": "NOT_HAPPY",
+          "oracle": "FAIL",
+          "note": "Baseline: workbook had 2 cells and no original/revised comparison. $1.34, 590 s."
+        }
+      ],
+      "wall_time_s": 1262,
+      "total_cost_usd": 2.41
+    },
+    {
+      "task_id": "calc-primary-model",
+      "model": "anthropic/claude-sonnet-5.5",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-14, direct Anthropic API. Oracle-only pass: the master oracle FAILed only on 'missing Regions A\u2013G'; the same output passed after a local oracle fix accepting a Region column with A\u2013G. 6 sheets, 8072 formulas. 57 requests, max_tokens 32768. Product gap not checked by the v1 oracle: no branch dropdowns (0 data validations), because WriterAgent had no tool to set cell data validation.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": "Oracle-only local change (b64fe2ad0): a Region column with A\u2013G counts as the Regions A\u2013G view. Made as local WIP on 2026-12-14; not included in this benchmark update.",
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "wall_time_s": 1040,
+      "total_cost_usd": 1.96
+    },
+    {
+      "task_id": "draw-primary",
+      "model": "anthropic/claude-sonnet-5.6",
+      "product_bar": "HAPPY",
+      "oracle": "PASS",
+      "oracle_note": "2026-12-28, direct Anthropic API, debug OXT from master 532ad1b31. First run PASS on the master oracle: 32 labeled shapes, 28 connectors, 1083 labeled characters. Visual check showed a readable swimlane process map with intake, automation and manual lanes, decisions and failure routing. Limitation reported by the agent: only 5 of 20 connections created by the shapes delegate are glued connectors; the other 15 are fixed lines. 18 requests. Tokens: 269252 uncached input, 29151 cache write, 239809 cache read, 47740 output. Cost calculated from these tokens at Anthropic's Claude Sonnet 5.6 rates. Wall time from first request to final response.",
+      "source": "docs/eval/eval-2/benchmarks.md \u00a7 Cell notes; Scrolly headed run report (box-local artifacts)",
+      "run_artifacts_committed": false,
+      "patches": null,
+      "oracle_passed": true,
+      "oracle_failure_count": 0,
+      "oracle_failures": [],
+      "partial_score": 1,
+      "input_tokens": 538212,
+      "output_tokens": 47740,
+      "total_tokens": 585952,
+      "wall_time_s": 299,
+      "total_cost_usd": 1.1473
     }
   ]
 }
