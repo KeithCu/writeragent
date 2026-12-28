@@ -204,8 +204,8 @@ def test_conftest_change_selects_only_pytest_files_directly_beside_it(tmp_path: 
     ):
         _touch(tmp_path, rel)
 
-    assert tst.find_full_fallback_trigger(["tests/conftest.py"], repo_root=tmp_path) is None
-    assert tst.find_full_fallback_trigger(["tests/writer/conftest.py"], repo_root=tmp_path) is None
+    assert tst.find_full_fallback_trigger(["tests/conftest.py"]) is None
+    assert tst.find_full_fallback_trigger(["tests/writer/conftest.py"]) is None
     assert tst.select_pytest_files(["tests/conftest.py"], repo_root=tmp_path) == ["tests/test_root.py"]
     assert tst.select_pytest_files(["tests/writer/conftest.py"], repo_root=tmp_path) == [
         "tests/writer/test_writer.py"
@@ -475,17 +475,13 @@ def test_select_helper_imports_relative_plugin_tests_patch_and_transitive(
     _write(tmp_path, "tests/sub/conftest.py", "from tests.edit_checks.base import helper\n")
     _write(tmp_path, "tests/sub/test_via_conftest.py", "x = 1\n")
     _write(tmp_path, "tests/sub/test_via_conftest_uno.py", "x = 1\n")
+    _write(tmp_path, "tests/test_root_level.py", "x = 1\n")
 
-    # Helper used (directly or transitively) by root tests/conftest.py still triggers full fallback.
-    assert tst.find_full_fallback_trigger(["tests/harness/global_hook.py"], repo_root=tmp_path) == (
-        "conftest helper",
-        "tests/harness/global_hook.py",
-    )
-    assert tst.find_full_fallback_trigger(["tests/harness/global_dep.py"], repo_root=tmp_path) == (
-        "conftest helper",
-        "tests/harness/global_dep.py",
-    )
-    assert tst.find_full_fallback_trigger(["tests/edit_checks/base.py"], repo_root=tmp_path) is None
+    # Helpers used (directly or transitively) by root tests/conftest.py select only the tests beside it.
+    for helper in ("tests/harness/global_hook.py", "tests/harness/global_dep.py", "tests/edit_checks/base.py"):
+        assert tst.find_full_fallback_trigger([helper]) is None
+    assert tst.select_pytest_files(["tests/harness/global_hook.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
+    assert tst.select_pytest_files(["tests/harness/global_dep.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
 
     assert tst.select_pytest_files(["tests/edit_checks/base.py"], repo_root=tmp_path) == [
         "tests/edit_checks/test_direct_from.py",
