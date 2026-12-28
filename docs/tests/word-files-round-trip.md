@@ -69,7 +69,7 @@ The first runs over the real files wrote back body text and a few cells. On Dece
 | Table cell paragraphs written back with `apply_content`, one of each kind, then Undo | 667 in 131 files |
 | Cells written back with their own text (`table_get_cells`, `table_set_cell`), up to 60 in a file | 5,400 in 138 files |
 | One edit at a time, then Undo: a word, a line, a new text, bold or a color in a cell or header, rows and columns added and deleted | 1,050 in 137 files |
-| Chains of 10 and 20 of the same edits, then saved as `.docx` and opened again, then undone step by step | 227 chains of 10, one a file, and 135 of 20 on files of up to 400 paragraphs: 3,900 edits |
+| Chains of 10 and 20 of the same edits, then saved as `.docx` and opened again, then undone step by step | 227 chains of up to 10, one a file, and 135 of up to 20 on files of up to 400 paragraphs: 3,900 edits, because files with few cells and no header end a chain early |
 | Bold, italic, another word or more words on text that is a run of its own | 2,600 in 139 files |
 
 The edits took their target anywhere in the file. What should come out was worked out from the snapshot before each edit, so damage beside the edit shows as well as a wrong result.
