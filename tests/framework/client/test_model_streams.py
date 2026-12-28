@@ -23,6 +23,7 @@ from plugin.chatbot.tool_loop_state import (
     next_state,
 )
 from plugin.framework import stream_delta
+from plugin.framework.client.http_transport import LlmHttpTransport
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.stream_normalizer import SurrogateJoiner
 from plugin.framework.errors import NetworkError
@@ -313,10 +314,12 @@ def _verify_whole_result(
     thinking_chunks: list[str],
     req_count: int,
     ctx: str,
+    *,
+    allowed_usages: tuple[dict[str, int], ...] | None = None,
 ) -> None:
     if plan1.reply.expects_low_effort_retry:
         assert req_count == 2, f"expected low-effort retry (2 requests), got {req_count} ({ctx})"
-        assert _request_has_low_effort(srv.requests[1].body), f"second request did not ask for low effort ({ctx})"
+        assert _request_has_low_effort(srv.requests[1]), f"second request did not ask for low effort ({ctx})"
         _assert_matches_reply(
             result,
             content_chunks,
@@ -327,7 +330,14 @@ def _verify_whole_result(
         )
     else:
         assert req_count == 1, f"expected 1 request for whole reply, got {req_count} ({ctx})"
-        _assert_matches_reply(result, content_chunks, thinking_chunks, plan1.reply, ctx)
+        _assert_matches_reply(
+            result,
+            content_chunks,
+            thinking_chunks,
+            plan1.reply,
+            ctx,
+            allowed_usages=allowed_usages,
+        )
 
 
 def _allowed_usages_for_cut(plan: WirePlan) -> tuple[dict[str, int], ...]:
@@ -364,27 +374,17 @@ def _verify_broken_result(
         # Check 2: finish_reason arrived before the cut -> counts as whole, nothing asked twice.
         assert err is None, f"cut after finish_reason raised {err!r} ({ctx})"
         assert result is not None
-        if plan1.reply.expects_low_effort_retry:
-            assert req_count == 2, f"expected low-effort retry (2 reqs), got {req_count} ({ctx})"
-            assert _request_has_low_effort(srv.requests[1].body), f"second request missing low effort ({ctx})"
-            _assert_matches_reply(
-                result,
-                content_chunks,
-                thinking_chunks,
-                followup_plan.reply,
-                f"low-effort retry after {ctx}",
-                prior_thinking=plan1.reply.thinking,
-            )
-        else:
-            assert req_count == 1, f"cut after finish_reason retried ({req_count} reqs) ({ctx})"
-            _assert_matches_reply(
-                result,
-                content_chunks,
-                thinking_chunks,
-                plan1.reply,
-                ctx,
-                allowed_usages=_allowed_usages_for_cut(plan1),
-            )
+        _verify_whole_result(
+            srv,
+            plan1,
+            followup_plan,
+            result,
+            content_chunks,
+            thinking_chunks,
+            req_count,
+            ctx,
+            allowed_usages=_allowed_usages_for_cut(plan1),
+        )
         return
 
     # Check 3: finish_reason did not arrive (or borderline / reset).
@@ -396,6 +396,11 @@ def _verify_broken_result(
         )
         assert plan1.reply.thinking.startswith(painted_thinking), (
             f"painted thinking {painted_thinking!r} is not a prefix of {plan1.reply.thinking!r} ({ctx})"
+        )
+        # Tool-call deltas have no callback here, so a reply with calls may fail with nothing painted.
+        tool_call_possible = bool(plan1.reply.tool_calls) and plan1.cut_byte >= plan1.header_end
+        assert painted_content or painted_thinking or tool_call_possible, (
+            f"nothing was shown but the cut raised {err!r} without retrying ({ctx})"
         )
         return
 
@@ -414,15 +419,16 @@ def _verify_broken_result(
         return
 
     # Client retried because nothing had been shown (or low-effort retry on borderline/reset).
-    if finish_possible and plan1.reply.expects_low_effort_retry and _request_has_low_effort(srv.requests[1].body):
-        assert req_count == 2, f"expected 2 reqs for low-effort retry, got {req_count} ({ctx})"
-        _assert_matches_reply(
+    if finish_possible and plan1.reply.expects_low_effort_retry and _request_has_low_effort(srv.requests[1]):
+        _verify_whole_result(
+            srv,
+            plan1,
+            followup_plan,
             result,
             content_chunks,
             thinking_chunks,
-            followup_plan.reply,
-            f"low-effort retry after {ctx}",
-            prior_thinking=plan1.reply.thinking,
+            req_count,
+            ctx,
         )
         return
 
@@ -500,18 +506,14 @@ def _exercise_stop_mode(
         client.close_connection()
 
 
-# Untouched-HEAD bugs observed when running this suite without modifying plugin/:
+# Known LlmClient bugs; seeds that hit them are skipped via run_orders(..., skip=...)
+# without loosening any check:
 # 1. LlmClient._run_streaming_loop (consume -> iterate_sse): a chunked stream cut
 #    inside a trailing HTTP chunk after finish_reason arrived raises IncompleteRead
-#    instead of completing. Planted mistake #3 (removing the broken-tail guard in
-#    _run_streaming_loop, cut_late: 250) is omitted on this tree because iterate_sse
-#    reads to EOF without leaving early on a clean finish, so the guarded
-#    response.read() in finally only ever sees a closed response and a broken tail
-#    already raises inside iterate_sse.
+#    instead of completing.
 # 2. LlmHttpTransport.close: on Connection: close, http.client.HTTPConnection.getresponse
 #    detaches conn.sock = None onto response.fp, so client.stop() cannot wake readline().
-#    Stop mode therefore covers Connection: close only through header cuts until bug 2
-#    is fixed.
+#    Stop mode therefore skips post-header cuts on Connection: close.
 # 3. LlmHttpTransport.close vs consume -> iterate_sse -> http.client.HTTPResponse.readline
 #    or _peek_chunked: conn.close() clears response.fp = None concurrently while the
 #    worker wakes on a line end, chunk border, or chunk-size line and calls _close_conn
@@ -519,16 +521,15 @@ def _exercise_stop_mode(
 #    or "'peek'") as NetworkError instead of returning "stop".
 # 4. LlmClient.request_with_tools: Stop after finish_reason="tool_calls" (before
 #    trailing bytes) only clears tool_calls when last_finish_reason == "stop".
-# Seeds matching these classes are skipped via run_orders(..., skip=...) without
-# loosening any check; pass WRITERAGENT_STREAM_SEED=<n> to replay any skipped seed.
+# Pass WRITERAGENT_STREAM_SEED=<n> to replay any skipped seed.
 
 
-def _is_untouched_head_cut_bug(plan: WirePlan) -> bool:
+def _hits_known_cut_bug(plan: WirePlan) -> bool:
     assert plan.cut_byte is not None
     return plan.framing == "chunked" and plan.cut_in_http_chunk and plan.cut_byte >= plan.finish_line_end
 
 
-def _is_untouched_head_stop_bug(plan: WirePlan) -> bool:
+def _hits_known_stop_bug(plan: WirePlan) -> bool:
     assert plan.cut_byte is not None
     cut = plan.cut_byte
     if cut < plan.header_end:
@@ -545,11 +546,11 @@ def _is_untouched_head_stop_bug(plan: WirePlan) -> bool:
 
 
 def _skip_cut_seed(mode: str) -> Callable[[int], bool]:
-    return lambda seed: _is_untouched_head_cut_bug(build_wire_plan(seed, mode=mode))
+    return lambda seed: _hits_known_cut_bug(build_wire_plan(seed, mode=mode))
 
 
 def _skip_stop_seed(seed: int) -> bool:
-    return _is_untouched_head_stop_bug(build_wire_plan(seed, mode="stop"))
+    return _hits_known_stop_bug(build_wire_plan(seed, mode="stop"))
 
 
 def _run_stream_orders(
@@ -659,3 +660,9 @@ def test_planted_repeated_tool_call_id_appended() -> None:
     ):
         with pytest.raises(OrderFailure, match=r"tool_calls\[\d+\]\.id="):
             _run_stream_orders(40, mode="whole", respect_env=False, force_repeat_tool_id=True)
+
+
+def test_planted_stream_retry_removed() -> None:
+    with planted(LlmHttpTransport, "stream", "fatal=budget.emitted_any,", "fatal=True,"):
+        with pytest.raises(OrderFailure, match="without retrying"):
+            _run_stream_orders(40, mode="cut", respect_env=False, skip=_skip_cut_seed("cut"))

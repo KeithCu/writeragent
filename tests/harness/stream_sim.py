@@ -181,15 +181,6 @@ class WirePlan:
         )
 
 
-@dataclass
-class ReceivedRequest:
-    method: str
-    path: str
-    headers: dict[str, str]
-    body: bytes
-    plan_index: int
-
-
 def _has_surrogate(obj: Any) -> bool:
     if isinstance(obj, str):
         return any(0xD800 <= ord(ch) <= 0xDFFF for ch in obj)
@@ -1196,7 +1187,7 @@ def build_wire_plan(
     )
 
 
-def _read_http_request(conn: socket.socket) -> tuple[str, str, dict[str, str], bytes] | None:
+def _read_http_request(conn: socket.socket) -> bytes | None:
     buf = bytearray()
     while b"\r\n\r\n" not in buf:
         try:
@@ -1209,16 +1200,12 @@ def _read_http_request(conn: socket.socket) -> tuple[str, str, dict[str, str], b
     sep = buf.index(b"\r\n\r\n")
     head = bytes(buf[:sep]).decode("latin-1")
     body = bytearray(buf[sep + 4 :])
-    lines = head.split("\r\n")
-    req_parts = lines[0].split(" ", 2)
-    method = req_parts[0] if req_parts else ""
-    path = req_parts[1] if len(req_parts) > 1 else ""
-    headers: dict[str, str] = {}
-    for line in lines[1:]:
+    content_length = 0
+    for line in head.split("\r\n")[1:]:
         if ":" in line:
             k, v = line.split(":", 1)
-            headers[k.strip().lower()] = v.strip()
-    content_length = int(headers.get("content-length", "0") or "0")
+            if k.strip().lower() == "content-length":
+                content_length = int(v.strip() or "0")
     while len(body) < content_length:
         try:
             chunk = conn.recv(min(65536, content_length - len(body)))
@@ -1227,7 +1214,7 @@ def _read_http_request(conn: socket.socket) -> tuple[str, str, dict[str, str], b
         if not chunk:
             break
         body.extend(chunk)
-    return method, path, headers, bytes(body[:content_length])
+    return bytes(body[:content_length])
 
 
 @dataclass
@@ -1249,7 +1236,7 @@ class StreamSimServer:
         self._accept_thread: threading.Thread | None = None
         self._conn_threads: list[threading.Thread] = []
         self._active_conns: set[socket.socket] = set()
-        self.requests: list[ReceivedRequest] = []
+        self.requests: list[bytes] = []
         self.sent_writes: list[list[bytes]] = []
         self.port: int = 0
 
@@ -1328,28 +1315,26 @@ class StreamSimServer:
             self._conn_threads.append(th)
             th.start()
 
-    def _pop_slot(self) -> tuple[int, _PlanSlot] | None:
+    def _pop_slot(self) -> _PlanSlot | None:
         with self._lock:
             if self._next_idx >= len(self._slots):
                 return None
-            idx = self._next_idx
+            slot = self._slots[self._next_idx]
             self._next_idx += 1
-            return idx, self._slots[idx]
+            return slot
 
     def _serve_conn(self, conn: socket.socket) -> None:
         try:
             while not self._shutdown.is_set():
-                req = _read_http_request(conn)
-                if req is None:
+                body = _read_http_request(conn)
+                if body is None:
                     return
-                method, path, headers, body = req
-                popped = self._pop_slot()
-                if popped is None:
+                slot = self._pop_slot()
+                if slot is None:
                     return
-                idx, slot = popped
                 writes: list[bytes] = []
                 with self._lock:
-                    self.requests.append(ReceivedRequest(method, path, headers, body, idx))
+                    self.requests.append(body)
                     self.sent_writes.append(writes)
                 plan = slot.plan
                 payload = plan.wire_bytes if plan.cut_byte is None else plan.wire_bytes[: plan.cut_byte]
@@ -1397,7 +1382,6 @@ def make_client(
     dialect: str,
     *,
     cancel: SendCancellation | None = None,
-    request_timeout: float = 10.0,
 ) -> LlmClient:
     """Create a real ``LlmClient`` wired to ``127.0.0.1:port`` with the requested dialect shim."""
     model = {
@@ -1409,7 +1393,7 @@ def make_client(
         "endpoint": f"http://127.0.0.1:{port}",
         "api_key": "test-key",
         "model": model,
-        "request_timeout": request_timeout,
+        "request_timeout": 10.0,
     }
     client = LlmClient(config, MagicMock(), cancel=cancel, register_with_send=True)
     if dialect == "anthropic":
