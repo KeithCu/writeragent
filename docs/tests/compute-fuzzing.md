@@ -141,12 +141,14 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
+[`test_killed_child_orders.py`](../../tests/scripting/test_killed_child_orders.py) runs scripts in a real Python worker while a second thread kills or stops it. It checks that no script runs twice and that the next script works. Set `WRITERAGENT_KILLED_CHILD_ORDERS=5000` to run more seeds, or `WRITERAGENT_KILLED_CHILD_SEED=17` to repeat one. [`test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) runs the real Harper client against a small fake `harper-ls` that dies, hangs or sends broken replies. It checks that every sentence gets a result or is given up after three failures. Set `WRITERAGENT_HARPER_ORDERS=5000` to run more seeds, or `WRITERAGENT_HARPER_SEED=17` to repeat one. The random orders of both run in the nightly tier, on POSIX only.
+
 ## The files
 
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |

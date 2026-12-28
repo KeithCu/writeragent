@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
 import sys
 
 import pytest
@@ -19,6 +22,7 @@ from tests.harness.order_runs import (
     COMPUTE_SEED_ENV,
     OrderFailure,
     OrderRun,
+    kill_live_pids,
     record_started_pids,
     resolve_seeds,
     run_orders,
@@ -88,3 +92,17 @@ def test_record_started_pids_lists_child_and_restores_start() -> None:
             popen.wait(timeout=5)
         proc.join_stderr(1.0)
         proc.unregister()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_live_pids_kills_a_stopped_child_and_skips_a_reaped_one() -> None:
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait(timeout=30)
+    stopped = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        os.kill(stopped.pid, signal.SIGSTOP)
+        assert kill_live_pids([gone.pid, stopped.pid, stopped.pid]) == [stopped.pid]
+        assert stopped.wait(timeout=30) == -signal.SIGKILL
+    finally:
+        stopped.kill()
+        stopped.communicate()

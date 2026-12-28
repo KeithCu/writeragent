@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared seeded order-run runner, diagnostics, planted-fault helper, and child-pid recorder.
+"""Shared seeded order-run runner, diagnostics, planted-fault helper, child-pid recorder, and kill_live_pids.
 
 Used by compute-service, chat/main-thread, Harper, and Python worker concurrency fuzz tests.
 """
@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import inspect
 import os
+import signal
 import sys
 import textwrap
 from typing import Any
@@ -102,6 +103,18 @@ def record_started_pids() -> Generator[list[int], None, None]:
         yield started
     finally:
         ManagedSubprocess.start = orig  # type: ignore[method-assign]
+
+
+def kill_live_pids(pids: Iterable[int]) -> list[int]:
+    """SIGKILL every pid in *pids* and return those that were still alive. POSIX only."""
+    live: list[int] = []
+    for pid in set(pids):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        live.append(pid)
+    return live
 
 
 def resolve_seeds(

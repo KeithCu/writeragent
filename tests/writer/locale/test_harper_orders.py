@@ -13,10 +13,8 @@ with no result and starts the next walk at the first sentence.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import random
-import signal
 import stat
 import sys
 import threading
@@ -31,8 +29,7 @@ from plugin.writer.locale.harper import (
     shutdown_harper_runtime,
 )
 import plugin.writer.locale.harper as harper_module
-from tests.harness.order_runs import OrderRun, planted, record_started_pids, run_orders
-from tests.testing_utils import pid_is_alive
+from tests.harness.order_runs import OrderRun, kill_live_pids, planted, record_started_pids, run_orders
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX harper-ls signals")
 
@@ -227,17 +224,6 @@ def _assert_fake_clients(binary: Path) -> None:
         )
 
 
-def _reap_pids(pids: list[int]) -> None:
-    for pid in set(pids):
-        if not pid_is_alive(pid):
-            continue
-        try:
-            os.kill(pid, signal.SIGCONT)
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-
-
 def _expected_errors(sentence: str) -> int:
     return sentence.count("eror")
 
@@ -426,9 +412,8 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
         finally:
             stuck = _join_harper_threads()
             shutdown_harper_runtime()
-            live = [pid for pid in set(started) if pid_is_alive(pid)]
+            live = kill_live_pids(started)
             leftover_clients = list(harper_module.runtime.clients)
-            _reap_pids(started)
     assert not live, f"harper-ls still alive: {live}"
     assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
     assert not stuck, f"Harper threads still running: {stuck}"
@@ -515,9 +500,8 @@ def _fixed_kill_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, wait_se
         finally:
             stuck = _join_harper_threads()
             shutdown_harper_runtime()
-            live = [pid for pid in set(started) if pid_is_alive(pid)]
+            live = kill_live_pids(started)
             leftover_clients = list(harper_module.runtime.clients)
-            _reap_pids(started)
     assert not live, f"harper-ls still alive: {live}"
     assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
     assert not stuck, f"Harper threads still running: {stuck}"

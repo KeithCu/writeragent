@@ -36,16 +36,22 @@ from plugin.scripting.venv_worker import (
 )
 import plugin.scripting.host_rpc as host_rpc
 import plugin.scripting.venv_worker as venv_worker_module
-from tests.harness.order_runs import OrderFailure, OrderRun, record_started_pids, run_orders
-from tests.testing_utils import pid_is_alive
+from tests.harness.order_runs import (
+    OrderFailure,
+    OrderRun,
+    kill_live_pids,
+    record_started_pids,
+    run_orders,
+)
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+# _SIGNALS below reads constants that Windows does not define, and a skipif mark does not stop the import.
+if sys.platform == "win32":
+    pytest.skip("POSIX signals", allow_module_level=True)
 
-# Seed 0 sends several signals and catches the planted replay. Seed 44 hits
+# Seed 0 sends several signals. Seed 44 hits
 # EXECUTION_TIMEOUT and a venv path change. The others keep two or more orders
 # at four or more delivered signals, including another path change on seed 11.
 _DEFAULT_SEEDS = (0, 11, 25, 44, 52)
-_PLANTED_SEEDS = (0,)
 _SEED_ENV = "WRITERAGENT_KILLED_CHILD_SEED"
 _ORDERS_ENV = "WRITERAGENT_KILLED_CHILD_ORDERS"
 _KINDS = ("quick", "slow", "timeout", "session", "tool", "big", "heartbeat", "reset")
@@ -383,13 +389,7 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
             for thread in callers:
                 thread.join(timeout=2.0)
             shutdown_venv_workers_for_tests()
-            live = [pid for pid in set(started) if pid_is_alive(pid)]
-            for pid in live:
-                try:
-                    os.kill(pid, signal.SIGCONT)
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            live = kill_live_pids(started)
     assert not live, f"child still alive: {live}"
 
 
@@ -437,4 +437,4 @@ def test_planted_may_have_run_always_false(tmp_path: Path, monkeypatch: pytest.M
     _patch_worker(monkeypatch)
     with _plant_may_have_run_false():
         with pytest.raises(OrderFailure, match="ran twice"):
-            _run_orders(tmp_path, _PLANTED_SEEDS, respect_env=False)
+            _run_orders(tmp_path, _DEFAULT_SEEDS, respect_env=False)
