@@ -71,13 +71,6 @@ def bootstrap(ctx: Any | None = None) -> None:
     )
 
 
-def bootstrap_complete() -> bool:
-    """Return True if bootstrap has fully completed and initialized."""
-    from plugin import bootstrap as bootstrap_mod
-
-    return bootstrap_mod.bootstrap_initialized()
-
-
 def get_services() -> Any:
     if _services is None:
         bootstrap()

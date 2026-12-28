@@ -30,7 +30,7 @@ import unohelper
 if TYPE_CHECKING:
     from com.sun.star.util import URL as UnoURL
 
-from plugin.framework.logging import init_logging, log_exception
+from plugin.framework.logging import init_logging
 from plugin.framework.constants import EXTENSION_ID_LIBREPY
 from plugin.framework.url_utils import dispatch_command_from_url
 
@@ -134,24 +134,19 @@ class MainBootstrapJob(BaseMainBootstrapJob):
 class DispatchHandler(ExtensionProtocolHandler):
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
+    PRODUCT_TITLE: ClassVar[str] = "LibrePy"
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+    def _run_dispatch(self, URL: UnoURL) -> None:
+        """Bootstrap LibrePy if needed, then run one menu command."""
         command = dispatch_command_from_url(URL)
-        try:
-            init_logging(self.ctx)
-            log.debug(
-                "LibrePy dispatch: command=%r complete=%r path=%r",
-                command,
-                URL.Complete,
-                URL.Path,
-            )
-            _dispatch_command(command, self.ctx)
-        except Exception as e:
-            log_exception(e, context="LibrePy dispatch")
-            try:
-                report_action_failure(command, e)
-            except Exception:
-                log.exception("LibrePy dispatch error report failed")
+        init_logging(self.ctx)
+        log.debug(
+            "LibrePy dispatch: command=%r complete=%r path=%r",
+            command,
+            URL.Complete,
+            URL.Path,
+        )
+        _dispatch_command(command, self.ctx)
 
 
 g_ImplementationHelper = unohelper.ImplementationHelper()
