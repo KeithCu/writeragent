@@ -113,6 +113,9 @@ ifeq ($(UNAME_S),Linux)
     endif
 endif
 NICE ?=
+# Typecheck and lint run 5 steps below the tests so a parallel test run keeps priority.
+# Derived from NICE: NICE= disables both.
+TYPECHECK_NICE = $(if $(strip $(NICE)),nice -n 5 $(NICE))
 
 # Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
 # from another directory resolves repo paths and recursive $(MAKE) calls
@@ -956,17 +959,17 @@ build/uno_thread_safety.yml: $(OPENGREP_DIR)/uno_thread_safety.yml scripts/threa
 opengrep-lint: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 opengrep-lint-incr: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) opengrep-lint; else exit $$rc; fi
 
 thread-safety-lint:
-	$(NICE) "$(PYTHON)" scripts/lint_thread_safety.py plugin
-	$(NICE) "$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" scripts/lint_thread_safety.py plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
 
 uno-thread-lint: opengrep-lint thread-safety-lint
 
@@ -1151,35 +1154,35 @@ basedpyright: manifest basedpyright-run
 pyrefly: manifest pyrefly-run
 
 ty-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/lib/
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/lib/
 
 mypy-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
 
 mypy-incr-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) mypy-run; else exit $$rc; fi
 
 # Future task: try enabling `reportMissingTypeArgument = true` in pyproject.toml to enforce generic type parameters (dict[str, Any], list[str])
 basedpyright-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
 
 basedpyright-incr-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) basedpyright-run; else exit $$rc; fi
 
 basedpyright-full-run: ensure-uno
 	@test -f pyrightconfig.full.json || (echo "pyrightconfig.full.json missing — without -p config basedpyright scans .venv and hangs" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
 
 pyrefly-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
 
 bandit:
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
 
 bandit-incr:
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) bandit; else exit $$rc; fi
 
 # Cross-file / AI-agent SAST (part of make typecheck-full; not build or default typecheck).
@@ -1213,11 +1216,11 @@ pyspector-report:
 else
 pyspector:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
 
 pyspector-incr:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pyspector; else exit $$rc; fi
 
 pyspector-report:
@@ -1240,20 +1243,20 @@ vulture:
 RUFF_PATHS := plugin tests scripts compute_service
 
 ruff:
-	$(NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
 
 ruff-fix:
 	"$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
 
 # Bare `_` is gettext's name; throwaway bindings must use `_unused` (AGENTS.md, Translations).
 bare-underscore-check:
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
+	$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
 
 # Build gate: auto-fix then verify (standalone `make ruff` remains check-only).
 ruff-for-build: ruff-fix ruff
 
 ruff-format-check:
-	$(NICE) "$(PYTHON)" -m ruff format --check plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format --check plugin
 
 # Grammar proofreader: formatting this file only is faster than `ruff format plugin`.
 ruff-format-grammar:

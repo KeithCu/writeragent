@@ -34,7 +34,7 @@ from plugin.framework.doc_type import (
     is_writer,
 )
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.text_helpers import FAILED, KeepViewSelection, is_writer_layout_copy
+from plugin.doc.text_helpers import FAILED, KeepViewSelection, is_writer_layout_copy, writer_layout_master
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
@@ -377,7 +377,10 @@ def selected_graphic_object(model: Any) -> Any | None:
             obj = selection.getByIndex(0)
         else:
             obj = selection
-        return obj if is_graphic_object(obj) else None
+        if not is_graphic_object(obj):
+            return None
+        # A selected header picture can be a per-page layout copy; export needs the master.
+        return writer_layout_master(obj, model)
     except Exception as ex:
         log.debug("selected_graphic_object failed: %s", ex)
         return None
@@ -462,6 +465,7 @@ def graphic_objects_in_selection(doc: Any) -> list[tuple[str, Any]]:
                 obj = selection.getByIndex(i)
                 if not is_graphic_object(obj):
                     continue
+                obj = writer_layout_master(obj, doc)
                 name = _graphic_object_name(obj)
                 if name:
                     graphics_from_sel.append((name, obj))
@@ -480,6 +484,7 @@ def graphic_objects_in_selection(doc: Any) -> list[tuple[str, Any]]:
             return []
 
         if is_graphic_object(selection):
+            selection = writer_layout_master(selection, doc)
             name = _graphic_object_name(selection)
             return [(name, selection)] if name else []
 
@@ -651,7 +656,7 @@ def list_graphic_objects(doc: Any, doc_type: str | None = None) -> list[GraphicE
         # Skip Writer SwDrawVirtObj layout copies: a picture in a header, footer, or repeated
         # table heading row is listed once at its real master slot, and reading or setting Graphic
         # on a copy crashes LibreOffice (SvxGraphicObject casts it to SdrGrafObj,
-        # svx/source/unodraw/unoshap2.cxx:1432).
+        # svx/source/unodraw/unoshap2.cxx:1487).
         draw_page = doc.getDrawPage()
         masters_cache: list[tuple[Any, list[Any]]] = []
         for i in range(draw_page.getCount()):
