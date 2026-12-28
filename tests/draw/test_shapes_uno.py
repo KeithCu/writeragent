@@ -5343,7 +5343,9 @@ def test_writer_shape_group_hidden_tracked_changes_uno(ctx, doc):
         rect.setPropertyValue("AnchorType", AT_CHARACTER)
         body.insertTextContent(cur, rect, False)
 
-    # Order on draw page (lowest to upper): Visible (0), Struck1 (1), Struck2 (2), Struck3 (3).
+    # Order on draw page (lowest to upper): HiddenLow (0), Visible (1), Struck1 (2), Struck2 (3), Struck3 (4).
+    _add_at_char("HiddenLow", 500, paragraphs[0], 1)
+    doc.getDrawPage().getByIndex(0).Visible = False
     _add_at_char("Visible", 1000, paragraphs[0], 1)
     _add_at_char("Struck1", 3000, second, 5)
     _add_at_char("Struck2", 6000, second, 5)
@@ -5371,6 +5373,12 @@ def test_writer_shape_group_hidden_tracked_changes_uno(ctx, doc):
     assert res_refused["status"] == "error", res_refused
     assert res_refused["code"] == "INVALID_PARAM", res_refused
     assert "not shown on any page" in res_refused["message"], res_refused
+
+    # Hidden lowest member in shown text is skipped by IsObjMarkable, so Struck1 decides -> refused.
+    res_hidden_low = GroupShapes().execute(tctx, indices=["HiddenLow", "Struck1", "Struck2"], name="HiddenLowGrp")
+    assert res_hidden_low["status"] == "error", res_hidden_low
+    assert res_hidden_low["code"] == "INVALID_PARAM", res_hidden_low
+    assert "Struck1" in res_hidden_low["message"] and "not shown on any page" in res_hidden_low["message"], res_hidden_low
 
     # Only the upper member inside hidden struck words -> allowed.
     res_mixed = GroupShapes().execute(tctx, indices=["Visible", "Struck3"], name="MixedGrp")

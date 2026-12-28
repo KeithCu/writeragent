@@ -2292,6 +2292,17 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
+def _is_markable(shape: Any) -> bool:
+    """True when SdrPageView::IsObjMarkable (svx/source/svdraw/svdpagv.cxx:687) accepts *shape*.
+
+    Hidden shapes are skipped; a group is markable when empty or when any child is markable.
+    """
+    if not shape.getPropertyValue("Visible"):
+        return False
+    children = [child for _idx, child in iter_children(shape)] if is_group(shape) else []
+    return not children or any(_is_markable(child) for child in children)
+
+
 def _anchor_without_layout(doc: Any, shape: Any) -> bool:
     """True when a Writer shape is not connected to an anchor frame.
 
@@ -2306,15 +2317,13 @@ def _anchor_without_layout(doc: Any, shape: Any) -> bool:
     merged frame when tracked changes are hidden (IsAnchoredObjShown,
     sw/source/core/layout/frmtool.cxx:1347).
     """
-    if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) not in (AT_PARAGRAPH, AT_CHARACTER):
+    if shape.getPropertyValue("AnchorType") not in (AT_PARAGRAPH, AT_CHARACTER):
         return False
-    anchor = uno_read(lambda: shape.getAnchor(), None)
-    if anchor is None:
-        return False
-    if uno_read(lambda: anchor.getPropertyValue("PageStyleName"), None) == "":
+    anchor = shape.getAnchor()
+    if anchor.getPropertyValue("PageStyleName") == "":
         return True
     # Read redlines only for shapes already moved onto an invisible layer.
-    layer = uno_read(lambda: shape.getPropertyValue("LayerName"), "")
+    layer = shape.getPropertyValue("LayerName")
     return layer.startswith("Invisible") and "Delete" in redline_kinds_covering(redline_spans(doc), anchor)
 
 
@@ -2327,8 +2336,9 @@ def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str,
     is next emptied or the document closed (seen on 26.8.3). Locking undo does not avoid it.
 
     Disconnected anchors: SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:202-207) gives
-    the group the anchor of GetMark(0), so ChgAnchor checks only the lowest member in page
-    order (see _anchor_without_layout).
+    the group the anchor of GetMark(0), and SdrPageView::IsObjMarkable
+    (svx/source/svdraw/svdpagv.cxx:687) skips hidden shapes, so ChgAnchor checks only the
+    lowest member LibreOffice can mark (see _anchor_without_layout).
     """
     boxes = [
         f"{shape_name(box)} ({address})"
@@ -2342,8 +2352,9 @@ def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str,
             code="INVALID_PARAM",
             **details,
         )
-    lowest_addr, lowest_shape = min(addressed, key=lambda item: int(item[0]))
-    if _anchor_without_layout(doc, lowest_shape):
+    markable = [item for item in addressed if _is_markable(item[1])]
+    lowest_addr, lowest_shape = min(markable, key=lambda item: int(item[0]), default=(None, None))
+    if lowest_shape is not None and _anchor_without_layout(doc, lowest_shape):
         return make_tool_error(
             f"Cannot {action}: the anchor text of shape {shape_name(lowest_shape)} ({lowest_addr}) is not shown on any page, "
             "which would crash LibreOffice. Show it first (show tracked changes, unfold the heading, or use the header or footer's page style).",

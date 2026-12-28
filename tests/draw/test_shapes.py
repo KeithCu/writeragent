@@ -3296,9 +3296,11 @@ def test_group_crash_refusal_rejects_unrendered_anchor(action: str, anchor_attr:
     anchor.getPropertyValue.side_effect = lambda name: "" if name == "PageStyleName" else None
     shape = MagicMock()
     shape.getName.return_value = "HdrShape"
-    shape.getPropertyValue.side_effect = lambda name: (
-        anchor_attr if name == "AnchorType" else "Hell" if name == "LayerName" else None
-    )
+    shape.getPropertyValue.side_effect = lambda name: {
+        "AnchorType": anchor_attr,
+        "LayerName": "Hell",
+        "Visible": True,
+    }.get(name)
     shape.getAnchor.return_value = anchor
 
     with (
@@ -3330,9 +3332,11 @@ def test_group_crash_refusal_allows_rendered_or_at_page_anchor(anchor_attr: str,
     anchor.getPropertyValue.side_effect = lambda name: page_style if name == "PageStyleName" else None
     shape = MagicMock()
     shape.getName.return_value = "OkShape"
-    shape.getPropertyValue.side_effect = lambda name: (
-        anchor_attr if name == "AnchorType" else "Hell" if name == "LayerName" else None
-    )
+    shape.getPropertyValue.side_effect = lambda name: {
+        "AnchorType": anchor_attr,
+        "LayerName": "Hell",
+        "Visible": True,
+    }.get(name)
     shape.getAnchor.return_value = anchor
 
     with (
@@ -3350,9 +3354,11 @@ def test_group_crash_refusal_checks_only_lowest_member_for_anchor() -> None:
         anchor.getPropertyValue.side_effect = lambda prop: page_style if prop == "PageStyleName" else None
         shape = MagicMock()
         shape.getName.return_value = name
-        shape.getPropertyValue.side_effect = lambda prop: (
-            "AT_CHARACTER" if prop == "AnchorType" else layer if prop == "LayerName" else None
-        )
+        shape.getPropertyValue.side_effect = lambda prop: {
+            "AnchorType": "AT_CHARACTER",
+            "LayerName": layer,
+            "Visible": True,
+        }.get(prop)
         shape.getAnchor.return_value = anchor
         return shape
 
