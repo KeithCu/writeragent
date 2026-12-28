@@ -10,7 +10,9 @@ an HTTP 200 answer, errors included, until the cell's code or data changes; anyt
 it asks for again at a later recalculation.
 
 Most cells sleep instead of computing, so the length of the queue doesn't depend on the machine.
-For a bigger storm: ``WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=50`` (cells per document).
+For a bigger storm: ``WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8`` (cells per document) with
+``--timeout=120``. The number of documents sets how long a cell waits: at 40, longer than the 30 s limit for
+reading a request body. With many more documents or cells, some cells run out of their own 60 s.
 """
 
 from __future__ import annotations
@@ -115,21 +117,21 @@ def test_storm_answers_every_cell_and_health_stays_up(base_url: str) -> None:
 def test_overloaded_cells_fail_for_now_only_and_the_service_recovers(base_url: str) -> None:
     """Cells that can't finish in time because of the queue never get an answer Collabora would keep."""
     seen: Counter[int] = Counter()
-    answered_ok: list[bool] = []
+    wrong: list[object] = []
     lock = threading.Lock()
 
     def _one(i: int) -> None:
-        # The third round starts 4.4 s in: 1.6 s are left, too little for this cell but enough to start it.
-        resp = _send(base_url, _ISOLATED.format(sec=2.2, i=i), [[i]], timeout_ms=6000)
+        # The second round starts 3.2 s in: 2.8 s are left, rounded up to a 3 s limit. Enough to start this cell, too little to finish it.
+        resp = _send(base_url, _ISOLATED.format(sec=3.2, i=i), [[i]], timeout_ms=6000)
         with lock:
             seen[resp.status_code] += 1
-            if resp.status_code == 200:
-                answered_ok.append(resp.success)
+            if not resp.success and resp.status_code not in (503, 504):
+                wrong.append(resp.data or resp.error)
 
     _run_all([threading.Thread(target=_one, args=(i,), daemon=True) for i in range(12)])
     assert sum(seen.values()) == 12
-    assert set(seen) <= {200, 503, 504} and seen[200] and len(seen) > 1, seen
-    assert all(answered_ok)
+    assert not wrong
+    assert seen[200] and seen[504], seen
 
     after = _send(base_url, _ISOLATED.format(sec=0, i=1), [[1]])
     assert after.success and after.data and after.data["result"] == 2
