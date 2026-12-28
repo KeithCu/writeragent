@@ -750,15 +750,18 @@ coverage: proxy-stubs
 
 # Unit pytest plus PR-tier UNO tests. Combined HTML is written once from the merged data.
 # Data lives under build/ so a previous run cannot mix in; LibreOffice's Python must import coverage.
+# COVERAGE_UNO_TIMEOUT is empty locally; CI sets timeout(1) so a hung UNO run still reaches finish.
 COVERAGE_DATA ?= $(PROJECT_ROOT)/build/coverage-data
 COVERAGE_UNO_WORKERS ?= 3
+COVERAGE_UNO_TIMEOUT ?=
 coverage-all: proxy-stubs _check-lo-python
 	@echo "=== coverage-all (unit + PR-tier UNO) ==="
 	@"$(PYTHON)" "$(SCRIPTS)/coverage_all.py" prepare --lo-python "$(LO_PYTHON)" --data-dir "$(COVERAGE_DATA)"
-	@unit_rc=0; uno_rc=0; \
+	@trap 'exit 130' INT; \
+	unit_rc=0; uno_rc=0; \
 	COVERAGE_FILE="$(COVERAGE_DATA)/.coverage.unit" $(PYTEST_UNIT) --cov --cov-report= || unit_rc=$$?; \
-	$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all --tier pr --workers "$(COVERAGE_UNO_WORKERS)" --coverage-dir "$(COVERAGE_DATA)" || uno_rc=$$?; \
-	"$(PYTHON)" "$(SCRIPTS)/coverage_all.py" --python "$(PYTHON)" finish --data-dir "$(COVERAGE_DATA)" --workers "$(COVERAGE_UNO_WORKERS)" --unit-rc "$$unit_rc" --uno-rc "$$uno_rc"
+	$(COVERAGE_UNO_TIMEOUT) $(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all --tier pr --workers "$(COVERAGE_UNO_WORKERS)" --coverage-dir "$(COVERAGE_DATA)" || uno_rc=$$?; \
+	"$(PYTHON)" "$(SCRIPTS)/coverage_all.py" finish --data-dir "$(COVERAGE_DATA)" --workers "$(COVERAGE_UNO_WORKERS)" --unit-rc "$$unit_rc" --uno-rc "$$uno_rc"
 
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh

@@ -214,8 +214,8 @@ def test_make_coverage_runs_unit_pytest_with_html_report_and_no_fail_under() -> 
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
-def test_make_coverage_all_combines_unit_and_uno_without_fail_under() -> None:
-    """Nightly coverage-all must keep the unit selection, add PR-tier UNO workers, and skip a percentage gate."""
+def test_make_coverage_all_recipe_keeps_unit_selection_and_pr_tier_uno() -> None:
+    """Nightly coverage-all recipe must keep the unit selection, add PR-tier UNO workers, and skip a percentage gate."""
     out = _make_dry_run("coverage-all")
     assert "--cov" in out
     assert "--cov-report=" in out

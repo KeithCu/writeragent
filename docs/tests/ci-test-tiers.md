@@ -66,7 +66,7 @@ The jobs run side by side, so the longest one sets the time. Setup is about 75 s
 
 ## Coverage report
 
-`make coverage` runs the same unit pytest selection as `make pytest` and writes an HTML report under `htmlcov/` for `plugin/` and `compute_service/`. `make coverage-all` runs that unit selection, then the PR-tier UNO tests with `--all --tier pr --workers 3`, combines the data, and writes the HTML and the `term-missing:skip-covered` table once from the combined data. It prints the unit-only total and the unit + UNO total. There is no percentage gate. Vendored trees, generated `plugin/scripting/writeragent_api.py`, samples, and `plugin/tests` are omitted.
+`make coverage` runs the same unit pytest selection as `make pytest` and writes an HTML report under `htmlcov/` for `plugin/` and `compute_service/`. `make coverage-all` runs that unit selection, then the PR-tier UNO tests with `--all --tier pr --workers 3`, combines the data, and writes the HTML and the `term-missing:skip-covered` table once from the combined data. It prints the unit-only total and the unit + UNO total. If a UNO worker leaves no data file, it still writes the HTML from the unit data and labels the report as unit only. There is no percentage gate. Vendored trees, generated `plugin/scripting/writeragent_api.py`, samples, and `plugin/tests` are omitted.
 
 UNO tests measure plugin code that runs in the `plugin.testing_runner` process. Code that LibreOffice runs itself from the installed extension (sidebar clicks, live `=PY()` cells) and code that runs in Python child processes still shows as uncovered. Nightly-tier UNO tests, round-trip jobs, and edit checks are left out of `coverage-all`.
 

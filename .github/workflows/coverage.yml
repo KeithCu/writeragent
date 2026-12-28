@@ -1,4 +1,4 @@
-name: Pytest Coverage
+name: Coverage
 
 on:
   schedule:
@@ -59,12 +59,12 @@ jobs:
 
       - name: Install coverage for LibreOffice Python
         run: |
-          VER="$(.venv/bin/python -c 'import tomllib; from pathlib import Path; pkgs=tomllib.loads(Path("uv.lock").read_text())["package"]; print(next(p["version"] for p in pkgs if p["name"]=="coverage"))')"
+          VER="$(.venv/bin/python scripts/coverage_all.py pin)"
           LO_PY="$(.venv/bin/python scripts/lo_paths.py find lo-python)"
           if "$LO_PY" -c "import coverage, sys; raise SystemExit(0 if coverage.__version__ == '${VER}' else 1)"; then
             echo "LibreOffice Python already has coverage ${VER}"
           else
-            sudo -E uv pip install --python "$LO_PY" --break-system-packages "coverage==${VER}"
+            sudo "$(command -v uv)" pip install --python "$LO_PY" --break-system-packages "coverage==${VER}"
           fi
 
       - name: Run unit and UNO tests with coverage
@@ -75,14 +75,14 @@ jobs:
           export MPLBACKEND=Agg
           mkdir -p "$MPLCONFIGDIR"
           .venv/bin/python -c "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot"
-          # End before the 80m step limit so uno_parallel.py can still print worker logs.
-          timeout -k 60 78m make coverage-all PYTEST_WORKERS=6
+          # Time-limit only the UNO step so a hang still reaches coverage_all.py finish.
+          make coverage-all PYTEST_WORKERS=6 COVERAGE_UNO_TIMEOUT="timeout -k 60 50m"
 
       - name: Upload coverage HTML
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: pytest-coverage-html-${{ github.run_id }}
+          name: coverage-html-${{ github.run_id }}
           path: htmlcov/
           if-no-files-found: warn
 

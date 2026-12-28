@@ -556,18 +556,6 @@ def uno_coverage_data_path(coverage_dir: Path, idx: int) -> Path:
     return (coverage_dir / f".coverage.uno-{idx}").resolve()
 
 
-def _lo_python_imports_coverage(lo_python: str, env: dict[str, str]) -> bool:
-    """True when LibreOffice's Python can import coverage with the worker environment."""
-    probe = subprocess.run(
-        [lo_python, "-c", "import coverage"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return probe.returncode == 0
-
-
 def _make_lo_worker_spec(
     idx: int,
     *,
@@ -585,9 +573,6 @@ def _make_lo_worker_spec(
     if coverage_dir is not None:
         cmd = [lo_python, "-u", "-m", "coverage", "run", "-m", "plugin.testing_runner", *runner_args]
         data_file = uno_coverage_data_path(coverage_dir, idx)
-        if data_file == worker_tmp or worker_tmp in data_file.parents:
-            cleanup_worker_tempdir(worker_tmp)
-            raise ValueError(f"coverage data file {data_file} is inside worker temp directory {worker_tmp}")
         env["COVERAGE_FILE"] = str(data_file)
     return WorkerSpec(
         index=idx,
@@ -627,13 +612,6 @@ def run_lo_uno_files(
     if coverage_dir is not None:
         resolved_coverage_dir = coverage_dir.expanduser().resolve()
         resolved_coverage_dir.mkdir(parents=True, exist_ok=True)
-        if not _lo_python_imports_coverage(lo_python, base_env):
-            print(
-                f"error: LibreOffice Python {lo_python} cannot import coverage",
-                file=sys.stderr,
-                flush=True,
-            )
-            return 1
     specs: list[WorkerSpec] = []
     try:
         if run_all or shard:
