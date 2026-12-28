@@ -68,6 +68,7 @@ From December 25 to 28, 2026, in LibreOffice 26.8.3, with Track Changes off:
 | Combination map | every pair (146) and every group of three (1,056) |
 | Random chains on built documents | about 380 chains of 3 to 50 edits, and about 350 with charts, shapes and form fields |
 | Random chains on 89 real Word files | about 700 chains of 2 to 50 edits, and about 90 with charts, shapes and form fields |
+| Headers, footers and table cells of about 230 real Word files, alone, in chains and at the edges of formatted words | about 7,600 edits, [described with the Word files](word-files-round-trip.md#headers-footers-and-table-cells) |
 | Chart edits on 39 real Excel files | about 1,000 |
 | Long chains on three everyday workbooks (below) | 616 of 10, 20 and 50 edits, and about 190 with charts, shapes, pictures, form fields and the rarer edits |
 | The same chains on real Excel files | 339 of 10 edits on 193 files, 80 of 20 on the 80 smallest, and 40 of 20 with charts, shapes and the rarer edits |

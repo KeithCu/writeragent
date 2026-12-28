@@ -108,3 +108,65 @@ def test_config_keeps_user_edited_universal_sample():
     custom = 'print("my own script")\nwa.shape.upsert(action="create")'
     config = validate({"saved_python_scripts": {"Universal Sample": custom}})
     assert config["saved_python_scripts"]["Universal Sample"] == custom
+
+
+def test_librepy_universal_sample_runs_in_plain_python_without_numpy():
+    from plugin.framework.config_schema import _LIBREPY_UNIVERSAL_SAMPLE
+
+    namespace: dict = {"__name__": "__main__"}
+    exec(_LIBREPY_UNIVERSAL_SAMPLE, namespace)
+    result = namespace["result"]
+    assert result[0] == ["n", "square"]
+    assert result[1:] == [[n, n * n] for n in range(1, 6)]
+    assert "numpy" not in _LIBREPY_UNIVERSAL_SAMPLE
+    assert "writeragent" not in _LIBREPY_UNIVERSAL_SAMPLE
+
+
+def test_librepy_first_start_scripts_call_nothing_librepy_lacks(monkeypatch):
+    from plugin.framework import config_schema
+
+    monkeypatch.setattr(config_schema, "_librepy_bundle", lambda: True)
+    scripts = config_schema.resolve_default("saved_python_scripts")
+    injected = config_schema.validate({"saved_python_scripts": {"Hello WriterAgent": "result = 1"}})
+    assert injected["saved_python_scripts"]["Universal Sample"] == scripts["Universal Sample"]
+    blocked = (
+        "get_active_document_type",
+        "apply_content",
+        "insert_html",
+        "wa.writer",
+        "wa.calc",
+        "wa.shape",
+        "import writeragent",
+    )
+    for name, code in scripts.items():
+        for token in blocked:
+            assert token not in code, f"{name} calls {token}, which LibrePy lacks"
+
+
+def test_librepy_migrates_unedited_writeragent_universal_sample(monkeypatch):
+    from plugin.framework import config_schema
+
+    monkeypatch.setattr(config_schema, "_librepy_bundle", lambda: True)
+    writeragent_sample = config_schema._DEFAULT_PYTHON_SCRIPTS["Universal Sample"]
+    config = config_schema.validate({"saved_python_scripts": {"Universal Sample": writeragent_sample}})
+    assert config["saved_python_scripts"]["Universal Sample"] == config_schema._LIBREPY_UNIVERSAL_SAMPLE
+
+
+def test_librepy_keeps_user_edited_universal_sample(monkeypatch):
+    from plugin.framework import config_schema
+
+    monkeypatch.setattr(config_schema, "_librepy_bundle", lambda: True)
+    custom = 'print("my own script")'
+    config = config_schema.validate({"saved_python_scripts": {"Universal Sample": custom}})
+    assert config["saved_python_scripts"]["Universal Sample"] == custom
+
+
+def test_writeragent_replaces_unedited_librepy_universal_sample():
+    from plugin.framework.config_schema import (
+        validate,
+        _DEFAULT_PYTHON_SCRIPTS,
+        _LIBREPY_UNIVERSAL_SAMPLE,
+    )
+
+    config = validate({"saved_python_scripts": {"Universal Sample": _LIBREPY_UNIVERSAL_SAMPLE}})
+    assert config["saved_python_scripts"]["Universal Sample"] == _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]

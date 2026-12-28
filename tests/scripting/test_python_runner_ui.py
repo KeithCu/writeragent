@@ -646,13 +646,38 @@ def test_store_script_reports_user_script_error():
             "[Doc] foo",
             "x",
             attach_to_document=False,
-            dialog_title="t",
             doc_success_msg="%s",
             user_success_msg="%s",
         )
 
     assert ret is False
     mock_set_text.assert_called_once_with(lbl_ctrl, err_msg)
+
+
+def test_store_script_overwrite_no_saves_nothing():
+    inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
+    inst._ctx = MagicMock()
+    inst._doc = None
+    inst._dlg = MagicMock()
+
+    with (
+        patch.object(ui, "get_user_scripts", return_value={"Mine": "x"}),
+        patch.object(ui, "product_display_name", return_value="LibrePy"),
+        patch.object(ui, "ask_yes_no", return_value=False) as mock_ask,
+        patch.object(ui, "save_user_script") as mock_save,
+    ):
+        ret = inst._store_script(
+            "Mine",
+            "y",
+            attach_to_document=False,
+            doc_success_msg="%s",
+            user_success_msg="%s",
+        )
+
+    assert ret is False
+    mock_save.assert_not_called()
+    mock_ask.assert_called_once()
+    assert mock_ask.call_args.args[1] == "LibrePy"
 
 
 def _setup_dialog_and_listeners(doc=None, code="result = 1"):
@@ -974,7 +999,7 @@ def test_delete_user_script_failure_does_not_claim_success():
     with (
         patch.object(ui, "_picker_selected_name", return_value="Mine"),
         patch.object(ui, "resolve_script_picker_entry", return_value=("Mine", ui.SCRIPT_ORIGIN_USER)),
-        patch.object(ui, "show_approval_dialog", return_value=True),
+        patch.object(ui, "ask_yes_no", return_value=True),
         patch.object(ui, "delete_script_from_origin", return_value=del_err) as mock_del,
         patch.object(inst, "_refresh_script_dropdown") as mock_refresh,
     ):
@@ -995,7 +1020,7 @@ def test_delete_user_script_success_refreshes():
     with (
         patch.object(ui, "_picker_selected_name", return_value="Mine"),
         patch.object(ui, "resolve_script_picker_entry", return_value=("Mine", ui.SCRIPT_ORIGIN_USER)),
-        patch.object(ui, "show_approval_dialog", return_value=True),
+        patch.object(ui, "ask_yes_no", return_value=True),
         patch.object(ui, "delete_script_from_origin", return_value=None) as mock_del,
         patch.object(inst, "_refresh_script_dropdown") as mock_refresh,
     ):
@@ -1004,6 +1029,31 @@ def test_delete_user_script_success_refreshes():
     mock_del.assert_called_once()
     mock_refresh.assert_called_once()
     assert lbl.setText.call_args.args[0] == "Script 'Mine' deleted."
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_delete_asks_yes_no_with_product_title(yes: bool):
+    inst, _controls, trigger = _setup_dialog_and_listeners()
+    inst._current_scripts = {"Mine": "result = 1"}
+    inst._active_script_name = "Mine"
+
+    with (
+        patch.object(ui, "_picker_selected_name", return_value="Mine"),
+        patch.object(ui, "resolve_script_picker_entry", return_value=("Mine", ui.SCRIPT_ORIGIN_USER)),
+        patch.object(ui, "product_display_name", return_value="LibrePy"),
+        patch.object(ui, "ask_yes_no", return_value=yes) as mock_ask,
+        patch.object(ui, "delete_script_from_origin", return_value=None) as mock_del,
+        patch.object(inst, "_refresh_script_dropdown") as mock_refresh,
+    ):
+        trigger("BtnDelete")
+
+    mock_ask.assert_called_once_with(inst._ctx, "LibrePy", "Delete the script Mine?")
+    if yes:
+        mock_del.assert_called_once_with(None, "Mine", ui.SCRIPT_ORIGIN_USER)
+        mock_refresh.assert_called_once()
+    else:
+        mock_del.assert_not_called()
+        mock_refresh.assert_not_called()
 
 
 def test_native_dialog_open_survives_warm_schedule_failure():
@@ -1233,7 +1283,7 @@ def test_native_dialog_delete_prompts_when_dirty(choice: str):
     with (
         patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
         patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
-        patch.object(ui, "show_approval_dialog", return_value=True) as mock_approve,
+        patch.object(ui, "ask_yes_no", return_value=True) as mock_approve,
         patch.object(ui, "delete_script_from_origin", return_value=None) as mock_delete,
         patch.object(inst, "_refresh_script_dropdown") as mock_refresh,
     ):
@@ -1303,7 +1353,7 @@ def test_native_dialog_clean_delete_and_cancel_do_not_prompt():
 
     with (
         patch.object(ui, "confirm_unsaved_script_edit") as mock_ask,
-        patch.object(ui, "show_approval_dialog", return_value=False),
+        patch.object(ui, "ask_yes_no", return_value=False),
     ):
         trigger("BtnDelete")
         trigger("BtnCancel")
