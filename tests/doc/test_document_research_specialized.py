@@ -716,6 +716,80 @@ def test_delegate_read_document_length_truncated_read_is_incomplete(
     mock_close.assert_called_once_with(opened_model, opened_for_document_research=True)
 
 
+@patch("plugin.doc.document_research_specialized.close_document_research_document")
+@patch("plugin.doc.document_research_specialized.open_document_for_read")
+@patch("plugin.doc.document_research_specialized.resolve_path_or_name")
+@patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **k: fn())
+def test_delegate_read_document_failed_final_request_is_incomplete(
+    mock_main,
+    mock_resolve,
+    mock_open,
+    mock_close,
+):
+    """A wrap-up 503 at the read agent's step limit is incomplete, with path and doc_type."""
+    from plugin.chatbot.smol_agent import WriterAgentSmolModel
+
+    class _SheetSummary(ToolBase):
+        name = "get_sheet_summary"
+        description = "Summarize the sheet."
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = False
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok", "summary": "Q4"}
+
+    remaining = ["get_sheet_summary"]
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+
+    def _request(*_a, **_k):
+        if remaining:
+            name = remaining.pop(0)
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": name,
+                        "type": "function",
+                        "function": {"name": name, "arguments": "{}"},
+                    }
+                ],
+                "finish_reason": "tool_calls",
+                "images": None,
+                "usage": {},
+            }
+        raise RuntimeError("HTTP 503 from provider")
+
+    client.request_with_tools.side_effect = _request
+    opened_model = MagicMock()
+    mock_resolve.return_value = ("/tmp/Budget.ods", "file:///tmp/Budget.ods")
+    mock_open.return_value = (opened_model, "calc", None, True)
+
+    r = ToolRegistry(services={})
+    r.register(DelegateReadDocument())
+    r.register(SpecializedWorkflowFinished())
+    r.register(_SheetSummary())
+    ctx = MagicMock()
+    ctx.doc = MagicMock()
+    ctx.ctx = MagicMock()
+    ctx.services = {"tools": r}
+    ctx.stop_checker = lambda: False
+    ctx.derive.return_value.stop_checker = lambda: False
+
+    with (
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=WriterAgentSmolModel(client, max_tokens=256)),
+        patch("plugin.chatbot.smol_agent.get_config", return_value=1),
+    ):
+        result = r.get("research_delegate_read").execute_safe(ctx, path_or_name="Budget.ods", task="Q4")
+
+    assert result["status"] == "incomplete"
+    assert result["code"] == "SPECIALIZED_WORKFLOW_INCOMPLETE"
+    assert result["path"] == "/tmp/Budget.ods"
+    assert result["doc_type"] == "calc"
+    assert "HTTP 503 from provider" in result["message"]
+    mock_close.assert_called_once_with(opened_model, opened_for_document_research=True)
+
+
 @patch("plugin.doc.document_research_specialized.run_inner_read_agent", return_value=None)
 @patch("plugin.doc.document_research_specialized.close_document_research_document")
 @patch("plugin.doc.document_research_specialized.open_document_for_read")

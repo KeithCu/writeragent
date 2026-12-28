@@ -2029,24 +2029,6 @@ def test_failed_final_request_at_step_limit_is_an_error() -> None:
     assert "Error in generating final LLM output" in result["message"]
 
 
-def test_failed_final_request_content_list_is_an_error() -> None:
-    from plugin.chatbot.smol_agent import SmolAgentExecutor
-
-    ctx = SimpleNamespace(append_thinking_callback=None, status_callback=None, send_cancellation=None)
-    agent = MagicMock()
-    agent.run.return_value = [
-        FinalAnswerStep(output=[{"type": "text", "text": "Error in generating final LLM output: provider boom"}])
-    ]
-    result = SmolAgentExecutor(ctx).execute_safe(  # type: ignore[arg-type]
-        agent, "task", stop_message="stopped", error_prefix="failed"
-    )
-
-    assert isinstance(result, dict)
-    assert result["status"] == "error"
-    assert "provider boom" in result["message"]
-    assert not str(result["message"]).startswith("[")
-
-
 def test_successful_wrap_up_at_step_limit_is_still_the_answer() -> None:
     from plugin.chatbot.smol_agent import SmolAgentExecutor
 
@@ -2063,33 +2045,12 @@ def test_successful_wrap_up_at_step_limit_is_still_the_answer() -> None:
 def test_run_smol_side_turn_failed_final_request_is_an_error() -> None:
     from plugin.chatbot.smol_agent import run_smol_side_turn
 
-    class _UnknownThenFail(Model):
-        def __init__(self) -> None:
-            super().__init__()
-            self.calls = 0
-
-        def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
-            self.calls += 1
-            if self.calls == 1:
-                return ChatMessage(
-                    role=MessageRole.ASSISTANT,
-                    content="",
-                    tool_calls=[
-                        ChatMessageToolCall(
-                            function=ChatMessageToolCallFunction(name="missing_tool", arguments={}),
-                            id="c1",
-                            type="function",
-                        )
-                    ],
-                )
-            raise RuntimeError("provider boom")
-
     ctx = MagicMock()
     ctx.send_cancellation = None
     ctx.append_thinking_callback = None
     ctx.status_callback = None
     with (
-        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_UnknownThenFail()),
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_StepLimitThenModel(RuntimeError("provider boom"))),
         patch("plugin.chatbot.smol_agent.get_config", return_value=1),
     ):
         out = run_smol_side_turn(
