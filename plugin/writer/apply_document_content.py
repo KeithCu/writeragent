@@ -1572,6 +1572,27 @@ class ApplyDocumentContent(ToolBase):
             )
             oor.update(mode.result_fields())
             return oor
+        if (
+            occurrence is not None
+            and not ranges
+            and params.position == "replace"
+            and not params.track_reviewable
+            and not params.all_matches
+        ):
+            shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
+            shape_matches = shape_text_search.matching_draw_shapes(
+                ctx.doc, params.pattern, use_regex=params.regex, case_sensitive=shape_cs
+            )
+            shape_match_count = sum(count for _shape, count in shape_matches)
+            if shape_match_count and occurrence >= shape_match_count:
+                oor = self._occurrence_oor(
+                    occurrence, shape_match_count,
+                    replaceable_count=0,
+                    replaceable=replaceable,
+                    not_replaceable=not_replaceable,
+                )
+                oor.update(mode.result_fields())
+                return oor
         result: dict[str, object] = {
             "status": "ok",
             "dry_run": True,

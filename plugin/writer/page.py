@@ -902,6 +902,43 @@ def column_spacing_mm(cols: Any) -> float:
     return (auto or 0) / 100
 
 
+def _column_layout_matches(text_columns: Any, column_count: int, spacing_hmm: int) -> bool:
+    """True when *text_columns* already matches the equal-width layout ``apply_column_layout`` writes."""
+    current_count = text_columns.getColumnCount()
+    if column_count == 1:
+        # SwFormatCol::PutValue stores 0 columns for a single-column style (sw/source/core/layout/atrfrm.cxx:1250).
+        if current_count == 0:
+            return True
+        if current_count != 1:
+            return False
+        cols = list(text_columns.getColumns())
+        return not cols or (
+            len(cols) == 1
+            and _page_prop_equals(cols[0].LeftMargin, 0, True)
+            and _page_prop_equals(cols[0].RightMargin, 0, True)
+        )
+    if current_count != column_count:
+        return False
+    cols = list(text_columns.getColumns())
+    if len(cols) != column_count:
+        return False
+    if not (
+        _page_prop_equals(cols[0].LeftMargin, 0, True)
+        and _page_prop_equals(cols[-1].RightMargin, 0, True)
+    ):
+        return False
+    widths = [col.Width for col in cols]
+    # SvxXTextColumns::setColumnCount spreads the remainder across the last column.
+    if max(widths) - min(widths) > column_count - 1:
+        return False
+    half_spacing = spacing_hmm // 2
+    return all(
+        _page_prop_equals(cols[i].RightMargin, half_spacing, True)
+        and _page_prop_equals(cols[i + 1].LeftMargin, half_spacing, True)
+        for i in range(column_count - 1)
+    )
+
+
 def apply_column_layout(text_columns: Any, column_count: int, spacing_hmm: int) -> None:
     """Set the column count and split spacing_hmm evenly into the inner margins (1/100 mm)."""
     text_columns.setColumnCount(column_count)
@@ -1797,9 +1834,17 @@ class PageSetColumns(ToolWriterPageBase):
                 "column_count": column_count,
                 "spacing_mm": column_spacing_mm(text_columns),
             }
+        spacing_hmm = _mm_to_hmm(effective_spacing_mm)
+        if _column_layout_matches(text_columns, column_count, spacing_hmm):
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "column_count": column_count,
+                "spacing_mm": effective_spacing_mm,
+            }
 
         undo_before = undo_titles(ctx.doc)
-        apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
+        apply_column_layout(text_columns, column_count, spacing_hmm)
         style.setPropertyValue("TextColumns", text_columns)
 
         result: dict[str, Any] = {
