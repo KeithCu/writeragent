@@ -54,6 +54,10 @@ class MockSession:
     def add_user_message(self, text):
         self.messages.append({"role": "user", "content": text})
 
+    def save_last_user_content(self, content):
+        if self.db is not None:
+            self.db.update_last_user_content(content)
+
     def add_assistant_message(self, content=None, tool_calls=None, reasoning_replay=None):
         pass
 
@@ -1124,6 +1128,7 @@ def test_stream_error_cleans_failed_image_from_history(test_instance):
     test_instance.session.db = MagicMock()
 
     with (
+        patch.object(test_instance.session, "save_last_user_content", wraps=test_instance.session.save_last_user_content) as mock_save,
         patch("plugin.chatbot.tool_loop.get_text_model", return_value="gpt-oss-20b:nitro"),
         patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://openrouter.ai/api"),
         patch("plugin.chatbot.tool_loop.set_native_vision_support") as mock_set_vision,
@@ -1137,7 +1142,8 @@ def test_stream_error_cleans_failed_image_from_history(test_instance):
     user_msgs = [m for m in test_instance.session.messages if m.get("role") == "user"]
     assert user_msgs[-1]["content"] == "describe the image"
     assert not any(isinstance(m.get("content"), list) for m in test_instance.session.messages)
-    # And persisted DB content was updated
+    # And persisted DB content was updated through save_last_user_content
+    mock_save.assert_called_once_with("describe the image")
     test_instance.session.db.update_last_user_content.assert_called_once_with("describe the image")
 
 
@@ -1403,12 +1409,14 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
     mock_set_support.assert_called_once_with(turn_model, turn_ep, supported=False)
     host._voice.start_stt_worker.assert_called_once()
 
-    finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
+    with patch.object(host.session, "save_last_user_content", wraps=host.session.save_last_user_content) as mock_save:
+        finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
     assert finished is StreamErrorOutcome.SPAWNED
     user_rows = [m for m in host.session.messages if m.get("role") == "user"]
     assert len(user_rows) == 1
     assert user_rows[0]["content"] == "typed query\nspoken words"
     assert "input_audio" not in str(host.session.messages)
+    mock_save.assert_called_once_with("typed query\nspoken words")
     host.session.db.update_last_user_content.assert_called_once_with("typed query\nspoken words")
     host.session.db.add_message.assert_not_called()
     host._tool_calling.spawn_llm_worker.assert_called_once()
@@ -1436,13 +1444,15 @@ def test_native_audio_stt_fallback_keeps_attached_image():
 
     assert started is StreamErrorOutcome.SPAWNED
 
-    finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
+    with patch.object(host.session, "save_last_user_content", wraps=host.session.save_last_user_content) as mock_save:
+        finished = finish_native_audio_stt_fallback(host, SttFallbackResult("spoken words", None))
     assert finished is StreamErrorOutcome.SPAWNED
     user_rows = [m for m in host.session.messages if m.get("role") == "user"]
     assert len(user_rows) == 1
     expected_content = [{"type": "text", "text": "typed query\nspoken words"}, image_part]
     assert user_rows[0]["content"] == expected_content
     assert "input_audio" not in str(host.session.messages)
+    mock_save.assert_called_once_with(expected_content)
     host.session.db.update_last_user_content.assert_called_once_with(expected_content)
     host.session.db.add_message.assert_not_called()
     host._tool_calling.spawn_llm_worker.assert_called_once()
@@ -1586,6 +1596,8 @@ def test_stream_error_image_strip_uses_turn_session(test_instance):
     test_instance.session = new_session
 
     with (
+        patch.object(old_session, "save_last_user_content", wraps=old_session.save_last_user_content) as mock_old_save,
+        patch.object(new_session, "save_last_user_content", wraps=new_session.save_last_user_content) as mock_new_save,
         patch("plugin.chatbot.tool_loop.get_text_model", return_value="gpt-oss-20b:nitro"),
         patch("plugin.chatbot.tool_loop.get_current_endpoint", return_value="https://openrouter.ai/api"),
         patch("plugin.chatbot.tool_loop.set_native_vision_support") as mock_set_vision,
@@ -1596,8 +1608,10 @@ def test_stream_error_image_strip_uses_turn_session(test_instance):
     assert recovered is StreamErrorOutcome.END
     mock_set_vision.assert_called_once_with("gpt-oss-20b:nitro", "https://openrouter.ai/api", supported=False)
     assert old_session.messages[-1]["content"] == "describe the image"
+    mock_old_save.assert_called_once_with("describe the image")
     old_session.db.update_last_user_content.assert_called_once_with("describe the image")
     assert isinstance(new_session.messages[-1]["content"], list)
+    mock_new_save.assert_not_called()
     new_session.db.update_last_user_content.assert_not_called()
 
 

@@ -1,6 +1,9 @@
 """Pure unit tests for ChatSession message/history rules (no UNO)."""
 
 import json
+import os
+import sqlite3
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,6 +11,7 @@ import pytest
 from plugin.chatbot.chat_session import (
     ChatSession,
     fold_transcript_chunk,
+    history_save_failed_text,
     session_history_items,
     strip_legacy_document_suffix,
 )
@@ -578,3 +582,99 @@ def test_user_message_already_present_returns_true_without_duplication():
     assert fold_transcript_chunk(session, "What is Python?", role="user") is True
     assert len(session.messages) == 1
     assert session.messages[0]["content"] == "What is Python?"
+
+
+def test_add_message_write_failure_stops_saving_and_keeps_chat_working():
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = []
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-write-fail")
+
+    mock_db.add_message.side_effect = sqlite3.OperationalError("database is locked")
+    session.add_user_message("hello")
+
+    assert session.messages[-1] == {"role": "user", "content": "hello"}
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+    assert ("assistant", history_save_failed_text()) in session_history_items(session)
+
+    # Later writes stay in memory and do not hit the dropped DB again.
+    session.add_assistant_message("world")
+    assert session.messages[-1] == {"role": "assistant", "content": "world"}
+    assert mock_db.add_message.call_count == 1
+
+
+def test_clear_write_failure_leaves_only_system_row():
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = []
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-clear-fail")
+
+    session.add_user_message("old")
+    mock_db.replace_messages.reset_mock()
+    mock_db.replace_messages.side_effect = sqlite3.OperationalError("disk full")
+
+    session.clear()
+
+    assert session.messages == [{"role": "system", "content": "Sys"}]
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+
+
+def test_save_last_user_content_write_failure_drops_db():
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = []
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-update-fail")
+
+    session.add_user_message([{"type": "text", "text": "look"}])
+    mock_db.update_last_user_content.side_effect = sqlite3.OperationalError("readonly database")
+
+    session.save_last_user_content("look")
+
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod read-only is not enforced for root or reliably on Windows",
+)
+def test_readonly_history_db_loads_old_messages_and_ignores_new_write(tmp_path):
+    from plugin.chatbot.history_db import get_chat_history, reset_history_keepers_for_tests
+
+    db_path = tmp_path / "writeragent_history.db"
+    sid = "sid-readonly"
+    writer = get_chat_history(sid, str(db_path))
+    writer.replace_messages([
+        {"role": "system", "content": "Sys"},
+        {"role": "user", "content": "prior question"},
+        {"role": "assistant", "content": "prior answer"},
+    ])
+    reset_history_keepers_for_tests()
+
+    touched = [p for p in (db_path, tmp_path / "writeragent_history.db-wal", tmp_path / "writeragent_history.db-shm") if p.exists()]
+    for path in touched:
+        os.chmod(path, 0o444)
+    try:
+        with patch(
+            "plugin.chatbot.chat_session.get_chat_history",
+            side_effect=lambda session_id: get_chat_history(session_id, str(db_path)),
+        ):
+            session = ChatSession(system_prompt="Sys", session_id=sid)
+
+        assert session.messages == [
+            {"role": "system", "content": "Sys"},
+            {"role": "user", "content": "prior question"},
+            {"role": "assistant", "content": "prior answer"},
+        ]
+
+        session.add_user_message("new question")
+
+        assert session.messages[-1] == {"role": "user", "content": "new question"}
+        assert session.db is None
+        assert session.history_notice == history_save_failed_text()
+    finally:
+        reset_history_keepers_for_tests()
+        for path in touched:
+            os.chmod(path, 0o644)

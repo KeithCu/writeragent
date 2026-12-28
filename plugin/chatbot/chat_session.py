@@ -8,6 +8,8 @@ from plugin.framework.client.shim_helpers import snapshot_text
 from plugin.framework.html_stripper import strip_html_tags, text_has_real_html_tag
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from plugin.chatbot.compaction import CompactionState
 
 log = logging.getLogger(__name__)
@@ -37,6 +39,13 @@ def history_open_failed_text() -> str:
     from plugin.framework.i18n import _
 
     return _("Chat history could not be opened. This conversation will not be saved.")
+
+
+def history_save_failed_text() -> str:
+    """Return the user-facing warning shown after a history write fails."""
+    from plugin.framework.i18n import _
+
+    return _("Chat history could not be saved. New messages will not be kept after you close the document.")
 
 
 def request_tail(session: ChatSession) -> str:
@@ -102,14 +111,26 @@ class ChatSession:
         if not self.messages and self.base_system_prompt:
             self._seed_system_message()
 
+    def _save(self, write: Callable[[Any], None]) -> None:
+        """Run one history write, or stop saving for this session if it fails."""
+        if self.db is None:
+            return
+        try:
+            write(self.db)
+        except Exception:
+            log.exception("ChatSession history write failed")
+            # Stop saving for the rest of this session: continuing after a failed
+            # write would leave a hole in disk history (e.g. two user rows in a row).
+            self.db = None
+            self.history_notice = history_save_failed_text()
+
     def _seed_system_message(self) -> None:
         """Reset memory to just the system prompt and write history once."""
         self.messages = []
         self.document_context = ""
         if self.base_system_prompt:
             self.set_system_context(self.base_system_prompt, "")
-        if self.db:
-            self.db.replace_messages(list(self.messages))
+        self._save(lambda db: db.replace_messages(list(self.messages)))
 
     def set_system_context(self, base_prompt: str, doc_text: str = "") -> None:
         """Update the system prompt and document context.
@@ -211,8 +232,11 @@ class ChatSession:
 
     def add_user_message(self, content: Any) -> None:
         self.messages.append({"role": "user", "content": content})
-        if self.db:
-            self.db.add_message("user", content)
+        self._save(lambda db: db.add_message("user", content))
+
+    def save_last_user_content(self, content: Any) -> None:
+        """Update the last persisted user row's content through _save."""
+        self._save(lambda db: db.update_last_user_content(content))
 
     def add_assistant_message(self, content: Any = None, tool_calls: Any = None, reasoning_replay: Any = None) -> None:
         msg = {"role": "assistant", "content": content or ""}
@@ -228,8 +252,8 @@ class ChatSession:
             self.messages.pop()
         self.messages.append(msg)
         # Tool-only turns keep content out of disk history; empty assistant text is not persisted.
-        if self.db and content:
-            self.db.add_message("assistant", content)
+        if content:
+            self._save(lambda db: db.add_message("assistant", content))
 
     def add_tool_result(self, tool_call_id: str, content: Any) -> None:
         self.messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": content})
