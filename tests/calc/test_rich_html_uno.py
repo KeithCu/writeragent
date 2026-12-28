@@ -155,7 +155,9 @@ def test_failed_paste_restores_cell_text_uno(ctx, doc):
             return getattr(self._inner, name)
 
     try:
-        insert_cell_html_rich(_FailPasteDoc(doc), ctx, "D6", "<b>new</b>")
+        insert_cell_html_rich(
+            _FailPasteDoc(doc), ctx, "D6", "<table><tr><td><b>new</b></td></tr></table>"
+        )
     except ToolExecutionError:
         pass
     else:
@@ -879,3 +881,38 @@ def test_insert_html_array_footprint_and_one_cell_array_uno(ctx, doc):
     assert one.get("status") == "ok", one
     assert not str(sheet.getCellRangeByName("J1").getFormula()).startswith("{=")
     assert "Total" in sheet.getCellRangeByName("J1").getString()
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_validation_comment_and_conditional_format_uno(ctx, doc):
+    """Paragraph HTML keeps a cell's dropdown, comment, and conditional format, including across Undo."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 30)
+    cell.setString("old")
+    validation = cell.getPropertyValue("Validation")
+    validation.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "LIST"))
+    validation.setFormula1('"Yes";"No"')
+    cell.setPropertyValue("Validation", validation)
+    sheet.getAnnotations().insertNew(cell.getCellAddress(), "keep note")
+    added = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A31:A40"], "operator": "EQUAL", "formula1": '"old"', "bg_color": 0xFF0000},
+    )
+    assert added.get("status") == "ok", added
+
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A31", "html": "<b>new</b>"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    assert "new" in cell.getString()
+    assert cell.getPropertyValue("Validation").getPropertyValue("Type").value == "LIST"
+    assert cell.getAnnotation().getString() == "keep note"
+    assert cell.getPropertyValue("ConditionalFormat").getCount() == 1
+
+    doc.getUndoManager().undo()
+    assert cell.getString() == "old"
+    assert cell.getPropertyValue("Validation").getPropertyValue("Type").value == "LIST"
+    assert cell.getAnnotation().getString() == "keep note"
+    assert cell.getPropertyValue("ConditionalFormat").getCount() == 1
