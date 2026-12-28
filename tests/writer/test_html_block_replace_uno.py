@@ -962,6 +962,51 @@ def test_cell_list_subitems_keep_level_on_write_back_uno(ctx: Any, doc: Any) -> 
     assert _cell_list_rows(doc) == [("A", 0, "1."), ("B", 0, "2.")], _cell_list_rows(doc)
 
 
+@native_test
+@with_native_doc("writer")
+def test_cell_list_subitems_keep_level_when_item_count_changes_uno(ctx: Any, doc: Any) -> None:
+    """Adding or removing an item in a table-cell sub-list keeps the host sub-list level."""
+    expected = [("xZero", 0, "1."), ("One", 1, "1."), ("Two", 2, "1."), ("Three", 2, "2."), ("Four", 1, "2.")]
+    tool_ctx = _seed_cell_clause_list(ctx, doc)
+    assert _cell_list_rows(doc) == expected
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    one_html = _one_with_subitems_html(html)
+
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=one_html,
+        content="<ol><li>One<ol><li>Two</li><li>Three</li><li>Five</li></ol></li></ol>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [
+        ("xZero", 0, "1."),
+        ("One", 1, "1."),
+        ("Two", 2, "1."),
+        ("Three", 2, "2."),
+        ("Five", 2, "3."),
+        ("Four", 1, "2."),
+    ], _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+    wrote = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=one_html,
+        content="<ol><li>One<ol><li>Two</li></ol></li></ol>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert _cell_list_rows(doc) == [
+        ("xZero", 0, "1."),
+        ("One", 1, "1."),
+        ("Two", 2, "1."),
+        ("Four", 1, "2."),
+    ], _cell_list_rows(doc)
+    doc.getUndoManager().undo()
+    assert _cell_list_rows(doc) == expected
+
+
 def _checkbox_para_text(doc: Any) -> tuple[str, list[tuple[str, str]]]:
     para = next(iter_elements(doc.getText().createEnumeration()))
     portions: list[tuple[str, str]] = []

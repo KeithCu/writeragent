@@ -1556,17 +1556,18 @@ def test_text_directly_in_a_div_takes_its_own_slot():
 def test_first_block_layout_requires_single_list() -> None:
     """Multiple top-level lists reset layout even when styled; a single same-kind list keeps and rejoins it."""
     plan = html_import_styles.first_block_layout
-    assert plan("<ol><li>A</li><li>B</li></ol>", "Standard", "ol", 2)[:2] == (True, True)
-    assert plan("<ol><li><p>A</p></li><li><p>B</p></li></ol>", "Standard", "ol", 2)[:2] == (True, True)
-    assert plan("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>", "Standard", "ol", 3)[:2] == (True, True)
-    assert plan("<ol><li>A</li></ol><ol><li>B</li></ol>", "Standard", "ol", 2)[:2] == (False, False)
-    assert plan("<ol><li>A</li></ol><ul><li>B</li></ul>", "Standard", "ol", 2)[:2] == (False, False)
+    assert plan("<ol><li>A</li><li>B</li></ol>", "Standard", "ol")[:2] == (True, True)
+    assert plan("<ol><li><p>A</p></li><li><p>B</p></li></ol>", "Standard", "ol")[:2] == (True, True)
+    assert plan("<ol><li>A<ul><li>B</li></ul></li><li>C</li></ol>", "Standard", "ol")[:2] == (True, True)
+    assert plan("<ol><li>A</li><li>B</li><li>C</li></ol>", "Standard", "ol")[:2] == (True, True)
+    assert plan("<ol><li>A</li></ol>", "Standard", "ol")[:2] == (True, True)
+    assert plan("<ol><li>A</li></ol><ol><li>B</li></ol>", "Standard", "ol")[:2] == (False, False)
+    assert plan("<ol><li>A</li></ol><ul><li>B</li></ul>", "Standard", "ol")[:2] == (False, False)
     assert (
         plan(
             '<ol><li data-lo-style="Text body">A</li></ol><ol><li data-lo-style="Text body">B</li></ol>',
             "Text body",
             "ol",
-            2,
         )[:2]
         == (False, False)
     )
@@ -1575,7 +1576,6 @@ def test_first_block_layout_requires_single_list() -> None:
             '<ol><li data-lo-style="Text body">A</li><li data-lo-style="Text body">B</li><li data-lo-style="Text body">C</li></ol>',
             "Text body",
             "ol",
-            2,
         )[:2]
         == (True, True)
     )

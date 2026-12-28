@@ -1108,7 +1108,6 @@ _BLOCK_TAGS = (
     "|figure|figcaption|address|details|summary|form|fieldset|legend|hgroup"
 )
 BLOCK_MARKUP_RE = re.compile(r"<(?:%s)\b" % _BLOCK_TAGS, re.IGNORECASE)
-_LIST_ITEM_RE = re.compile(r"<li\b", re.IGNORECASE)
 # Same tags plus closing forms and <br>: anything here already defines its own paragraphs.
 LINEBREAK_MARKUP_RE = re.compile(r"</?(?:%s|br)\b" % _BLOCK_TAGS, re.IGNORECASE)
 _COMPLETE_ENTITY_RE = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});")
@@ -1402,16 +1401,14 @@ class FirstBlockLayout(NamedTuple):
     extracted: ExtractedBlockStyles
 
 
-def first_block_layout(
-    content: str, style: str, list_tag: str | None, list_items: int
-) -> FirstBlockLayout:
+def first_block_layout(content: str, style: str, list_tag: str | None) -> FirstBlockLayout:
     """Decide whether *content*'s first block keeps a paragraph's layout and rejoins a same-kind list.
 
     Inspects the first block tag found by ``BLOCK_MARKUP_RE.search`` (so a wrapper
     like ``<div><p>...</p></div>`` or prose before a heading is classed by that first
     tag). ``keep_layout`` is True for text or ``<p>`` without ``data-lo-style``, a list
-    of the same kind with 1 or *list_items* items when it is the only list in *content*,
-    or a block naming *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
+    of the same kind when it is the only list in *content*, or a block naming
+    *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
     ``Heading 2``) unless *content* starts with a same-kind list followed by another list
     (which resets layout so Track Changes does not carry the first list's ``ListId`` onto
     the later list). ``rejoin_list`` is True when ``keep_layout`` is True and the first
@@ -1424,7 +1421,7 @@ def first_block_layout(
     starts_same_list = list_tag is not None and tag == list_tag
     if starts_same_list and not all(r.list_no <= 1 for r in records):
         return FirstBlockLayout(False, False, extracted)
-    if starts_same_list and len(_LIST_ITEM_RE.findall(content)) in (1, list_items):
+    if starts_same_list:
         tag = "p"
     token = records[0].style if records else None
     if token is None and re.fullmatch("h[1-6]", tag):

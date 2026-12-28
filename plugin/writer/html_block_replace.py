@@ -534,10 +534,9 @@ def _replace_whole_paragraphs(
     resetting restart flags on the tail. ``keep_layout`` preserves layout and
     uniform font when the first imported block is plain ``<p>``/text, a block
     naming the host's style (unless it starts a same-kind list followed by
-    another list), or a same-kind list that is the only list in the content and
-    has 1 or as many items as the replaced old list paragraphs (in which case
-    later items of that list also take the first item's ``ListId`` and
-    ``NumberingStyleName`` unless they ask for another list or would change
+    another list), or a same-kind list that is the only list in the content
+    (in which case later items of that list also take the first item's ``ListId``
+    and ``NumberingStyleName`` unless they ask for another list or would change
     between bullet and number), while other headings, lists, tables, and
     differently styled blocks reset layout. When
     the first paragraph keeps its layout, it gets its saved direct
@@ -553,10 +552,7 @@ def _replace_whole_paragraphs(
     host_style = cursor.getPropertyValue("ParaStyleName")
     host_styles = _host_styles(rng)
     list_tag = _direct_list_tag(cursor)
-    # A mixed range (or a heading, which _host_styles maps to None) counts as one item
-    # so only a single-item same-kind list keeps the first paragraph's layout.
-    list_items = len(host_styles) if host_styles and all(h is not None and h.in_list for h in host_styles) else 1
-    layout = html_import_styles.first_block_layout(content, host_style, list_tag, list_items)
+    layout = html_import_styles.first_block_layout(content, host_style, list_tag)
     keep_layout = layout.keep_layout
     auto_list_rules = html_import_styles.collect_auto_list_rules(
         model, text_obj, content, extracted=layout.extracted
