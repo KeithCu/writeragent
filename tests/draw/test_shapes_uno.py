@@ -5558,6 +5558,7 @@ def test_writer_text_frame_edit_keeps_table_and_objects_uno(ctx, doc):
     text.insertTextContent(text.getStart(), rect, False)
     cell = _append_table(doc, text).getCellByName("A1")
     cell.setString("cell text")
+    before = frame.getString()
 
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     res = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New text")
@@ -5574,9 +5575,60 @@ def test_writer_text_frame_edit_keeps_table_and_objects_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "NestedRect")] == ["NestedRect"]
 
     doc.getUndoManager().undo()
-    assert "Old text" in frame.getString()
+    assert frame.getString() == before
     assert doc.getTextTables().getCount() == 1
     assert doc.getEmbeddedObjects().hasByName("FrameChart")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_frame_edit_undo_plain_uno(ctx, doc):
+    """Undo of a text edit on a two-paragraph Writer TextFrame restores the exact text."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text\nsecond", False)
+    before = frame.getString()
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New text")
+
+    assert res["status"] == "ok", res
+    assert frame.getString() == "New text"
+    doc.getUndoManager().undo()
+    assert frame.getString() == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_frame_bold_caption_keeps_table_cell_weight_uno(ctx, doc):
+    """Formatting a Writer TextFrame caption bold leaves its table cell weight unchanged."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text", False)
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("cell")
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New", bold=True)
+
+    assert res["status"] == "ok", res
+    caption_weights = [
+        (portion.getString(), portion.CharWeight)
+        for el in iter_elements(text.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph")
+        for portion, kind in iter_portions(el.createEnumeration())
+        if kind == "Text" and portion.getString()
+    ]
+    assert caption_weights == [("New", 150.0)], caption_weights
+    assert _text_weights(cell) == [("cell", 100.0)]
 
 
 @native_test
