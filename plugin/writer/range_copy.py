@@ -63,6 +63,11 @@ def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None
     run.gotoRange(cursor.getEnd(), True)
     # One call per range instead of one per property: a table read copies a run per cell.
     wanted = portion.getPropertyValues(_COPIED_CHAR_PROPERTIES)
+    # CharStyleName is first in the tuple. A run in "Internet link" inherits the
+    # link's blue, so CharColor automatic (-1) matches the unstyled copy until
+    # the style is on the run.
+    if wanted[0]:
+        best_effort(lambda: run.setPropertyValue("CharStyleName", wanted[0]), "copy_text_run: refused property")
     current = run.getPropertyValues(_COPIED_CHAR_PROPERTIES)
     for name, value, have in zip(_COPIED_CHAR_PROPERTIES, wanted, current):
         if value != have:
@@ -525,7 +530,8 @@ def paint_direct_formatting(
     setString copies plain text only; this second pass repaints direct Para* and paragraph-level
     character properties on the paragraph, then paints each run only where it differs from its
     paragraph (for those paragraph-level Char* names) or from *style* (for all other Char*
-    properties). When *base_range* is given (merging a continuation paragraph across a deleted
+    properties). A run with a character style is compared with the styled copy instead of the
+    paragraph, so automatic CharColor is written over the link's inherited blue. When *base_range* is given (merging a continuation paragraph across a deleted
     paragraph break), paragraph-level properties stay on the host paragraph and each run starts
     at *base_range*, copying only character properties that differ from the host run. Offset
     painting avoids run-by-run insertion bookkeeping, and failures here leave plain text intact
@@ -577,7 +583,11 @@ def paint_direct_formatting(
                 _copy_properties(portion, run, _COPIED_CHAR_PROPERTIES, run)
             else:
                 _copy_properties(portion, run, _RUN_ONLY_CHAR_PROPERTIES, style)
-                _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, char_base)
+                # CharStyleName is already on the run. A styled run inherits the
+                # link's blue, so automatic CharColor (-1) must be compared with
+                # the run, not with the paragraph's own automatic color.
+                styled = bool(uno_read(lambda: portion.getPropertyValue("CharStyleName"), ""))
+                _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, run if styled else char_base)
         except Exception:
             log.debug("paint_direct_formatting: portion skipped", exc_info=True)
 
@@ -1820,12 +1830,20 @@ def begin_next_paragraph(dest_text: Any, cursor: Any) -> None:
 
     The cursor sits at the end of *dest_text*. insertControlCharacter leaves
     the cursor in front of the break, so without gotoNextParagraph the next run
-    lands in the previous paragraph. A refused break is logged and the copy goes
-    on: the text joins the previous paragraph rather than the whole copy failing.
+    lands in the previous paragraph. SplitNode copies the previous paragraph's
+    hard attributes onto the new one, and a hint that covers an empty paragraph
+    is lifted onto that paragraph (``SwTextNode::MakeNewTextNode``,
+    ``sw/source/core/txtnode/ndtxt.cxx:3124-3126``;
+    ``SwTextNode::MoveTextAttr_To_AttrSet``, ``ndtxt.cxx:831-859``). Resetting
+    the copied character properties drops a trailing link's character style so
+    later paragraphs, including empty ones, stay plain. A refused break is
+    logged and the copy goes on: the text joins the previous paragraph rather
+    than the whole copy failing.
     """
     try:
         dest_text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.gotoNextParagraph(False)
+        cursor.setPropertiesToDefault(_COPIED_CHAR_PROPERTIES)
     except Exception as exc:
         log.debug("range copy: paragraph break failed: %s", exc)
 

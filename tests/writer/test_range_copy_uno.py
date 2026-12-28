@@ -866,3 +866,170 @@ def test_range_read_restores_mismatched_scratch_field_presentation_uno(ctx: Any,
     assert rng_false.get("status") == "ok", rng_false
     assert "BRANCH_FALSE" in rng_false["content"], rng_false["content"]
     assert "BRANCH_TRUE" not in rng_false["content"], rng_false["content"]
+
+
+def _paragraphs(xtext: Any) -> list[Any]:
+    from plugin.doc.text_helpers import iter_elements
+
+    return list(iter_elements(xtext.createEnumeration()))
+
+
+def _apply_internet_link(text: Any, needle: str, *, color: int | None = None) -> Any:
+    found = text.getString().index(needle)
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(found, False)
+    cur.goRight(len(needle), True)
+    cur.setPropertyValue("CharStyleName", "Internet link")
+    cur.setPropertyValue("HyperLinkURL", "https://example.com/terms")
+    if color is not None:
+        cur.setPropertyValue("CharColor", color)
+    return cur
+
+
+def _plain_html_block(html: str, needle: str) -> str:
+    import re
+
+    blocks = re.findall(r"<p\b.*?</p>", html, re.DOTALL)
+    matched = [block for block in blocks if needle in block]
+    assert matched, html
+    return matched[0]
+
+
+def _assert_plain_unlinked(html: str, needle: str) -> None:
+    block = _plain_html_block(html, needle)
+    lowered = block.lower()
+    assert "<a " not in lowered and "<a>" not in lowered, block
+    assert "<u" not in lowered and "underline" not in lowered, block
+    assert "internet_20_link" not in lowered, block
+
+
+def _portion_with(para: Any, needle: str) -> Any:
+    from plugin.doc.text_helpers import iter_elements
+
+    for portion in iter_elements(para.createEnumeration()):
+        if needle in (portion.getString() or ""):
+            return portion
+    raise AssertionError(f"{needle!r} not in {para.getString()!r}")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footer_read_write_keeps_plain_line_and_empty_lines_after_a_link_uno(ctx: Any, doc: Any) -> None:
+    """A footer paragraph that ends in a link must not underline later lines or drop trailing blanks."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+    cur = footer.createTextCursor()
+    footer.insertString(cur, "See the terms", False)
+    footer.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    footer.insertString(cur, "Next line plain", False)
+    footer.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    footer.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    _apply_internet_link(footer, "the terms")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", include_images=True)
+    assert read.get("status") == "ok", read
+    html = read["content"]
+    _assert_plain_unlinked(html, "Next line plain")
+
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=html)
+    assert wrote.get("status") == "ok", wrote
+    after = standard.getPropertyValue("FooterText")
+    paras = _paragraphs(after)
+    assert [p.getString() for p in paras] == ["See the terms", "Next line plain", "", ""], [p.getString() for p in paras]
+    plain = _portion_with(paras[1], "Next line plain")
+    assert plain.getPropertyValue("CharUnderline") == 0, plain.getPropertyValue("CharUnderline")
+    assert not plain.getPropertyValue("CharStyleName"), plain.getPropertyValue("CharStyleName")
+    assert not plain.getPropertyValue("HyperLinkURL"), plain.getPropertyValue("HyperLinkURL")
+
+
+@native_test
+@with_native_doc("writer")
+def test_selection_read_keeps_plain_paragraph_after_a_link_uno(ctx: Any, doc: Any) -> None:
+    """A body selection over a link and the next paragraph must not read that paragraph as underlined."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "See the terms", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Next line plain", False)
+    _apply_internet_link(text, "the terms")
+
+    sel = text.createTextCursor()
+    sel.gotoStart(False)
+    sel.gotoEnd(True)
+    doc.getCurrentController().select(sel)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = GetDocumentContent().execute(tool_ctx, scope="selection")
+    assert read.get("status") == "ok", read
+    _assert_plain_unlinked(read["content"], "Next line plain")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footer_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -> None:
+    """A footer link with direct CharColor -1 stays automatic after the write back."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+    footer.setString("See the terms")
+    _apply_internet_link(footer, "the terms", color=-1)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", include_images=True)
+    assert read.get("status") == "ok", read
+    html = read["content"]
+    # Automatic color on a link is exported as #000000 so the write does not keep the link blue.
+    assert "color:#000000" in html, html
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=html)
+    assert wrote.get("status") == "ok", wrote
+    link = _portion_with(_paragraphs(standard.getPropertyValue("FooterText"))[0], "the terms")
+    color = link.getPropertyValue("CharColor")
+    # HTML import stores #000000 as direct black (0); a full-document round trip does the same.
+    # A scratch copy that skips automatic CharColor writes the link blue (128).
+    assert color != 128, color
+    assert max(color, 0) == 0, color
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -> None:
+    """A header-table link with direct CharColor -1 stays automatic after the write back."""
+    from plugin.framework.uno_context import supports_service
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    header = standard.getPropertyValue("HeaderText")
+    header.setString("")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setString("See the terms")
+    _apply_internet_link(cell, "the terms", color=-1)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", include_images=True)
+    assert read.get("status") == "ok", read
+    html = read["content"]
+    assert "color:#000000" in html, html
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", content=html)
+    assert wrote.get("status") == "ok", wrote
+    header_after = standard.getPropertyValue("HeaderText")
+    table = next(el for el in _paragraphs(header_after) if supports_service(el, "com.sun.star.text.TextTable"))
+    link = _portion_with(_paragraphs(table.getCellByName("A1"))[0], "the terms")
+    color = link.getPropertyValue("CharColor")
+    assert color != 128, color
+    assert max(color, 0) == 0, color

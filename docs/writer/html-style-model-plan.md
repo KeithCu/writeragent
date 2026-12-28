@@ -256,7 +256,10 @@ line height, background) and the paragraph-level character names in
 any run exists, so range and selection reads report them in `data-lo-para` like the full read.
 Each text portion's direct `Char*` is painted onto its run only where it differs from its
 paragraph (for those paragraph-level names) or from the paragraph style (for all other `Char*`
-properties).
+properties). A run that carries a character style is compared with the styled copy instead of
+the paragraph, so automatic `CharColor` is written over the link style's inherited blue.
+`begin_next_paragraph` resets the copied character properties on the new scratch paragraph, so
+a paragraph that follows a link does not inherit that link's character style.
 A paragraph style missing from the scratch document is copied from the source, ancestors first,
 and an existing scratch name is left alone. `FollowStyle` is set only when that name is already in the
 scratch family. A failed copy leaves the factory style and paints direct properties. The comparison
