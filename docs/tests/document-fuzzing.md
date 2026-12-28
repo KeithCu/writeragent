@@ -80,7 +80,9 @@ What it is good at finding, going by those runs:
 - **Wrong answers:** a tool that said "ok" although nothing, or only part, was done.
 - **Crashes**, nearly all in LibreOffice itself.
 
-**The Calc chains.** The basic workbook is small and its edits aim at fixed cells, which shows what a tool does wrong by itself and little of what goes wrong on an ordinary sheet. So these chains had workbooks of their own: a household budget with totals, shares and a sheet of rates, a list of orders with a filter, a dropdown and a report, and one with everything awkward in it (quotes in sheet names, text numbers, an array formula, merged cells, hidden rows). Every edit drew its target anywhere on any sheet, and its expected result was worked out from the snapshot before it. Two checks were added: after each edit everything is calculated again, and a cell that then changes had been showing an old number; and what a chart shows is held against its cells. The real files are the smaller ones of the [Excel round trip](excel-files-round-trip.md#the-excel-files).
+Most failures in the long chains were false alarms: page and list numbers that rightly move, rounding, and what LibreOffice changes when it saves. Each one was built into the checks. When a run fails now, it may also be a bug of LibreOffice's own. The usual ones are extra undo steps ("Sort shapes", "Change style"), comment replies, connector sizes and chart titles that change on saving, and crashes on Undo of a grouped Word text box or a new slide table.
+
+**The Calc chains.** The basic workbook is small and most of its edits aim at fixed cells, which shows what a tool does wrong by itself and little of what goes wrong on an ordinary sheet. So these chains had workbooks of their own: a household budget with totals, shares and a sheet of rates, a list of orders with a filter, a dropdown and a report, and one with everything awkward in it (quotes in sheet names, text numbers, an array formula, merged cells, hidden rows). Every edit drew its target anywhere on any sheet, and its expected result was worked out from the snapshot before it. Those scripts had two more checks: after each edit everything is calculated again, and a cell that then changes had been showing an old number; and what a chart shows is held against its cells. The first is now part of every Calc run of `run.py` (reported under `neighbours` after an edit, under `undo` while undoing); the second is not in the repository yet. The real files are the smaller ones of the [Excel round trip](excel-files-round-trip.md#the-excel-files).
 
 What they were good at:
 
@@ -91,14 +93,12 @@ What they were good at:
 
 Cut down, nearly every bug of WriterAgent's needed one edit on the right cell, not a long chain. LibreOffice's own mostly took two or three steps. So varied workbooks and random targets matter more than length, and chains of 10 are enough for WriterAgent. The real files added what nobody thinks of putting in a test: names, tables and pivot tables as people make them.
 
-Most failures in the long chains were false alarms: page and list numbers that rightly move, rounding, and what LibreOffice changes when it saves. Each one was built into the checks. When a run fails now, it may also be a bug of LibreOffice's own. The usual ones are extra undo steps ("Sort shapes", "Change style"), comment replies, connector sizes and chart titles that change on saving, and crashes on Undo of a grouped Word text box or a new slide table.
-
 ## What isn't covered
 
 - **Track Changes.** Every run has it off, and the tracking tools have no edits.
 - **Calc, Impress and Draw beyond their basic document.** Built documents, the combination map, two ways and `--files` are for Writer only. The Calc chains on other workbooks ran with throwaway scripts.
 - **All pairs**, and the whole combination map (`--map all`), have not been run.
-- **Redo in Calc.** LibreOffice crashes on it too often to compare anything.
+- **Redo after cell and sheet edits in Calc.** The Calc chains left it out, because LibreOffice crashes on it too often to compare anything. Only the object edits (`--app calc-objects`) include Redo.
 - **Large workbooks.** The Calc chains stopped at files with 4,000 filled or formatted cells, which leaves out 71 of the 264 real ones, because every edit compares the whole workbook.
 - **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason.
 - **Microsoft Office.** Nothing opens a saved file in Word, Excel or PowerPoint.
@@ -112,10 +112,11 @@ Most failures in the long chains were false alarms: page and list numbers that r
 - `[eng M many]` Run everything a second time with Track Changes on once plain edits stay quiet, with one more check: after Reject All the document reads as it did before.
 - `[eng M many]` Built documents, the combination map and two ways for Calc and Impress; so far two ways was tried there by hand.
 - `[eng S many]` In Calc, compare the text a cell shows with what its value should look like in its format. A number that shows as TRUE was found by luck, in a saved file.
+- `[eng S many]` In Calc, hold what a chart shows against its cells after each edit.
 - `[eng M many]` Edits on Excel tables: rows added below one, a renamed column header, a formula with `[#This Row]`. The chains met tables only where a real file had one.
-- `[eng M few]` Pivot tables and array formulas as targets of the chains, not only as things in the way.
+- `[eng M few]` Pivot tables and array formulas as targets of the Calc chains on other workbooks, not only as things in the way.
 - `[eng M few]` Chains on large workbooks, comparing only the sheets that an edit can reach.
-- `[eng S few]` Redo in Calc, once LibreOffice stops crashing on it.
+- `[eng S few]` Redo after cell and sheet edits in Calc, once LibreOffice stops crashing on it.
 - `[eng S many]` Spend a run on the tools whose files changed since the last one, with a record of which lines ran, so new code gets the most tries.
 - `[eng S few]` Run the pairs that were never run: all edits within one area, then `--map all`.
 
