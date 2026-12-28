@@ -71,6 +71,8 @@ def format_grammar_status(data: dict[str, Any]) -> str:
         if elapsed is not None:
             suffix = f"{suffix}, {elapsed}ms"
         return f"{prefix} done '{preview}' len {length}: {suffix}"
+    if phase == "start_failed":
+        return f"{prefix} {result}"
     if phase == "failed":
         return f"{prefix} failed '{preview}' len {length}: {result}"
     return f"{prefix} {phase or 'update'} '{preview}' len {length}"
