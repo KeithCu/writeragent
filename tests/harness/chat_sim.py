@@ -1731,7 +1731,7 @@ def _closer_actor(letter: str) -> tuple[str, Callable[[ChatWorld, FakeContext], 
 _MCP_ACTOR: tuple[str, Callable[[ChatWorld, FakeContext], None]] = ("mcp", lambda chat_world, _ctx: _mcp_worker(chat_world))
 _PEER_ACTOR: tuple[str, Callable[[ChatWorld, FakeContext], None]] = ("peer-A-to-B", lambda chat_world, _ctx: _peer_sender(chat_world))
 
-_SCENARIOS: dict[str, _ScenarioSpec] = {
+SCENARIOS: dict[str, _ScenarioSpec] = {
     "one": _ScenarioSpec(actors=(_person_actor("A"),)),
     "one_mcp": _ScenarioSpec(actors=(_person_actor("A"), _MCP_ACTOR), check_mcp=True),
     "two": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B"))),
@@ -1759,7 +1759,7 @@ _SCENARIOS: dict[str, _ScenarioSpec] = {
 @contextmanager
 def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None, early_jump: float = 0.0) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
-    spec = _SCENARIOS[scenario]
+    spec = SCENARIOS[scenario]
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
     use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
     choose = random_chooser(seed)

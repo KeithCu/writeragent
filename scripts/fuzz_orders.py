@@ -33,6 +33,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 import importlib
 import inspect
+import itertools
 import json
 import logging
 import multiprocessing
@@ -50,7 +51,7 @@ import typing
 from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from multiprocessing.context import SpawnProcess
     from multiprocessing.queues import Queue
     from multiprocessing.synchronize import Event as MpEvent
@@ -91,8 +92,7 @@ _CHAT_OUT_DIR = Path("build/chat-fuzz")
 _MAX_SHRINK_SEC = 60.0
 _LINE_SHARE = 0.25
 _LINE_TRACE_ONE_IN = 10
-_CHAT_LINE_ONE_IN = 4
-_CHAT_EARLY_JUMP_ONE_IN = 10
+_CHAT_SHARE_DRAW = 20
 _CHAT_EARLY_JUMP = 0.03
 _MAX_SAVED_TRACE = 500
 _MAX_REPORT_MSG_LEN = 72
@@ -106,6 +106,7 @@ _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _WS_RE = re.compile(r"\s+")
 _BRACKET_LIST_RE = re.compile(r"\[[^\[\]]*\]")
 _REPEATED_ITEM_RE = re.compile(r"(?<!\S)([^\s,]+)(?:, \1)+(?![^\s,])")
+_QUOTED_RE = re.compile(r"'[^']*'")
 
 FailureKey = tuple[str, str, str]
 
@@ -129,9 +130,10 @@ class FuzzSuite(Protocol):
     report_title: str
     worker_prefix: str
     scenarios: tuple[str, ...]
-    shrink: bool
 
     def warmup_tasks(self) -> list[Any]: ...
+
+    def warmup_label(self, task: Any) -> str: ...
 
     def run_warmup(
         self,
@@ -143,7 +145,7 @@ class FuzzSuite(Protocol):
     def make_round_tasks(
         self,
         rng: random.Random,
-        seed_box: list[int],
+        seeds: Iterator[int],
         round_idx: int,
     ) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]: ...
 
@@ -156,6 +158,8 @@ class FuzzSuite(Protocol):
         use_line_trace: bool,
         overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None: ...
+
+    def can_shrink(self, payload: dict[str, Any]) -> bool: ...
 
     def shrink_failure(
         self,
@@ -170,6 +174,8 @@ class FuzzSuite(Protocol):
     def artifact_stem(self, payload: dict[str, Any]) -> str: ...
 
     def current_item_text(self, scenario: str, mode_config: dict[str, Any], seed: int, use_line_trace: bool) -> str: ...
+
+    def normalize_message(self, check: str, message: str) -> str: ...
 
 
 def normalize_failure_message(message: str) -> str:
@@ -204,7 +210,7 @@ def _format_worker_error(name: str, detail: str, slot: Any) -> str:
 
 
 def failure_key(scenario: str, check: str, message: str) -> FailureKey:
-    """Return the deduplication key for a failure."""
+    """Return the compute-suite deduplication key for a failure."""
     return (scenario, check, normalize_failure_message(message))
 
 
@@ -261,7 +267,7 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
-def _replay_command_for(path: Path, make_target: str = "compute-fuzz") -> str:
+def _replay_command_for(path: Path, make_target: str) -> str:
     return f"make {make_target} REPLAY={shlex.quote(_display_path(path))}"
 
 
@@ -341,203 +347,6 @@ def _failure_payload(
     }
 
 
-def _run_one_order(
-    scenario: str,
-    mode_config: dict[str, Any],
-    seed: int,
-    *,
-    use_line_trace: bool,
-    overrides: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Execute one compute order through ``run_orders``. Returns a failure payload or ``None``."""
-    ovr = overrides or {}
-    lt_kwargs = _line_trace_kwargs(use_line_trace, seed)
-    captured: list[OrderRun] = []
-
-    def _run_scenario(run: OrderRun) -> None:
-        captured.append(run)
-        if scenario == SCENARIO_PASS_ORDERS:
-            test_pass_orders.run_pass_order(
-                random_chooser(run.seed),
-                run,
-                mode=mode_config["mode"],
-                workers=ovr.get("workers", mode_config.get("workers")),
-                separate_poller=ovr.get("separate_poller", mode_config.get("separate_poller")),
-                mirror_idle_sec=mode_config.get("mirror_idle_sec"),
-                steps_override=ovr.get("steps"),
-                **lt_kwargs,
-            )
-        elif scenario == SCENARIO_POOL_ORDERS:
-            pool_mode = cast("test_pool_orders.RunMode", mode_config["mode"])
-            test_pool_orders.run_pool_order(
-                run,
-                mode=pool_mode,
-                workers_override=ovr.get("workers"),
-                clients_override=ovr.get("clients"),
-                calls_override=ovr.get("calls"),
-                **lt_kwargs,
-            )
-        else:
-            length = int(ovr.get("length", _chain_length(scenario)))
-            test_event_pairs.run_event_chain(run, length, **lt_kwargs)
-
-    try:
-        run_orders(_run_scenario, [seed], respect_env=False)
-    except OrderFailure as exc:
-        return _failure_payload(scenario, mode_config, seed, use_line_trace, ovr, exc, captured)
-    return None
-
-
-def _run_event_pair_sweep(
-    event_a: str,
-    event_b: str,
-    should_stop: Callable[[], bool],
-    report_failure: Callable[[dict[str, Any]], None],
-) -> int:
-    """Sweep one non-excluded ``(event_a, event_b)`` pair across all steps of ``event_a``."""
-
-    def _on_failure(step: int, exc: test_event_pairs.PairFailure) -> None:
-        cause = exc.__cause__ if exc.__cause__ is not None else exc
-        events, trace = _extract_run_logs(exc.order_run)
-        report_failure(
-            {
-                "scenario": SCENARIO_EVENT_PAIRS,
-                "event_a": event_a,
-                "event_b": event_b,
-                "step": step,
-                "seed": None,
-                "line_trace": False,
-                "overrides": {},
-                "check": type(cause).__name__,
-                "message": str(cause),
-                "events": events,
-                "trace": trace,
-            }
-        )
-
-    row = test_event_pairs.sweep_event_pair(
-        event_a,
-        event_b,
-        stop_on_failure=False,
-        stop_check=should_stop,
-        on_failure=_on_failure,
-    )
-    return row.steps_tried
-
-
-def _shrink_failure(
-    payload: dict[str, Any],
-    should_stop: Callable[[], bool],
-    deadline: float,
-    max_sec: float,
-) -> dict[str, Any]:
-    """Try fewer events, then fewer threads, keeping the same failure key."""
-    scenario = str(payload["scenario"])
-    if scenario == SCENARIO_EVENT_PAIRS:
-        return payload
-
-    target_key = failure_key(scenario, str(payload["check"]), str(payload["message"]))
-    shrink_end = min(deadline, time.monotonic() + max_sec)
-    mode_config = dict(payload["mode_config"])
-    seed = int(payload["seed"])
-    use_line_trace = bool(payload["line_trace"])
-    best_ovr = dict(payload.get("overrides") or {})
-    best_payload = payload
-
-    def _try(candidate: dict[str, Any]) -> bool:
-        nonlocal best_ovr, best_payload
-        if should_stop() or time.monotonic() >= shrink_end:
-            return False
-        res = _run_one_order(
-            scenario,
-            mode_config,
-            seed,
-            use_line_trace=use_line_trace,
-            overrides=candidate,
-        )
-        if res is None:
-            return False
-        res_key = failure_key(scenario, str(res["check"]), str(res["message"]))
-        if res_key != target_key:
-            return False
-        best_ovr = dict(candidate)
-        best_payload = res
-        return True
-
-    if scenario == SCENARIO_PASS_ORDERS:
-        for steps in range(0, 12):
-            if should_stop() or time.monotonic() >= shrink_end:
-                break
-            if _try({**best_ovr, "steps": steps}):
-                break
-        if mode_config.get("separate_poller") is not False:
-            _try({**best_ovr, "separate_poller": False})
-        if mode_config.get("workers") != 1:
-            _try({**best_ovr, "workers": 1})
-    elif scenario == SCENARIO_POOL_ORDERS:
-        default_calls = 6 if mode_config["mode"] == "recycling" else 4
-        for calls in range(1, default_calls):
-            if should_stop() or time.monotonic() >= shrink_end:
-                break
-            if _try({**best_ovr, "calls": calls}):
-                break
-        for clients in range(1, 4):
-            if should_stop() or time.monotonic() >= shrink_end:
-                break
-            if _try({**best_ovr, "clients": clients}):
-                break
-        _try({**best_ovr, "workers": 1})
-    else:
-        max_len = _chain_length(scenario)
-        for length in range(1, max_len):
-            if should_stop() or time.monotonic() >= shrink_end:
-                break
-            if _try({**best_ovr, "length": length}):
-                break
-
-    return best_payload
-
-
-def _build_pair_tasks() -> list[tuple[str, str, str]]:
-    return [
-        ("pair", a.name, b.name)
-        for a in EVENTS
-        for b in EVENTS
-        if exclusion_reason(a.name, b.name) is None
-    ]
-
-
-def _make_round_tasks(
-    rng: random.Random,
-    seed_box: list[int],
-    round_idx: int,
-) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]:
-    """Build one round of pass orders, pool orders, and chains of 10, 20, and 50."""
-
-    def _next_seed() -> int:
-        seed = seed_box[0]
-        seed_box[0] += 1
-        return seed
-
-    def _pick_lt() -> bool:
-        return rng.randrange(_LINE_TRACE_ONE_IN) == 0
-
-    pass_mode = test_pass_orders.PASS_MODES[round_idx % len(test_pass_orders.PASS_MODES)]
-    pool_mode = POOL_MODES[round_idx % len(POOL_MODES)]
-    pass_items = [(SCENARIO_PASS_ORDERS, dict(pass_mode), _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
-    pool_items = [(SCENARIO_POOL_ORDERS, {"mode": pool_mode}, _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
-    c10_items = [(SCENARIO_CHAINS_10, {}, _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
-    c20_items = [(SCENARIO_CHAINS_20, {}, _next_seed(), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
-    c50_items = [(SCENARIO_CHAINS_50, {}, _next_seed(), _pick_lt()) for _idx in range(_CHAIN_50_BATCH_SIZE)]
-    return [
-        ("batch", pass_items),
-        ("batch", pool_items),
-        ("batch", c10_items),
-        ("batch", c20_items),
-        ("batch", c50_items),
-    ]
-
-
 def _ensure_plugin_manifest() -> None:
     """Chat orders import ``plugin._manifest``, which ``make manifest`` writes and git ignores."""
     if (REPO_ROOT / "plugin" / "_manifest.py").is_file():
@@ -560,61 +369,30 @@ def order_scenarios_from_module(module: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def chat_order_scenarios() -> tuple[str, ...]:
-    """Collect chat-order scenarios from the three test files so a new one is included."""
+def _import_chat_order_modules() -> tuple[Any, Any, Any, Any]:
+    """Write the plugin manifest and load the chat-order test modules.
+
+    Chat simulation imports the sidebar, which imports ``com.sun.star``. The
+    nightly fuzz job has no linked LibreOffice, so ``tests.conftest`` supplies
+    the same pretend UNO modules the chat tests run with. Keep these imports
+    off the compute-fuzz path.
+    """
     _ensure_plugin_manifest()
-    # Chat simulation pulls in the sidebar; keep that import off the compute-fuzz path.
+    importlib.import_module("tests.conftest")
     from tests.chatbot import test_chat_mode_orders, test_chat_orders
     from tests.framework import test_main_thread_orders
+    from tests.harness.chat_sim import run_chat_order
 
+    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, run_chat_order
+
+
+def chat_order_scenarios() -> tuple[str, ...]:
+    """Collect chat-order scenarios from the three test files so a new one is included."""
+    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, _run_chat_order = _import_chat_order_modules()
     names: list[str] = []
     for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders):
         names.extend(order_scenarios_from_module(module))
     return tuple(names)
-
-
-def _run_one_chat_order(
-    scenario: str,
-    mode_config: dict[str, Any],
-    seed: int,
-    *,
-    use_line_trace: bool,
-    overrides: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Execute one chat or main-thread order. Returns a failure payload or ``None``."""
-    ovr = overrides or {}
-    early_jump = float(ovr.get("early_jump", mode_config.get("early_jump", 0.0)) or 0.0)
-    captured: list[OrderRun] = []
-    _ensure_plugin_manifest()
-    # Chat simulation pulls in the sidebar; keep that import off the compute-fuzz path.
-    from tests.framework import test_main_thread_orders
-    from tests.harness.chat_sim import run_chat_order
-
-    def _run_scenario(run: OrderRun) -> None:
-        captured.append(run)
-        if scenario == SCENARIO_MAIN_THREAD:
-            test_main_thread_orders.run_main_thread_order(
-                random_chooser(run.seed),
-                run,
-                line_trace=use_line_trace,
-                early_jump=early_jump,
-            )
-        else:
-            run_chat_order(run, scenario, line_trace=use_line_trace, early_jump=early_jump)
-
-    try:
-        run_orders(
-            _run_scenario,
-            [seed],
-            respect_env=False,
-            seed_env=CHAT_SEED_ENV,
-            orders_env=CHAT_ORDERS_ENV,
-        )
-    except OrderFailure as exc:
-        payload = _failure_payload(scenario, mode_config, seed, use_line_trace, ovr, exc, captured)
-        payload["early_jump"] = early_jump
-        return payload
-    return None
 
 
 class ComputeSuite:
@@ -626,10 +404,54 @@ class ComputeSuite:
     report_title = "Compute service fuzz"
     worker_prefix = "compute-fuzz"
     scenarios = SCENARIOS
-    shrink = True
 
     def warmup_tasks(self) -> list[Any]:
-        return _build_pair_tasks()
+        return [
+            ("warmup", f"pair ({a.name}, {b.name})", a.name, b.name)
+            for a in EVENTS
+            for b in EVENTS
+            if exclusion_reason(a.name, b.name) is None
+        ]
+
+    def warmup_label(self, task: Any) -> str:
+        return str(task[1])
+
+    def sweep_event_pair(
+        self,
+        event_a: str,
+        event_b: str,
+        should_stop: Callable[[], bool],
+        report_failure: Callable[[dict[str, Any]], None],
+    ) -> int:
+        """Sweep one non-excluded ``(event_a, event_b)`` pair across all steps of ``event_a``."""
+
+        def _on_failure(step: int, exc: test_event_pairs.PairFailure) -> None:
+            cause = exc.__cause__ if exc.__cause__ is not None else exc
+            events, trace = _extract_run_logs(exc.order_run)
+            report_failure(
+                {
+                    "scenario": SCENARIO_EVENT_PAIRS,
+                    "event_a": event_a,
+                    "event_b": event_b,
+                    "step": step,
+                    "seed": None,
+                    "line_trace": False,
+                    "overrides": {},
+                    "check": type(cause).__name__,
+                    "message": str(cause),
+                    "events": events,
+                    "trace": trace,
+                }
+            )
+
+        row = test_event_pairs.sweep_event_pair(
+            event_a,
+            event_b,
+            stop_on_failure=False,
+            stop_check=should_stop,
+            on_failure=_on_failure,
+        )
+        return row.steps_tried
 
     def run_warmup(
         self,
@@ -637,17 +459,35 @@ class ComputeSuite:
         should_stop: Callable[[], bool],
         report_failure: Callable[[dict[str, Any]], None],
     ) -> dict[str, int]:
-        _kind, event_a, event_b = task
-        steps_run = _run_event_pair_sweep(event_a, event_b, should_stop, report_failure)
+        _kind, _label, event_a, event_b = task
+        steps_run = self.sweep_event_pair(event_a, event_b, should_stop, report_failure)
         return {SCENARIO_EVENT_PAIRS: steps_run}
 
     def make_round_tasks(
         self,
         rng: random.Random,
-        seed_box: list[int],
+        seeds: Iterator[int],
         round_idx: int,
     ) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]:
-        return _make_round_tasks(rng, seed_box, round_idx)
+        """Build one round of pass orders, pool orders, and chains of 10, 20, and 50."""
+
+        def _pick_lt() -> bool:
+            return rng.randrange(_LINE_TRACE_ONE_IN) == 0
+
+        pass_mode = test_pass_orders.PASS_MODES[round_idx % len(test_pass_orders.PASS_MODES)]
+        pool_mode = POOL_MODES[round_idx % len(POOL_MODES)]
+        pass_items = [(SCENARIO_PASS_ORDERS, dict(pass_mode), next(seeds), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
+        pool_items = [(SCENARIO_POOL_ORDERS, {"mode": pool_mode}, next(seeds), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
+        c10_items = [(SCENARIO_CHAINS_10, {}, next(seeds), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
+        c20_items = [(SCENARIO_CHAINS_20, {}, next(seeds), _pick_lt()) for _idx in range(_ROUND_BATCH_SIZE)]
+        c50_items = [(SCENARIO_CHAINS_50, {}, next(seeds), _pick_lt()) for _idx in range(_CHAIN_50_BATCH_SIZE)]
+        return [
+            ("batch", pass_items),
+            ("batch", pool_items),
+            ("batch", c10_items),
+            ("batch", c20_items),
+            ("batch", c50_items),
+        ]
 
     def run_one(
         self,
@@ -658,7 +498,46 @@ class ComputeSuite:
         use_line_trace: bool,
         overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        return _run_one_order(scenario, mode_config, seed, use_line_trace=use_line_trace, overrides=overrides)
+        """Execute one compute order through ``run_orders``. Returns a failure payload or ``None``."""
+        ovr = overrides or {}
+        lt_kwargs = _line_trace_kwargs(use_line_trace, seed)
+        captured: list[OrderRun] = []
+
+        def _run_scenario(run: OrderRun) -> None:
+            captured.append(run)
+            if scenario == SCENARIO_PASS_ORDERS:
+                test_pass_orders.run_pass_order(
+                    random_chooser(run.seed),
+                    run,
+                    mode=mode_config["mode"],
+                    workers=ovr.get("workers", mode_config.get("workers")),
+                    separate_poller=ovr.get("separate_poller", mode_config.get("separate_poller")),
+                    mirror_idle_sec=mode_config.get("mirror_idle_sec"),
+                    steps_override=ovr.get("steps"),
+                    **lt_kwargs,
+                )
+            elif scenario == SCENARIO_POOL_ORDERS:
+                pool_mode = cast("test_pool_orders.RunMode", mode_config["mode"])
+                test_pool_orders.run_pool_order(
+                    run,
+                    mode=pool_mode,
+                    workers_override=ovr.get("workers"),
+                    clients_override=ovr.get("clients"),
+                    calls_override=ovr.get("calls"),
+                    **lt_kwargs,
+                )
+            else:
+                length = int(ovr.get("length", _chain_length(scenario)))
+                test_event_pairs.run_event_chain(run, length, **lt_kwargs)
+
+        try:
+            run_orders(_run_scenario, [seed], respect_env=False)
+        except OrderFailure as exc:
+            return _failure_payload(scenario, mode_config, seed, use_line_trace, ovr, exc, captured)
+        return None
+
+    def can_shrink(self, payload: dict[str, Any]) -> bool:
+        return str(payload["scenario"]) != SCENARIO_EVENT_PAIRS
 
     def shrink_failure(
         self,
@@ -667,7 +546,71 @@ class ComputeSuite:
         deadline: float,
         max_sec: float,
     ) -> dict[str, Any]:
-        return _shrink_failure(payload, should_stop, deadline, max_sec)
+        """Try fewer events, then fewer threads, keeping the same failure key."""
+        scenario = str(payload["scenario"])
+        if scenario == SCENARIO_EVENT_PAIRS:
+            return payload
+
+        target_key = (scenario, str(payload["check"]), self.normalize_message(str(payload["check"]), str(payload["message"])))
+        shrink_end = min(deadline, time.monotonic() + max_sec)
+        mode_config = dict(payload["mode_config"])
+        seed = int(payload["seed"])
+        use_line_trace = bool(payload["line_trace"])
+        best_ovr = dict(payload.get("overrides") or {})
+        best_payload = payload
+
+        def _try(candidate: dict[str, Any]) -> bool:
+            nonlocal best_ovr, best_payload
+            if should_stop() or time.monotonic() >= shrink_end:
+                return False
+            res = self.run_one(
+                scenario,
+                mode_config,
+                seed,
+                use_line_trace=use_line_trace,
+                overrides=candidate,
+            )
+            if res is None:
+                return False
+            res_key = (scenario, str(res["check"]), self.normalize_message(str(res["check"]), str(res["message"])))
+            if res_key != target_key:
+                return False
+            best_ovr = dict(candidate)
+            best_payload = res
+            return True
+
+        if scenario == SCENARIO_PASS_ORDERS:
+            for steps in range(0, 12):
+                if should_stop() or time.monotonic() >= shrink_end:
+                    break
+                if _try({**best_ovr, "steps": steps}):
+                    break
+            if mode_config.get("separate_poller") is not False:
+                _try({**best_ovr, "separate_poller": False})
+            if mode_config.get("workers") != 1:
+                _try({**best_ovr, "workers": 1})
+        elif scenario == SCENARIO_POOL_ORDERS:
+            default_calls = 6 if mode_config["mode"] == "recycling" else 4
+            for calls in range(1, default_calls):
+                if should_stop() or time.monotonic() >= shrink_end:
+                    break
+                if _try({**best_ovr, "calls": calls}):
+                    break
+            for clients in range(1, 4):
+                if should_stop() or time.monotonic() >= shrink_end:
+                    break
+                if _try({**best_ovr, "clients": clients}):
+                    break
+            _try({**best_ovr, "workers": 1})
+        else:
+            max_len = _chain_length(scenario)
+            for length in range(1, max_len):
+                if should_stop() or time.monotonic() >= shrink_end:
+                    break
+                if _try({**best_ovr, "length": length}):
+                    break
+
+        return best_payload
 
     def replay(self, data: dict[str, Any]) -> int:
         scenario = str(data["scenario"])
@@ -701,6 +644,10 @@ class ComputeSuite:
     def current_item_text(self, scenario: str, mode_config: dict[str, Any], seed: int, use_line_trace: bool) -> str:
         return f"{scenario} mode={mode_config.get('mode', '-')} seed={seed} line_trace={use_line_trace}"
 
+    def normalize_message(self, check: str, message: str) -> str:
+        del check
+        return normalize_failure_message(message)
+
 
 class ChatSuite:
     """Chat and main-thread order scenarios, discovered from the test files."""
@@ -710,13 +657,15 @@ class ChatSuite:
     default_out_dir = _CHAT_OUT_DIR
     report_title = "Chat orders fuzz"
     worker_prefix = "chat-fuzz"
-    shrink = False
 
     def __init__(self) -> None:
         self.scenarios = chat_order_scenarios()
 
     def warmup_tasks(self) -> list[Any]:
         return []
+
+    def warmup_label(self, task: Any) -> str:
+        raise RuntimeError(f"chat suite has no warmup task: {task!r}")
 
     def run_warmup(
         self,
@@ -729,22 +678,18 @@ class ChatSuite:
     def make_round_tasks(
         self,
         rng: random.Random,
-        seed_box: list[int],
+        seeds: Iterator[int],
         round_idx: int,
     ) -> list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]]:
         del round_idx
-
-        def _next_seed() -> int:
-            seed = seed_box[0]
-            seed_box[0] += 1
-            return seed
-
         tasks: list[tuple[str, list[tuple[str, dict[str, Any], int, bool]]]] = []
         for scenario in self.scenarios:
-            use_early = rng.randrange(_CHAT_EARLY_JUMP_ONE_IN) == 0
-            use_line = use_early or rng.randrange(_CHAT_LINE_ONE_IN) == 0
+            # One draw in 20: 0-1 early jump (and line switching), 2-4 line switching, else plain.
+            draw = rng.randrange(_CHAT_SHARE_DRAW)
+            use_early = draw < 2
+            use_line = draw < 5
             early_jump = _CHAT_EARLY_JUMP if use_early else 0.0
-            tasks.append(("batch", [(scenario, {"early_jump": early_jump}, _next_seed(), use_line)]))
+            tasks.append(("batch", [(scenario, {"early_jump": early_jump}, next(seeds), use_line)]))
         return tasks
 
     def run_one(
@@ -756,7 +701,39 @@ class ChatSuite:
         use_line_trace: bool,
         overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        return _run_one_chat_order(scenario, mode_config, seed, use_line_trace=use_line_trace, overrides=overrides)
+        """Execute one chat or main-thread order. Returns a failure payload or ``None``."""
+        ovr = overrides or {}
+        early_jump = float(mode_config.get("early_jump", 0.0) or 0.0)
+        captured: list[OrderRun] = []
+        test_main_thread_orders, _chat_orders, _chat_mode_orders, run_chat_order = _import_chat_order_modules()
+
+        def _run_scenario(run: OrderRun) -> None:
+            captured.append(run)
+            if scenario == SCENARIO_MAIN_THREAD:
+                test_main_thread_orders.run_main_thread_order(
+                    random_chooser(run.seed),
+                    run,
+                    line_trace=use_line_trace,
+                    early_jump=early_jump,
+                )
+            else:
+                run_chat_order(run, scenario, line_trace=use_line_trace, early_jump=early_jump)
+
+        try:
+            run_orders(
+                _run_scenario,
+                [seed],
+                respect_env=False,
+                seed_env=CHAT_SEED_ENV,
+                orders_env=CHAT_ORDERS_ENV,
+            )
+        except OrderFailure as exc:
+            return _failure_payload(scenario, mode_config, seed, use_line_trace, ovr, exc, captured)
+        return None
+
+    def can_shrink(self, payload: dict[str, Any]) -> bool:
+        del payload
+        return False
 
     def shrink_failure(
         self,
@@ -770,12 +747,9 @@ class ChatSuite:
 
     def replay(self, data: dict[str, Any]) -> int:
         scenario = str(data["scenario"])
-        mode_config = dict(data.get("mode_config") or {})
-        if "early_jump" in data and "early_jump" not in mode_config:
-            mode_config["early_jump"] = data["early_jump"]
         failure = self.run_one(
             scenario,
-            mode_config,
+            dict(data.get("mode_config") or {}),
             int(data["seed"]),
             use_line_trace=bool(data.get("line_trace", False)),
             overrides=dict(data.get("overrides") or {}),
@@ -788,6 +762,18 @@ class ChatSuite:
     def current_item_text(self, scenario: str, mode_config: dict[str, Any], seed: int, use_line_trace: bool) -> str:
         early_jump = mode_config.get("early_jump", 0.0)
         return f"{scenario} seed={seed} line_trace={use_line_trace} early_jump={early_jump}"
+
+    def normalize_message(self, check: str, message: str) -> str:
+        """Group chat assertions that differ only in quoted simulator text.
+
+        Exception text is quoted too, so ``exception reached LibreOffice`` and
+        non-assertion checks keep their quoted names and stay distinct kinds.
+        """
+        normalized = normalize_failure_message(message)
+        first_line = message.splitlines()[0] if message else ""
+        if check == "AssertionError" and not first_line.startswith("exception reached LibreOffice"):
+            return _QUOTED_RE.sub("'…'", normalized)
+        return normalized
 
 
 def _print_replay_result(scenario: str, data: dict[str, Any], failure: dict[str, Any] | None) -> int:
@@ -843,9 +829,8 @@ def _worker_main(
             except queue.Empty:
                 continue
             kind = task[0]
-            if kind == "pair":
-                _unused, event_a, event_b = task
-                _set_current_item(current_slot, f"pair ({event_a}, {event_b})")
+            if kind == "warmup":
+                _set_current_item(current_slot, suite.warmup_label(task))
                 counts = suite.run_warmup(task, _should_stop, _report_failure)
                 _set_current_item(current_slot, "")
                 result_queue.put(("batch_done", counts))
@@ -884,10 +869,10 @@ def format_report(
     orders: dict[str, int],
     failures: dict[FailureKey, FailureRecord],
     *,
-    out_dir: Path = _DEFAULT_OUT_DIR,
+    out_dir: Path,
     worker_errors: list[str] | None = None,
-    title: str = "Compute service fuzz",
-    scenarios: Sequence[str] = SCENARIOS,
+    title: str,
+    scenarios: Sequence[str],
 ) -> str:
     """Format the one-screen fuzzing summary report."""
     header = f"{title}, {format_duration(elapsed_sec)}, {jobs} processes, commit {commit}"
@@ -927,12 +912,13 @@ def _save_failure(
     *,
     commit: str,
     planted_spec: dict[str, str] | None,
-    make_target: str,
+    suite: FuzzSuite,
 ) -> str:
-    replay = _replay_command_for(path, make_target)
+    replay = _replay_command_for(path, suite.make_target)
     full_payload = {
         **payload,
-        "normalized_message": normalize_failure_message(str(payload["message"])),
+        "suite": suite.name,
+        "normalized_message": suite.normalize_message(str(payload["check"]), str(payload["message"])),
         "commit": commit,
         "replay": replay,
         "planted": planted_spec,
@@ -1008,18 +994,16 @@ def run_fuzz(
     minutes: float,
     jobs: int,
     out_dir: Path,
+    suite: FuzzSuite,
     planted_spec: dict[str, str] | None = None,
     shrink_sec: float = _MAX_SHRINK_SEC,
-    suite: FuzzSuite | None = None,
+    seed: int | None = None,
 ) -> tuple[int, str]:
     """Run the multi-process fuzzing session and return ``(exit_code, report)``."""
-    active = suite if suite is not None else ComputeSuite()
-    if active.name == "chat":
-        _ensure_plugin_manifest()
     commit = _git_commit()
     started = time.monotonic()
     deadline = started + max(0.0, minutes * 60.0)
-    orders: dict[str, int] = {name: 0 for name in active.scenarios}
+    orders: dict[str, int] = {name: 0 for name in suite.scenarios}
     failures: dict[FailureKey, FailureRecord] = {}
     worker_errors: list[str] = []
     reported_workers: set[str] = set()
@@ -1031,12 +1015,13 @@ def run_fuzz(
     workers: list[SpawnProcess] = []
     current_by_name: dict[str, Any] = {}
 
-    pair_tasks = active.warmup_tasks()
+    pair_tasks = suite.warmup_tasks()
     pair_cursor = 0
     round_tasks: list[Any] = []
     round_idx = 0
-    seed_box = [random.SystemRandom().randrange(0, 2**30)]
-    rng = random.Random(seed_box[0])
+    start_seed = seed if seed is not None else random.SystemRandom().randrange(0, 2**30)
+    seeds = itertools.count(start_seed)
+    rng = random.Random(start_seed)
     inflight = 0
 
     def _next_task() -> Any:
@@ -1046,7 +1031,7 @@ def run_fuzz(
             pair_cursor += 1
             return task
         if not round_tasks:
-            round_tasks = list(active.make_round_tasks(rng, seed_box, round_idx))
+            round_tasks = list(suite.make_round_tasks(rng, seeds, round_idx))
             round_idx += 1
         return round_tasks.pop(0)
 
@@ -1082,19 +1067,19 @@ def run_fuzz(
         scenario = str(payload["scenario"])
         check = str(payload["check"])
         message = str(payload["message"])
-        key = failure_key(scenario, check, message)
+        key = (scenario, check, suite.normalize_message(check, message))
         existing = failures.get(key)
         if existing is not None:
             existing.count += 1
             return
-        path = _allocate_artifact_path(out_dir, payload, active)
-        replay = _save_failure(path, payload, commit=commit, planted_spec=planted_spec, make_target=active.make_target)
+        path = _allocate_artifact_path(out_dir, payload, suite)
+        replay = _save_failure(path, payload, commit=commit, planted_spec=planted_spec, suite=suite)
         failures[key] = FailureRecord(
             scenario=scenario,
             message=message,
             replay=replay,
         )
-        if active.shrink and scenario != SCENARIO_EVENT_PAIRS and shrink_sec > 0.0 and not stop_event.is_set() and time.monotonic() < deadline:
+        if suite.can_shrink(payload) and shrink_sec > 0.0 and not stop_event.is_set() and time.monotonic() < deadline:
             task_queue.put(("shrink", str(path), payload, shrink_sec))
             inflight += 1
 
@@ -1112,16 +1097,16 @@ def run_fuzz(
                 orders[scenario_name] = orders.get(scenario_name, 0) + int(delta)
         elif kind == "shrink_done":
             _unused, path_str, shrunk = msg
-            _save_failure(Path(path_str), shrunk, commit=commit, planted_spec=planted_spec, make_target=active.make_target)
+            _save_failure(Path(path_str), shrunk, commit=commit, planted_spec=planted_spec, suite=suite)
 
     try:
         for idx in range(jobs):
-            name = f"{active.worker_prefix}-{idx}"
+            name = f"{suite.worker_prefix}-{idx}"
             slot = ctx.Array("c", _CURRENT_ITEM_BYTES, lock=False)
             current_by_name[name] = slot
             proc = ctx.Process(
                 target=_worker_main,
-                args=(active.name, task_queue, result_queue, stop_event, deadline, planted_spec, slot),
+                args=(suite.name, task_queue, result_queue, stop_event, deadline, planted_spec, slot),
                 name=name,
             )
             proc.start()
@@ -1165,20 +1150,28 @@ def run_fuzz(
         failures,
         out_dir=out_dir,
         worker_errors=worker_errors,
-        title=active.report_title,
-        scenarios=active.scenarios,
+        title=suite.report_title,
+        scenarios=suite.scenarios,
     )
     exit_code = 1 if (failures or worker_errors) else 0
     return exit_code, report
 
 
-def run_replay(replay_path: Path, suite: FuzzSuite | None = None) -> int:
+def run_replay(replay_path: Path, suite: FuzzSuite) -> int:
     """Replay a single saved failure JSON file and return 1 if it fails, 0 if it passes."""
     data = json.loads(replay_path.read_text(encoding="utf-8"))
-    active = suite if suite is not None else ComputeSuite()
+    saved_suite = str(data["suite"])
+    if saved_suite != suite.name:
+        other = suite_for(saved_suite)
+        print(
+            f"This failure belongs to {other.make_target}; replay it with: "
+            f"{_replay_command_for(replay_path, other.make_target)}",
+            file=sys.stderr,
+        )
+        return 2
     planted_spec = data.get("planted")
     with _planted_context(planted_spec):
-        return active.replay(data)
+        return suite.replay(data)
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -1191,6 +1184,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     # Hidden option used by tests to inject a planted fault inside each worker process.
     parser.add_argument("--planted", type=str, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--shrink-sec", type=float, default=_MAX_SHRINK_SEC, help=argparse.SUPPRESS)
+    # Hidden option used by tests so a short run starts from a fixed seed.
+    parser.add_argument("--seed", type=int, default=None, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -1211,6 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
         planted_spec=planted_spec,
         shrink_sec=args.shrink_sec,
         suite=suite,
+        seed=args.seed,
     )
     print(report)
     return exit_code

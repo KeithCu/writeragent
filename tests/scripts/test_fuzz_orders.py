@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import multiprocessing
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import types
 import typing
 from typing import Any
 
@@ -200,7 +203,16 @@ def test_format_report_caps_printed_kinds_at_ten(tmp_path: Path) -> None:
             replay=f"make compute-fuzz REPLAY=f-{idx}.json",
             count=1,
         )
-    report = fuzzer.format_report(60.0, 2, "abc1234", {}, failures, out_dir=tmp_path)
+    report = fuzzer.format_report(
+        60.0,
+        2,
+        "abc1234",
+        {},
+        failures,
+        out_dir=tmp_path,
+        title="Compute service fuzz",
+        scenarios=fuzzer.SCENARIOS,
+    )
     assert "12 kinds of failure" in report
     assert "REPLAY=f-9.json" in report
     assert "REPLAY=f-10.json" not in report
@@ -285,10 +297,10 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
     driver = (
         "import json, sys; from pathlib import Path; "
         "from scripts import fuzz_orders as f; "
-        'f._build_pair_tasks = lambda: [("pair", "run", "other_crash")]; '
+        'f.ComputeSuite.warmup_tasks = lambda self: [("warmup", "pair (run, other_crash)", "run", "other_crash")]; '
         "f._JOIN_GRACE_SEC = 0.5; "
         f"spec = json.loads({json.dumps(json.dumps(stuck_spec))}); "
-        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=2, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0); "
+        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=2, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0, suite=f.ComputeSuite()); "
         "print(report); sys.exit(rc)"
     )
     proc = subprocess.run(
@@ -307,8 +319,8 @@ def test_stuck_worker_reports_current_pair(tmp_path: Path) -> None:
 
 def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) -> None:
     spec = {
-        "owner": "scripts:fuzz_orders",
-        "method": "_run_one_order",
+        "owner": "scripts.fuzz_orders:ComputeSuite",
+        "method": "run_one",
         "old": "    ovr = overrides or {}\n",
         "new": (
             "    globals()['_N'] = n = globals().get('_N', 0) + 1\n"
@@ -324,10 +336,10 @@ def test_failure_is_saved_when_a_later_order_in_the_batch_hangs(tmp_path: Path) 
     driver = (
         "import json, sys; from pathlib import Path; "
         "from scripts import fuzz_orders as f; "
-        "f._build_pair_tasks = lambda: []; "
+        "f.ComputeSuite.warmup_tasks = lambda self: []; "
         "f._JOIN_GRACE_SEC = 0.5; "
         f"spec = json.loads({json.dumps(json.dumps(spec))}); "
-        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=1, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0); "
+        f"rc, report = f.run_fuzz(minutes=1.5/60, jobs=1, out_dir=Path({str(tmp_path)!r}), planted_spec=spec, shrink_sec=0, suite=f.ComputeSuite()); "
         "print(report); sys.exit(rc)"
     )
     proc = subprocess.run(
@@ -377,7 +389,7 @@ def test_pool_modes_exclude_line_trace() -> None:
 )
 @pytest.mark.parametrize("use_line_trace", [False, True])
 def test_run_one_order_each_round_scenario(scenario: str, mode_config: dict[str, object], use_line_trace: bool) -> None:
-    res = fuzzer._run_one_order(scenario, mode_config, seed=3, use_line_trace=use_line_trace)
+    res = fuzzer.ComputeSuite().run_one(scenario, mode_config, seed=3, use_line_trace=use_line_trace)
     assert res is None, res
 
 
@@ -391,7 +403,7 @@ def test_planted_value_mismatch_two_seeds_give_one_key() -> None:
         "need_reset_to_init = False",
     ):
         for seed in range(40):
-            res = fuzzer._run_one_order(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
+            res = fuzzer.ComputeSuite().run_one(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
             if res is None:
                 continue
             keys.add(fuzzer.failure_key(str(res["scenario"]), str(res["check"]), str(res["message"])))
@@ -411,17 +423,17 @@ def test_shrunk_payload_has_overrides_and_replays(tmp_path: Path) -> None:
     ):
         initial = None
         for seed in range(40):
-            res = fuzzer._run_one_order(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
+            res = fuzzer.ComputeSuite().run_one(fuzzer.SCENARIO_PASS_ORDERS, {"mode": "healthy"}, seed, use_line_trace=False)
             if res is not None:
                 initial = res
                 break
         assert initial is not None
-        shrunk = fuzzer._shrink_failure(initial, lambda: False, float("inf"), max_sec=30.0)
+        shrunk = fuzzer.ComputeSuite().shrink_failure(initial, lambda: False, float("inf"), max_sec=30.0)
     assert shrunk["overrides"], shrunk
 
     artifact = tmp_path / "shrunk.json"
-    artifact.write_text(json.dumps({**shrunk, "planted": _NEED_RESET_SPEC}), encoding="utf-8")
-    assert fuzzer.run_replay(artifact) == 1
+    artifact.write_text(json.dumps({**shrunk, "suite": "compute", "planted": _NEED_RESET_SPEC}), encoding="utf-8")
+    assert fuzzer.run_replay(artifact, fuzzer.ComputeSuite()) == 1
 
 
 def test_pair_sweep_continues_past_first_failing_step() -> None:
@@ -432,7 +444,7 @@ def test_pair_sweep_continues_past_first_failing_step() -> None:
         'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
         "if False:",
     ):
-        steps_run = fuzzer._run_event_pair_sweep("run", "other_crash", lambda: False, failures.append)
+        steps_run = fuzzer.ComputeSuite().sweep_event_pair("run", "other_crash", lambda: False, failures.append)
     assert steps_run > 22, f"Expected sweep to continue past step 21, ran {steps_run} steps"
     assert len(failures) > 1, failures
     first_payload = failures[0]
@@ -448,7 +460,7 @@ def test_pair_sweep_stops_when_event_a_is_broken() -> None:
         "        session.cond.notify_all()",
         "        pass",
     ):
-        steps_run = fuzzer._run_event_pair_sweep("edit_code", "edit_data", lambda: False, failures.append)
+        steps_run = fuzzer.ComputeSuite().sweep_event_pair("edit_code", "edit_data", lambda: False, failures.append)
     assert steps_run == 1, f"Expected bound failure to stop sweep at 1 step, ran {steps_run}"
     assert len(failures) == 1
     assert "not quiet within" in str(failures[0]["message"])
@@ -471,14 +483,27 @@ def test_pair_failure_carries_order_run() -> None:
 
 
 def test_chat_scenarios_come_from_order_test_functions() -> None:
-    from tests.chatbot import test_chat_mode_orders, test_chat_orders
-    from tests.framework import test_main_thread_orders
+    from tests.harness.chat_sim import SCENARIOS
 
-    expected: list[str] = []
-    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders):
-        expected.extend(fuzzer.order_scenarios_from_module(module))
-    assert fuzzer.chat_order_scenarios() == tuple(expected)
-    assert expected
+    names = fuzzer.chat_order_scenarios()
+    assert len(names) == len(set(names))
+    assert set(names) == {"main_thread"} | set(SCENARIOS)
+
+
+def test_order_scenarios_from_module_keeps_matching_functions() -> None:
+    module = types.ModuleType("fake_orders")
+
+    def test_keep_orders() -> None:
+        return None
+
+    def test_skip_other() -> None:
+        return None
+
+    test_keep_orders.__module__ = module.__name__
+    test_skip_other.__module__ = module.__name__
+    module.test_keep_orders = test_keep_orders
+    module.test_skip_other = test_skip_other
+    assert fuzzer.order_scenarios_from_module(module) == ("keep",)
 
 
 def test_chat_fuzz_short_run_prints_report(tmp_path: Path) -> None:
@@ -491,6 +516,8 @@ def test_chat_fuzz_short_run_prints_report(tmp_path: Path) -> None:
             "0.08",
             "--jobs",
             "1",
+            "--seed",
+            "17",
             "--out-dir",
             str(tmp_path),
         ],
@@ -524,6 +551,8 @@ def test_chat_planted_fault_saves_file_and_replays(tmp_path: Path) -> None:
             "0.12",
             "--jobs",
             "1",
+            "--seed",
+            "17",
             "--out-dir",
             str(tmp_path),
             "--planted",
@@ -566,3 +595,73 @@ def test_chat_planted_fault_saves_file_and_replays(tmp_path: Path) -> None:
     assert f"seed={data['seed']}" in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
     assert data["check"] in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
     assert data["message"].splitlines()[0][:48] in replay_proc.stderr, replay_proc.stdout + replay_proc.stderr
+
+
+def test_chat_suite_builds_without_uno() -> None:
+    code = (
+        "import sys; "
+        "sys.modules['uno'] = None; "
+        "sys.modules['pyuno'] = None; "
+        "from scripts.fuzz_orders import suite_for; "
+        "suite_for('chat'); "
+        "sys.exit(0)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=PROJECT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_chat_quoted_assertions_count_as_one_kind() -> None:
+    suite = fuzzer.ChatSuite()
+    painted_a = "piece 'A2.2 ' painted twice"
+    painted_b = "piece 'B9.9 ' painted twice"
+    edit_a = "Edit Selection 1 task 'hi' applied 'a' != sent 'ab'"
+    edit_b = "Edit Selection 1 task 'hi' applied 'abcdef' != sent 'abcdefgh'"
+    other_check_a = "piece 'A2.2 ' painted twice"
+    other_check_b = "piece 'B9.9 ' painted twice"
+    lo_a = "exception reached LibreOffice: AttributeError(\"'NoneType' object has no attribute 'cancel'\")"
+    lo_b = "exception reached LibreOffice: AttributeError(\"'SendCancellation' object has no attribute 'turn'\")"
+    attr_a = "AttributeError(\"'NoneType' object has no attribute 'cancel'\")"
+    attr_b = "AttributeError(\"'SendCancellation' object has no attribute 'turn'\")"
+
+    def _key(check: str, message: str) -> fuzzer.FailureKey:
+        return ("one", check, suite.normalize_message(check, message))
+
+    assert _key("AssertionError", painted_a) == _key("AssertionError", painted_b)
+    assert _key("AssertionError", edit_a) == _key("AssertionError", edit_b)
+    assert _key("AssertionError", other_check_a) != _key("RuntimeError", other_check_b)
+    assert _key("AssertionError", lo_a) != _key("AssertionError", lo_b)
+    assert _key("AttributeError", attr_a) != _key("AttributeError", attr_b)
+
+
+def test_chat_line_and_early_jump_shares() -> None:
+    suite = fuzzer.ChatSuite()
+    rng = random.Random(1)
+    seeds = itertools.count(0)
+    n = 0
+    line = 0
+    early = 0
+    for round_idx in range(400):
+        for _kind, items in suite.make_round_tasks(rng, seeds, round_idx):
+            for _scenario, mode_config, _seed, use_line in items:
+                n += 1
+                if use_line:
+                    line += 1
+                if mode_config["early_jump"]:
+                    early += 1
+    assert abs(line / n - 0.25) < 0.03
+    assert abs(early / n - 0.10) < 0.03
+
+
+def test_replay_wrong_suite_prints_make_target_and_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "one-1.json"
+    path.write_text(json.dumps({"suite": "chat", "scenario": "one", "seed": 1}), encoding="utf-8")
+    assert fuzzer.run_replay(path, fuzzer.ComputeSuite()) == 2
+    err = capsys.readouterr().err
+    assert "make chat-fuzz REPLAY=" in err
