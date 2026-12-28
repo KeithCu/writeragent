@@ -1693,7 +1693,7 @@ def test_replace_header_skips_locked_and_value_cells_uno(ctx, doc):
         tctx, style=style_name, region="header", old_content=needle, content="Final", all_matches=True
     )
     assert res["status"] == "ok" and res["replaced_count"] == 2, res
-    assert res.get("message"), res
+    assert "B1" in res["message"] and "A2" in res["message"], res
     para_text, table = _header_paragraph_and_table(header)
     assert para_text == "Final", para_text
     assert table.getCellByName("A1").getString().startswith("Final host")
@@ -1731,6 +1731,97 @@ def test_replace_header_skips_locked_and_value_cells_uno(ctx, doc):
     assert nested.getCellByName("A1").getString() == "inner"
     assert table.getCellByName("B1").getString() == needle
     assert table.getCellByName("A2").getValue() == 1200.0
+
+    # Reading order: header paragraph, A1 host, B1, A2. Occurrence 3 is the number cell.
+    number_only = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content=needle,
+        content="Final",
+        occurrence=3,
+        all_matches=False,
+    )
+    assert number_only["status"] == "error" and number_only.get("code") == "VALUE_OR_FORMULA_CELL", number_only
+    assert table.getCellByName("A2").getValue() == 1200.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_refuses_cell_in_pending_row_insertion_uno(ctx, doc):
+    """A recorded header-cell replace over Alice's pending row insertion is refused; Reject All still removes the row."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Lead")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("Kept Draft")
+    with recording_as(doc, ctx, "Alice"):
+        tbl.getRows().insertByIndex(1, 1)
+        tbl.getCellByName("A2").setString("Draft row")
+        tbl.getCellByName("B2").setString("x")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = PageReplaceHeaderFooterText().execute(
+            writer_services_tool_context(doc, ctx),
+            style=style_name,
+            region="header",
+            old_content="Draft",
+            content="Final",
+            occurrence=1,
+            all_matches=False,
+        )
+        assert res["status"] == "error" and res.get("code") == "CELL_IN_PENDING_INSERTION", res
+        assert tbl.getCellByName("A2").getString() == "Draft row"
+        assert tbl.getRows().getCount() == 2
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    _para_text, table = _header_paragraph_and_table(header)
+    assert table.getRows().getCount() == 1
+    assert table.getCellByName("A1").getString() == "Kept Draft"
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_table_cell_refreshes_formula_uno(ctx, doc):
+    """Replacing text in a header cell recalculates a Writer formula that reads it; Undo and Redo keep both."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Lead")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("12")
+    tbl.getCellByName("B1").setFormula("<A1>*2")
+    assert tbl.getCellByName("B1").getString() == "24"
+
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx),
+        style=style_name,
+        region="header",
+        old_content="12",
+        content="15",
+        all_matches=False,
+    )
+    assert res["status"] == "ok" and res["replaced_count"] == 1, res
+    assert tbl.getCellByName("A1").getString() == "15"
+    assert tbl.getCellByName("B1").getString() == "30"
+
+    um = doc.getUndoManager()
+    um.undo()
+    assert tbl.getCellByName("A1").getString() == "12"
+    assert tbl.getCellByName("B1").getString() == "24"
+    um.redo()
+    assert tbl.getCellByName("A1").getString() == "15"
+    assert tbl.getCellByName("B1").getString() == "30"
 
 
 @native_test

@@ -57,7 +57,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import uno_same
-from . import write_report
+from . import review_authors, write_report
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write, run_in_review_session
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
@@ -70,7 +70,9 @@ from .edit_locks import (
     is_value_or_formula_cell,
     raise_if_pending_changes_untracked,
 )
+from .table_grid import TableFormulaRefresh
 from .table_protection import edit_lock
+from .table_redlines import refuse_edit_over_pending_insertion
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
@@ -1530,7 +1532,12 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
 
 
 def _apply_match_cursors(
-    session: EditReviewSession, doc: Any, text_obj: Any, cursors: list[Any], new_text: str
+    session: EditReviewSession,
+    doc: Any,
+    text_obj: Any,
+    cursors: list[Any],
+    new_text: str,
+    uno_ctx: Any,
 ) -> tuple[int, int, write_report.FormattingOutcome]:
     """Replace from the last match backward. Returns (fields, shapes, formatting outcome).
 
@@ -1538,6 +1545,9 @@ def _apply_match_cursors(
     ``record_preserve_replace``, which narrows the write to the changed words so unchanged
     words keep their formatting and links, and records its own change.
     An unrecorded replace over another author's pending insertion raises before anything is written.
+    While recording, a cell match over another author's pending table or row insertion raises
+    ``CELL_IN_PENDING_INSERTION`` before anything is written.
+    A cell edit recalculates Writer table formulas that read that cell, including on Undo and Redo.
     A locked undo manager raises ``UNDO_UNAVAILABLE`` before anything is written.
     A failed replace rolls back and raises ToolExecutionError with the replace's own code
     (such as ``OBJECT_IN_REPLACE_RANGE``) or the undo layer's code.
@@ -1548,19 +1558,34 @@ def _apply_match_cursors(
         for code in unrecorded_replace_refusals(doc, TrackedDeletions(doc), cursors):
             if code is not None:
                 raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+    elif in_cells := [c for c in cursors if not uno_same(c.getText(), text_obj)]:
+        # Another author's deletion stacked on a pending table or row insertion splits that
+        # Insert, so Reject All would keep an empty table or row
+        # (SwTableLine::UpdateTextChangesOnly, sw/source/core/table/swtable.cxx).
+        author = review_authors.office_author(uno_ctx)
+        for cursor in in_cells:
+            refuse_edit_over_pending_insertion(doc, cursor, author)
     before = _scan_region_content(doc, text_obj)
     after_box: list[dict[str, Any]] = [before]
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        for cursor in reversed(cursors):
-            # A match never leaves one paragraph, so it cannot span a nested table in the host cell.
-            report.note_formatting(
-                record_preserve_replace(
-                    session, doc, cursor, new_text, session.enabled, allow_host_cell=True
+        with TableFormulaRefresh(doc) as refresh:
+            for cursor in reversed(cursors):
+                # A match never leaves one paragraph, so it cannot span a nested table in the host cell.
+                in_cell = not uno_same(cursor.getText(), text_obj)
+                report.note_formatting(
+                    record_preserve_replace(
+                        session,
+                        doc,
+                        cursor,
+                        new_text,
+                        session.enabled,
+                        allow_host_cell=True,
+                        before_write=refresh.before_write if in_cell else None,
+                    )
                 )
-            )
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
@@ -1746,7 +1771,8 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                         subject,
                         "Cell %s holds a number or formula, so replacing the displayed text would leave "
                         "the stored value unchanged. Nothing was changed. Use table_set_cell to edit "
-                        "number and formula cells." % subject,
+                        "number and formula cells. While Track Changes is on, table_set_cell refuses "
+                        "these cells too; tell the user." % subject,
                     )
                 if lock is not None:
                     locks.append(lock)
@@ -1764,7 +1790,9 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         try:
             (fields_preserved, shapes_preserved, formatting), recording = run_in_review_session(
-                doc, ctx.ctx, lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text)
+                doc,
+                ctx.ctx,
+                lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text, ctx.ctx),
             )
         except ToolExecutionError as e:
             return self._tool_error(
