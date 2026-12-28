@@ -119,15 +119,110 @@ def _addr_cell_count(addr: Any) -> int:
     return (addr.EndColumn - addr.StartColumn + 1) * (addr.EndRow - addr.StartRow + 1)
 
 
+def _sheet_classic_rules(fmt: Any) -> tuple[tuple[str, str], ...]:
+    """``(Formula1, StyleName)`` pairs for classic entries in a sheet-level ``ConditionalFormat``.
+
+    Skips non-classic entries (``ConditionEntryType.CONDITION != 0``) to match
+    ``ScTableConditionalFormat`` (``sc/source/ui/unoobj/fmtuno.cxx:169-171``).
+    """
+    out: list[tuple[str, str]] = []
+    for idx in range(fmt.getCount()):
+        entry = fmt.getByIndex(idx)
+        if int(entry.getType()) != 0:
+            continue
+        out.append((str(entry.getPropertyValue("Formula1") or ""), str(entry.getPropertyValue("StyleName") or "")))
+    return tuple(out)
+
+
 def _sheet_formats_covering(cell_range: Any) -> list[Any]:
-    """Return ``sheet.ConditionalFormats`` entries whose ``Range`` covers all of *cell_range*."""
+    """Return distinct live ``sheet.ConditionalFormats`` entries covering all of *cell_range*.
+
+    Calc's ``SC_WID_UNO_CONDFMT`` getter (``sc/source/ui/unoobj/cellsuno.cxx:2406-2412``)
+    returns only ``rIndex[0]`` while the setter (``cellsuno.cxx:2233-2240``) strips every
+    format on the range. To avoid false refusals from stale rows left by ``handleOneRange``
+    (``sc/source/core/tool/rangelst.cxx:551-577``) and identical split-ID entries from Undo:
+    - Return ``[]`` when ``cell_range`` has ``DEFAULT_VALUE`` state (no live format).
+    - Sort covering entries by ``ID`` (``ScCondFormatIndexes`` is a sorted vector,
+      ``sc/inc/attrib.hxx:271``, so the getter reads the lowest live ID). Read the range's
+      ``ConditionalFormatLocal`` so formula text matches the sheet-level entries' separators,
+      decimal comma, and localized function names, then drop entries before the first match
+      on ``(Formula1, StyleName)``, then ``Formula1`` alone (range getters return programmatic
+      style names, ``fmtuno.cxx:532-535``, while sheet entries return display names,
+      ``condformatuno.cxx:769-771``), then ``StyleName`` alone (for relative formulas printed
+      from a different source position). Non-classic entries are skipped while matching (so a
+      format holding a color scale plus a classic rule is never dropped as stale), while
+      ``_sheet_rule_signature`` still returns ``None`` for them so real overlaps stay refused.
+    - When all remaining entries share one non-``None`` ``_sheet_rule_signature``, return
+      only the first since no distinct rule can be lost.
+    """
+    if cell_range.getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE":
+        return []
     addr = cell_range.getRangeAddress()
     target_cells = _addr_cell_count(addr)
-    return [
-        fmt
-        for fmt in _sheet_formats_on(cell_range)
-        if sum(_addr_cell_count(a) for a in fmt.getPropertyValue("Range").queryIntersection(addr).getRangeAddresses()) == target_cells
-    ]
+    covering = sorted(
+        (
+            fmt
+            for fmt in _sheet_formats_on(cell_range)
+            if sum(_addr_cell_count(a) for a in fmt.getPropertyValue("Range").queryIntersection(addr).getRangeAddresses()) == target_cells
+        ),
+        key=lambda fmt: int(fmt.ID),
+    )
+    local = cell_range.getPropertyValue("ConditionalFormatLocal")
+    if local is not None and local.getCount() > 0:
+        target = tuple(
+            (str(e.getFormula1() or ""), str(e.getStyleName() or ""))
+            for e in (local.getByIndex(i) for i in range(local.getCount()))
+        )
+        rules = [_sheet_classic_rules(fmt) for fmt in covering]
+        candidates: tuple[tuple[Any, list[Any]], ...] = (
+            (target, rules),
+            (tuple(f for f, _st in target), [tuple(f for f, _st in r) for r in rules]),
+            (tuple(st for _f, st in target), [tuple(st for _f, st in r) for r in rules]),
+        )
+        for want, haystack in candidates:
+            hit = next((i for i, r in enumerate(haystack) if r == want), None)
+            if hit is not None:
+                covering = covering[hit:]
+                break
+    if len(covering) > 1:
+        signatures = {_sheet_rule_signature(fmt) for fmt in covering}
+        if len(signatures) == 1 and None not in signatures:
+            return covering[:1]
+    return covering
+
+
+def _collect_mixed_format_groups(ctx: Any, cell_range: Any) -> list[tuple[Any, Any]] | None:
+    """Group *cell_range*'s format ranges by identical conditional rules.
+
+    Returns ``(SheetCellRanges, TableConditionalFormat)`` pairs ready for writing,
+    or ``None`` if any group has more than one live format. Merging groups with
+    identical rules keeps a rule such as ``DUPLICATE`` intact across differently
+    formatted cells (e.g. a bold cell in the middle of the range).
+    """
+    merged: dict[tuple[Any, Any], tuple[Any, Any]] = {}
+    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
+    while enum_has_more(grp_enum):
+        group = grp_enum.nextElement()
+        if group.getCount() == 0:
+            continue
+        rep_formats = _ensure_table_conditional_format(ctx, group.getByIndex(0).getCellByPosition(0, 0))
+        # All sub-ranges in a group share one cell pattern, so the first reflects the group's live IDs.
+        live = _sheet_formats_covering(group.getByIndex(0))
+        if len(live) > 1:
+            return None
+        key = (_format_rule_signature(rep_formats), _sheet_rule_signature(live[0]) if live else ())
+        if key not in merged:
+            merged[key] = (ctx.doc.createInstance("com.sun.star.sheet.SheetCellRanges"), rep_formats)
+        # Join adjacent ranges into one block; Calc's setter is very slow with thousands of separate rows.
+        merged[key][0].addRangeAddresses(group.getRangeAddresses(), True)
+    return list(merged.values())
+
+
+def _multiple_formats_message(range_str: str, action: str) -> str:
+    return (
+        f"Multiple conditional formats cover {range_str}; cannot {action}. "
+        "Clear the range first or edit the rules in Format \u25b8 Conditional \u25b8 Manage."
+    )
 
 
 def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
@@ -349,6 +444,23 @@ class AddConditionalFormat(ToolCalcConditionalBase):
         # refuses any protected sheet regardless of cell lock.
         cell_range = bridge.resolve_range_or_address(range_str)
         check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+        formats = _ensure_table_conditional_format(ctx, cell_range)
+        mixed = formats.getCount() == 0 and cell_range.getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE"
+        group_writes: list[tuple[Any, Any]] = []
+        if mixed:
+            grouped = _collect_mixed_format_groups(ctx, cell_range)
+            if grouped is None:
+                return self._tool_error(_multiple_formats_message(range_str, "add a rule without overwriting them"), code="INVALID_PARAM")
+            group_writes = grouped
+            if len(group_writes) > 1 and operator in ("DUPLICATE", "NOT_DUPLICATE"):
+                return self._tool_error(
+                    f"{operator} cannot be added across {range_str} because cells in that range have different conditional formats. "
+                    "Clear the range first or edit the rules in Format \u25b8 Conditional \u25b8 Manage.",
+                    code="INVALID_PARAM",
+                )
+        # Refuse before creating any inline style so nothing is overwritten or orphaned.
+        elif len(_sheet_formats_covering(cell_range)) > 1:
+            return self._tool_error(_multiple_formats_message(range_str, "add a rule without overwriting them"), code="INVALID_PARAM")
         ra = cell_range.getRangeAddress()
         addr = make_cell_address(ra.Sheet, ra.StartColumn, ra.StartRow)
 
@@ -392,14 +504,28 @@ class AddConditionalFormat(ToolCalcConditionalBase):
             props.append(create_property_value("Formula2", formula2))
         props.append(create_property_value("StyleName", resolved_style))
 
-        formats = _ensure_table_conditional_format(ctx, cell_range)
-        formats.addNew(tuple(props))
-        _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Add conditional format"), formats)
+        if mixed:
+            prop_tuple = tuple(props)
+            for _grp, group_formats in group_writes:
+                group_formats.addNew(prop_tuple)
+            # Write the empty container to the whole range before each group so
+            # Redo clears stale entries when the sub-range rule is at the top.
+            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Add conditional format")):
+                cell_range.setPropertyToDefault("ConditionalFormat")
+                cell_range.setPropertyValue("ConditionalFormat", formats)
+                for group, group_formats in group_writes:
+                    group.setPropertyValue("ConditionalFormat", group_formats)
+            # Report the largest rule count across merged groups.
+            rule_count = max(gf.getCount() for _grp, gf in group_writes)
+        else:
+            formats.addNew(tuple(props))
+            _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Add conditional format"), formats)
+            rule_count = formats.getCount()
 
         log.info("Conditional format added to %s.", range_str.upper())
         if inline:
-            return make_tool_ok(range=range_str, rule_count=formats.getCount(), style=resolved_style, style_created=created)
-        return make_tool_ok(range=range_str, rule_count=formats.getCount())
+            return make_tool_ok(range=range_str, rule_count=rule_count, style=resolved_style, style_created=created)
+        return make_tool_ok(range=range_str, rule_count=rule_count)
 
 
 class RemoveConditionalFormats(ToolCalcConditionalBase):
@@ -424,18 +550,9 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
         formats = _read_conditional_format(cell_range)
 
         if index is not None:
-            # ScCellRangesBase::GetOnePropertyValue (sc/source/ui/unoobj/cellsuno.cxx:2406-2412)
-            # returns only rIndex[0] when a range is uniformly covered by multiple formats,
-            # while SetOnePropertyValue (cellsuno.cxx:2233-2240) strips all of them.
-            # Require full coverage rather than mere overlap because handleOneRange
-            # (sc/source/core/tool/rangelst.cxx:551-577) trims overwritten top rows to
-            # nDeleteRow1+1, leaving stale entries that still touch the overwritten range;
-            # a sub-range wholly inside those stale rows is still refused because both entries cover it.
+            # Guard against GetOnePropertyValue returning only rIndex[0] (see _sheet_formats_covering).
             if len(_sheet_formats_covering(cell_range)) > 1:
-                return self._tool_error(
-                    f"Multiple conditional formats cover {range_str}; cannot remove a single rule by index.",
-                    code="INVALID_PARAM",
-                )
+                return self._tool_error(_multiple_formats_message(range_str, "remove a single rule by index"), code="INVALID_PARAM")
             if formats is None or formats.getCount() == 0:
                 return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
             if 0 <= index < formats.getCount():

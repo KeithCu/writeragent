@@ -265,7 +265,7 @@ def test_conditional_formatting_inline_clears_theme_colors_xlsx_uno(ctx):
 
 
 @native_test
-@with_native_doc("calc")
+@with_native_doc("calc", reuse=False)
 def test_conditional_formatting_undo_cases_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
 
@@ -434,6 +434,19 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
     entry_s.setPropertyValue("Formula1", "5")
     entry_s.setPropertyValue("StyleName", "Bad")
 
+    # p3: color scale + classic "Good" overlapping another classic "Good" must not drop the first format.
+    fmt_p3a = _create_sheet_format(doc, sheet, "D1:D6", 1)  # ConditionEntryType.COLORSCALE
+    fmt_p3a.createEntry(0, 1)
+    p3a_entry = fmt_p3a.getByIndex(1)
+    p3a_entry.setPropertyValue("Operator", 2)  # ConditionFormatOperator.GREATER
+    p3a_entry.setPropertyValue("Formula1", "10")
+    p3a_entry.setPropertyValue("StyleName", "Good")
+    fmt_p3b = _create_sheet_format(doc, sheet, "D1:D6", 0)
+    p3b_entry = fmt_p3b.getByIndex(0)
+    p3b_entry.setPropertyValue("Operator", 2)
+    p3b_entry.setPropertyValue("Formula1", "5")
+    p3b_entry.setPropertyValue("StyleName", "Good")
+
     with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
         loaded_sheet = loaded.getSheets().getByIndex(0)
         assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
@@ -448,6 +461,35 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         res_rem_overlap = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A4:A6"], "rule_index": 0})
         assert res_rem_overlap.get("status") == "error" and res_rem_overlap.get("code") == "INVALID_PARAM", res_rem_overlap
         assert len(_touching_sheet_formats(loaded_sheet, "A4:A6")) == 2
+
+        res_add_overlap = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A4:A6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+        )
+        assert res_add_overlap.get("status") == "error" and res_add_overlap.get("code") == "INVALID_PARAM", res_add_overlap
+        touching = _touching_sheet_formats(loaded_sheet, "A4:A6")
+        assert len(touching) == 2
+        assert {fmt.getByIndex(0).getPropertyValue("StyleName") for fmt in touching} == {"Good", "Bad"}
+
+        res_add_whole = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A1:A6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+        )
+        assert res_add_whole.get("status") == "error" and res_add_whole.get("code") == "INVALID_PARAM", res_add_whole
+        assert len(_touching_sheet_formats(loaded_sheet, "A1:A6")) == 2
+
+        res_add_p3 = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["D1:D6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
+        )
+        assert res_add_p3.get("status") == "error" and res_add_p3.get("code") == "INVALID_PARAM", res_add_p3
+        assert len(_touching_sheet_formats(loaded_sheet, "D1:D6")) == 2
 
 
 @native_test
@@ -472,3 +514,167 @@ def test_conditional_formatting_remove_index_with_stale_partial_entry_uno(ctx, d
     assert res_rem.get("status") == "ok", res_rem
     res_list = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": ["A1:A3"]})
     assert res_list.get("status") == "ok" and res_list.get("count") == 1, res_list
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_add_stale_and_mixed_ranges_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+
+    def _cell_styles(col: int) -> list[list[str]]:
+        out: list[list[str]] = []
+        for row in range(6):
+            cf = sheet.getCellByPosition(col, row).getPropertyValue("ConditionalFormat")
+            out.append([str(cf.getByIndex(i).getStyleName()) for i in range(cf.getCount())])
+        return out
+
+    # s1: stale handleOneRange entry with a two-argument FORMULA rule (separator differs
+    # between legacy and sheet-level views even in en-US) must not block adding on A2:A3.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A6"], "operator": "FORMULA", "formula1": "AND($A1>1;$A1<5)", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "GREATER", "formula1": "20", "style": "Bad"},
+    ).get("status") == "ok"
+    res_s1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A2:A3"], "operator": "EQUAL", "formula1": "7", "style": "Neutral"},
+    )
+    assert res_s1.get("status") == "ok", res_s1
+    assert _cell_styles(0) == [
+        ["Good", "Bad"],
+        ["Good", "Bad", "Neutral"],
+        ["Good", "Bad", "Neutral"],
+        ["Good"],
+        ["Good"],
+        ["Good"],
+    ]
+
+    # s3: identical split-ID entries left by Undo must not block adding on B2:B3.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["B1:B6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["B1:B3"], "operator": "GREATER", "formula1": "20", "style": "Bad"},
+    ).get("status") == "ok"
+    doc.getUndoManager().undo()
+    res_s3 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["B2:B3"], "operator": "EQUAL", "formula1": "7", "style": "Neutral"},
+    )
+    assert res_s3.get("status") == "ok", res_s3
+    assert _cell_styles(1) == [
+        ["Good"],
+        ["Good", "Neutral"],
+        ["Good", "Neutral"],
+        ["Good"],
+        ["Good"],
+        ["Good"],
+    ]
+
+    # s4: adding over a range with mixed rules preserves each group's rules, Undo, and Redo.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["C1:C6"], "operator": "GREATER", "formula1": "10", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["C4:C6"], "operator": "LESS", "formula1": "5", "style": "Bad"},
+    ).get("status") == "ok"
+    before_s4 = _cell_styles(2)
+    res_s4 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["C1:C6"], "operator": "EQUAL", "formula1": "7", "style": "Neutral"},
+    )
+    assert res_s4.get("status") == "ok", res_s4
+    after_s4 = [
+        ["Good", "Neutral"],
+        ["Good", "Neutral"],
+        ["Good", "Neutral"],
+        ["Good", "Bad", "Neutral"],
+        ["Good", "Bad", "Neutral"],
+        ["Good", "Bad", "Neutral"],
+    ]
+    assert _cell_styles(2) == after_s4
+    doc.getUndoManager().undo()
+    assert _cell_styles(2) == before_s4
+    doc.getUndoManager().redo()
+    assert _cell_styles(2) == after_s4
+
+    # Same style name re-added on a cleared top sub-range with two-argument FORMULA rules
+    # (Formula1 from ConditionalFormatLocal distinguishes stale from live entry).
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D1:D6"], "operator": "FORMULA", "formula1": "AND($D1>1;$D1<5)", "style": "Good"},
+    ).get("status") == "ok"
+    assert _execute_calc_tool(doc, ctx, "conditional_formatting_remove", {"range": ["D1:D3"]}).get("status") == "ok"
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D1:D3"], "operator": "FORMULA", "formula1": "AND($D1>2;$D1<8)", "style": "Good"},
+    ).get("status") == "ok"
+    res_p1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["D2:D3"], "operator": "EQUAL", "formula1": "7", "style": "Neutral"},
+    )
+    assert res_p1.get("status") == "ok", res_p1
+    assert _cell_styles(3) == [
+        ["Good"],
+        ["Good", "Neutral"],
+        ["Good", "Neutral"],
+        ["Good"],
+        ["Good"],
+        ["Good"],
+    ]
+
+    # A differently formatted (bold) cell inside a DUPLICATE rule must not split that rule
+    # when adding a rule across a larger range.
+    assert _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["E1:E6"], "operator": "DUPLICATE", "style": "Bad"},
+    ).get("status") == "ok"
+    sheet.getCellByPosition(4, 2).CharWeight = FontWeight.BOLD
+    res_bold = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["E1:E8"], "operator": "GREATER", "formula1": "100", "style": "Neutral"},
+    )
+    assert res_bold.get("status") == "ok", res_bold
+    e_formats = _touching_sheet_formats(sheet, "E1:E6")
+    assert len(e_formats) == 1
+    e_range = e_formats[0].getPropertyValue("Range")
+    e_addr = sheet.getCellRangeByName("E1:E6").getRangeAddress()
+    e_inter = e_range.queryIntersection(e_addr)
+    covered_cells = sum((a.EndColumn - a.StartColumn + 1) * (a.EndRow - a.StartRow + 1) for a in e_inter.getRangeAddresses())
+    assert covered_cells == 6, e_range.getRangeAddressesAsString()
+    assert len(e_range.getRangeAddresses()) == 1, e_range.getRangeAddressesAsString()

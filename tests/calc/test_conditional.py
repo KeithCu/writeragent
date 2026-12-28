@@ -535,30 +535,66 @@ def test_read_conditional_format_checks_source_position():
         assert _read_conditional_format(rng) is mixed
 
 
+def _cf_addr(col1: int, row1: int, col2: int, row2: int) -> SimpleNamespace:
+    return SimpleNamespace(Sheet=0, StartColumn=col1, StartRow=row1, EndColumn=col2, EndRow=row2)
+
+
+def _cf_format(
+    *addrs: SimpleNamespace,
+    fmt_id: int = 1,
+    rules: tuple[tuple[int, str, str, str], ...] = ((2, "10", "0", "Good"),),
+) -> MagicMock:
+    fmt = MagicMock()
+    fmt.ID = fmt_id
+    inter = fmt.getPropertyValue.return_value.queryIntersection.return_value
+    inter.getCount.return_value = len(addrs)
+    inter.getRangeAddresses.return_value = list(addrs)
+    entries = []
+    for op, f1, f2, style in rules:
+        entry = MagicMock()
+        entry.getType.return_value = 0
+        entry.getPropertyValue.side_effect = {
+            "Operator": op,
+            "Formula1": f1,
+            "Formula2": f2,
+            "StyleName": style,
+        }.__getitem__
+        entries.append(entry)
+    fmt.getCount.return_value = len(entries)
+    fmt.getByIndex.side_effect = lambda i: entries[i]
+    return fmt
+
+
+def _legacy_formats(*rules: tuple[str, str] | str) -> MagicMock:
+    entries = []
+    for item in rules:
+        formula1, style = ("10", item) if isinstance(item, str) else item
+        entry = MagicMock()
+        entry.getFormula1.return_value = formula1
+        entry.getStyleName.return_value = style
+        entry.getConditionOperator.return_value = 3
+        entry.getFormula2.return_value = ""
+        entry.getSourcePosition.return_value = SimpleNamespace(Sheet=0, Column=0, Row=0)
+        entries.append(entry)
+    formats = MagicMock()
+    formats.getCount.return_value = len(entries)
+    formats.getByIndex.side_effect = lambda i: entries[i]
+    return formats
+
+
 def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet_formats():
     doc = MagicMock()
     doc.isReadonly.return_value = False
     ctx = SimpleNamespace(doc=doc)
 
-    formats = MagicMock()
-    formats.getCount.return_value = 1
-
-    def _addr(col1: int, row1: int, col2: int, row2: int) -> SimpleNamespace:
-        return SimpleNamespace(Sheet=0, StartColumn=col1, StartRow=row1, EndColumn=col2, EndRow=row2)
-
-    def _format_intersecting(*addrs: SimpleNamespace) -> MagicMock:
-        fmt = MagicMock()
-        inter = fmt.getPropertyValue.return_value.queryIntersection.return_value
-        inter.getCount.return_value = len(addrs)
-        inter.getRangeAddresses.return_value = list(addrs)
-        return fmt
+    formats = _legacy_formats(("10", "Good"))
 
     cell_range = MagicMock()
-    cell_range.getRangeAddress.return_value = _addr(0, 3, 0, 5)  # A4:A6 (3 cells)
+    cell_range.getRangeAddress.return_value = _cf_addr(0, 3, 0, 5)  # A4:A6 (3 cells)
     cell_range.getSpreadsheet.return_value.isProtected.return_value = False
     cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
-        _format_intersecting(_addr(0, 3, 0, 5)),
-        _format_intersecting(_addr(0, 3, 0, 5)),
+        _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+        _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((1, "5", "0", "Bad"),)),
     ]
     cell_range.getPropertyValue.return_value = formats
     cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
@@ -584,11 +620,120 @@ def test_conditional_formatting_remove_refuses_rule_index_with_overlapping_sheet
         # A stale entry that covers only part of the range (A5:A6 of A4:A6) must not block rule_index.
         cell_range.setPropertyValue.reset_mock()
         cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
-            _format_intersecting(_addr(0, 3, 0, 5)),
-            _format_intersecting(_addr(0, 4, 0, 5)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+            _cf_format(_cf_addr(0, 4, 0, 5), fmt_id=2, rules=((1, "5", "0", "Bad"),)),
         ]
         res_partial = tool.execute_safe(ctx, range=["A4:A6"], rule_index=0)
         assert res_partial["status"] == "ok"
         assert res_partial["removed_index"] == 0
         formats.removeByIndex.assert_called_once_with(0)
         cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)
+
+
+def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = SimpleNamespace(doc=doc)
+
+    formats = _legacy_formats(("10", "Good"))
+
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = _cf_addr(0, 3, 0, 5)  # A4:A6 (3 cells)
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+        _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+        _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((1, "5", "0", "Bad"),)),
+    ]
+    cell_range.getPropertyValue.return_value = formats
+    cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
+
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+
+    tool = calc_tool("conditional_formatting_add")
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = tool.execute_safe(ctx, range=["A4:A6"], operator="EQUAL", formula1="7", bg_color="#FF0000")
+        assert res["status"] == "error"
+        assert res["code"] == "INVALID_PARAM"
+        assert "Clear the range first" in res["message"]
+        doc.createInstance.assert_not_called()
+        formats.addNew.assert_not_called()
+        cell_range.setPropertyValue.assert_not_called()
+
+        # A stale entry that covers only part of the range (A5:A6 of A4:A6) must not block add.
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+            _cf_format(_cf_addr(0, 4, 0, 5), fmt_id=2, rules=((1, "5", "0", "Bad"),)),
+        ]
+        res_partial = tool.execute_safe(ctx, range=["A4:A6"], operator="EQUAL", formula1="7", bg_color="#FF0000")
+        assert res_partial["status"] == "ok"
+        formats.addNew.assert_called_once()
+        cell_range.setPropertyValue.assert_called_once_with("ConditionalFormat", formats)
+
+        # Localized UI: ConditionalFormatLocal returns programmatic style names (Good/Bad)
+        # while sheet entries return display names (Gut/Schlecht); equal Formula1 matches the live entry.
+        formats.addNew.reset_mock()
+        cell_range.setPropertyValue.reset_mock()
+        localized_live = _legacy_formats(("10", "Good"), ("20", "Bad"))
+        cell_range.getPropertyValue.return_value = localized_live
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "5", "0", "Gut"),)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "10", "0", "Gut"), (2, "20", "0", "Schlecht"))),
+        ]
+        res_loc = tool.execute_safe(ctx, range=["A4:A6"], operator="EQUAL", formula1="7", bg_color="#FF0000")
+        assert res_loc["status"] == "ok"
+        localized_live.addNew.assert_called_once()
+
+        # s2: DEFAULT_VALUE range with stale covering entries must not block add.
+        formats.addNew.reset_mock()
+        cell_range.setPropertyValue.reset_mock()
+        cell_range.getPropertyValue.return_value = formats
+        cell_range.getPropertyState.return_value.value = "DEFAULT_VALUE"
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((1, "5", "0", "Bad"),)),
+        ]
+        res_default = tool.execute_safe(ctx, range=["A4:A6"], operator="EQUAL", formula1="7", bg_color="#FF0000")
+        assert res_default["status"] == "ok"
+        formats.addNew.assert_called_once()
+
+        # Mixed range with two distinct rule groups refuses DUPLICATE / NOT_DUPLICATE
+        # before creating an inline style.
+        formats.addNew.reset_mock()
+        doc.createInstance.reset_mock()
+        empty = _legacy_formats()
+        grp_a_fmt = _legacy_formats(("10", "Good"))
+        grp_b_fmt = _legacy_formats(("20", "Bad"))
+
+        def _mock_group(addr: SimpleNamespace, fmt_obj: MagicMock, sheet_fmt: MagicMock) -> MagicMock:
+            sub = MagicMock()
+            sub.getRangeAddress.return_value = addr
+            sub.getPropertyValue.return_value = fmt_obj
+            sub.getPropertyState.return_value.value = "DIRECT_VALUE"
+            sub.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [sheet_fmt]
+            sub.getCellByPosition.return_value.getPropertyValue.return_value = fmt_obj
+            grp = MagicMock()
+            grp.getCount.return_value = 1
+            grp.getByIndex.return_value = sub
+            grp.getRangeAddresses.return_value = (addr,)
+            return grp
+
+        grp_a = _mock_group(_cf_addr(0, 0, 0, 2), grp_a_fmt, _cf_format(_cf_addr(0, 0, 0, 2), fmt_id=1, rules=((2, "10", "0", "Good"),)))
+        grp_b = _mock_group(_cf_addr(0, 3, 0, 5), grp_b_fmt, _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "20", "0", "Bad"),)))
+        cell_range.getPropertyState.return_value.value = "AMBIGUOUS_VALUE"
+        cell_range.getPropertyValue.return_value = empty
+        cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [
+            _cf_format(_cf_addr(0, 0, 0, 2), fmt_id=1, rules=((2, "10", "0", "Good"),)),
+            _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "20", "0", "Bad"),)),
+        ]
+        for op in ("DUPLICATE", "NOT_DUPLICATE"):
+            enum = MagicMock()
+            enum.hasMoreElements.side_effect = [True, True, False]
+            enum.nextElement.side_effect = [grp_a, grp_b]
+            cell_range.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+            res_dup = tool.execute_safe(ctx, range=["A1:A6"], operator=op, bg_color="#FF0000")
+            assert res_dup["status"] == "error"
+            assert res_dup["code"] == "INVALID_PARAM"
+        assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
+        grp_a_fmt.addNew.assert_not_called()
+        grp_b_fmt.addNew.assert_not_called()
