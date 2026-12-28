@@ -14,7 +14,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""Import HTML into a Calc cell via a hidden Writer document and transferable paste."""
+"""Import HTML into a Calc cell via a hidden Writer document, then a direct write or paste."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import uno
 import unohelper
 from com.sun.star.datatransfer import XTransferable
 from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, RIGHT
+from com.sun.star.util import NotNumericException
 
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
@@ -42,9 +43,10 @@ from plugin.framework.scratch_writer import (
     is_scratch_document,
     load_scratch_document,
 )
+from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, PreserveCalcView, merged_areas
+from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView, merged_areas
 from plugin.calc.manipulator import CellManipulator, check_editable, range_has_locked_cell
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
@@ -72,6 +74,9 @@ _RTF_MIME_TYPES = ("text/rtf", "text/richtext")
 _RTF_FALT_RE = re.compile(rb"\{\\\*\\falt [^{}]*\}")
 # com.sun.star.style.ParagraphAdjust: 1=RIGHT, 2=BLOCK, 3=CENTER (the property is a short).
 _PARA_ADJUST_TO_HORI_JUSTIFY = {1: RIGHT, 2: BLOCK, 3: CENTER}
+# Subscript and superscript. Kept off _LOOK_PROPS so a cell-look restore does not
+# flatten them; setPropertyValues wants the names in ascending order.
+_ESC = ("CharEscapement", "CharEscapementHeight")
 _idle_writers: list[Any] = []
 
 # The character properties that make up a cell's look. Writer and Calc keep separate
@@ -321,16 +326,108 @@ def _restore_merged_ranges(sheet: Any, merged: list[tuple[int, int, int, int]]) 
             merged_range.merge(True)
 
 
-def _write_paragraph_into_cell(doc: Any, cell: Any, para: Any, wanted: dict[str, Any]) -> None:
-    """Write one Writer paragraph into *cell* without locking or unmerging it.
+def _is_covered_merge_cell(sheet: Any, col: int, row: int) -> bool:
+    """True when *(col, row)* sits inside a merge and is not that merge's first cell."""
+    cursor = sheet.createCursorByRange(sheet.getCellByPosition(col, row))
+    cursor.collapseToMergedArea()
+    addr = cursor.getRangeAddress()
+    return (int(addr.StartColumn), int(addr.StartRow)) != (col, row)
 
-    Used on protected sheets because ``ScImportExport::RTF2Doc``
-    (``sc/source/ui/docshell/impex.cxx``) clears ``ATTRIB`` and replaces the pattern
-    with a default locked one, and ``ScStyleObj`` checks ``lcl_AnyTabProtected``
+
+def _direct_write_allowed(
+    sheet: Any, addr: Any, direct_elements: list[Any], is_protected: bool
+) -> bool:
+    """True when paragraph HTML can be written without the paste.
+
+    On a protected sheet every target cell must be unlocked; ``=`` text stays
+    on the direct path and is stored as text. On an unprotected sheet a covered
+    merge cell or a paragraph that starts with ``=`` uses the paste, which
+    unmerges first and keeps the paste's formula and link-formula check. A
+    formula sent through the paste still loses the dropdown, comment and
+    conditional format.
+    """
+    if is_protected:
+        return not range_has_locked_cell(
+            sheet.getCellRangeByPosition(
+                addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1
+            )
+        )
+    if any(el.getString().startswith("=") for el in direct_elements):
+        return False
+    # A covered merge cell would hide a direct write; paste unmerges first.
+    return not any(
+        _is_covered_merge_cell(sheet, int(addr.Column), int(addr.Row) + offset)
+        for offset in range(len(direct_elements))
+    )
+
+
+def _apply_detected_format(doc: Any, uno_ctx: Any, cell: Any, text: str) -> None:
+    """Give a FormulaLocal write the format NumberFormatter detects, except a plain number.
+
+    ``ScColumn::SetString`` (``sc/source/core/data/column3.cxx``) keeps a number
+    format such as ``#,##0.00``, so ``2024-03-04``, ``50%``, ``$5.00`` and
+    ``1e5`` would otherwise keep that format. A date cell keeps its own date
+    format (``DD.MM.YYYY`` stays ``DD.MM.YYYY``). A plain number still keeps
+    the cell's format.
+    """
+    if cell.getType() != VALUE:
+        return
+    smgr: Any = get_service_manager(uno_ctx)
+    formatter = smgr.createInstanceWithContext("com.sun.star.util.NumberFormatter", uno_ctx)
+    formatter.attachNumberFormatsSupplier(unwrap_uno(doc))
+    try:
+        key = int(formatter.detectNumberFormat(int(cell.getPropertyValue("NumberFormat")), text))
+    except NotNumericException:
+        return
+    # NUMBER=16 (offapi/com/sun/star/util/NumberFormat.idl). Percent, currency,
+    # scientific, date and time are other types and take the detected key.
+    if int(doc.getNumberFormats().getByKey(key).Type) != 16:
+        cell.setPropertyValue("NumberFormat", key)
+
+
+def _apply_link_look(cell: Any, portions: list[Any]) -> None:
+    """Copy each Writer link's look onto the matching Calc URL field.
+
+    A field inserted through ``XText`` keeps the cell's character color and has
+    no underline. The field object has no ``CharColor``; the look is set on the
+    cell portion, in one ``setPropertyValues`` call because a field does not
+    read back what it holds. The field also takes the link's subscript or
+    superscript; without that write it would keep the escapement of the text
+    it replaced.
+    """
+    names = tuple(sorted(_LOOK_PROPS + _ESC))
+    link_looks = [
+        tuple(portion.getPropertyValues(names))
+        for portion in portions
+        if portion.getPropertyValue("HyperLinkURL")
+    ]
+    if not link_looks:
+        return
+    fields = [
+        portion
+        for para, _state in iter_xtext_paragraphs(cell.getText(), DeletionState())
+        for portion in iter_elements(para.createEnumeration())
+        if portion.getPropertyValue("TextPortionType") == "TextField"
+    ]
+    for field, values in zip(fields, link_looks):
+        field.setPropertyValues(names, values)
+
+
+def _write_paragraph_into_cell(
+    doc: Any, uno_ctx: Any, cell: Any, para: Any, wanted: dict[str, Any]
+) -> None:
+    """Write one Writer paragraph into *cell* without pasting.
+
+    ``ScImportExport::RTF2Doc`` (``sc/source/ui/docshell/impex.cxx``) clears
+    ``ATTRIB`` and notes, and on a protected sheet replaces the pattern with a
+    default locked one. ``ScStyleObj`` checks ``lcl_AnyTabProtected``
     (``sc/source/ui/unoobj/styleuno.cxx:424``), which rules out keeping the cell
     unlocked with a temporary cell style while any sheet is protected.
     """
-    cell.setString("")
+    # Do not clear the cell first: a blanking setString plus a later write makes
+    # Undo drop the comment. FormulaLocal replaces the content. The XText path
+    # selects the old text and replaces it on the first write; later writes land
+    # on a collapsed cursor, so replace is the same as insert.
     adjust = para.getPropertyValue("ParaAdjust")
     if adjust in _PARA_ADJUST_TO_HORI_JUSTIFY:
         cell.setPropertyValue("HoriJustify", _PARA_ADJUST_TO_HORI_JUSTIFY[adjust])
@@ -339,6 +436,7 @@ def _write_paragraph_into_cell(doc: Any, cell: Any, para: Any, wanted: dict[str,
         len(portions) == 1
         and portions[0].getPropertyValue("TextPortionType") == "Text"
         and not portions[0].getPropertyValue("HyperLinkURL")
+        and portions[0].getPropertyValue("CharEscapement") == 0
     ):
         raw_text = portions[0].getString()
         # Keep "=" and "'" on the XText branch: FormulaLocal has no link-formula check
@@ -346,34 +444,61 @@ def _write_paragraph_into_cell(doc: Any, cell: Any, para: Any, wanted: dict[str,
         # leading apostrophe (eeimpars.cxx:340 sets mbHandleApostrophe = false).
         if "\n" not in raw_text and not raw_text.startswith(("=", "'")):
             values = portions[0].getPropertyValues(_LOOK_PROPS)
-            if dict(zip(_LOOK_PROPS, values)) != wanted:
+            # Compare with the target cell now: a later paragraph's wanted look is
+            # Default, while the cell may still hold its old look.
+            if dict(zip(_LOOK_PROPS, values)) != _look_of(cell):
                 cell.setPropertyValues(_LOOK_PROPS, values)
             cell.setPropertyValue("FormulaLocal", raw_text)
+            _apply_detected_format(doc, uno_ctx, cell, raw_text)
             return
+    # Each insertString stores the cell. While the stored text is still a number
+    # such as "5", ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx)
+    # calls ScColumn::ParseString (sc/source/core/data/column3.cxx) with
+    # setTextInput(), which applies the Text format without an undo action.
+    # Setting NumberFormat first and putting the old format back afterwards
+    # records both changes, so Undo restores the prior format.
+    kept_format = direct_para_values(cell, ("NumberFormat",))
+    cell.setPropertyValue("NumberFormat", CellManipulator(CalcBridge(doc)).number_format_key("@"))
     cell_text = cell.getText()
     cursor = cell_text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
     for portion in portions:
         url = portion.getPropertyValue("HyperLinkURL")
         if url:
             field = doc.createInstance("com.sun.star.text.textfield.URL")
             field.setPropertyValue("URL", url)
             field.setPropertyValue("Representation", portion.getString())
-            cell_text.insertTextContent(cursor, field, False)
+            cell_text.insertTextContent(cursor, field, True)
             cursor.gotoEnd(False)
             continue
         values = portion.getPropertyValues(_LOOK_PROPS)
         segments = portion.getString().split("\n")
         for seg_idx, seg in enumerate(segments):
             if seg_idx > 0:
-                cell_text.insertControlCharacter(cursor, _LINE_BREAK, False)
+                cell_text.insertControlCharacter(cursor, _LINE_BREAK, True)
                 cursor.gotoEnd(False)
             if not seg:
                 continue
-            cell_text.insertString(cursor, seg, False)
+            cell_text.insertString(cursor, seg, True)
+            cursor.gotoEnd(False)
             # XTextCursor counts UTF-16 code units, not Python code points.
             cursor.goLeft(len(seg.encode("utf-16-le")) // 2, True)
             cursor.setPropertyValues(_LOOK_PROPS, values)
+            cursor.setPropertyValues(_ESC, portion.getPropertyValues(_ESC))
             cursor.gotoEnd(False)
+    # An empty paragraph writes nothing, so the selected old text is still there.
+    if cursor.getString():
+        cursor.setString("")
+    _apply_link_look(cell, portions)
+    if kept_format:
+        cell.setPropertyValue("NumberFormat", kept_format["NumberFormat"])
+    else:
+        cell.setPropertyToDefault("NumberFormat")
+    # After the link look: a cell holding only a link would otherwise take the
+    # link's color and underline as its own. This also puts whole-text bold,
+    # color or size back when Calc stored that styling on the cell.
+    _restore_cell_look(cell, wanted, {})
 
 
 def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
@@ -404,8 +529,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
 
     *uno_ctx* is the UNO component context (e.g. ``ToolContext.ctx``).
 
-    Imports HTML using the same StarWriter HTML filter as Writer, then pastes
-    into the target cell. Images and embedded objects are not supported.
+    Imports HTML using the same StarWriter HTML filter as Writer, then writes
+    paragraphs into the target cells or pastes a table. Images and embedded
+    objects are not supported.
 
     Returns the cell's prior content (formula text when it held a formula,
     otherwise its display string; ``""`` when empty).
@@ -450,12 +576,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         direct_elements = elements[: max_row - addr.Row + 1]
         arrays = CellManipulator(CalcBridge(doc))
         if (
-            is_protected
-            and direct_elements
+            direct_elements
             and all(not is_text_table(el) for el in direct_elements)
-            and not range_has_locked_cell(
-                sheet.getCellRangeByPosition(addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1)
-            )
+            and _direct_write_allowed(sheet, addr, direct_elements, is_protected)
         ):
             # A one-cell write replaces that cell, including a one-cell array.
             # A taller paste still refuses an array that sits entirely inside the
@@ -468,12 +591,12 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 int(addr.Row) + len(direct_elements) - 1,
                 allow_contained=len(direct_elements) == 1,
             )
-            step = "write protected unlocked cells"
+            step = "write paragraph cells"
             with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
                 for row_offset, para in enumerate(direct_elements):
                     target_cell = cell if row_offset == 0 else sheet.getCellByPosition(addr.Column, addr.Row + row_offset)
                     wanted = look if row_offset == 0 else other_cells_look
-                    _write_paragraph_into_cell(doc, target_cell, para, wanted)
+                    _write_paragraph_into_cell(doc, uno_ctx, target_cell, para, wanted)
             return replaced
 
         cols, rows = _paste_footprint(elements)

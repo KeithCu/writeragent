@@ -28,6 +28,7 @@ from tests.edit_checks.calc import (
     apply_row_delete,
     empty_cell,
     filter_header_is_region,
+    _conditional_by_cell,
     merged_addrs,
     occupied_addrs,
     open_basic_calc,
@@ -1159,29 +1160,24 @@ def _make_cf_partial_overlap(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
                 if er - sr < 2:
                     continue
                 sub_label = format_range(sc, sr, ec, er - 1)
-                orig_rules = list(entry["rules"])
-                allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
+                # Only the sub-range may change, so the neighbour check covers the rest of the format.
+                allowed_cf = _cf_ranges_cells(sheet, [sub_label])
 
-                def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-                    after_cf = after["by_sheet"][sheet]["conditional"]
-                    has_sub = any(
-                        sub_label in item["ranges"]
-                        and any(
-                            r.get("operator") == 1  # ConditionFormatOperator.LESS
-                            and r.get("formula1") == "3"
-                            and r.get("style") == "Bad"
-                            for r in item["rules"]
+                def landed(before: CalcSnap, after: CalcSnap) -> bool:
+                    before_by = _conditional_by_cell(before["by_sheet"][sheet]["conditional"], sheet)
+                    after_by = _conditional_by_cell(after["by_sheet"][sheet]["conditional"], sheet)
+
+                    def gained_rule(addr: str) -> bool:
+                        # The first matching rule wins in Calc, so the new one goes last and the others keep their order.
+                        rules = after_by.get(addr, [])
+                        return (
+                            rules[:-1] == before_by[addr]
+                            and rules[-1].get("operator") == 1  # ConditionFormatOperator.LESS
+                            and rules[-1].get("formula1") == "3"
+                            and rules[-1].get("style") == "Bad"
                         )
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
-                    )
-                    last_cell = format_address(sc, er)
-                    tail_kept = any(
-                        last_cell in merged_addrs(item["ranges"])
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
-                    )
-                    return has_sub and tail_kept
+
+                    return all(gained_rule(addr) for addr in merged_addrs([sub_label]))
 
                 return Call(
                     args={
@@ -1204,8 +1200,7 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                 if len(entry["rules"]) < min_rules or not entry["ranges"]:
                     continue
                 label = entry["ranges"][0]
-                allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
-                remaining = entry["rules"][1:] if remove_one else []
+                allowed_cf = _cf_ranges_cells(sheet, [label])
                 args: dict[str, Any] = {"range": [qualify(sheet, label)]}
                 if remove_one:
                     args["rule_index"] = 0
@@ -1214,7 +1209,10 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                     matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
                     if not remove_one:
                         return not matched
-                    return len(matched) == 1 and matched[0]["rules"] == remaining
+                    # Only the entry that now holds this range counts: LibreOffice can leave a stale entry over it.
+                    kept = _conditional_by_cell([{"ranges": entry["ranges"], "rules": entry["rules"][1:]}], sheet)
+                    left_by = _conditional_by_cell(matched, sheet)
+                    return all(left_by.get(addr, []) == kept[addr] for addr in merged_addrs([label]))
 
                 return Call(args=args, allowed=Allowed(conditional=allowed_cf), landed=landed)
         return None

@@ -966,6 +966,7 @@ def test_write_formula_range_s30_format_pass_warning():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     existing_cell = cell_range.getCellByPosition.return_value
@@ -1012,6 +1013,7 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     cell_range.getDataArray.return_value = ((0.0, 0.0),)

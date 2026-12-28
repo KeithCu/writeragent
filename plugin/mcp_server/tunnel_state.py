@@ -56,7 +56,7 @@ class TunnelState(BaseState):
     max_retries: int = DEFAULT_MAX_RETRIES
     last_error: Optional[str] = None
     desired_running: bool = False
-    connected_at: Optional[float] = None  # monotonic time of URL_ACQUIRED
+    connected_at: Optional[float] = None  # monotonic time of this process's first URL_ACQUIRED
 
 
 # ── Events ────────────────────────────────────────────────────────────
@@ -198,7 +198,9 @@ def next_state(state: TunnelState, event: TunnelEvent) -> FsmTransition[TunnelSt
     elif event.kind == TunnelEventKind.URL_ACQUIRED:
         url = str(event.data.get("url", "")).strip()
         # Keep retry_count: a tunnel that connects then exits at once must still run out of retries.
-        new_state = dataclasses.replace(state, status=TunnelStatus.CONNECTED, public_url=url, last_error=None, connected_at=_event_float(event.data, "now"))
+        # Keep connected_at: a later address on the same process must not restart the stable-connection clock.
+        connected_at = state.connected_at if state.connected_at is not None else _event_float(event.data, "now")
+        new_state = dataclasses.replace(state, status=TunnelStatus.CONNECTED, public_url=url, last_error=None, connected_at=connected_at)
         return FsmTransition(new_state, [NotifyUrlAcquiredEffect(provider=state.provider, url=url)])
 
     elif event.kind == TunnelEventKind.PROCESS_EXITED:

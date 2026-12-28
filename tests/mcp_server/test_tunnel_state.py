@@ -356,3 +356,14 @@ def test_stable_connection_resets_retry_counter():
     assert state.status == TunnelStatus.RECONNECTING
     assert state.retry_count == 1
     assert state.connected_at is None
+
+
+def test_address_change_keeps_stable_connection_clock():
+    """A later URL on the same process must not restart the 120 s stable clock."""
+    state = TunnelState(status=TunnelStatus.STARTING, desired_running=True, max_retries=5, retry_count=5)
+    state = next_state(state, TunnelEvent(TunnelEventKind.URL_ACQUIRED, {"url": "https://a.example.com", "now": 0.0})).state
+    state = next_state(state, TunnelEvent(TunnelEventKind.URL_ACQUIRED, {"url": "https://b.example.com", "now": 3600.0})).state
+    assert state.connected_at == 0.0
+    state = next_state(state, TunnelEvent(TunnelEventKind.PROCESS_EXITED, {"rc": 1, "now": 3610.0})).state
+    assert state.status == TunnelStatus.RECONNECTING
+    assert state.retry_count == 1
