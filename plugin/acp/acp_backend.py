@@ -698,6 +698,7 @@ class ACPBackend(AgentBackend):
 
             # Pass only the extra variables. ACPConnection.start merges them over os.environ.
             conn = ACPConnection(cmd_line=cmd_line, env=self.get_env_vars() or None)
+            conn.waiting_for_user = lambda: bool(self._pending_permissions)
             with self._state_lock:
                 self._conn = conn
                 self._ready = False
@@ -766,7 +767,8 @@ class ACPBackend(AgentBackend):
         """Open an ACP session for this document, or keep the one it already has.
 
         The same document URL reuses ``sessionId``. A different URL, including
-        the first save, starts another session on this process.
+        the first save, starts another session on this process. Clear drops
+        ``sessionId`` so the next prompt starts a new session on this process.
         """
         from plugin.framework.config import get_config
         from plugin.framework.config_schema import as_bool
@@ -1092,6 +1094,15 @@ class ACPBackend(AgentBackend):
         self._pending_permissions.clear()
         return pending
 
+    def forget_session(self) -> None:
+        """Start the next prompt in a new session, on the same process.
+
+        Clear calls this: the CLI keeps the conversation, so an empty chat
+        would otherwise go on with what the user cleared.
+        """
+        with self._state_lock:
+            self._session_id = None
+
     def _clear_slot_locked(self, conn: ACPConnection | None) -> None:
         """Forget ``conn`` and its session. Caller holds ``_state_lock``.
 
@@ -1293,9 +1304,13 @@ class ACPBackend(AgentBackend):
                     self._finish_stopped(queue)
                 except ACPTimeoutError:
                     # No accepted stdout for the idle window. The CLI is wedged.
-                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
-                    if not self._user_stopped():
+                    # Drop before the ERROR item: the UI can cancel this send
+                    # as soon as it sees that item, and a later drop would then
+                    # skip the wedged child because this send looks stopped.
+                    stopped = self._user_stopped()
+                    if not stopped:
                         self._drop_connection()
+                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
                 except Exception as e:
                     # When cancel grace killed this conn, the slot was cleared (self._conn is not conn).
                     # A new send may have already prepared or started. Calling shutdown() or reporting

@@ -1915,6 +1915,45 @@ class TestSessionId:
         conn.stop.assert_not_called()
         assert backend._session_id == "sess-1"
 
+    def test_forget_session_starts_a_new_session_on_the_same_process(self):
+        """Clear drops the session id. The next send on the same URL opens session/new again."""
+        backend = _bare_backend()
+        conn = _mock_conn()
+        calls = []
+        session_n = {"n": 0}
+
+        def send_request(method, params=None, timeout=120):
+            calls.append((method, params))
+            if method == "session/new":
+                session_n["n"] += 1
+                return {"sessionId": f"sess-{session_n['n']}"}
+            if method == "session/prompt":
+                return {"stopReason": "end_turn"}
+            raise AssertionError(method)
+
+        conn.send_request.side_effect = send_request
+
+        def ensure_connection(cancel=None):
+            backend._conn = conn
+            backend._ready = True
+
+        backend._ensure_connection = ensure_connection
+        q = queue.Queue()
+        with patch("plugin.framework.config.get_config", return_value="false"):
+            backend.send(queue=q, user_message="one", document_context="doc", document_url="file:///a.odt", system_prompt="MANUAL")
+            backend.forget_session()
+            backend.send(queue=q, user_message="two", document_context="doc", document_url="file:///a.odt", system_prompt="MANUAL")
+        new_calls = [params for method, params in calls if method == "session/new"]
+        prompts = [params for method, params in calls if method == "session/prompt"]
+        assert len(new_calls) == 2
+        assert len(prompts) == 2
+        assert prompts[0]["sessionId"] == "sess-1"
+        assert prompts[1]["sessionId"] == "sess-2"
+        assert "MANUAL\n\n" in [block["text"] for block in prompts[1]["prompt"]]
+        conn.stop.assert_not_called()
+        assert backend._conn is conn
+        assert backend._session_id == "sess-2"
+
     def test_different_document_url_starts_a_new_session(self):
         backend = _bare_backend()
         conn = _mock_conn()
@@ -2357,6 +2396,34 @@ def test_stop_after_prompt_response_does_not_send_session_cancel():
     worker.join(timeout=5)
     assert not worker.is_alive()
     assert scope.is_cancelled()
+
+
+def test_prompt_timeout_drops_the_connection_before_the_error_is_queued():
+    """The UI can cancel this send as soon as ERROR is queued, so the wedged CLI must already be gone."""
+    backend = _bare_backend()
+    backend._session_id = "sess-1"
+    backend._ensure_connection = lambda cancel=None: None
+    backend._ensure_session = lambda **kwargs: None
+
+    conn = _mock_conn()
+    conn.send_request.side_effect = ACPTimeoutError("ACP request session/prompt timed out after 600s")
+    backend._conn = conn
+
+    q = queue.Queue()
+    orig_put = q.put
+
+    def put(item, *args, **kwargs):
+        if isinstance(item, tuple) and item and item[0] == StreamQueueKind.ERROR:
+            assert backend._conn is None
+        return orig_put(item, *args, **kwargs)
+
+    q.put = put  # type: ignore[method-assign]
+    backend.send(queue=q, user_message="hi", document_context=None, document_url=None)
+
+    kinds = [event[0] for event in _drain(q)]
+    assert StreamQueueKind.ERROR in kinds
+    conn.stop.assert_called_once()
+    assert backend._conn is None
 
 
 def test_send_prompt_timeout_shuts_down_connection():
