@@ -1082,11 +1082,14 @@ class ToolRegistry:
 
             return result
 
+        # ListenerBoundary is a BaseException: "except Exception" alone would let it end an MCP request thread with no reply.
         except (Exception, ListenerBoundary) as e:
             log.exception("Tool execution failed: %s", tool_name)
             if isinstance(e, ListenerBoundary) and e.kind == "disposed":
-                return make_tool_error("Document was closed or disposed by LibreOffice", code="DOCUMENT_DISPOSED", tool_name=tool_name, original_error=resolve_exception_message(e), error_type=type(e).__name__)
-            return make_tool_error(f"Failed to execute tool '{tool_name}'", code="TOOL_REGISTRY_ERROR", tool_name=tool_name, original_error=resolve_exception_message(e), error_type=type(e).__name__)
+                message, code = "Document was closed or disposed by LibreOffice", "DOCUMENT_DISPOSED"
+            else:
+                message, code = f"Failed to execute tool '{tool_name}'", "TOOL_REGISTRY_ERROR"
+            return make_tool_error(message, code=code, tool_name=tool_name, original_error=resolve_exception_message(e), error_type=type(e).__name__)
 
     @property
     def tool_names(self) -> list[str]:

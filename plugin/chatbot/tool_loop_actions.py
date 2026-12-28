@@ -66,7 +66,6 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import ApprovalCallback, SendCancellation, is_cancelled, wait_for_approval
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.tool import ToolContext
-from plugin.framework.uno_listeners import ListenerBoundary
 from plugin.framework.worker_pool import run_in_background
 
 log = logging.getLogger(__name__)
@@ -814,16 +813,15 @@ def persist_assistant_on_turn(
 
 
 def _queue_tool_failure(call_id: str, func_name: str, func_args_str: str, exc: BaseException, turn: TurnController) -> None:
-    """Queue a tool failure. A disposed document or desktop ends the loop.
+    """Queue a tool failure. A disposed document ends the loop.
 
-    A closed document or disposed desktop is not a normal tool error. Turning
-    every exception into a JSON payload and queuing ``TOOL_DONE`` lets the loop
-    continue. ``is_disposal`` and a disposed ``ListenerBoundary`` are the
-    tool-boundary check; a bare ``RuntimeException`` from a live document is
-    not disposal.
+    A closed document is not a normal tool error. Turning every exception
+    into a JSON payload and queuing ``TOOL_DONE`` lets the loop continue.
+    ``is_disposal`` is the tool-boundary check; a bare ``RuntimeException``
+    from a live document is not disposal.
     """
     formatted = format_error_payload(exc)
-    if is_disposal(exc) or (isinstance(exc, ListenerBoundary) and exc.kind == "disposed"):
+    if is_disposal(exc):
         put_for_turn(turn, (StreamQueueKind.ERROR, formatted))
         return
     put_for_turn(turn, (StreamQueueKind.TOOL_DONE, call_id, func_name, func_args_str, json.dumps(formatted, default=str)))
@@ -1023,7 +1021,7 @@ def build_tool_execute_fn(
         # exfiltrating data via search queries, so web research asks for approval for the rest of the turn.
         if needs_mcp_ui and captured_turn is not None:
             captured_turn.external_mcp_result_seen = True
-        # execute_safe returns DOCUMENT_DISPOSED as a dict; returning that
+        # ToolRegistry.execute returns DOCUMENT_DISPOSED as a dict; returning that
         # JSON would queue TOOL_DONE and the loop would keep going on a
         # dead document. Raising DocumentDisposedError lets
         # ``_queue_tool_failure``'s ``is_disposal`` end the loop.
