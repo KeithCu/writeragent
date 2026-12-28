@@ -53,6 +53,7 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
+from plugin.writer.record_changes import redline_kinds_covering, redline_spans
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -2291,23 +2292,33 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
-def _anchor_without_layout(shape: Any) -> bool:
-    """True when a Writer shape's anchor has no layout frame.
+def _anchor_without_layout(doc: Any, shape: Any) -> bool:
+    """True when a Writer shape is not connected to an anchor frame.
 
     SwFmDrawPage::group and SwFmDrawPage::ungroup (sw/source/core/unocore/unodraw.cxx:843,868)
     both call SwDoc::ChgAnchor (sw/source/core/doc/docfly.cxx:805), which dereferences
     pOldAnchorFrame without a null check for AT_PARAGRAPH and AT_CHARACTER anchors.
-    GetCurPageStyle (sw/source/core/unocore/unocrsrhelper.cxx:966-983) returns an empty
-    PageStyleName when the anchor's content node has no layout frame, such as inside an
-    unused page style's header or footer or an unshown left/right/first region.
+    Two signals catch the disconnected states: GetCurPageStyle
+    (sw/source/core/unocore/unocrsrhelper.cxx:966-983) returns an empty PageStyleName when
+    the anchor's content node has no layout frame (for example, in an unused page style's
+    header or footer or an unshown left/right/first region), and a shape placed on an
+    Invisible* layer whose anchor is covered by a Delete redline is not connected to the
+    merged frame when tracked changes are hidden (IsAnchoredObjShown,
+    sw/source/core/layout/frmtool.cxx:1347).
     """
     if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) not in (AT_PARAGRAPH, AT_CHARACTER):
         return False
     anchor = uno_read(lambda: shape.getAnchor(), None)
-    return anchor is not None and uno_read(lambda: anchor.getPropertyValue("PageStyleName"), None) == ""
+    if anchor is None:
+        return False
+    if uno_read(lambda: anchor.getPropertyValue("PageStyleName"), None) == "":
+        return True
+    # Read redlines only for shapes already moved onto an invisible layer.
+    layer = uno_read(lambda: shape.getPropertyValue("LayerName"), "")
+    return layer.startswith("Invisible") and "Delete" in redline_kinds_covering(redline_spans(doc), anchor)
 
 
-def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
+def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
     """Refuse to group or ungroup Writer shapes that crash LibreOffice.
 
     Word text boxes: SwUndoDrawGroup / SwUndoDrawUnGroup (sw/source/core/undo/undraw.cxx) keep
@@ -2315,7 +2326,9 @@ def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **
     deletes those frames while the document uses them, crashing LibreOffice when the undo list
     is next emptied or the document closed (seen on 26.8.3). Locking undo does not avoid it.
 
-    Unrendered anchors: see _anchor_without_layout.
+    Disconnected anchors: SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:202-207) gives
+    the group the anchor of GetMark(0), so ChgAnchor checks only the lowest member in page
+    order (see _anchor_without_layout).
     """
     boxes = [
         f"{shape_name(box)} ({address})"
@@ -2329,16 +2342,11 @@ def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **
             code="INVALID_PARAM",
             **details,
         )
-    unrendered = [
-        f"{shape_name(shape)} ({addr})"
-        for addr, shape in addressed
-        if _anchor_without_layout(shape)
-    ]
-    if unrendered:
+    lowest_addr, lowest_shape = min(addressed, key=lambda item: int(item[0]))
+    if _anchor_without_layout(doc, lowest_shape):
         return make_tool_error(
-            f"Cannot {action} ({', '.join(unrendered)}) because the anchor is in a header, footer, or page style "
-            "that is not shown on any page, which crashes LibreOffice. Apply that page style or make that "
-            "header/footer shown on a page first.",
+            f"Cannot {action}: the anchor text of shape {shape_name(lowest_shape)} ({lowest_addr}) is not shown on any page, "
+            "which would crash LibreOffice. Show it first (show tracked changes, unfold the heading, or use the header or footer's page style).",
             code="INVALID_PARAM",
             **details,
         )
@@ -2451,7 +2459,7 @@ class GroupShapes(_AnyDocumentShapeTool):
                     code="INVALID_PARAM",
                     parameter="indices",
                 )
-            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
+            refusal = _group_crash_refusal(ctx.doc, "group", list(zip(addresses, resolved_shapes)), parameter="indices")
             if refusal is not None:
                 return refusal
         for shape in resolved_shapes:
@@ -3310,7 +3318,7 @@ class UngroupShape(_AnyDocumentShapeTool):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("ungroup", [(addr, shape)])
+            refusal = _group_crash_refusal(ctx.doc, "ungroup", [(addr, shape)])
             if refusal is not None:
                 return refusal
         names = [_child_name(child) for _idx, child in iter_children(shape)]
