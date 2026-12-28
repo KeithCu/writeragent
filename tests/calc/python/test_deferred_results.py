@@ -49,6 +49,19 @@ def test_two_cells_with_different_data_each_get_their_own() -> None:
     assert paired[1][1].grid == [[40.0], [41.0]]
 
 
+def test_same_call_hands_each_cell_its_own_grid() -> None:
+    """Two cells with the same formula and shown value each keep one of the stored grids."""
+    sheet = CalcSheetStub("Sheet1")
+    doc = CalcDocStub(sheets=[sheet])
+    formula = '=PY("[[1, random.random()]]")'
+    o1 = _origin(sheet, 0, 0, formula, 1.0)
+    o2 = _origin(sheet, 1, 0, formula, 1.0)
+    r1 = _result((), 1.0, [[1.0, 0.3]])
+    r2 = _result((), 1.0, [[1.0, 0.7]])
+    paired = list(results_for_cells(doc, [o1, o2], [r1, r2]))
+    assert {tuple(r.grid[0]) for _o, r in paired if r.grid} == {(1.0, 0.3), (1.0, 0.7)}
+
+
 def test_equal_data_gives_both_the_result() -> None:
     sheet = CalcSheetStub("Sheet1")
     doc = CalcDocStub(sheets=[sheet])

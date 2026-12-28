@@ -137,7 +137,8 @@ def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[Defe
 
     The call has the cell's data and returned the value the cell shows, so two cells with random code
     and the same data each keep their own draw when the corner differs. Calls with the same data and
-    the same corner share the newest result. Equal calls give equal output, so any of them will do.
+    the same corner are handed out one per cell, newest first, because random code can give each a
+    different tail; which of those cells made which call cannot be known.
     A cell with an argument that cannot be read is paired by the shown value alone, and only when no
     cell of this code can be read and it is the one cell showing that value; otherwise its old output
     is cleared, never left beside a new value.
@@ -147,7 +148,9 @@ def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[Defe
     rounds = bool(doc.getPropertyValue("CalcAsShown"))
     if rounds:
         results = [r._replace(args=(), shown=None) for r in results]
-    by_call = {(r.args, r.shown): r for r in results}
+    by_call: dict[tuple[ArgsKey, float | str | None], list[DeferredResult]] = {}
+    for r in results:
+        by_call.setdefault((r.args, r.shown), []).append(r)
     by_shown = {r.shown: r for r in results}
     reader = _ArgReader(doc)
     unread: list[tuple[FormulaOrigin, Any]] = []
@@ -157,8 +160,8 @@ def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[Defe
         args = None if rounds else reader.key(origin)
         if args is None:
             unread.append((origin, shown))
-        elif (args, shown) in by_call:
-            yield origin, by_call[args, shown]
+        elif calls := by_call.get((args, shown)):
+            yield origin, calls.pop() if len(calls) > 1 else calls[0]
     showing = Counter(shown for _origin, shown in unread)
     reason = _PRECISION_AS_SHOWN if rounds else _UNREADABLE_ARGUMENT
     for origin, shown in unread:

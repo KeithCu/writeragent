@@ -1674,7 +1674,7 @@ def test_filled_column_records_follow_a_row_insert(monkeypatch: pytest.MonkeyPat
 
 
 def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A copied formula whose neighbours equal another record of the same code gets that record."""
+    """A copied sheet whose neighbours equal the same-place record of the same code gets that record."""
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     sheet1 = CalcSheetStub("Sheet1")
     sheet2 = CalcSheetStub("Sheet2")
@@ -1690,16 +1690,20 @@ def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.
     sheet2.getCellByPosition(1, 0).setValue(10.0)
     sheet2.getCellByPosition(0, 1).setFormula(f'=PY("{code}")')
     sheet2.getCellByPosition(1, 1).setValue(99.0)
+    sheet1.getCellByPosition(0, 2).setFormula(f'=PY("{code}")')
+    sheet1.getCellByPosition(1, 2).setValue(10.0)
     origins = [
         FormulaOrigin(sheet1, sheet1.getCellByPosition(0, 0), "Sheet1", 0, 0),
         FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 0), "Sheet2", 0, 0),
         FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 1), "Sheet2", 1, 0),
+        FormulaOrigin(sheet1, sheet1.getCellByPosition(0, 2), "Sheet1", 2, 0),
     ]
     _spill.adopt_copied_spills(MagicMock(), doc, st, code, origins)
 
     assert ("Sheet2", 0, 0) in st.spills
     assert st.spills[("Sheet2", 0, 0)].values == st.spills[("Sheet1", 0, 0)].values
     assert ("Sheet2", 1, 0) not in st.spills
+    assert ("Sheet1", 2, 0) not in st.spills
 
 
 @pytest.mark.parametrize("used_end", [(2, 0), (3, 0), (1, 0)])

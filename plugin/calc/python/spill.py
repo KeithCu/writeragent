@@ -1182,24 +1182,27 @@ def write_spill_after_recalc(
 def adopt_copied_spills(ctx: Any, doc: Any, state: WorkbookState, code: str, origins: list[FormulaOrigin]) -> None:
     """Give a copied =PY() cell a record for the spill that was copied with it.
 
-    Copying a sheet or a block copies the spilled values but not their record, so they would count as
-    the user's cells and block the copy's own spill. Cells beside a formula without a record that equal
-    the remembered spill of another cell with the same code are such a copy. Call before writing any
-    spill of *code*, while the remembered values are still the ones that were copied.
+    Copying a sheet copies the spilled values but not their record. A cell without a record is
+    such a copy when a cell at the same place on another sheet has the same code and the same
+    remembered values. Equal values anywhere else may be the user's own, so they go through the
+    normal collision check. Call before writing any spill of *code*, while the remembered values
+    are still the ones that were copied.
     """
     for sheet, sheet_name in {o.sheet_name: (o.sheet, o.sheet_name) for o in origins}.values():
         if _used_end_delta(state, sheet, sheet_name) not in (None, (0, 0)):
             # Rows or columns were inserted or deleted: move the records before asking which cells have none.
             cleanup_orphans(state, sheet, doc=doc, sheet_name=sheet_name)
-    known = {(r.rows, r.cols, r.values) for r in state.spills.values() if r.code == code and r.rows * r.cols > 1 and r.values}
+    sheet_names = {name for name, _row, _col in state.spills}
     for origin in origins:
         key = (origin.sheet_name, origin.row, origin.col)
         if key in state.spills:
             continue
-        for rows, cols in {k[:2] for k in known}:
-            values = _rect_values(origin.sheet, origin.row, origin.col, rows, cols)
-            if (rows, cols, values) in known:
+        for name in sheet_names:
+            source = state.spills.get((name, origin.row, origin.col))
+            if source is None or source.code != code or source.rows * source.cols <= 1 or not source.values:
+                continue
+            if _rect_values(origin.sheet, origin.row, origin.col, source.rows, source.cols) == source.values:
                 _arm_sheet(ctx, doc, state, origin.sheet, origin.sheet_name)
-                state.spills[key] = SpillRecord(code=code, rows=rows, cols=cols, values=values)
+                state.spills[key] = SpillRecord(code=code, rows=source.rows, cols=source.cols, values=source.values)
                 persist_spill_registry(doc, state)
                 break
