@@ -434,12 +434,14 @@ def test_save_script_sends_requested_flag(monkeypatch):
     monkeypatch.setattr(em, "_write_parent", lambda msg, **_kw: written.append(dict(msg)))
     api = em.EditorApi()
 
-    api.save_script("MyScript", "x = 1", "user", True)
+    api.save_script("MyScript", "x = 1", "user", True, "", 7)
     api.save_script("MyScript", "x = 2")
+    api.delete_script("MyScript", "user", "", 8)
 
     assert written == [
-        {"type": "save_script", "name": "MyScript", "code": "x = 1", "origin": "user", "requested": True},
+        {"type": "save_script", "name": "MyScript", "code": "x = 1", "origin": "user", "requested": True, "request": 7},
         {"type": "save_script", "name": "MyScript", "code": "x = 2", "origin": "user", "requested": False},
+        {"type": "delete_script", "name": "MyScript", "origin": "user", "request": 8},
     ]
 
 

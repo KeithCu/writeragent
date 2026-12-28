@@ -485,14 +485,30 @@ class EditorApi:
         origin: str = "user",
         requested: bool = False,
         session_id: str = "",
+        request: int | None = None,
     ) -> None:
-        _write_parent(
-            {"type": "save_script", "name": name, "code": code, "origin": origin, "requested": bool(requested)},
-            session_id=session_id,
-        )
+        payload: dict[str, Any] = {
+            "type": "save_script",
+            "name": name,
+            "code": code,
+            "origin": origin,
+            "requested": bool(requested),
+        }
+        if request is not None:
+            payload["request"] = request
+        _write_parent(payload, session_id=session_id)
 
-    def delete_script(self, name: str, origin: str = "user", session_id: str = "") -> None:
-        _write_parent({"type": "delete_script", "name": name, "origin": origin}, session_id=session_id)
+    def delete_script(
+        self,
+        name: str,
+        origin: str = "user",
+        session_id: str = "",
+        request: int | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {"type": "delete_script", "name": name, "origin": origin}
+        if request is not None:
+            payload["request"] = request
+        _write_parent(payload, session_id=session_id)
 
     def select_script(self, name: str, session_id: str = "") -> None:
         _write_parent({"type": "select_script", "name": _js_str(name)}, session_id=session_id)

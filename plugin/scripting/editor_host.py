@@ -805,14 +805,7 @@ class PersistentEditor:
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]],
     ) -> None:
         load, on_save, on_closed = queued
-        if load.get("mode") == "run_script":
-            # The queued code was read before the save; read the script again so an old copy
-            # does not replace the text just saved.
-            doc = load.get("run_script_doc")
-            name, code = resolve_run_script_selection(
-                doc, build_xdl_script_picker_state(doc, get_user_scripts())
-            )
-            load = {**load, "code": code, "selected_script_name": name, "script_name": name}
+        load = _refresh_run_script_load(load)
         if state.stop_run is None:
             self.end_session(state.session_id, call_closed=True)
         else:
@@ -826,6 +819,7 @@ class PersistentEditor:
         if session_id_of(msg) and target_session is None:
             return
         requested = kind == "save_script" and msg.get("requested") is True and target_session is not None
+        request_id = msg.get("request") if kind in ("save_script", "delete_script") else None
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]] | None = None
 
         def _picker_send(reply: dict[str, Any]) -> None:
@@ -834,6 +828,8 @@ class PersistentEditor:
                 queued = self._take_pending(target_session)
                 if queued is not None:
                     reply = {**reply, "load_follows": True}
+            if request_id is not None:
+                reply = {**reply, "reply_to": request_id}
             if target_session is not None and target_session.mode == "run_script":
                 selected = reply.get("selected_script_name")
                 if isinstance(selected, str):
@@ -981,8 +977,15 @@ class PersistentEditor:
                 if not isinstance(result, dict):
                     result = {"type": "saved", "ok": True}
                 saved = bool(result.get("type") == "saved" or result.get("ok"))
-                queued = self._take_pending(captured) if saved else None
-                if saved and queued is not None:
+                if saved:
+                    queued = self._take_pending(captured)
+                else:
+                    queued = None
+                    if action != "run":
+                        # Clear a queued load when a save fails so a later unrelated save does not jump to it.
+                        with self._save_lock:
+                            captured._clear_pending()
+                if queued is not None:
                     # Tell the child not to unlock on saved when load is about to replace the buffer.
                     result = {**result, "load_follows": True}
                 _send_save(result, restore_token=prev_token if not saved else None)
@@ -1341,6 +1344,17 @@ def _register_load_session(
     return state, stamped
 
 
+def _refresh_run_script_load(load: dict[str, Any]) -> dict[str, Any]:
+    """Re-read the selected script for a ``run_script`` load after a prompt or save."""
+    if load.get("mode") != "run_script":
+        return load
+    doc = load.get("run_script_doc")
+    name, code = resolve_run_script_selection(
+        doc, build_xdl_script_picker_state(doc, get_user_scripts())
+    )
+    return {**load, "code": code, "selected_script_name": name, "script_name": name}
+
+
 def _activate_load(
     ipc_message: dict[str, Any],
     on_save: EditorSaveCallback,
@@ -1449,6 +1463,15 @@ def launch_monaco_editor(
         detail = _PERSISTENT_EDITOR.read_stderr_tail()
         msg = failure_message(_("The Python editor exited before it could load your code."), detail=detail)
         return _launch_fail(msg, "Python editor exited early")
+
+    # Re-read run_script before _activate_load ends the old session, and outside the
+    # IPC try block so a read failure leaves an open session untouched.
+    try:
+        ipc_message = _refresh_run_script_load(ipc_message)
+    except Exception:
+        if _PERSISTENT_EDITOR.focused() is None:
+            terminate_persistent_editor()
+        raise
 
     try:
         ipc_message = enrich_monaco_load_message(ipc_message)

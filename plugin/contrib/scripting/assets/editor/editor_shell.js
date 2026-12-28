@@ -46,6 +46,7 @@
   var followCodeRef = false;
   var requestedSave = false;
   var savePendingLoad = false;
+  var lockedSaveRequest = null;
   var runInFlight = false;
   var pollInFlight = false;
 
@@ -280,17 +281,18 @@
 
   // The host answers a requested save with load, which replaces the text, so anything typed
   // after the save was sent would be lost; lock in the same turn we send because a host ack leaves a gap.
-  function setSavePendingLoad(on) {
+  function setSavePendingLoad(on, requestId) {
     savePendingLoad = !!on;
+    lockedSaveRequest = savePendingLoad && requestId !== undefined && requestId !== null ? requestId : null;
     if (editor) {
       editor.setReadOnly(savePendingLoad);
     }
     updateDataBindingEnabled();
   }
 
-  function lockForRequestedSave() {
+  function lockForRequestedSave(requestId) {
     if (requestedSave) {
-      setSavePendingLoad(true);
+      setSavePendingLoad(true, requestId);
     }
     return requestedSave;
   }
@@ -340,7 +342,7 @@
                   requestedSave = false;
                 }
               } else if (msg.type === "scripts_list") {
-                if (!msg.load_follows) {
+                if (!msg.load_follows && lockedSaveRequest !== null && msg.reply_to === lockedSaveRequest) {
                   setSavePendingLoad(false);
                 }
               } else if (msg.type === "saved") {
@@ -356,8 +358,8 @@
                 if (isRunReply) {
                   setRunButtonRunning(false);
                 }
-                // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
-                if (msg.action !== "run") {
+                // A Run never takes the requested-Save lock, so only the Save's own reply, an untagged error, or the load releases it.
+                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
                   setSavePendingLoad(false);
                 }
                 var dataInput = getDataBindingInput();
@@ -399,8 +401,8 @@
                 if (!msg.action || msg.action === "run") {
                   setRunButtonRunning(false);
                 }
-                // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
-                if (msg.action !== "run") {
+                // A Run never takes the requested-Save lock, so only the Save's own reply, an untagged error, or the load releases it.
+                if (msg.action !== "run" && (msg.reply_to === undefined || msg.reply_to === null || lockedSaveRequest === null || msg.reply_to === lockedSaveRequest)) {
                   setSavePendingLoad(false);
                 }
                 setStatus(formatErrorMessage(msg), "error");
@@ -454,6 +456,7 @@
         applyUiChrome();
       }
     },
+    setSavePendingLoad: setSavePendingLoad,
     lockForRequestedSave: lockForRequestedSave,
     forgetRunSnapshot: forgetRunSnapshot
   };
