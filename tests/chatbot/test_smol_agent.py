@@ -24,8 +24,14 @@ from plugin.chatbot.sticky_reply import StickyReplyToUserTool
 from plugin.chatbot.memory import MemoryTool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
-from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model
-from plugin.contrib.smolagents.monitoring import Timing
+from plugin.contrib.smolagents.models import (
+    ChatMessage,
+    ChatMessageToolCall,
+    ChatMessageToolCallFunction,
+    MessageRole,
+    Model,
+)
+from plugin.contrib.smolagents.monitoring import LogLevel, Timing
 from plugin.contrib.smolagents.tools import Tool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.framework.log_redaction import register_known_secret
@@ -1960,6 +1966,107 @@ def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
     out = capsys.readouterr().out
     assert "key <redacted> here" in out
     assert "s3cr" not in out
+
+
+class _EchoSmolTool(Tool):
+    name = "echo"
+    description = "Echo a value."
+    inputs = {"text": {"type": "string", "description": "Text"}}
+    output_type = "string"
+
+    def forward(self, text: str) -> str:
+        return text
+
+
+class _StepLimitThenModel(Model):
+    """First generate is a tool call; the wrap-up generate then succeeds or fails."""
+
+    def __init__(self, wrap_up: ChatMessage | Exception) -> None:
+        super().__init__()
+        self._wrap_up = wrap_up
+        self.calls = 0
+
+    def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="echo", arguments={"text": "hi"}),
+                        id="c1",
+                        type="function",
+                    )
+                ],
+            )
+        if isinstance(self._wrap_up, Exception):
+            raise self._wrap_up
+        return self._wrap_up
+
+
+def _step_limit_agent(model: Model) -> ToolCallingAgent:
+    return ToolCallingAgent(
+        tools=[_EchoSmolTool()],
+        model=model,
+        max_steps=1,
+        verbosity_level=LogLevel.OFF,
+    )
+
+
+def test_failed_final_request_at_step_limit_is_an_error() -> None:
+    from plugin.chatbot.smol_agent import SmolAgentExecutor
+
+    ctx = SimpleNamespace(append_thinking_callback=None, status_callback=None, send_cancellation=None)
+    agent = _step_limit_agent(_StepLimitThenModel(RuntimeError("provider boom")))
+    result = SmolAgentExecutor(ctx).execute_safe(  # type: ignore[arg-type]
+        agent, "task", stop_message="stopped", error_prefix="failed"
+    )
+
+    assert isinstance(result, dict)
+    assert result["status"] == "error"
+    assert "provider boom" in result["message"]
+    assert "Error in generating final LLM output" in result["message"]
+
+
+def test_successful_wrap_up_at_step_limit_is_still_the_answer() -> None:
+    from plugin.chatbot.smol_agent import SmolAgentExecutor
+
+    ctx = SimpleNamespace(append_thinking_callback=None, status_callback=None, send_cancellation=None)
+    wrap_up = ChatMessage(role=MessageRole.ASSISTANT, content="real wrap-up answer")
+    agent = _step_limit_agent(_StepLimitThenModel(wrap_up))
+    result = SmolAgentExecutor(ctx).execute_safe(  # type: ignore[arg-type]
+        agent, "task", stop_message="stopped", error_prefix="failed"
+    )
+
+    assert str(result) == "real wrap-up answer"
+
+
+def test_run_smol_side_turn_failed_final_request_is_an_error() -> None:
+    from plugin.chatbot.smol_agent import run_smol_side_turn
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    ctx.append_thinking_callback = None
+    ctx.status_callback = None
+    with (
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_StepLimitThenModel(RuntimeError("provider boom"))),
+        patch("plugin.chatbot.smol_agent.get_config", return_value=1),
+    ):
+        out = run_smol_side_turn(
+            ctx,
+            query="topic",
+            history_text=None,
+            tools=[],
+            instructions="inst",
+            examples_key="deep_research",
+            status_message="Deep research...",
+            stop_message="Deep research stopped by user.",
+            error_prefix="Deep research failed",
+        )
+
+    assert out["status"] == "error"
+    assert "provider boom" in str(out.get("message") or "")
 
 
 def test_step_console_logger_masks_bracketed_known_secret_in_error(capsys):

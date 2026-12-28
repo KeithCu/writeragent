@@ -28,6 +28,7 @@ from plugin.calc.manipulator import (
     parse_then_by,
     refs_to_sheet,
     sort_cross_row_formula_cells,
+    sort_array_message,
     sort_merged_message,
     _pivot_blocking_structure,
     _pivot_overlapping_range,
@@ -925,6 +926,43 @@ def test_sort_range_merged_cells_names_first_merge():
     assert res.message == sort_merged_message("A1:B4", "Sheet1.A2:B2")
     assert "no rows moved" in res.message
     assert "merge_cells unmerge=true" in res.message
+
+
+def test_sort_range_array_formula_names_the_array():
+    manipulator, _mock_range = _sort_plan_mocks(
+        end_row=3,
+        formulas=(("{=SEQUENCE(3)}", "1"), ("{=SEQUENCE(3)}", "2"), ("{=SEQUENCE(3)}", "3")),
+        key_before=(("North",), ("South",), ("East",)),
+        key_after=(("North",), ("South",), ("East",)),
+    )
+    block = SimpleNamespace(StartColumn=0, StartRow=1, EndColumn=0, EndRow=3)
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+        patch.object(CellManipulator, "_array_block", return_value=block),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert res.message == sort_array_message("A1:B4", "Sheet1.A2:A4")
+    assert "no rows moved" in res.message
+    assert "array formula" in res.message
+
+
+def test_sort_range_one_cell_array_keeps_usual_no_op_message():
+    manipulator, _mock_range = _sort_plan_mocks(
+        end_row=3,
+        formulas=(("{=1}", "1"), ("North", "2"), ("East", "3")),
+        key_before=(("North",), ("South",), ("East",)),
+        key_after=(("North",), ("South",), ("East",)),
+    )
+    block = SimpleNamespace(StartColumn=0, StartRow=1, EndColumn=0, EndRow=1)
+    with (
+        patch("plugin.calc.manipulator.TableSortField", create=True),
+        patch("uno.Any"),
+        patch.object(CellManipulator, "_array_block", return_value=block),
+    ):
+        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
+    assert "array formula" not in res.message
+    assert "no rows moved" in res.message
 
 
 def test_quiet_probe_cleanup():
@@ -1935,6 +1973,31 @@ def test_ref_named_ranges_scans_global_and_all_sheet_scopes():
     )
 
     assert _ref_named_ranges(doc) == {("global", "G_BAD"), ("Sheet1", "L_BAD"), ("_Hidden", "H_BAD")}
+
+
+def test_merge_cells_warns_when_overlapping_pivot_block():
+    addr = SimpleNamespace(StartColumn=0, EndColumn=1, StartRow=3, EndRow=3, Sheet=0)
+    mock_range = MagicMock()
+    mock_range.getRangeAddress.return_value = addr
+    mock_sheet = _pivot_sheet("SalesPivot", (0, 2, 1, 10))
+    mock_range.getSpreadsheet.return_value = mock_sheet
+    mock_sheet.getCellRangeByPosition.return_value.getFormulaArray.return_value = (("Month", "Sales"),)
+    cursor = MagicMock()
+    cursor.getRangeAddress.return_value = addr
+    mock_sheet.createCursorByRange.return_value = cursor
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = mock_range
+
+    outcome = CellManipulator(bridge).merge_cells("A4:B4", center=False)
+    assert outcome.merged is True
+    assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in outcome.warnings)
+
+    beside = SimpleNamespace(StartColumn=3, EndColumn=4, StartRow=3, EndRow=3, Sheet=0)
+    mock_range.getRangeAddress.return_value = beside
+    cursor.getRangeAddress.return_value = beside
+    beside_outcome = CellManipulator(bridge).merge_cells("D4:E4", center=False)
+    assert beside_outcome.merged is True
+    assert beside_outcome.warnings == ()
 
 
 def test_merge_cells_refuses_single_cell():

@@ -12,10 +12,15 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from typing import Any, Callable, final
+from typing import Any, Callable
 
 from plugin.doc.text_helpers import get_document_directory
-from plugin.doc.udprops import get_document_property, remove_document_property, set_document_property
+from plugin.doc.udprops import (
+    get_document_property,
+    keep_unmodified,
+    remove_document_property,
+    set_document_property,
+)
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import reraise_if_disposed
@@ -73,45 +78,6 @@ def _reset_notebook_exec_count(target: Any) -> None:
 
 PYTHON_WORKBOOK_SESSION_PROP = "WriterAgentPythonSessionId"
 _SESSION_MODE_KEY = "scripting.python_session_mode"
-
-
-@final
-class _keep_unmodified:
-    """Restore ``isModified()`` after a session-property write or remove, only when it started clean.
-
-    Adding or removing ``WriterAgentPythonSessionId`` marks the document modified.
-    A file the user already edited stays dirty. A failed ``isModified()`` read counts as modified.
-    Implemented as a class rather than ``@contextmanager`` so any pyuno exception unwinding
-    through the ``with`` body is not rewritten by generator ``__exit__``.
-    """
-
-    _raw_doc: Any
-    _was_unmodified: bool
-
-    def __init__(self, raw_doc: Any) -> None:
-        self._raw_doc = raw_doc
-        self._was_unmodified = False
-
-    def __enter__(self) -> _keep_unmodified:
-        try:
-            self._was_unmodified = not bool(self._raw_doc.isModified())
-        except Exception:
-            log.debug("session_manager: isModified failed", exc_info=True)
-            self._was_unmodified = False
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: Any,
-    ) -> None:
-        if not self._was_unmodified:
-            return
-        try:
-            self._raw_doc.setModified(False)
-        except Exception:
-            log.debug("session_manager: setModified(False) failed", exc_info=True)
 
 
 def python_session_mode() -> str:
@@ -214,7 +180,7 @@ def _stored_session_prop(raw_doc: Any) -> str | None:
 def _retire_orphaned_unsaved_session(raw_doc: Any, url: str, existing: str | None) -> None:
     if not url or not existing:
         return
-    with _keep_unmodified(raw_doc):
+    with keep_unmodified(raw_doc):
         try:
             # Remove the property so next Save As continues to follow URL
             remove_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
@@ -259,7 +225,7 @@ def mint_document_key(doc: Any) -> str:
         return key
     raw_doc = unwrap_uno(doc)
     new_id = new_unsaved_document_key()
-    with _keep_unmodified(raw_doc):
+    with keep_unmodified(raw_doc):
         try:
             set_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP, new_id)
         except Exception:

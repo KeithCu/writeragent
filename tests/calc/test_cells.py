@@ -2117,6 +2117,22 @@ def test_merge_cells_aggregates_hidden_content():
         assert res["warnings"][0]["code"] == "MERGE_HIDES_CONTENT"
 
 
+def test_merge_cells_forwards_pivot_overwrite_warning():
+    from plugin.calc.manipulator import MergeOutcome
+
+    ctx = SimpleNamespace(doc=_editable_doc())
+    warning = {
+        "code": "PIVOT_TABLE_OVERWRITE",
+        "message": "Changed cells in pivot table 'SalesPivot' (A3:B11). pivot_table_refresh will overwrite those cells.",
+    }
+    with patch("plugin.calc.cells.CellManipulator") as manipulator_cls:
+        manipulator = manipulator_cls.return_value
+        manipulator.merge_cells.return_value = MergeOutcome(True, 0, [], (warning,))
+        res = calc_tool("merge_cells").execute_safe(ctx, range=["A4:B4"])
+        assert res["status"] == "ok"
+        assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in res.get("warnings", []))
+
+
 def test_merge_cells_refuses_when_calc_did_not_merge():
     from plugin.calc.manipulator import MergeOutcome
 
@@ -2703,7 +2719,7 @@ def test_core_calc_schema_defaults_match_runtime(tool_name, base_kwargs):
         ):
             inspector_cls.return_value.read_range.return_value = [[{"address": "A1", "value": 1}]]
             manipulator = manipulator_cls.return_value
-            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[])
+            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[], warnings=())
             manipulator.delete_structure.return_value = {"message": "deleted"}
             manipulator.insert_structure.return_value = {"message": "inserted"}
             res = tool.execute(ctx, **base_kwargs, **extra_kwargs)

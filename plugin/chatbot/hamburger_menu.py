@@ -162,6 +162,6 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
                 # get the sidebar frame.
                 from plugin.app import dispatch_command
 
-                dispatch_command(action_name)
+                dispatch_command(action_name, ctx)
     except Exception as e:
         log.exception("show_hamburger_menu failed: %s", e)

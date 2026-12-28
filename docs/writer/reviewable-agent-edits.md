@@ -460,7 +460,10 @@ boundaries outside the changed words do not move:
   undo group, rolling the edit back with `OBJECT_IN_REPLACE_RANGE` or `OBJECT_IN_ANCHOR_RANGE` if
   any direct break, page style, or positive page-number offset was not restored — in `all_matches`,
   a same-count style-change break-loss rolls back the whole batch atomically because LibreOffice
-  cannot undo inside an open compound undo context; the first block's break and page style are kept)
+  cannot undo inside an open compound undo context; the first block's break and page style are kept.
+  When a `full_document` rewrite changes the paragraph count, a later paragraph's break is kept if
+  its line survives with the same style, or if it falls in a changed run that has as many new lines
+  as old ones and at least one other line survives; otherwise the write is refused)
   and formatted tables
   (formulas or values, header rows, borders, backgrounds, margins, alignment), including leading
   tables (`OBJECT_IN_REPLACE_RANGE`), plus sections with columns or indents (`SECTION_BOUNDARY`),

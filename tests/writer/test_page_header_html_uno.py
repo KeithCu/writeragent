@@ -3058,6 +3058,27 @@ def test_refused_header_write_keeps_undo_and_auto_height_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_header_rewrite_clears_text_after_leading_section_uno(ctx, doc):
+    """A header that starts with a section still loses the old lines after a rewrite, and keeps the frame."""
+    assert _set(doc, ctx, "header", "<p>Sec line</p><p>Old A</p><p>Old B</p>")["status"] == "ok"
+    header = _region_text(doc, "header")
+    _add_frame(doc, header, header.getEnd(), "Fr", AT_PARAGRAPH)
+    sec_cur = header.createTextCursor()
+    sec_cur.gotoStart(False)
+    sec_cur.gotoEndOfParagraph(True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("LeadSec")
+    header.insertTextContent(sec_cur, sec, True)
+    res = _set(doc, ctx, "header", "<p>New</p>")
+    assert res["status"] == "ok", res
+    text = header.getString()
+    assert "New" in text, repr(text)
+    assert "Old A" not in text and "Old B" not in text and "Sec line" not in text, repr(text)
+    assert _shape_names(doc) == ["Fr"], _shape_names(doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_rewrite_clears_fieldmark_beside_watermark_uno(ctx, doc):
     assert _set(doc, ctx, "header", "<p>Hello </p>")["status"] == "ok"
     _set_watermark(doc, ctx)

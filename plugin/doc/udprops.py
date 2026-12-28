@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, final
 
 import uno
 
@@ -25,6 +25,45 @@ from plugin.framework.errors import (
 )
 
 log = logging.getLogger(__name__)
+
+
+@final
+class keep_unmodified:
+    """Restore ``isModified()`` after a user-defined property write, only when it started clean.
+
+    Adding or removing a user-defined property marks the document modified.
+    A file the user already edited stays dirty. A failed ``isModified()`` read counts as modified.
+    Implemented as a class rather than ``@contextmanager`` so any pyuno exception unwinding
+    through the ``with`` body is not rewritten by generator ``__exit__``.
+    """
+
+    _raw_doc: Any
+    _was_unmodified: bool
+
+    def __init__(self, raw_doc: Any) -> None:
+        self._raw_doc = raw_doc
+        self._was_unmodified = False
+
+    def __enter__(self) -> keep_unmodified:
+        try:
+            self._was_unmodified = not bool(self._raw_doc.isModified())
+        except Exception:
+            log.debug("udprops: isModified failed", exc_info=True)
+            self._was_unmodified = False
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        if not self._was_unmodified:
+            return
+        try:
+            self._raw_doc.setModified(False)
+        except Exception:
+            log.debug("udprops: setModified(False) failed", exc_info=True)
 
 
 def _user_defined_property_exists(props: Any, name: str) -> bool:

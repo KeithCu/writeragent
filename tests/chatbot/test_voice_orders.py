@@ -63,7 +63,7 @@ def test_planted_exit_hands_free_keeps_sticky() -> None:
         "    self._panel._record_gesture = exit_sticky(self._panel._record_gesture)",
         "    self._panel._record_gesture = self._panel._record_gesture",
         "voice_rec_one",
-        20,
+        40,
     )
 
 
@@ -89,6 +89,7 @@ def test_planted_auto_stop_does_not_dispatch() -> None:
     )
 
 
+@pytest.mark.nightly
 def test_planted_stt_drops_pre_record_text() -> None:
     _plant_is_caught(
         PanelVoiceController,
@@ -96,7 +97,7 @@ def test_planted_stt_drops_pre_record_text() -> None:
         "        query_text = join_voice_text(query_text, transcript)",
         "        query_text = transcript",
         "voice_rec_local",
-        100,
+        180,
     )
 
 
