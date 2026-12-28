@@ -26,6 +26,7 @@ from collections.abc import Iterator
 import pytest
 
 from scripts.benchmark_compute_service import (
+    HEALTH_LIMIT_MS,
     HealthMonitor,
     ManagedBenchmarkServer,
     RequestResponse,
@@ -40,7 +41,6 @@ _CELLS = int(os.environ.get("WRITERAGENT_STORM_CELLS", "10"))
 _SHARED_DOCS = 4
 _SHARED_CELLS = 30
 _CELL_SEC = 0.25
-_HEALTH_LIMIT_MS = 2000.0  # the Dockerfile's health check gives up after 2 s
 
 _ISOLATED = "import time\ntime.sleep({sec})\nresult = sum(row[0] for row in data.values) + {i}\n"
 # A running total: a lost, doubled or reordered cell of the document changes every value after it.
@@ -109,7 +109,7 @@ def test_storm_answers_every_cell_and_health_stays_up(base_url: str) -> None:
 
     assert seen == {"right": _DOCS * _CELLS + _SHARED_DOCS * _SHARED_CELLS}
     assert health.probes_total > 0 and not health.failures
-    assert health.max_ms < _HEALTH_LIMIT_MS
+    assert health.max_ms < HEALTH_LIMIT_MS
 
 
 @pytest.mark.slow
