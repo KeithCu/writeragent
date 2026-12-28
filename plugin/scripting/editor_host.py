@@ -419,6 +419,8 @@ class EditorSessionState:
     pending_on_save: EditorSaveCallback | None = None
     pending_on_closed: Callable[[], None] | None = None
     stop_run: Callable[[], None] | None = None
+    # Reusing this session_id bumps generation so a close captured before the reuse cannot end the new buffer.
+    generation: int = 0
     extra: dict[str, Any] = field(default_factory=dict)
 
     def _clear_pending(self) -> None:
@@ -465,6 +467,8 @@ class PersistentEditor:
         self._save_tokens: dict[tuple[str, str], object] = {}
         self._flush_event: threading.Event | None = None
         self._flush_seq: int = 0
+        self._unfinished_flush_seq: int | None = None
+        self._stale_before_flush: set[str] = set()
 
         self.sessions: dict[str, EditorSessionState] = {}
         self.focused_id: str | None = None
@@ -545,6 +549,8 @@ class PersistentEditor:
         with self._stdin_lock:
             self._proc = proc
             self._stderr_tail = tail
+        self._unfinished_flush_seq = None
+        self._stale_before_flush.clear()
         self._ready_event.clear()
         run_in_background(self._read_loop, proc, tail, name="editor-pipe-reader", dedicated=True)
 
@@ -658,6 +664,8 @@ class PersistentEditor:
         deliver its remaining frames. Returns ``False`` only when the ceiling
         passed and ``flushed`` never arrived. A missing window, failed send, or
         silent child returns ``True`` so the open path is unchanged for them.
+        After a ceiling miss, ``closed`` and ``dirty`` frames for a session
+        reused since they were sent are ignored until the matching ``flushed``.
         """
         if not self.is_running or self.focused() is None:
             return True
@@ -665,6 +673,8 @@ class PersistentEditor:
         self._flush_seq += 1
         seq = self._flush_seq
         self._flush_event = done
+        self._unfinished_flush_seq = None
+        self._stale_before_flush.clear()
         try:
             self.send({"type": "flush", "seq": seq})
         except Exception:
@@ -687,8 +697,18 @@ class PersistentEditor:
             idle += max(wait_sec, time.monotonic() - t0)
         if done.is_set() or time.monotonic() < wall_deadline:
             return True
+        if self._flush_seq == seq:
+            self._unfinished_flush_seq = seq
         log.warning("editor_host: flush not answered within the %.1fs wall-clock limit", wall_limit)
         return False
+
+    def note_session_reopened(self, session_id: str) -> None:
+        """Ignore leftover pre-flush closed/dirty frames for *session_id* until flushed arrives."""
+        if self._unfinished_flush_seq is not None:
+            self._stale_before_flush.add(session_id)
+
+    def _is_stale_before_flush(self, session_id: str) -> bool:
+        return self._unfinished_flush_seq is not None and session_id in self._stale_before_flush
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -902,8 +922,12 @@ class PersistentEditor:
 
     def _on_dirty(self, msg: dict[str, Any]) -> None:
         state = self.resolve_incoming(msg)
-        if state is not None:
-            state.dirty = bool(msg.get("dirty"))
+        if state is None:
+            return
+        if self._is_stale_before_flush(state.session_id):
+            log.info("editor_host: ignored stale dirty before flush for session_id=%s", state.session_id)
+            return
+        state.dirty = bool(msg.get("dirty"))
 
     def _save_superseded(self, token_key: tuple[str, str], token: object) -> bool:
         """True when a newer save of *token_key* replaced *token*, or its session ended. Call with _save_lock held."""
@@ -1071,18 +1095,29 @@ class PersistentEditor:
     def _on_close(self, msg: dict[str, Any]) -> None:
         log.info("editor_host: received closed")
         state = self.resolve_incoming(msg)
-        captured_id = state.session_id if state is not None else ""
-        captured_on_closed = state.on_closed if state is not None else None
+        if state is None:
+            return
+        if self._is_stale_before_flush(state.session_id):
+            log.info("editor_host: ignored stale closed before flush for session_id=%s", state.session_id)
+            return
+        captured_state = state
+        captured_id = state.session_id
+        captured_gen = state.generation
+        captured_on_closed = state.on_closed
 
         def _handle_close() -> None:
+            current = self.lookup(captured_id)
+            # The frame named this session before a reuse or end; applying it now would tear down the live buffer.
+            if current is None or current is not captured_state or current.generation != captured_gen:
+                log.info("editor_host: ignored stale closed for reopened or ended session_id=%s", captured_id)
+                return
             try:
                 if captured_on_closed is not None:
                     captured_on_closed()
             except Exception:
                 log.exception("Editor on_closed failed")
             finally:
-                if captured_id:
-                    self.end_session(captured_id, call_closed=False)
+                self.end_session(captured_id, call_closed=False)
 
         self._run_on_main(_handle_close, "Editor close handler")
 
@@ -1093,6 +1128,8 @@ class PersistentEditor:
     def _on_flushed(self, msg: dict[str, Any]) -> None:
         if msg.get("seq") != self._flush_seq:
             return
+        self._unfinished_flush_seq = None
+        self._stale_before_flush.clear()
         done = self._flush_event
         if done is not None:
             done.set()
@@ -1344,11 +1381,14 @@ def _register_load_session(
     ipc_message.pop("doc", None)
 
     if existing is not None:
+        # Mark before mutating so a leftover closed/dirty cannot land on the reused buffer.
+        _PERSISTENT_EDITOR.note_session_reopened(existing.session_id)
         existing.on_save = on_save
         existing.on_closed = on_closed
         existing.target = target
         existing.mode = mode
         existing.dirty = False
+        existing.generation += 1
         existing.extra.pop(_REPLACE_CONFIRMED, None)
         # Reuse makes this target current, so any queued switch is cancelled;
         # a pending load left here would be applied by a later unrelated save.
