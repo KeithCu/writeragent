@@ -629,7 +629,7 @@ class PretendAgent:
             elif kind == 4:
                 self._ask_permission(wait=self.sched.choose(2, "perm_wait") == 0, title=f"perm-{question}-{piece_i}", prompt=rec)
             elif kind == 5:
-                self._ask_fs()
+                self._ask_fs(rec)
             elif kind == 6:
                 self._write_junk()
             else:
@@ -825,24 +825,26 @@ class PretendAgent:
             }
         )
         rec.swallowed = not delivered
+        # A split write can take up to a second, and WriterAgent can only answer
+        # once the whole line has arrived.
         rec.asked_at = self.sched.now
         if wait:
             while self.alive and not event.is_set():
-                if self.current_prompt is not None and self.current_prompt.cancel_count:
+                if prompt is not None and prompt.cancel_count:
                     break
                 event.wait(0.2)
 
-    def _ask_fs(self) -> None:
+    def _ask_fs(self, prompt: PromptRecord) -> None:
         req_id = self.next_agent_id
         self.next_agent_id += 1
         event = self.sched.threading_facade(passthrough=True).Event()
         self.pending_client[req_id] = {"event": event, "msg": None}
-        req = FsRequest(pid=self.pid, req_id=req_id, agent=self, prompt=self.current_prompt)
+        req = FsRequest(pid=self.pid, req_id=req_id, agent=self, prompt=prompt)
         self.world.fs_requests.append(req)
         delivered = self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": "fs/read_text_file", "params": {"path": "/tmp/nope"}})
         req.swallowed = not delivered
         while self.alive and not event.is_set():
-            if self.current_prompt is not None and self.current_prompt.cancel_count:
+            if prompt.cancel_count:
                 break
             event.wait(0.2)
 
@@ -1015,7 +1017,9 @@ def _fake_agy_log(self: Any) -> tuple[str | None, bool]:
 
 def _bind_box(acp: AcpWorld, box: dict[str, Any]) -> None:
     title = str(box.get("description") or "").split("\n", 1)[0]
-    for rec in acp.permissions.values():
+    # Handshake titles such as session-perm-1000 repeat across agents, so bind
+    # the newest unmatched permission with that title.
+    for rec in reversed(acp.permissions.values()):
         if rec.title == title and rec.box is None:
             rec.box = box
             return
@@ -1568,14 +1572,17 @@ def check_acp_world(acp: AcpWorld) -> None:
     for (_pid, req_id), rec in acp.permissions.items():
         send = None if rec.prompt is None else _send_for_question(acp, rec.prompt.question)
         if send is None:
-            send = next(
-                (
-                    item
-                    for item in acp.chat_world.sends
-                    if item.started_at - 1e-9 <= rec.asked_at <= (item.ended_at if item.ended_at is not None else rec.asked_at) + 1e-9
-                ),
-                None,
-            )
+            # Handshake permissions have no prompt. One send can end at the
+            # instant the next starts, so prefer the send whose question is
+            # that of the agent's next prompt at or after asked_at.
+            hits = [
+                item
+                for item in acp.chat_world.sends
+                if item.started_at - 1e-9 <= rec.asked_at <= (item.ended_at if item.ended_at is not None else rec.asked_at) + 1e-9
+            ]
+            nxt = next((p for p in rec.agent.prompts if p.started_at + 1e-9 >= rec.asked_at), None)
+            send = next((item for item in hits if nxt is not None and item.question == nxt.question), hits[-1] if hits else None)
+        owner = rec.prompt or (None if send is None else next((p for p in acp.prompts if p.question == send.question), None))
         died_at = next((when for when, pid in acp.deaths if pid == rec.agent.pid), None)
         if rec.swallowed:
             if rec.answers:
@@ -1602,7 +1609,7 @@ def check_acp_world(acp: AcpWorld) -> None:
         box = rec.box
         closed_at = None if box is None or box.get("closed_at") is None else float(box["closed_at"])
         prompt_ended_first = closed_at is not None and (
-            (rec.prompt is not None and rec.prompt.ended_at is not None and rec.prompt.ended_at <= closed_at + 1e-9)
+            (owner is not None and owner.ended_at is not None and owner.ended_at <= closed_at + 1e-9)
             or (send is not None and send.ended_at is not None and send.ended_at <= closed_at + 1e-9)
         )
         death_first = died_at is not None and (closed_at is None or died_at <= closed_at + 1e-9)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import types
+from unittest.mock import patch
 
 import pytest
 
@@ -254,6 +255,20 @@ def test_delivery_record_matches_whole_stdout_lines() -> None:
 def test_permission_asked_as_agent_exits_after_stop() -> None:
     # The agent asks after Stop and exits in the same instant, so no answer is due.
     _run_scenario("killed", (225,))
+
+
+def test_handshake_permission_owner_follows_next_prompt() -> None:
+    orig = PretendAgent._choose_plans
+
+    def ask_in_handshake(self: PretendAgent) -> None:
+        orig(self)
+        if self.session_plan == "ok":
+            self.session_plan = "permission"
+        if self.model_plan == "ok":
+            self.model_plan = "permission"
+
+    with patch.object(PretendAgent, "_choose_plans", ask_in_handshake):
+        _run_scenario("faults", (27, 59))
 
 
 def test_planted_model_never_sent() -> None:
