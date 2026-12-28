@@ -89,7 +89,8 @@ project does not turn it on for these tests.
     so lifting an inner `<ol>`/`<ul>` and writing it back restores `NumberingLevel`
     instead of flattening sub-items to level 0. A table-cell list read omits that
     token, so write-back shifts later items by the first item's kept level when
-    they also have no level token.
+    they also have no level token, but only when the written list has one item
+    or as many items as it replaces (`first_block_layout`).
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
     `NumberingIsNumber=False` on write-back. A list paragraph written without

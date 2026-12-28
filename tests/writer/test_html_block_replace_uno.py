@@ -934,34 +934,40 @@ def _checkbox_para_text(doc: Any) -> tuple[str, list[tuple[str, str]]]:
     return str(para.getString() or ""), portions
 
 
-def _seed_checkbox_yes(ctx: Any, doc: Any) -> None:
+def _seed_checkbox_paragraph(ctx: Any, doc: Any, text_value: str, box_at: int) -> None:
     text = doc.getText()
     text.setString("")
-    text.insertString(text.createTextCursor(), " Yes", False)
+    text.insertString(text.createTextCursor(), text_value, False)
     para = next(iter_elements(text.createEnumeration()))
     para.setPropertyValue("ParaStyleName", "Text body")
     start = text.createTextCursor()
     start.gotoStart(False)
+    if box_at:
+        start.goRight(box_at, False)
     doc.getCurrentController().select(start)
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:CheckBoxFormField")
+
+
+def _write_checkbox_block(tool_ctx: Any, doc: Any, *, replace_yes: str | None = None) -> tuple[str, list[tuple[str, str]]]:
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    block = html[html.find("<p") : html.find("</p>") + 4]
+    content = block.replace("Yes", replace_yes) if replace_yes is not None else block
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=block, content=content)
+    assert wrote.get("status") == "ok", wrote
+    return _checkbox_para_text(doc)
 
 
 @native_test
 @with_native_doc("writer")
 def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> None:
-    """Writing a checkbox paragraph back keeps one ordinary blank after the field."""
+    """Writing a checkbox paragraph back keeps the field, one blank, and inline bold."""
     tool_ctx = native_writer_tool_context(doc, ctx)
     for new_word, expected in (("Yes", " Yes"), ("Yes, please", " Yes, please")):
-        _seed_checkbox_yes(ctx, doc)
+        _seed_checkbox_paragraph(ctx, doc, " Yes", 0)
         before_text, before_portions = _checkbox_para_text(doc)
         assert before_text == " Yes", before_text
         assert before_portions[0][0] == "TextFieldStartEnd", before_portions
-        html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
-        block = html[html.find("<p") : html.find("</p>") + 4]
-        content = block.replace("Yes", new_word)
-        wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=block, content=content)
-        assert wrote.get("status") == "ok", wrote
-        after_text, after_portions = _checkbox_para_text(doc)
+        after_text, after_portions = _write_checkbox_block(tool_ctx, doc, replace_yes=new_word)
         assert after_text == expected, (after_text, after_portions)
         assert after_portions[0][0] == "TextFieldStartEnd", after_portions
         assert after_portions[1] == ("Text", expected), after_portions
@@ -969,3 +975,44 @@ def test_checkbox_blank_write_back_keeps_one_space_uno(ctx: Any, doc: Any) -> No
         undone_text, undone_portions = _checkbox_para_text(doc)
         assert undone_text == " Yes", undone_text
         assert undone_portions[0][0] == "TextFieldStartEnd", undone_portions
+
+    _seed_checkbox_paragraph(ctx, doc, "     Yes", 4)
+    before_text, before_portions = _checkbox_para_text(doc)
+    assert before_text == "     Yes", before_text
+    assert any(kind == "TextFieldStartEnd" for kind, _text in before_portions), before_portions
+    after_text, after_portions = _write_checkbox_block(tool_ctx, doc)
+    assert after_text == "     Yes", (after_text, after_portions)
+    assert any(kind == "TextFieldStartEnd" for kind, _text in after_portions), after_portions
+    text_bits = [text for kind, text in after_portions if kind == "Text"]
+    assert text_bits[0] == "    ", after_portions
+    assert text_bits[-1] == " Yes", after_portions
+
+    _seed_checkbox_paragraph(ctx, doc, " Yes and more", 0)
+    para = next(iter_elements(doc.getText().createEnumeration()))
+    text_portion = next(
+        portion
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text" and str(portion.getString() or "").startswith(" ")
+    )
+    bold = doc.getText().createTextCursorByRange(text_portion.getStart())
+    bold.goRight(4, True)
+    bold.setPropertyValue("CharWeight", 150.0)
+    html = GetDocumentContent().execute(tool_ctx, scope="full").get("content") or ""
+    block = html[html.find("<p") : html.find("</p>") + 4]
+    wrote = ApplyDocumentContent().execute(tool_ctx, target="search", old_content=block, content=block)
+    assert wrote.get("status") == "ok", wrote
+    after_text, after_portions = _checkbox_para_text(doc)
+    assert after_text == " Yes and more", (after_text, after_portions)
+    assert after_portions[0][0] == "TextFieldStartEnd", after_portions
+    para = next(iter_elements(doc.getText().createEnumeration()))
+    text_portions = [
+        portion
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "Text"
+    ]
+    assert text_portions, after_portions
+    yes_portion = next(p for p in text_portions if "Yes" in str(p.getString() or ""))
+    assert float(yes_portion.getPropertyValue("CharWeight")) == 150.0, after_portions
+    blanks = [text for kind, text in after_portions if kind == "Text" and text[:1] in (" ", "\xa0")]
+    assert len(blanks) == 1 and blanks[0].startswith((" ", "\xa0")), after_portions
+    assert "\xa0Yes" not in after_text and "  Yes" not in after_text, after_text
