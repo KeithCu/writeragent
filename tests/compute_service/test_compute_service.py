@@ -2204,7 +2204,20 @@ def test_timeout_after_a_long_queue_is_not_a_cell_result(extra: dict[str, Any], 
     assert reply["code"] == expected_code
     if expected_status == "504":
         assert reply["id"] == "late"
-        assert "waited 57 s" in reply["error"]
+        assert "started 57 s late" in reply["error"]
+
+
+def test_alarm_sec_is_not_sent_on_error_dict_reply() -> None:
+    """_handle_execute removes the internal alarm_sec key even when the reply is not a late timeout."""
+
+    def crashed(**_kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "alarm_sec": 3, "code": "WORKER_CRASHED", "error": "died"}
+
+    app = create_wsgi_app(ComputeSettings(), execute_fn=crashed)
+    body = json.dumps({"id": "x", "code": "result = 1", "timeout_ms": 60_000}).encode()
+    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
+    assert status.startswith("500")
+    assert "alarm_sec" not in reply
 
 
 def test_result_json_worker_fault_bytes_are_forwarded_at_200() -> None:

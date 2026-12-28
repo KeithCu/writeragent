@@ -874,9 +874,9 @@ def _handle_execute(
     alarm_sec = result_payload.pop("alarm_sec", None)
     budget = admission.deadline.budget_sec
     # Collabora keeps a 200 as the cell's result. With session_reset the 200 stays: coolwsd passes that
-    # flag on only from a 200, and it makes every cell run again anyway.
+    # flag on only from a 200, and the AddIn normally runs every shared cell again on it.
     if alarm_sec is not None and alarm_sec < budget and result_payload.get("code") == ec.EXECUTION_TIMEOUT and not result_payload.get("session_reset"):
-        return _error(start_response, ec.TIMEOUT_AFTER_QUEUE, f"The compute service was busy: this cell waited {budget - alarm_sec:.0f} s and had only {alarm_sec} s left to run.", req_id=req_id)
+        return _error(start_response, ec.TIMEOUT_AFTER_QUEUE, f"This cell started {budget - alarm_sec:.0f} s late and had only {alarm_sec} s left to run.", req_id=req_id)
     return _send_execution_result(start_response, result_payload, req_id)
 
 
