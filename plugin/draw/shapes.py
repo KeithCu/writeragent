@@ -2255,6 +2255,10 @@ def _run_upsert_shape(
     return make_tool_error("Unknown action: '%s'. Must be 'create' or 'edit'" % action)
 
 
+# SdrObject::GetVertexGluePoint (svx/source/svdraw/svdobj.cxx) numbers the default glue points.
+_GLUE_SIDES = {"top": 0, "right": 1, "bottom": 2, "left": 3}
+
+
 class ConnectShapes(_AnyDocumentShapeTool):
     """Connect two shapes with a connector."""
 
@@ -2272,6 +2276,9 @@ class ConnectShapes(_AnyDocumentShapeTool):
             "line_color": color_param("Color of the connector line"),
             "line_width": {"type": "integer", "description": "Line width, 1/100 mm"},
             **_ARROWHEAD_PROPERTIES,
+            "start_side": {"type": "string", "enum": list(_GLUE_SIDES), "description": "StartGluePointIndex side. Omit to auto-route."},
+            "end_side": {"type": "string", "enum": list(_GLUE_SIDES), "description": "EndGluePointIndex side. Omit to auto-route."},
+            "LineStyle": {"type": "string", "enum": ["SOLID", "DASH"], "description": "Connector LineStyle."},
         },
         "required": ["start", "end"],
     }
@@ -2315,8 +2322,28 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
     try:
         shape.setPropertyValue("StartShape", start_shape)
         shape.setPropertyValue("EndShape", end_shape)
+        # Binding a shape resets its glue point to automatic, so the sides are set afterwards.
+        for side_param, glue_prop in (("start_side", "StartGluePointIndex"), ("end_side", "EndGluePointIndex")):
+            side = kwargs.get(side_param)
+            if side is not None:
+                shape.setPropertyValue(glue_prop, _GLUE_SIDES[side])
 
         failed_props = _apply_shape_properties(shape, kwargs)
+        line_style = kwargs.get("LineStyle")
+        if line_style is not None:
+            shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", line_style))
+        if line_style == "DASH":
+            # The default LineDash has 0.2 mm segments, which read as a solid line.
+            dash = uno.createUnoStruct(
+                "com.sun.star.drawing.LineDash",
+                Style=_drawing_enum("DashStyle", "RECT"),
+                Dots=0,
+                DotLen=0,
+                Dashes=1,
+                DashLen=200,
+                Distance=150,
+            )
+            shape.setPropertyValue("LineDash", dash)
         conn_name = ensure_shape_name(page, shape)
         if writer and ctx.doc.hasControllersLocked() is not True:
             _sync_writer_connector(ctx.doc, shape)

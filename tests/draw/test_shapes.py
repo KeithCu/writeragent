@@ -1836,6 +1836,46 @@ def test_shape_connect_prepare_keeps_arrowhead_params():
     assert not prep.ignored
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"start_side": "bottom", "end_side": "top"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 0}),
+        ({"start_side": "right"}, {"StartGluePointIndex": 1}),
+        ({"end_side": "left"}, {"EndGluePointIndex": 3}),
+        ({"LineStyle": "DASH"}, {"LineStyle": "DASH", "LineDash": 200}),
+        ({"LineStyle": "SOLID"}, {"LineStyle": "SOLID"}),
+        ({}, {}),
+    ],
+)
+def test_shape_connect_glue_sides_and_line_style(extra, expected):
+    ends = [MagicMock(), MagicMock()]
+    conn = MagicMock()
+    page = MagicMock()
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
+        "plugin.draw.shapes.create_shape", return_value=conn
+    ), patch("plugin.draw.shapes._apply_shape_properties", return_value=[]), patch(
+        "plugin.draw.shapes._lookup_ref", side_effect=[(0, ends[0], page, None), (1, ends[1], page, None)]
+    ), patch("plugin.draw.shapes.ensure_shape_name", return_value="C"), patch(
+        "uno.Enum", side_effect=lambda _name, member: member
+    ), patch("uno.createUnoStruct", side_effect=lambda _name, **kw: SimpleNamespace(**kw)):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        doc = MagicMock()
+        doc.supportsService.return_value = False
+        res = ConnectShapes().execute(MagicMock(doc=doc), start=0, end=1, **extra)
+
+    assert res["status"] == "ok"
+    calls = [c.args for c in conn.setPropertyValue.call_args_list]
+    names = [name for name, _value in calls]
+    written = {name: value for name, value in calls if name not in ("StartShape", "EndShape")}
+    if "LineDash" in written:
+        written["LineDash"] = written["LineDash"].DashLen
+    assert written == expected
+    # Binding a shape resets its glue point, so every side must be written after both ends.
+    for glue_prop in ("StartGluePointIndex", "EndGluePointIndex"):
+        if glue_prop in names:
+            assert names.index(glue_prop) > names.index("EndShape")
+
+
 def test_apply_shape_properties_zero_black_and_empty_omitted():
     shape = MagicMock()
     shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
