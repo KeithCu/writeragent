@@ -1700,9 +1700,9 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
         ("save", "the saved file differs after reload"): (
             "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_edit_end_points shape_edit_text shape_edit_fill shape_edit_outline "
+            "shape_create_polygon shape_edit_end_points shape_edit_text "
             "shape_edit_font shape_edit_flip shape_stack_back shape_stack_front shape_many_create "
-            "shape_many_mixed shape_many_fail shape_connect shape_diagram_horizontal_flow "
+            "shape_many_mixed shape_connect shape_diagram_horizontal_flow "
             "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom shape_group shape_ungroup "
             "chart_titles image_alt_text math_insert_latex math_insert_mathml"
         ),
@@ -1721,7 +1721,7 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
             "shape_many_fail"
         ),
         ("save", "the saved file differs after reload"): (
-            "shape_create_connector shape_edit_fill shape_edit_outline shape_many_mixed shape_many_fail"
+            "shape_create_connector"
         ),
         ("undo", "the edit records no undo step"): (
             "shape_fill_textboxes shape_fill_control"

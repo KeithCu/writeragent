@@ -468,6 +468,34 @@ def _has_new_formula_error(src_f: str, after: str) -> bool:
     return any(err in after and err not in src_f for err in ("#REF!", "#NAME?"))
 
 
+def restore_copied_named_ranges(doc: Any, src_sheet: Any, dst_sheet: Any, src_idx: int, dst_idx: int) -> list[str]:
+    """Fix sheet-local named ranges on *dst_sheet* shifted by ``ScDocument::CopyTab``."""
+    unfixed: list[str] = []
+    src_nrs = src_sheet.NamedRanges
+    dst_nrs = dst_sheet.NamedRanges
+    doc_nrs = doc.NamedRanges
+    for name in dst_nrs.getElementNames():
+        if src_nrs.hasByName(name):
+            src_nr = src_nrs.getByName(name)
+        elif doc_nrs.hasByName(name):
+            # ScDocument::CopyTab copies used global names to local names on the new tab
+            # (bGlobalNamesToLocal = true, sc/source/core/data/documen2.cxx:918-923), and
+            # ScRangeName::CopyUsedNames (sc/source/core/tool/rangenam.cxx:794) rebases
+            # them from *src_idx* to *dst_idx* regardless of the global name's own reference sheet.
+            src_nr = doc_nrs.getByName(name)
+        else:
+            continue
+        dst_nr = dst_nrs.getByName(name)
+        fixed = retarget_copied_tokens(src_nr.getTokens(), dst_nr.getTokens(), src_idx, dst_idx, self_abs_to_dst=True)
+        if fixed is None:
+            continue
+        before = str(dst_nr.getContent())
+        dst_nr.setTokens(fixed)
+        if str(dst_nr.getContent()) == before:
+            unfixed.append(f"named range '{name}'")
+    return unfixed
+
+
 def restore_copied_formulas(src_sheet: Any, dst_sheet: Any, *, retarget_self: bool = True) -> list[str]:
     """Repair scalar and array formulas on *dst_sheet* shifted by ``ScDocument::CopyTab``.
 

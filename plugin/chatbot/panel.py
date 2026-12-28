@@ -94,6 +94,7 @@ from plugin.chatbot.chat_sidebar_mode import (
 from plugin.chatbot.panel_events import PanelEventsController, relabel_button
 from plugin.chatbot.panel_voice import (
     PanelVoiceController,
+    is_tts_speaking,
     join_voice_text,
     stop_tts,
     stop_playback_if_speaking,
@@ -307,7 +308,7 @@ def _continue_do_send(
         log.exception("_do_send: agent backend check failed")
         host._fail_send(
             _("[Agent backend error: {0}]").format(exc),
-            restore_query=query_text,
+            restore_query=slash_transcript_line or query_text,
         )
         return
 
@@ -948,7 +949,11 @@ class SendButtonListener(BaseActionListener):
                 # back to Send (disabled).
                 if self._approval_event is None:
                     self._button_action = _LABEL_ACTION_MAP[effect.send_label]
-                    self._set_button_states(effect.send_enabled, effect.stop_enabled)
+                    # Keep Stop enabled while this panel's TTS reads aloud so
+                    # typing in Ask does not drop the playback-only Stop button
+                    # (TTS is not part of SendButtonState).
+                    stop_enabled = effect.stop_enabled or (self._voice.speaking and is_tts_speaking())
+                    self._set_button_states(effect.send_enabled, stop_enabled)
 
                     if self.send_control and self.send_control.getModel():
                         with suppress_disposed("relabel send_control", logger=log):
@@ -1031,6 +1036,11 @@ class SendButtonListener(BaseActionListener):
                 if session is not None:
                     session.note_user_wants_query()
                     session.restore_focus()
+
+                # Clear any pending inline approval card and global
+                # waiting_for_user flag before the following UpdateUIEffect
+                # updates Send/Stop (matches disposing()).
+                self._events.finish_inline_web_approval(False)
 
                 # Drop later worker callbacks. The drain still closes this
                 # turn: the stop line is written onto the session, then the
@@ -1452,7 +1462,6 @@ class SendButtonListener(BaseActionListener):
         if query_text is None:
             return
 
-        slash_transcript_line: str | None = None
         if slash_cmd is not None and planned is not None:
             if planned is SlashRun.COMPACT:
                 run_slash_compact(self, slash_arg, cancel=spawn_scope(self))
@@ -1464,32 +1473,37 @@ class SendButtonListener(BaseActionListener):
                 self._skip_agent_undo_after = True
                 self.run_slash_formula(slash_arg)
                 return
-            if planned is SlashRun.ANSWER:
-                slash_transcript_line = peek_text
-                query_text = build_slash_answer_query(slash_cmd, slash_arg, model)
-                if slash_answer_is_local_only(slash_cmd, model):
-                    turn = running_turn(self)
-                    if turn is not None:
-                        turn.slash_sidebar_only = True
 
         try:
             from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
 
             sync_sidebar_text_model(self.model_selector)
 
-            if self._voice.try_start_async_stt(
-                query_text,
-                on_resolved=lambda qt: _continue_do_send(
-                    self, qt, model, doc_type_label, slash_transcript_line
-                ),
-            ):
+            slash_prompt: str | None = None
+            if slash_cmd is not None and planned is SlashRun.ANSWER:
+                # Read the selection at Send: the user can click elsewhere during transcription.
+                slash_prompt = build_slash_answer_query(slash_cmd, slash_arg, model)
+                if slash_answer_is_local_only(slash_cmd, model):
+                    turn = running_turn(self)
+                    if turn is not None:
+                        turn.slash_sidebar_only = True
+
+            def _continue(typed: str) -> None:
+                # typed is the Ask text plus any transcript; every restore site puts it back as is.
+                prompt, transcript_line = typed, None
+                if slash_prompt is not None:
+                    transcript_line = typed
+                    prompt = join_voice_text(slash_prompt, typed.removeprefix(peek_text).strip())
+                _continue_do_send(self, prompt, model, doc_type_label, transcript_line)
+
+            if self._voice.try_start_async_stt(query_text, on_resolved=_continue):
                 return
 
             query_text, should_exit = self._voice.resolve_voice_query(query_text)
             if should_exit:
                 return
 
-            _continue_do_send(self, query_text, model, doc_type_label, slash_transcript_line)
+            _continue(query_text)
 
         except Exception:
             # Restore Ask text only when the turn did not already store the user row.

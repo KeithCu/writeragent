@@ -24,8 +24,8 @@ Markers:
 | `impress_actions.py` `DRAW_KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 28 | 23 | 0 | 5 | 0 | 0 |
-| `object_actions.py` `KNOWN_FAILURES` (`save`) | 78 | 1 | 0 | 4 | 0 | 73 |
-| **Total** | **183** | **25** | **3** | **39** | **43** | **73** |
+| `object_actions.py` `KNOWN_FAILURES` (`save`) | 71 | 1 | 0 | 0 | 0 | 70 |
+| **Total** | **176** | **25** | **3** | **35** | **43** | **70** |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (69 entries)
 
@@ -90,7 +90,7 @@ All 42 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only s
 | `slide_move_earlier` | `neighbours` | LibreOffice / upstream | Same `SdrObject::MakeNameUnique` rename bug during `SdrModel::MovePage` on LO `< 26.8`. |
 | `slide_move_earlier` | `undo` | LibreOffice / upstream | Same `SdrObject::MakeNameUnique` rename bug leaves shapes renamed after undo on LO `< 26.8`. |
 
-## `object_actions.py` — `KNOWN_FAILURES` (106 entries)
+## `object_actions.py` — `KNOWN_FAILURES` (99 entries)
 
 Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` (`plugin/draw/shapes.py`) wraps grouping in `UndoStepOrRollback` and currently fails `landed` in Writer instead.
 
@@ -112,29 +112,25 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | impress, draw (4) | `shape_fill_textboxes`, `shape_fill_control` | `undo` | Product bug | `FillDrawFields.execute` (`plugin/draw/field_fill.py`) wraps edits in `WriterCompoundUndo` yet records no undo step. |
 | impress, draw (4) | `math_insert_latex`, `math_insert_mathml` | `undo` | Product bug | `InsertMathDraw.execute` (`plugin/draw/math_insert.py`) calls `add_shape_insert_undo`, yet undo leaves the new OLE math shape in place. |
 
-### `save` entries (78)
+### `save` entries (71)
 
-#### Draw (5, `.odg` only)
+#### Draw (1, `.odg` only)
 
-`draw_save_snapshots` (`tests/edit_checks/impress.py`) saves `.odg` only. All 5 rows were run individually via `tests/edit_checks/run.py --app draw-objects --actions <action>`:
+`draw_save_snapshots` (`tests/edit_checks/impress.py`) saves `.odg` only.
 
 | Action | Observed `[.odg]` diff | Category | One-line reason |
 | --- | --- | --- | --- |
-| `shape_edit_fill` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | `XMLComplexColorExport::doExport` (`xmloff/source/text/XMLComplexColorExport.cxx:39`) writes no complex-color element for `ThemeColorType::Unknown`, so `.odg` reload re-inherits the parent style's theme. The allowance for this in `_save_rule` (`tests/edit_checks/impress.py`) does not apply: the edited shape is the text box `ObjText`, whose fill and outline are `NONE` before the edit (`TextProperties::ForceDefaultAttributes`, `svx/source/sdr/properties/textproperties.cxx`), so the saved-before snapshot has no `theme` for the rule to compare. |
-| `shape_edit_outline` | `slides[1].shapes[7].outline.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
-| `shape_many_mixed` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
-| `shape_many_fail` | `slides[1].shapes[7].fill.theme: open -->-1 saved -->4` | LibreOffice / upstream | Same `XMLComplexColorExport::doExport` omission for `ThemeColorType::Unknown`; same reason the `_save_rule` allowance does not apply (see `shape_edit_fill`). |
 | `shape_create_connector` | `slides[1].shapes: count delta open=+1 saved=0` | Product bug | Same cause as `shape_create_connector` `landed`: `_execute_upsert_shape` (`plugin/draw/shapes.py`) creates a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving zero geometry so ODF import drops it (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx:1913-1934`). |
 
-#### Writer, Calc, and Impress (73, deferred)
+#### Writer, Calc, and Impress (70, deferred)
 
-These 73 entries are deferred because `object_actions.py` records one reason across both native ODF and OOXML formats; earlier runs show Writer includes `.odt` failures, so none of these can be presumed OOXML-only without splitting per format.
+These 70 entries are deferred because `object_actions.py` records one reason across both native ODF and OOXML formats; earlier runs show Writer includes `.odt` failures, so none of these can be presumed OOXML-only without splitting per format.
 
 | App | Count | Format scope | Category | Actions |
 | --- | ---: | --- | --- | --- |
 | writer | 23 | `.odt` and `.docx` (`writer_save_snapshots`, `tests/edit_checks/writer.py`) | Needs format split (deferred) | `shape_create_preset`, `shape_create_textbox`, `shape_create_line`, `shape_create_connector`, `shape_create_polygon`, `shape_edit_text`, `shape_edit_arrowheads`, `shape_edit_flip`, `shape_many_create`, `shape_many_mixed`, `shape_connect`, `shape_diagram_horizontal_flow`, `shape_diagram_vertical_flow`, `shape_diagram_grid`, `shape_diagram_custom`, `shape_group`, `shape_ungroup`, `shape_delete_on_page`, `shape_delete_list`, `shape_delete_pattern`, `frame_insert_page`, `frame_insert_in_frame`, `form_create_one` |
 | calc | 23 | `.ods` and `.xlsx` (`calc_save_snapshots`, `tests/edit_checks/calc.py`) | Needs format split (deferred) | `shape_create_preset`, `shape_create_textbox`, `shape_create_connector`, `shape_create_polygon`, `shape_edit_flip`, `shape_stack_back`, `shape_rename`, `shape_many_create`, `shape_many_mixed`, `shape_connect`, `shape_diagram_horizontal_flow`, `shape_diagram_vertical_flow`, `shape_diagram_grid`, `shape_diagram_custom`, `shape_group`, `shape_ungroup`, `chart_create`, `image_insert_page`, `form_create_one`, `form_create_many`, `form_edit_rename`, `form_edit_place_size`, `form_delete` |
-| impress | 27 | `.odp` and `.pptx` (`impress_save_snapshots`, `tests/edit_checks/impress.py`) | Needs format split (deferred) | `shape_create_preset`, `shape_create_textbox`, `shape_create_line`, `shape_create_connector`, `shape_create_polygon`, `shape_edit_end_points`, `shape_edit_text`, `shape_edit_fill`, `shape_edit_outline`, `shape_edit_font`, `shape_edit_flip`, `shape_stack_back`, `shape_stack_front`, `shape_many_create`, `shape_many_mixed`, `shape_many_fail`, `shape_connect`, `shape_diagram_horizontal_flow`, `shape_diagram_vertical_flow`, `shape_diagram_grid`, `shape_diagram_custom`, `shape_group`, `shape_ungroup`, `chart_titles`, `image_alt_text`, `math_insert_latex`, `math_insert_mathml` |
+| impress | 24 | `.odp` and `.pptx` (`impress_save_snapshots`, `tests/edit_checks/impress.py`) | Needs format split (deferred) | `shape_create_preset`, `shape_create_textbox`, `shape_create_line`, `shape_create_connector`, `shape_create_polygon`, `shape_edit_end_points`, `shape_edit_text`, `shape_edit_font`, `shape_edit_flip`, `shape_stack_back`, `shape_stack_front`, `shape_many_create`, `shape_many_mixed`, `shape_connect`, `shape_diagram_horizontal_flow`, `shape_diagram_vertical_flow`, `shape_diagram_grid`, `shape_diagram_custom`, `shape_group`, `shape_ungroup`, `chart_titles`, `image_alt_text`, `math_insert_latex`, `math_insert_mathml` |
 
 ## `two_ways.py` — `KNOWN_FAILURES` (0 entries)
 
