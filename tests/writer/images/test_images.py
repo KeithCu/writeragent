@@ -1176,6 +1176,36 @@ def test_image_insert_header_domain_error_preserves_code_and_details():
     assert "refused" in res.get("message", "")
 
 
+def test_image_insert_header_omitted_style_is_not_filled_as_standard():
+    """Omitted header style stays omitted so the insert can follow the page styles in use."""
+    ctx = TestingFactory.create_context(doc_type="writer")
+    graphic = MagicMock()
+    graphic.getName.return_value = "Image1"
+    placed = {
+        "graphic": graphic,
+        "style_name": "Converted1",
+        "auto_height": True,
+        "layout_changed": False,
+        "undo_cleared": False,
+    }
+    prep = prepare_tool_call(
+        ImageInsert(),
+        ctx,
+        "image_insert",
+        {"path": "/tmp/logo.png", "target": "header", "width_mm": 10, "height_mm": 10},
+    )
+    assert prep.error is None, prep.error
+    assert "style" not in prep.kwargs
+    with (
+        patch("os.path.isfile", return_value=True),
+        patch("plugin.writer.images.images.insert_image_into_header_footer", return_value=placed) as mock_hf,
+    ):
+        res = ImageInsert().execute(ctx, **prep.kwargs)
+    assert res["status"] == "ok", res
+    assert res["style_name"] == "Converted1"
+    assert mock_hf.call_args.kwargs["style_name"] is None
+
+
 def test_image_crop_bake_failure_is_tool_execution_error():
     ctx = TestingFactory.create_context(doc_type="writer")
     obj = MagicMock()

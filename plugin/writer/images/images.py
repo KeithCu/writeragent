@@ -1353,8 +1353,10 @@ class ImageInsert(ToolWriterImageBase):
             ),
             "style": {
                 "type": "string",
-                "default": "Standard",
-                "description": "Page style for header/footer target.",
+                "description": (
+                    "Page style for header/footer target. "
+                    "Omit to use Standard when a page uses it, otherwise the style of the first page."
+                ),
             },
             "auto_height": {
                 "type": "boolean",
@@ -1387,7 +1389,7 @@ class ImageInsert(ToolWriterImageBase):
         locator = kwargs.get("locator")
         paragraph_index = kwargs.get("paragraph")
         target = kwargs["target"]
-        style_name = kwargs["style"]
+        style_name = kwargs.get("style")
 
         # Capture before a slow URL download so a mid-download caret move does not move the insert.
         pinned_cursor = None

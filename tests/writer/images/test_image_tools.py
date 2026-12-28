@@ -668,6 +668,77 @@ def test_insert_image_into_header_footer_reports_resolved_style_name():
     assert result["style_name"] == "Standard"
 
 
+def _enum_of(items):
+    """UNO-style enumeration over *items* (hasMoreElements/nextElement)."""
+    enum = MagicMock()
+    rest = list(items)
+    enum.hasMoreElements.side_effect = lambda: True if rest else False
+    enum.nextElement.side_effect = lambda: rest.pop(0)
+    return enum
+
+
+def _header_style_choice_doc(*, first_page_style: str, in_use: dict[str, bool]):
+    """Writer mock whose pages use *in_use*; omitted header inserts resolve against it."""
+    styles = {}
+    for name, used in in_use.items():
+        style = MagicMock()
+        style.isInUse.return_value = used
+        style.getName.return_value = name
+        props = {"HeaderIsOn": True, "HeaderIsDynamicHeight": True, "HeaderText": MagicMock()}
+        style.getPropertyValue.side_effect = lambda n, props=props: props.get(n, MagicMock())
+        styles[name] = style
+    family = MagicMock()
+    family.hasByName.side_effect = lambda name: name in styles
+    family.getByName.side_effect = lambda name: styles[name]
+    family.getElementNames.return_value = tuple(styles)
+    families = MagicMock()
+    families.getByName.return_value = family
+    doc = MagicMock()
+    doc.getStyleFamilies.return_value = families
+    para = MagicMock()
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    para.getPropertyValue.side_effect = lambda prop: first_page_style if prop == "PageStyleName" else None
+    text = MagicMock()
+    text.createEnumeration.side_effect = lambda: _enum_of([para])
+    doc.getText.return_value = text
+    return doc, styles
+
+
+def test_insert_image_into_header_footer_omitted_style_uses_first_page_when_standard_unused():
+    """When no page uses Standard, an omitted header insert writes the first page's style."""
+    doc, _styles = _header_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    with patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()):
+        result = image_tools.insert_image_into_header_footer(doc, "/tmp/logo.png", "header")
+    assert result["style_name"] == "Converted1"
+
+
+def test_insert_image_into_header_footer_omitted_style_keeps_standard_when_a_page_uses_it():
+    """Standard stays the omitted header target while a page uses it, even if the first page does not."""
+    doc, _styles = _header_style_choice_doc(
+        first_page_style="First Page",
+        in_use={"Standard": True, "First Page": True},
+    )
+    with patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()):
+        result = image_tools.insert_image_into_header_footer(doc, "/tmp/logo.png", "header")
+    assert result["style_name"] == "Standard"
+
+
+def test_insert_image_into_header_footer_named_style_is_used_when_standard_unused():
+    """A named page style is still used when no page uses Standard."""
+    doc, _styles = _header_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    with patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()):
+        result = image_tools.insert_image_into_header_footer(
+            doc, "/tmp/logo.png", "header", style_name="Standard",
+        )
+    assert result["style_name"] == "Standard"
+
+
 class _FakePropertySetInfo:
     def __init__(self, supported: set[str]) -> None:
         self._supported = supported
