@@ -2224,8 +2224,9 @@ def insert_mixed_or_plain_html(
 
     if added_content:
         imported_start = insert_start_from_anchor(text_obj, start_anchor, cursor)
-        # On a mid-paragraph insert, SwHTMLParser::CallParser splits the host node and JoinNext
-        # keeps the head node's own item set (sw/source/filter/html/swhtml.cxx:571-574, :766-804),
+        # On a mid-paragraph insert, SwHTMLParser::CallParser splits the host node
+        # (sw/source/filter/html/swhtml.cxx:571-574) and SwHTMLParser::Continue runs JoinNext
+        # (:766-805), keeping the head node's own item set,
         # so LO never stamps HTML_PARSPACE onto it; skip it so a real 0.5 cm host margin survives.
         space_start = text_obj.createTextCursorByRange(imported_start.getStart())
         at_para_start = uno_read(lambda: space_start.isStartOfParagraph(), True)
@@ -2449,9 +2450,10 @@ def drop_leftover_paragraph(
 def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
     """Delete the empty paragraph the StarWriter import leaves before a leading table.
 
-    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) opens with
-    two ``SplitNode`` calls and ``JoinNext``/``JoinPrev`` the opening block onto
-    the imported content; it cannot join across a ``SwTableNode``, so content
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) opens with
+    two ``SplitNode`` calls, and ``SwHTMLParser::Continue`` (``:766-904``) runs
+    ``JoinNext``/``JoinPrev`` to merge the opening block onto the imported content; it
+    cannot join across a ``SwTableNode``, so content
     that starts with a table leaves the split node empty directly before the
     table. A UNO text cursor cannot step into the table
     (``SwUnoCursor::IsSelOvr`` in ``sw/source/core/unocore/unocrsr.cxx``), so

@@ -115,10 +115,11 @@ def insert_html_after_paragraph(
 ) -> write_report.WriteReport:
     """Import block *content* as new paragraphs immediately after *cursor*'s paragraph.
 
-    In LibreOffice ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``),
-    importing into an existing paragraph calls ``SplitNode`` twice at the insert point
-    and then ``pTextNode->JoinNext()`` on the first imported paragraph, which merges
-    the first block onto the text before *cursor*. Importing at the start of an empty
+    In LibreOffice ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``),
+    importing into an existing paragraph calls ``SplitNode`` twice at the insert point,
+    and ``SwHTMLParser::Continue`` (``:766-805``) runs ``pTextNode->JoinNext()`` on the
+    first imported paragraph, which merges the first block onto the text before *cursor*.
+    Importing at the start of an empty
     paragraph avoids that merge, so this moves *cursor* to the end of its paragraph,
     inserts a paragraph break to open an empty paragraph, imports at its start, and
     drops the trailing leftover paragraph (merging forward when *content* contains a
