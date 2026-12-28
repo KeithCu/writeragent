@@ -137,7 +137,6 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 
 - `[eng M few]` Let the pretend agent edit through the real MCP server during its turn, and press Stop in the middle. An agent that ignores Stop has up to 3 seconds before it is killed.
 - `[feature S few]` Tell the user when an agent was replaced after a crash, or got a new session because the document was saved under a new name. It no longer knows the chat above.
-- `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
 - `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off and no message appears. Try again a little later, or show a message.
 - `[eng S few]` Let the live MCP sessions edit Impress and Draw documents too.
 - `[eng S few]` Run the live MCP sessions with Track Changes on.
