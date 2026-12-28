@@ -325,10 +325,10 @@ def _mask_xtext_page_numbers(text_obj: Any) -> tuple[str, bool]:
 def _store_masked_region_text(text: Any, elements: list[dict[str, Any]]) -> None:
     """Write each live paragraph's text, with page numbers as ``#``, into the snapshot.
 
-    The snapshot records a content control as one run with empty text, so offsets counted
-    from those runs miss the words inside the control. ``iter_portions`` looks inside
-    content controls, so the live paragraph owns the masked text. ``body_elements`` is the
-    same walk the snapshot uses, so the order matches.
+    In-content metadata and metadata fields record no inner words, while ``iter_portions``
+    looks inside them, so offsets counted from snapshot runs miss those words. The live
+    paragraph owns the masked text. ``body_elements`` is the same walk the snapshot uses,
+    so the order matches.
     """
     for item, live in zip(elements, body_elements(text)):
         if "table" in item:
