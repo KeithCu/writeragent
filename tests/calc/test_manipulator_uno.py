@@ -627,6 +627,123 @@ def test_sort_range_warns_on_running_balance(ctx, doc):
     warn = _sort_warning_cells(res)
     assert warn, res
     assert "without the total row" in warn
+    assert "E2" in warn, res
+    assert "E3" in warn, res
+    assert "E4" not in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_share_of_total_gives_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:C1").setDataArray((("Item", "Amt", "Share"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(2, 1).setFormula("=B2/SUM($B$2:$B$4)")
+    sheet.getCellByPosition(2, 2).setFormula("=B3/SUM($B$2:$B$4)")
+    sheet.getCellByPosition(2, 3).setFormula("=B4/SUM($B$2:$B$4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_total_row_staying_last_gives_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(0, 4).setString("Total")
+    sheet.getCellByPosition(1, 4).setFormula("=SUM(B2:B4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:B5"], "sort_column": 1, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+    assert sheet.getCellByPosition(0, 4).getString() == "Total"
+    assert "SUM" in sheet.getCellByPosition(1, 4).getFormula()
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_when_formula_reads_column_outside_range(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:D1").setDataArray((("Item", "Amt", "Calc", "Rate"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellRangeByName("D2:D4").setDataArray(((10.0,), (20.0,), (30.0,)))
+    sheet.getCellByPosition(2, 1).setFormula("=B2*D2")
+    sheet.getCellByPosition(2, 2).setFormula("=B3*D3")
+    sheet.getCellByPosition(2, 3).setFormula("=B4*D4")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    warn = _sort_warning_cells(res)
+    assert "C2" in warn, res
+    assert "C3" in warn, res
+    assert "C4" in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_when_formula_reads_relative_cell_above(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setString("Rate")
+    sheet.getCellByPosition(1, 0).setValue(10.0)
+    sheet.getCellRangeByName("A2:C2").setDataArray((("Item", "Amt", "Calc"),))
+    sheet.getCellRangeByName("A3:B5").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(2, 2).setFormula("=B3*B1")
+    sheet.getCellByPosition(2, 3).setFormula("=B4*$B$1")
+    sheet.getCellByPosition(2, 4).setFormula("=B5*$B$1")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A2:C5"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    warn = _sort_warning_cells(res)
+    assert "C4" in warn, res
+    assert "C3" not in warn, res
+    assert "C5" not in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_already_ordered_merge_says_no_rows_moved(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:C1").setDataArray((("Item", "Amt", "Note"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("A", 1.0), ("B", 2.0), ("C", 3.0)))
+    sheet.getCellRangeByName("B6:C6").merge(True)
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C6"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    message = res.get("message", "")
+    assert "no rows moved" in message, res
+    assert "merged cells" in message, res
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["A", "B", "C"]
 
 
 @native_test

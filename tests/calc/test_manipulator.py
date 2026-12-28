@@ -27,6 +27,7 @@ from plugin.calc.manipulator import (
     looks_numeric_text,
     parse_then_by,
     refs_to_sheet,
+    sort_cross_row_formula_cells,
     sort_merged_message,
 )
 from plugin.tests.testing_utils import DisposedException
@@ -656,12 +657,12 @@ def test_sort_range_bounds_and_valid_types():
             assert p_sort_fields.Value == any_mock.return_value
             assert p_contains_header.Value is True
             mock_range.getCellRangeByPosition.assert_called_with(0, 1, 0, 10)
-            assert "no rows moved" in res
+            assert "no rows moved" in res.message
 
             mock_key_range.getDataArray.side_effect = [(("b",), ("a",)), (("a",), ("b",))]
             res_moved = manipulator.range_sort(manipulator.plan_sort("A1:B10", [(0, True)]), has_header=True)
-            assert "sorted ascending by column 0" in res_moved
-            assert "no rows moved" not in res_moved
+            assert "sorted ascending by column 0" in res_moved.message
+            assert "no rows moved" not in res_moved.message
 
 
 def test_sort_range_skips_key_read_for_single_data_row():
@@ -681,7 +682,7 @@ def test_sort_range_skips_key_read_for_single_data_row():
         res = manipulator.range_sort(manipulator.plan_sort("A1:B2", [(0, True)]), has_header=True)
         mock_range.getCellRangeByPosition.assert_not_called()
         mock_range.sort.assert_called_once()
-        assert "no rows moved" in res
+        assert "no rows moved" in res.message
 
 
 @pytest.mark.parametrize(
@@ -740,8 +741,8 @@ def test_range_sort_tie_reorder_is_not_no_rows_moved():
         patch("uno.Any"),
     ):
         res = manipulator.range_sort(manipulator.plan_sort("A1:B3", [(1, False), (0, True)]), has_header=True)
-    assert "no rows moved" not in res
-    assert "column 1 descending, then column 0 ascending" in res
+    assert "no rows moved" not in res.message
+    assert "column 1 descending, then column 0 ascending" in res.message
 
 
 def _sort_plan_mocks(
@@ -773,47 +774,99 @@ def _sort_plan_mocks(
     return CellManipulator(bridge), mock_range
 
 
-def test_sort_range_warns_when_total_row_moves():
-    formulas = (("North", "1"), ("South", "2"), ("Total", "=SUM(B2:B3)"))
-    after = (("South", "2"), ("Total", "=SUM(B3:B4)"), ("North", "1"))
-    manipulator, _mock_range = _sort_plan_mocks(end_row=3, formulas=formulas, after_formulas=after)
-    manipulator._dialects = MagicMock()
-    manipulator._dialects.references.side_effect = lambda text, sheet: (
-        [CellRect(1, 1, 1, 2)] if "SUM" in text else []
-    )
-    with (
-        patch("plugin.calc.manipulator.TableSortField", create=True),
-        patch("uno.Any"),
-    ):
-        res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
-    assert isinstance(res, dict)
-    assert "sorted ascending by column 0" in res["message"]
-    warning = res["warnings"][0]
-    assert warning["code"] == "SORT_CROSS_ROW_REFS"
-    assert "Sheet1.B3" in warning["message"]
-    assert "without the total row" in warning["message"]
+def _plain_refs(text: str) -> list[CellRect]:
+    """Areas named by A1 refs in *text*; enough for the sort-rule unit cases."""
+    areas: list[CellRect] = []
+    token = ""
+    for ch in text + " ":
+        if ch.isalnum() or ch in "$:":
+            token += ch
+            continue
+        if token:
+            areas.extend(_plain_ref_token(token))
+            token = ""
+    return areas
 
 
-def test_sort_range_own_row_formula_gives_no_warning():
-    formulas = (("North", "=A2"), ("South", "=A3"))
-    manipulator, _mock_range = _sort_plan_mocks(
-        end_row=2,
-        formulas=formulas,
-        key_before=(("North",), ("South",)),
-        key_after=(("South",), ("North",)),
+def _plain_ref_token(token: str) -> list[CellRect]:
+    parts = token.replace("$", "").split(":")
+    if not parts[0] or not parts[0][0].isalpha():
+        return []
+    cells = []
+    for part in parts:
+        letters = "".join(ch for ch in part if ch.isalpha())
+        digits = "".join(ch for ch in part if ch.isdigit())
+        if not letters or not digits:
+            return []
+        col = 0
+        for ch in letters.upper():
+            col = col * 26 + (ord(ch) - 64)
+        cells.append((col - 1, int(digits) - 1))
+    (c1, r1), (c2, r2) = cells[0], cells[-1]
+    return [CellRect(min(c1, c2), min(r1, r2), max(c1, c2), max(r1, r2))]
+
+
+def test_sort_cross_row_formula_cells_rule():
+    """The before/after rule names only formulas whose original rows changed."""
+    share_before = (
+        ("S", "2", "=B2/SUM($B$2:$B$4)"),
+        ("N", "1", "=B3/SUM($B$2:$B$4)"),
+        ("E", "5", "=B4/SUM($B$2:$B$4)"),
     )
-    manipulator._dialects = MagicMock()
-    manipulator._dialects.references.side_effect = lambda text, sheet: (
-        [CellRect(0, 1, 0, 1)] if text == "=A2" else [CellRect(0, 2, 0, 2)]
+    share_after = (
+        ("E", "5", "=B2/SUM($B$2:$B$4)"),
+        ("S", "2", "=B3/SUM($B$2:$B$4)"),
+        ("N", "1", "=B4/SUM($B$2:$B$4)"),
     )
-    with (
-        patch("plugin.calc.manipulator.TableSortField", create=True),
-        patch("uno.Any"),
-    ):
-        res = manipulator.range_sort(manipulator.plan_sort("A1:B3", [(0, False)]), has_header=True)
-    assert isinstance(res, str)
-    assert "sorted descending by column 0" in res
-    manipulator._dialects.references.assert_called()
+    assert sort_cross_row_formula_cells(
+        share_before, share_after, _plain_refs, left=0, top=1, right=2, bottom=3
+    ) == []
+
+    total_last_before = (
+        ("S", "2", ""),
+        ("N", "1", ""),
+        ("E", "5", ""),
+        ("Total", "=SUM(B2:B4)", ""),
+    )
+    total_last_after = (
+        ("N", "1", ""),
+        ("S", "2", ""),
+        ("E", "5", ""),
+        ("Total", "=SUM(B2:B4)", ""),
+    )
+    assert sort_cross_row_formula_cells(
+        total_last_before, total_last_after, _plain_refs, left=0, top=1, right=2, bottom=4
+    ) == []
+
+    total_moves_before = (("S", "2", ""), ("N", "1", ""), ("Total", "=SUM(B2:B3)", ""))
+    total_moves_after = (("Total", "=SUM(#REF!)", ""), ("S", "2", ""), ("N", "1", ""))
+    assert sort_cross_row_formula_cells(
+        total_moves_before, total_moves_after, _plain_refs, left=0, top=1, right=2, bottom=3
+    ) == [(1, 1)]
+
+    own_before = (("S", "2", "=B2*2"), ("N", "1", "=B3*2"))
+    own_after = (("N", "1", "=B2*2"), ("S", "2", "=B3*2"))
+    assert sort_cross_row_formula_cells(
+        own_before, own_after, _plain_refs, left=0, top=1, right=2, bottom=2
+    ) == []
+
+    outside_before = (("S", "2", "=B2*D2"), ("N", "1", "=B3*D3"), ("E", "5", "=B4*D4"))
+    outside_after = (("E", "5", "=B2*D2"), ("S", "2", "=B3*D3"), ("N", "1", "=B4*D4"))
+    assert sort_cross_row_formula_cells(
+        outside_before, outside_after, _plain_refs, left=0, top=1, right=2, bottom=3
+    ) == [(2, 1), (2, 2), (2, 3)]
+
+    above_before = (("S", "2", "=B3*B1"), ("N", "1", "=B4*$B$1"), ("E", "5", "=B5*$B$1"))
+    above_after = (("E", "5", "=B3*$B$1"), ("S", "2", "=B4*B2"), ("N", "1", "=B5*$B$1"))
+    assert sort_cross_row_formula_cells(
+        above_before, above_after, _plain_refs, left=0, top=2, right=2, bottom=4
+    ) == [(2, 3)]
+
+    balance_before = (("S", "2", "=B2"), ("N", "1", "=C2+B3"), ("E", "5", "=C3+B4"))
+    balance_after = (("E", "5", "=C1+B2"), ("N", "1", "=C2+B3"), ("S", "2", "=B4"))
+    assert sort_cross_row_formula_cells(
+        balance_before, balance_after, _plain_refs, left=0, top=1, right=2, bottom=3
+    ) == [(2, 1), (2, 2)]
 
 
 def test_sort_range_merged_cells_names_first_merge():
@@ -829,8 +882,9 @@ def test_sort_range_merged_cells_names_first_merge():
         patch("uno.Any"),
     ):
         res = manipulator.range_sort(manipulator.plan_sort("A1:B4", [(0, True)]), has_header=True)
-    assert res == sort_merged_message("A1:B4", "Sheet1.A2:B2")
-    assert "merge_cells unmerge=true" in res
+    assert res.message == sort_merged_message("A1:B4", "Sheet1.A2:B2")
+    assert "no rows moved" in res.message
+    assert "merge_cells unmerge=true" in res.message
 
 
 def test_quiet_probe_cleanup():

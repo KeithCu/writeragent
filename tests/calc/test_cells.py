@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import pytest
 from com.sun.star.util import NotNumericException
 
-from plugin.calc.manipulator import WritePlan
+from plugin.calc.manipulator import SortOutcome, WritePlan
 from plugin.framework.errors import CalcError
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, FakeUndoManager, TestingFactory, mark_calc
@@ -2144,7 +2144,7 @@ def test_sort_range_validation():
 
         manipulator.plan_sort.side_effect = None
         manipulator.plan_sort.reset_mock()
-        manipulator.range_sort.return_value = "Sorted"
+        manipulator.range_sort.return_value = SortOutcome("Sorted", [])
         prep_ok = prepare_tool_call(calc_tool("sort_range"), SimpleNamespace(doc_type="calc"), "sort_range", {"range": ["A1:B2"], "has_header": True})
         assert prep_ok.error is None
         res_ok = calc_tool("sort_range").execute_safe(ctx, **prep_ok.kwargs)
@@ -2174,7 +2174,7 @@ def test_sort_range_validation():
         manipulator.range_sort.assert_called_once_with(manipulator.plan_sort.return_value, has_header=True)
 
         manipulator.range_sort.reset_mock()
-        manipulator.range_sort.side_effect = ["A done.", "B done."]
+        manipulator.range_sort.side_effect = [SortOutcome("A done.", []), SortOutcome("B done.", [])]
         res_multi = calc_tool("sort_range").execute_safe(ctx, range=["A1:B2", "D1:E2"], has_header=True, sort_column=0, ascending=True)
         assert res_multi["status"] == "ok"
         assert res_multi["message"] == "A done. B done."

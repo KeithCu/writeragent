@@ -123,7 +123,7 @@ def _mutate_ranges(
     doc: Any,
     ranges: list[Any],
     undo_title: str,
-    apply_one: Callable[[Any], str | dict[str, Any]],
+    apply_one: Callable[[Any], Any],
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,
@@ -951,13 +951,9 @@ class SortRange(ToolCalcRangeBase):
             messages: list[str] = []
             warnings: list[Diagnostic] = []
             for item in results:
-                if isinstance(item, dict):
-                    messages.append(item["message"])
-                    warnings.extend(item.get("warnings", ()))
-                else:
-                    messages.append(item)
-            message = messages[0] if len(messages) == 1 else " ".join(messages)
-            return make_tool_ok(message=message, warnings=warnings)
+                messages.append(item.message)
+                warnings.extend(item.warnings)
+            return make_tool_ok(message=" ".join(messages), warnings=warnings)
 
         return _mutate_ranges(
             ctx.doc,
