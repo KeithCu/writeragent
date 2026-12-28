@@ -70,28 +70,24 @@ VOICE_SCENARIOS: dict[str, str] = {
     "voice_rec_unknown": "unknown",
 }
 
-# AudioRecorder.wait_ready can fail in the same instant Stop Rec commits the
-# take. Stale-start cleanup then runs before the stop commit token is set, so
-# on_capture_stopped never fires and the sidebar stays busy. Leave these seeds
-# out of the order runs.
+# Stuck sidebar: AudioRecorder.wait_ready can fail in the same instant Stop Rec
+# commits the take. Stale-start cleanup then runs before the stop commit token
+# is set, so on_capture_stopped never fires and the sidebar stays busy.
+# voice_rec_refused seed 55 hits that path.
 #
-# A mouse-up that lands while the big button is grey is never delivered, so
-# the Record gesture stays in FIRED or DOWN and the next keyboard activation
-# is swallowed. Seed 12 of voice_rec_one and voice_rec_native, and seed 55 of
-# voice_rec_native, hit that path.
+# Dropped mouse-up: a mouse-up that lands while the big button is grey is never
+# delivered, so the Record gesture stays in FIRED or DOWN and the next keyboard
+# activation is swallowed. voice_rec_one and voice_rec_native seed 12 hit that
+# path.
 VOICE_SKIP_SEEDS: dict[str, frozenset[int]] = {
-    "voice_rec_one": frozenset({12, 54}),
-    "voice_rec_two": frozenset({17}),
-    "voice_rec_local": frozenset({54}),
-    "voice_rec_endpoint": frozenset({54}),
-    "voice_rec_native": frozenset({12, 54, 55}),
-    "voice_rec_refused": frozenset({29, 54}),
-    "voice_rec_unknown": frozenset({54}),
+    "voice_rec_one": frozenset({12}),  # dropped mouse-up
+    "voice_rec_native": frozenset({12}),  # dropped mouse-up
+    "voice_rec_refused": frozenset({55}),  # stuck sidebar
 }
 
 
 def voice_seed_skipped(scenario: str, seed: int) -> bool:
-    return seed in VOICE_SKIP_SEEDS[scenario]
+    return seed in VOICE_SKIP_SEEDS.get(scenario, frozenset())
 
 
 _PATCH_MODULES = (
@@ -361,12 +357,7 @@ class FakePopen:
 
 
 def _speech_kind(cmd: list[str]) -> str:
-    joined = " ".join(str(part) for part in cmd)
-    if "--output_file" in cmd or "-m" in cmd and "piper" in joined:
-        return "synth"
-    if cmd and os.path.basename(str(cmd[0])) in {"mpv", "ffplay", "paplay", "aplay", "play"}:
-        return "play"
-    return "play"
+    return "synth" if "--output_file" in cmd else "play"
 
 
 def _output_file(cmd: list[str]) -> str | None:
@@ -526,10 +517,12 @@ def _press_big(chat: Chat, *, hold: bool, keyboard: bool) -> None:
             _fire_mouse(chat.send_btn, "mouseReleased")
 
     def _action() -> None:
+        # A button that greys and comes back while it is held is not modelled:
+        # the sim still delivers the click; LibreOffice delivers only the
+        # release (Window::Enable, vcl/source/window/window.cxx:2442-2449;
+        # PushButton::Tracking, vcl/source/control/button.cxx:1297-1302).
         if _mouse_up_ok() and pressed and not chat.closed:
-            listener = chat.listener
-            assert listener is not None
-            listener.on_action_performed(None)
+            _action_big(chat)
 
     action_first = world.sched.choose(3, "action_before_release") == 0
     if action_first:
@@ -803,15 +796,21 @@ def _voice_patches(mode: str) -> list[Any]:
         if roll in (1, 2):
             return ""
         letter = voice.take_letters[wav_path]
-        if letter in voice.transcribed:
-            voice.transcribed[letter].append(name)
-            voice.transcribed_when[letter].append(voice.world.sched.now)
+        voice.transcribed[letter].append(name)
+        voice.transcribed_when[letter].append(voice.world.sched.now)
         return name
 
     def fake_which(name: str) -> str | None:
         if name in {"mpv", "ffplay", "paplay", "aplay", "play", "piper", "espeak", "espeak-ng", "spd-say"}:
             return f"/usr/bin/{name}"
         return None
+
+    orig_make_temp = audio_recorder.make_temp_wav_path
+
+    def fake_make_temp() -> str:
+        path = orig_make_temp()
+        voice_box[0].temp_wavs.add(path)
+        return path
 
     orig_take_wav = audio_recorder.AudioRecorder._take_new_temp_wav
 
@@ -820,7 +819,6 @@ def _voice_patches(mode: str) -> list[Any]:
         if path is None:
             return None
         voice: VoiceWorld = voice_box[0]
-        voice.temp_wavs.add(path)
         for chat in voice.world.chats.values():
             if chat.listener is not None and chat.listener.audio_recorder is self:
                 voice.take_letters[path] = chat.letter
@@ -849,6 +847,7 @@ def _voice_patches(mode: str) -> list[Any]:
     local = mode == "local"
     patches = [
         patch.object(audio_recorder, "resolve_recording_python", fake_resolve),
+        patch.object(audio_recorder, "make_temp_wav_path", fake_make_temp),
         patch.object(audio_recorder.AudioRecorder, "_take_new_temp_wav", fake_take_wav),
         patch.object(audio_recorder, "spawn_recording_process", fake_spawn),
         patch.object(tts_service, "_new_speech_temp", fake_speech_temp),
@@ -1029,6 +1028,9 @@ def run_voice_order(run: OrderRun, scenario: str, *, line_trace: bool | None = N
             line_trace=line_trace,
             early_jump=early_jump,
             extra_modules=_PATCH_MODULES,
+            # Odd seeds switch threads between the lines of these files too,
+            # so orders interleave inside the recorder, the voice controller
+            # and the speech queue, not only in the chat pipeline.
             extra_line_files=(
                 os.path.realpath(audio_recorder.__file__),
                 os.path.realpath(panel_voice.__file__),
