@@ -781,6 +781,7 @@ Each remaining `XFAILS`, `REJECT_XFAILS`, or `SESSION_REJECT_XFAILS`-only `recor
   `Unknown Author` Insert piece (`RedlineComment` is not an undoable action). A wait still reports
   the change `pending` (see the outcome table), but inline review and the toolbar no longer see it
   as an agent change.
+* **`document_undo` and the caret:** LibreOffice moves the cursor to the undone change. `document_undo` and `document_redo` put the Writer caret back with `KeepViewSelection`. On Calc they refuse with `USER_IS_TYPING` while a cell entry is open, including a formula entry while the user points into another frozen pane, then restore the prior sheet, selection, and cursor with `PreserveCalcView`. A cell or range is restored by saved address so an undo that shifts rows or columns does not move the user's selection.
 * **`document_undo` and the user's review:** the tool refuses with `UNDO_USER_REVIEW` when the next
   undo step is an Accept or Reject of a tracked change, because undoing a Reject would put the
   agent's change back as pending. `tracking_manage` dispatches the same native command, so the

@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import pytest
 from com.sun.star.util import NotNumericException
 
-from plugin.calc.manipulator import WritePlan
+from plugin.calc.manipulator import SortOutcome, WritePlan
 from plugin.framework.errors import CalcError
 from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, FakeUndoManager, TestingFactory, mark_calc
@@ -966,6 +966,7 @@ def test_write_formula_range_s30_format_pass_warning():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     existing_cell = cell_range.getCellByPosition.return_value
@@ -1012,6 +1013,7 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     cell_range.getDataArray.return_value = ((0.0, 0.0),)
@@ -1252,14 +1254,15 @@ def test_commit_skips_restore_when_format_read_fails():
     assert not any(c.args and c.args[0] == "NumberFormat" for c in per_cell.setPropertyValue.call_args_list)
 
 
-def test_commit_skips_format_read_without_text_or_temporal_cells():
-    """A pure float write never reads formats or restores anything."""
+def test_commit_reads_format_keys_for_float_writes():
+    """A float write reads format keys so a BOOLEAN cell can be set back to General."""
     sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     doc = MagicMock()
 
     _commit_text_write(sheet, doc, [1.0, 2.0], (1, 0))
 
-    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_not_called()
+    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_called()
     doc.createInstance.assert_not_called()
 
 
@@ -2151,7 +2154,7 @@ def test_sort_range_validation():
 
         manipulator.plan_sort.side_effect = None
         manipulator.plan_sort.reset_mock()
-        manipulator.range_sort.return_value = "Sorted"
+        manipulator.range_sort.return_value = SortOutcome("Sorted", [])
         prep_ok = prepare_tool_call(calc_tool("sort_range"), SimpleNamespace(doc_type="calc"), "sort_range", {"range": ["A1:B2"], "has_header": True})
         assert prep_ok.error is None
         res_ok = calc_tool("sort_range").execute_safe(ctx, **prep_ok.kwargs)
@@ -2181,7 +2184,7 @@ def test_sort_range_validation():
         manipulator.range_sort.assert_called_once_with(manipulator.plan_sort.return_value, has_header=True)
 
         manipulator.range_sort.reset_mock()
-        manipulator.range_sort.side_effect = ["A done.", "B done."]
+        manipulator.range_sort.side_effect = [SortOutcome("A done.", []), SortOutcome("B done.", [])]
         res_multi = calc_tool("sort_range").execute_safe(ctx, range=["A1:B2", "D1:E2"], has_header=True, sort_column=0, ascending=True)
         assert res_multi["status"] == "ok"
         assert res_multi["message"] == "A done. B done."
@@ -2391,7 +2394,10 @@ def test_insert_cell_html_execution_and_validation():
     from plugin.calc.cells import InsertCellHtml
 
     ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich:
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich,
+    ):
         res = InsertCellHtml().execute(ctx, cell="A1", html="<b>bold</b>")
         assert res["status"] == "ok"
         assert "replaced_text" not in res
@@ -2413,7 +2419,10 @@ def test_insert_html_reaches_apostrophe_sheet() -> None:
 
     doc, bobs = _bobs_list_doc()
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services=None)
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich:
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich,
+    ):
         res = InsertCellHtml().execute(ctx, cell="Bob's list.B1", html="<b>bold</b>")
     assert res["status"] == "ok"
     mock_rich.assert_called_once_with(doc, ctx.ctx, "Bob's list.B1", "<b>bold</b>")
@@ -2424,16 +2433,37 @@ def test_insert_cell_html_reports_replaced_text():
     from plugin.calc.cells import InsertCellHtml
 
     ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="=1+2"):
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="=1+2"),
+    ):
         res = InsertCellHtml().execute(ctx, cell="A1", html="<b>x</b>")
         assert res["status"] == "ok"
         assert res["replaced_text"] == "=1+2"
 
     long_text = "a" * 300
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value=long_text):
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value=long_text),
+    ):
         res_long = InsertCellHtml().execute(ctx, cell="A1", html="<b>x</b>")
         assert res_long["status"] == "ok"
         assert res_long["replaced_text"] == ("a" * 200) + "…"
+
+
+def test_insert_html_refuses_while_user_types():
+    from plugin.calc.cells import InsertCellHtml
+
+    ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
+    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment.", code="USER_IS_TYPING")
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types", side_effect=err),
+        patch("plugin.calc.rich_html.insert_cell_html_rich") as mock_rich,
+        pytest.raises(CalcError) as raised,
+    ):
+        InsertCellHtml().execute(ctx, cell="A1", html="<b>bold</b>")
+    assert raised.value.code == "USER_IS_TYPING"
+    mock_rich.assert_not_called()
 
 
 @pytest.mark.parametrize(

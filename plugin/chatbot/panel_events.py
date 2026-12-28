@@ -85,6 +85,9 @@ class PanelEventsController:
             self._panel._subscribe(event_bus, "mcp:result", self._on_mcp_result)
             self._panel._subscribe(event_bus, "http:server_started", self._on_http_server_started)
             self._panel._subscribe(event_bus, "http:server_stopped", self._on_http_server_stopped)
+            self._panel._subscribe(event_bus, "http:server_failed", self._on_http_server_failed)
+            # The server starts with LibreOffice, usually before a sidebar exists.
+            self._on_http_server_failed()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
 
     def begin_inline_web_approval(self, query: str, event: Any) -> None:
@@ -201,6 +204,15 @@ class PanelEventsController:
         from plugin.framework.i18n import _
 
         self._post_server_status(_("MCP server stopped"))
+
+    def _on_http_server_failed(self, **kwargs: Any) -> None:
+        # Weight: a top-level import would pull the HTTP server and tunnel modules
+        # into the panel import.
+        from plugin.mcp_server import mcp_start_failure
+
+        text = mcp_start_failure()
+        if text:
+            self._post_server_status(text)
 
     def _post_server_status(self, text: str) -> None:
         """MCP start/stop goes to the status line; a modal box would eat typed prompts."""

@@ -14,9 +14,14 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import zipfile
+
 import uno
 from com.sun.star.table import CellAddress
+from com.sun.star.table.CellContentType import EMPTY
 
+from plugin.calc.address_utils import MAX_COL, MAX_ROW
+from plugin.calc.calc_utils import CELL_CONTENT_FLAGS
 from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
@@ -602,3 +607,237 @@ def test_named_range_rename_refuses_other_scope_spelling_conflicts_uno(ctx):
         assert res_local.get("status") == "error" and res_local.get("code") == "INVALID_PARAM", res_local
         assert "shadow" in res_local.get("message", "").lower()
         assert sales.NamedRanges.hasByName("LocalRate") and not sales.NamedRanges.hasByName("Rate")
+
+
+@native_test
+@with_native_doc("calc")
+def test_named_range_content_must_parse_uno(ctx, doc):
+    sheets = doc.getSheets()
+    if not sheets.hasByName("Budget"):
+        sheets.insertNewByName("Budget", sheets.getCount())
+    if not sheets.hasByName("Bob's list"):
+        sheets.insertNewByName("Bob's list", sheets.getCount())
+    if not sheets.hasByName("My Sheet"):
+        sheets.insertNewByName("My Sheet", sheets.getCount())
+    if not sheets.hasByName("TblSheet"):
+        sheets.insertNewByName("TblSheet", sheets.getCount())
+    if not sheets.hasByName("Data 2"):
+        sheets.insertNewByName("Data 2", sheets.getCount())
+    named = doc.NamedRanges
+    names = (
+        "BadSheet",
+        "BadQuote",
+        "BadTail",
+        "BadBang",
+        "BadMixed",
+        "GoodRange",
+        "GoodQuoted",
+        "GoodCol",
+        "good",
+        "GoodSum",
+        "GoodNum",
+        "GoodText",
+        "GoodOffset",
+        "GoodDiv",
+        "GoodBroken",
+        "GoodLn",
+        "GoodTable",
+        "GoodArity",
+        "SkipLast",
+        "Rate",
+        "Twice",
+        "EditTarget",
+        "EditFormula",
+    )
+    for name in names:
+        if named.hasByName(name):
+            named.removeByName(name)
+    sheet = sheets.getByIndex(0)
+    last = sheet.getCellByPosition(MAX_COL, MAX_ROW)
+    db_ranges = doc.DatabaseRanges
+    if db_ranges.hasByName("Tbl"):
+        db_ranges.removeByName("Tbl")
+
+    try:
+        miss = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadSheet", "content": "Bugdet.B2"})
+        assert miss.get("status") == "error" and miss.get("code") == "INVALID_PARAM", miss
+        assert "bugdet.b2" in miss.get("message", "").lower()
+        assert "Available:" in miss.get("message", "")
+        assert not named.hasByName("BadSheet")
+
+        bang = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadBang", "content": "Bugdet!B2"})
+        assert bang.get("status") == "error" and bang.get("code") == "INVALID_PARAM", bang
+        assert "Available:" in bang.get("message", "")
+        assert not named.hasByName("BadBang")
+
+        quoted = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadQuote", "content": "$Bob's list.$B$2:$B$3"})
+        assert quoted.get("status") == "error" and quoted.get("code") == "INVALID_PARAM", quoted
+        assert "$bob" in quoted.get("message", "").lower()
+        assert "$'Bob''s list'.$B$2:$B$3" in quoted.get("message", "")
+        assert not named.hasByName("BadQuote")
+
+        bang_quote = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadQuote", "content": "Bob's list!B2"})
+        assert bang_quote.get("status") == "error" and bang_quote.get("code") == "INVALID_PARAM", bang_quote
+        assert "'Bob''s list'!B2" in bang_quote.get("message", "")
+        assert not named.hasByName("BadQuote")
+
+        mixed = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "BadMixed", "content": "$'My Sheet'.$B$2+Bugdet.B1"}
+        )
+        assert mixed.get("status") == "error" and mixed.get("code") == "INVALID_PARAM", mixed
+        assert "$''My Sheet''" not in mixed.get("message", "")
+        assert not named.hasByName("BadMixed")
+
+        trailing = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadTail", "content": "$Budget.$A$1:$A$3x"})
+        assert trailing.get("status") == "error" and trailing.get("code") == "INVALID_PARAM", trailing
+        assert "$a$3x" in trailing.get("message", "").lower()
+        assert not named.hasByName("BadTail")
+
+        missing_join = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "BadSheet", "content": "$Q9 Data 2.$A$1"})
+        assert missing_join.get("status") == "error" and missing_join.get("code") == "INVALID_PARAM", missing_join
+        assert "Use " not in missing_join.get("message", "")
+        assert not named.hasByName("BadSheet")
+
+        in_string = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "BadSheet", "content": 'IF($A$1="My Sheet.B2";My Sheet.B2;1)'}
+        )
+        assert in_string.get("status") == "error" and in_string.get("code") == "INVALID_PARAM", in_string
+        assert 'IF($A$1="My Sheet.B2";\'My Sheet\'.B2;1)' in in_string.get("message", "")
+        assert "\"'My Sheet'.B2\"" not in in_string.get("message", "")
+        assert not named.hasByName("BadSheet")
+
+        assert _execute_calc_tool(doc, ctx, "named_range_add", {"name": "EditTarget", "content": "$Sheet1.$A$1"}).get("status") == "ok"
+        old = named.getByName("EditTarget").getContent()
+        refused_edit = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "EditTarget", "content": "Bugdet.B2"})
+        assert refused_edit.get("status") == "error" and refused_edit.get("code") == "INVALID_PARAM", refused_edit
+        assert named.getByName("EditTarget").getContent() == old
+
+        goods = (
+            ("GoodRange", "$Sheet1.$B$2:$B$3"),
+            ("GoodQuoted", "$'Bob''s list'.$B$2"),
+            ("GoodCol", "$Sheet1.$A:$A"),
+            ("good", "$Sheet1.$A$1"),
+            ("GoodSum", "SUM(good)*2"),
+            ("GoodNum", "0.19"),
+            ("GoodText", '"text"'),
+            ("GoodOffset", "OFFSET($Sheet1.$A$1;0;0;1;1)"),
+            ("GoodDiv", "1/0"),
+        )
+        for name, content in goods:
+            res = _execute_calc_tool(doc, ctx, "named_range_add", {"name": name, "content": content})
+            assert res.get("status") == "ok", res
+            assert named.hasByName(name)
+            assert not res.get("warnings"), res
+
+        sheet.getCellByPosition(1, 0).clearContents(CELL_CONTENT_FLAGS)
+        ln = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodLn", "content": "LN($Sheet1.$B$1)"})
+        assert ln.get("status") == "ok", ln
+        assert named.hasByName("GoodLn")
+        assert not ln.get("warnings"), ln
+
+        tbl_sheet = sheets.getByName("TblSheet")
+        tbl_sheet.getCellByPosition(0, 0).setString("Amt")
+        tbl_sheet.getCellByPosition(0, 1).setValue(3)
+        db_ranges.addNewByName("Tbl", tbl_sheet.getCellRangeByPosition(0, 0, 0, 1).getRangeAddress())
+        table = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodTable", "content": "SUM(Tbl[Amt])"})
+        assert table.get("status") == "ok", table
+        assert named.hasByName("GoodTable")
+        assert not table.get("warnings"), table
+
+        broken = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodBroken", "content": "=B2+"})
+        assert broken.get("status") == "ok", broken
+        assert named.hasByName("GoodBroken")
+        warnings = broken.get("warnings") or []
+        assert warnings and "Err:" in str(warnings[0]), broken
+        assert last.getType() == EMPTY
+
+        arity = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "GoodArity", "content": "SUBTOTAL(9)"})
+        assert arity.get("status") == "ok", arity
+        assert named.hasByName("GoodArity")
+        assert not arity.get("warnings"), arity
+        assert last.getType() == EMPTY
+
+        last.setString("keep")
+        try:
+            skipped_last = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "SkipLast", "content": "=B2+"})
+            assert skipped_last.get("status") == "ok", skipped_last
+            assert named.hasByName("SkipLast")
+            assert not skipped_last.get("warnings"), skipped_last
+            assert last.getString() == "keep"
+        finally:
+            last.clearContents(CELL_CONTENT_FLAGS)
+
+        local_broken = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Rate", "content": "=B2+", "scope": sheet.getName()}
+        )
+        assert local_broken.get("status") == "ok", local_broken
+        shadowed = _execute_calc_tool(doc, ctx, "named_range_add", {"name": "Rate", "content": "5"})
+        assert shadowed.get("status") == "ok", shadowed
+        assert named.hasByName("Rate")
+        assert not shadowed.get("warnings"), shadowed
+        sheet.NamedRanges.removeByName("Rate")
+
+        ctrl = doc.getCurrentController()
+        before = ctrl.getSelection().getRangeAddress()
+        added = _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "Twice", "content": "SUM($Sheet1.$A$1)*2"}
+        )
+        assert added.get("status") == "ok", added
+        assert last.getType() == EMPTY
+        doc.getUndoManager().undo()
+        assert not named.hasByName("Twice")
+        assert last.getType() == EMPTY
+        after = ctrl.getSelection().getRangeAddress()
+        assert (after.Sheet, after.StartColumn, after.StartRow) == (before.Sheet, before.StartColumn, before.StartRow)
+
+        assert _execute_calc_tool(
+            doc, ctx, "named_range_add", {"name": "EditFormula", "content": "SUM($Sheet1.$A$1)*2"}
+        ).get("status") == "ok"
+        old_formula = named.getByName("EditFormula").getContent()
+        edited = _execute_calc_tool(doc, ctx, "named_range_edit", {"name": "EditFormula", "content": "SUM($Sheet1.$A$1)*3"})
+        assert edited.get("status") == "ok", edited
+        assert last.getType() == EMPTY
+        doc.getUndoManager().undo()
+        assert named.getByName("EditFormula").getContent() == old_formula
+        assert last.getType() == EMPTY
+
+        sheet.protect("")
+        try:
+            protected = _execute_calc_tool(
+                doc, ctx, "named_range_add", {"name": "Twice", "content": "SUM($Sheet1.$A$1)*2"}
+            )
+            assert protected.get("status") == "ok", protected
+            assert last.getType() == EMPTY
+        finally:
+            sheet.unprotect("")
+            if named.hasByName("Twice"):
+                named.removeByName("Twice")
+
+        recording = bool(doc.RecordChanges)
+        doc.RecordChanges = True
+        try:
+            tracked = _execute_calc_tool(
+                doc, ctx, "named_range_add", {"name": "Twice", "content": "SUM($Sheet1.$A$1)*2"}
+            )
+            assert tracked.get("status") == "ok", tracked
+            saved = reloaded_as(ctx, doc, ".ods", "calc8")
+            with saved:
+                with zipfile.ZipFile(saved.path) as zf:
+                    xml = zf.read("content.xml").decode("utf-8")
+                assert "table:cell-content-change" not in xml
+        finally:
+            doc.RecordChanges = recording
+            if named.hasByName("Twice"):
+                named.removeByName("Twice")
+    finally:
+        if sheet.isProtected():
+            sheet.unprotect("")
+        if db_ranges.hasByName("Tbl"):
+            db_ranges.removeByName("Tbl")
+        if last.getType() != EMPTY:
+            last.clearContents(CELL_CONTENT_FLAGS)
+        if sheet.NamedRanges.hasByName("Rate"):
+            sheet.NamedRanges.removeByName("Rate")
+        for name in names:
+            if named.hasByName(name):
+                named.removeByName(name)

@@ -37,12 +37,13 @@ if TYPE_CHECKING:
 from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
-from plugin.calc.calc_utils import range_args
+from plugin.calc.calc_utils import range_args, refuse_while_user_types
 from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
 from plugin.calc.manipulator import (
     WRITE_REPORT_KEYS,
     CellManipulator,
     SortKey,
+    SortOutcome,
     check_editable,
     count_filtered_rows,
     filtered_copy_note,
@@ -131,7 +132,7 @@ def _mutate_ranges(
     doc: Any,
     ranges: list[Any],
     undo_title: str,
-    apply_one: Callable[[Any], str | dict[str, Any]],
+    apply_one: Callable[[Any], str | dict[str, Any] | SortOutcome],
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,
@@ -573,7 +574,14 @@ class WriteCellRange(ToolBase):
                     msg = f"Copied {rows_copied}×{last['cols_copied']} from {source} onto {len(rn)} ranges."
                     if filtered:
                         msg += filtered_copy_note(filtered, cleared_first_row=rows_copied == 0)
-                extra = {"rows_filtered_out": filtered} if filtered else {}
+                extra: dict[str, Any] = {"rows_filtered_out": filtered} if filtered else {}
+                warnings: list[Any] = []
+                for res in results:
+                    for warn in res.get("warnings", []):
+                        if warn not in warnings:
+                            warnings.append(warn)
+                if warnings:
+                    extra["warnings"] = warnings
                 return make_tool_ok(
                     message=msg,
                     rows_copied=rows_copied,
@@ -701,6 +709,10 @@ class InsertCellHtml(ToolBase):
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 
+        # insert_cell_html_rich selects the target cell, which ends a cell entry
+        # the user is typing. Scripts and image reading also call that helper, so
+        # the refusal lives on this tool only.
+        refuse_while_user_types(ctx.ctx, ctx.doc)
         replaced = insert_cell_html_rich(ctx.doc, ctx.ctx, addr, html)
         fields: dict[str, Any] = {"message": f"Inserted rich HTML into cell {addr.upper()}."}
         if replaced:
@@ -922,7 +934,7 @@ class SortRange(ToolCalcRangeBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. {CALC_RANGE_LIST_NOTE}"},
+            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. Leave total rows out. {CALC_RANGE_LIST_NOTE}"},
             "sort_column": {"type": "integer", "default": 0, "description": ("0-based index of the key column inside the range (0 = leftmost). Use the numeric/metric column, not the label column, when sorting by amount.")},
             "ascending": {"type": "boolean", "default": True, "description": ("true = smallest first; false = largest/highest first.")},
             "then_by": {
@@ -973,12 +985,20 @@ class SortRange(ToolCalcRangeBase):
                 )
             return cell_range
 
+        def _format_sort(results: list[Any]) -> dict[str, Any]:
+            messages: list[str] = []
+            warnings: list[Diagnostic] = []
+            for item in results:
+                messages.append(item.message)
+                warnings.extend(item.warnings)
+            return make_tool_ok(message=" ".join(messages), warnings=warnings)
+
         return _mutate_ranges(
             ctx.doc,
             rn,
             _("WriterAgent: Sort range"),
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
-            format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
+            format_result=_format_sort,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
             bridge=bridge,
             resolve_range=_sort_target,

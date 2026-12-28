@@ -7,7 +7,7 @@ This is the fuzzer for edits in Writer, Calc, Impress and Draw. It makes changes
 | `landed` | Is the change there? |
 | `neighbours` | Is everything else as it was? |
 | `save` | Does it survive saving and reopening, in LibreOffice's own format and in Microsoft's? |
-| `undo` | Is it one undo step, and does Undo bring the old document back? |
+| `undo` | Is it one undo step, and does Undo bring the old document back? Calc also checks that formula results are not stale, and compares after each undone edit. Undo of Replace All can leave those results stale (LibreOffice `ScUndoReplace::Undo`, board issue 57). |
 | `refused` | If the tool said no, did it leave the document alone and give a specific error code? |
 
 The round trips of [Word files](word-files-round-trip.md) and [Excel files](excel-files-round-trip.md) are the simpler relative: they write the same content back, so nothing at all may change. [Compute fuzzing](compute-fuzzing.md) covers the compute service, which has no document. [Chat and script editor fuzzing](chat-and-editor-fuzzing.md) covers the sidebar and the script window.
@@ -18,7 +18,7 @@ The round trips of [Word files](word-files-round-trip.md) and [Excel files](exce
 2. The **tool** runs as it would for a model, through WriterAgent's tool registry.
 3. A second **snapshot** is compared with the first. A snapshot holds everything the checks can see: text and its looks, styles, tables, pictures, shapes, charts, headers, notes, comments, names, slide layouts and more.
 4. The document is **saved and reopened** in both formats. What LibreOffice changes when it saves the untouched document is measured first and doesn't count.
-5. **Undo** runs until the document should be back where it started, and is compared again.
+5. **Undo** runs until the document should be back where it started, and is compared again. Calc chains compare after every undone edit with the state before that edit, and stop at the first Undo that differs.
 
 Whether the checks can be trusted is tested too: faults are planted on purpose, such as doing the edit twice, in the wrong place or with an extra undo step, and each must be caught. `blind_spots.py` changes the properties of Writer's objects one by one and lists those a snapshot doesn't notice.
 
@@ -57,7 +57,7 @@ The checks run inside LibreOffice, which is [many times faster](document-fuzzing
 
 ## What was run
 
-On December 25 and 26, 2026, in LibreOffice 26.8.3, with Track Changes off:
+From December 25 to 28, 2026, in LibreOffice 26.8.3, with Track Changes off:
 
 | Run | Size |
 |---|---|
@@ -67,6 +67,8 @@ On December 25 and 26, 2026, in LibreOffice 26.8.3, with Track Changes off:
 | Random chains on built documents | about 380 chains of 3 to 50 edits, and about 350 with charts, shapes and form fields |
 | Random chains on 89 real Word files | about 700 chains of 2 to 50 edits, and about 90 with charts, shapes and form fields |
 | Chart edits on 39 real Excel files | about 1,000 |
+| Long chains on three everyday workbooks (below) | 616 of 10, 20 and 50 edits, and about 190 with charts, shapes, pictures, form fields and the rarer edits |
+| The same chains on real Excel files | 339 of 10 edits on 193 files, 80 of 20 on the 80 smallest, and 40 of 20 with charts, shapes and the rarer edits |
 | Two ways, same result | 904 cases in Writer, 386 in Calc, 174 on slides |
 | Results worked out in Python instead of the five checks, on made-up documents and 164 real Word, Excel and PowerPoint files | about 11,000 edits, with throwaway scripts that are not in the repository |
 
@@ -78,13 +80,26 @@ What it is good at finding, going by those runs:
 - **Wrong answers:** a tool that said "ok" although nothing, or only part, was done.
 - **Crashes**, nearly all in LibreOffice itself.
 
+**The Calc chains.** The basic workbook is small and its edits aim at fixed cells, which shows what a tool does wrong by itself and little of what goes wrong on an ordinary sheet. So these chains had workbooks of their own: a household budget with totals, shares and a sheet of rates, a list of orders with a filter, a dropdown and a report, and one with everything awkward in it (quotes in sheet names, text numbers, an array formula, merged cells, hidden rows). Every edit drew its target anywhere on any sheet, and its expected result was worked out from the snapshot before it. Two checks were added: after each edit everything is calculated again, and a cell that then changes had been showing an old number; and what a chart shows is held against its cells. The real files are the smaller ones of the [Excel round trip](excel-files-round-trip.md#the-excel-files).
+
+What they were good at:
+
+- **Formulas that change without a word**, after Replace, after filling one down whose names look like cells (`Q1_Sales`), or on a sheet that was moved.
+- **A right value that shows wrong**, such as a number in a cell that held TRUE before.
+- **Ordinary things in the way of an edit**: a total row in a sort, rows hidden by a filter, merged cells, pivot tables, one protected sheet. The tool said "ok", or gave an error that explained nothing.
+- **Undo after several steps** in LibreOffice itself, mostly after deleting a sheet or sorting.
+
+Cut down, nearly every bug of WriterAgent's needed one edit on the right cell, not a long chain. LibreOffice's own mostly took two or three steps. So varied workbooks and random targets matter more than length, and chains of 10 are enough for WriterAgent. The real files added what nobody thinks of putting in a test: names, tables and pivot tables as people make them.
+
 Most failures in the long chains were false alarms: page and list numbers that rightly move, rounding, and what LibreOffice changes when it saves. Each one was built into the checks. When a run fails now, it may also be a bug of LibreOffice's own. The usual ones are extra undo steps ("Sort shapes", "Change style"), comment replies, connector sizes and chart titles that change on saving, and crashes on Undo of a grouped Word text box or a new slide table.
 
 ## What isn't covered
 
 - **Track Changes.** Every run has it off, and the tracking tools have no edits.
-- **Calc, Impress and Draw beyond their basic document.** Built documents, the combination map, two ways and `--files` are for Writer only.
+- **Calc, Impress and Draw beyond their basic document.** Built documents, the combination map, two ways and `--files` are for Writer only. The Calc chains on other workbooks ran with throwaway scripts.
 - **All pairs**, and the whole combination map (`--map all`), have not been run.
+- **Redo in Calc.** LibreOffice crashes on it too often to compare anything.
+- **Large workbooks.** The Calc chains stopped at files with 4,000 filled or formatted cells, which leaves out 71 of the 264 real ones, because every edit compares the whole workbook.
 - **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason.
 - **Microsoft Office.** Nothing opens a saved file in Word, Excel or PowerPoint.
 - **Mouse, keyboard, fonts and how a page looks.**
@@ -96,6 +111,11 @@ Most failures in the long chains were false alarms: page and list numbers that r
 - `[eng M many]` Bring the checks against results worked out in Python into the repository, for text, tables, Calc values and slides, with Undo and Redo.
 - `[eng M many]` Run everything a second time with Track Changes on once plain edits stay quiet, with one more check: after Reject All the document reads as it did before.
 - `[eng M many]` Built documents, the combination map and two ways for Calc and Impress; so far two ways was tried there by hand.
+- `[eng S many]` In Calc, compare the text a cell shows with what its value should look like in its format. A number that shows as TRUE was found by luck, in a saved file.
+- `[eng M many]` Edits on Excel tables: rows added below one, a renamed column header, a formula with `[#This Row]`. The chains met tables only where a real file had one.
+- `[eng M few]` Pivot tables and array formulas as targets of the chains, not only as things in the way.
+- `[eng M few]` Chains on large workbooks, comparing only the sheets that an edit can reach.
+- `[eng S few]` Redo in Calc, once LibreOffice stops crashing on it.
 - `[eng S many]` Spend a run on the tools whose files changed since the last one, with a record of which lines ran, so new code gets the most tries.
 - `[eng S few]` Run the pairs that were never run: all edits within one area, then `--map all`.
 

@@ -500,6 +500,24 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
     assert records[0].app == "calc"
 
 
+def test_step_undo_failure_without_chain_is_not_dropped_as_known() -> None:
+    """A per-step Undo bug on sort_range stays visible when sheet_delete ran in the same chain."""
+    record = SequenceRecord(
+        names=["sheet_delete", "sort_range"],
+        failures=[{
+            "check": "undo",
+            "action": "sort_range",
+            "details": "undoing step 1 of 2\nby_sheet.Sales.cells.A1.formula: '1' -> '2'",
+        }],
+        seconds=0.5,
+        skipped=[],
+        app="calc",
+    )
+    filtered, omitted = filter_known_failures([record])
+    assert omitted == 0
+    assert filtered[0].failures == record.failures
+
+
 def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     records = [
         # Direct known failure on pivot_refresh.
@@ -1198,6 +1216,13 @@ def test_file_mode_summary_groups_by_check_edit_property_smallest_file_and_tags(
     assert "  lists: 3/3 file(s) (3 failure(s))" in multi_summary
     # Refused failures stay single-line so multi-line error messages don't spawn bogus kinds.
     assert property_kinds("refused", "unexpected error code 'X': bad\nTry again later") == ("error_code",)
+    assert property_kinds("undo", "undoing step 7 of 20\nby_sheet.Sales.cells.A1.formula: '1' -> '2'") == (
+        "by_sheet.formula",
+    )
+    assert "undoing" not in property_kinds(
+        "undo", "undoing step 2 of 3\nby_sheet.Costs.merges: length 1 -> 0"
+    )
+    assert property_kinds("undo", "stale result Sales.A1: '1' -> '2'") == ("stale_result",)
 
     # not_run records are excluded from tested_files and files_by_tag counts.
     not_run_summary = format_summary([

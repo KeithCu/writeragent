@@ -77,6 +77,17 @@ def is_mcp_server_running() -> bool:
     return bool(server and server.is_running())
 
 
+def mcp_start_failure() -> str:
+    """Sidebar status line for a failed MCP start. Empty when nothing failed."""
+    module = _current_module
+    if module is None or module._last_start_failure is None:
+        return ""
+    _host, port, exc = module._last_start_failure
+    if is_port_in_use_error(exc):
+        return _("MCP server is off: port {0} is in use").format(port)
+    return _("MCP server failed to start")
+
+
 _DEBUG_TOKEN_FILENAME = "writeragent_mcp_debug_token"
 
 MCP_ROUTE_TABLE: tuple[tuple[str, str, str], ...] = (
@@ -219,8 +230,16 @@ class McpModule(ModuleBase):
             # _start_server already synced the tunnel on success (and _stop_server stopped it on rebind).
             if ok or port_changed:
                 return
-        elif not enabled and bound:
-            self._stop_server()
+        elif not enabled:
+            had_failure = self._last_start_failure is not None
+            # Clearing the stored failure lets a later sidebar stay Ready. An open
+            # sidebar already showing that failure needs http:server_stopped to
+            # replace the line, because _stop_server is skipped when nothing is bound.
+            self._last_start_failure = None
+            if bound:
+                self._stop_server()
+            elif had_failure:
+                self._services.events.emit("http:server_stopped", reason="shutdown")
 
         # Tunnel-only toggles (or bulk save) while the server is already up.
         self._sync_tunnel()
@@ -254,6 +273,7 @@ class McpModule(ModuleBase):
         reload_cors_policy_from_config()
 
         started_status: dict[str, Any] | None = None
+        start_failed = False
         with _srv_lock:
             if not is_mcp_server_running():
                 host = get_config("mcp.host") or "localhost"
@@ -284,8 +304,16 @@ class McpModule(ModuleBase):
                         srv.stop()
                     except Exception:
                         log.debug("HttpServer.stop after failed start", exc_info=True)
-                    return False
-            self._last_start_failure = None
+                    start_failed = True
+            if not start_failed:
+                self._last_start_failure = None
+
+        if start_failed:
+            # EventBus runs subscribers on this thread. A subscriber that starts
+            # or stops the server would deadlock on _srv_lock, so this emit stays
+            # outside the lock.
+            services.events.emit("http:server_failed")
+            return False
 
         if started_status is not None:
             services.events.emit("http:server_started", port=started_status["port"], host=started_status["host"], url=started_status["url"])

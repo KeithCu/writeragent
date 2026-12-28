@@ -20,15 +20,18 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Iterator, cast
 import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
 
-from plugin.calc.address_utils import format_address, format_range, parse_address, split_sheet_prefix
+from plugin.calc.address_utils import format_address, format_range, index_to_column, parse_address, split_sheet_prefix
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
-from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, uno_read
+from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
+from plugin.framework.i18n import _
+from plugin.framework.uno_context import create_property_value, execute_dispatch, get_ctx, supports_service
+from plugin.framework.uno_listeners import BaseStatusListener
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +89,43 @@ def resolve_sheet_and_cell(doc: Any, address: str) -> tuple[Any, int, int] | Non
     return sheet, col, row
 
 
+def merged_areas(
+    sheet: Any, left: int, top: int, right: int, bottom: int
+) -> Iterator[tuple[int, int, int, int]]:
+    """Yield each merged area that overlaps ``(left, top)..(right, bottom)``.
+
+    ``collapseToMergedArea`` expands a cursor onto the merge that owns the
+    range, and ``getIsMerged`` is true when that collapse grew or the range
+    contains a merge origin (``ScCellRangeObj::getIsMerged``,
+    ``sc/source/ui/unoobj/cellsuno.cxx``). Rows whose full-width collapse is
+    unmerged are skipped so a merge at the bottom of a tall range is not
+    found by walking every cell above it.
+    """
+
+    def area(start_col: int, start_row: int, end_col: int, end_row: int) -> Any:
+        cursor = sheet.createCursorByRange(
+            sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row)
+        )
+        cursor.collapseToMergedArea()
+        return cursor
+
+    if not area(left, top, right, bottom).getIsMerged():
+        return
+    seen: list[tuple[int, int, int, int]] = []
+    for row in range(top, bottom + 1):
+        if not area(left, row, right, row).getIsMerged():
+            continue
+        for col in range(left, right + 1):
+            if any(start_c <= col <= end_c and start_r <= row <= end_r for start_c, start_r, end_c, end_r in seen):
+                continue
+            addr = area(col, row, col, row).getRangeAddress()
+            start_c, start_r = int(addr.StartColumn), int(addr.StartRow)
+            end_c, end_r = int(addr.EndColumn), int(addr.EndRow)
+            if end_c > start_c or end_r > start_r:
+                seen.append((start_c, start_r, end_c, end_r))
+                yield seen[-1]
+
+
 def get_cell_geometry(sheet: Any, cell: Any) -> tuple[Any, Any]:
     """Return (Position, Size) for *cell*, collapsing merged areas to get correct coordinates.
 
@@ -104,8 +144,26 @@ def sheet_is_rtl(sheet: Any) -> bool:
     return sheet.TableLayout == 1
 
 
+def _calc_view_cursor(controller: Any, sheet: Any) -> tuple[int, int] | None:
+    """Return the 0-based ``(column, row)`` cursor on *sheet*, or None.
+
+    UNO has no cursor property. ``getViewData`` is ``ScViewData::WriteUserData``
+    (``sc/source/ui/view/viewdata.cxx``): semicolon fields, then one field per
+    sheet whose first two numbers are the cursor. The separator is ``/``, or
+    ``+`` once a row number is large.
+    """
+
+    def _read() -> tuple[int, int]:
+        fields = str(controller.getViewData()).split(";")
+        field = fields[3 + int(sheet.getRangeAddress().Sheet)]
+        parts = field.replace("+", "/").split("/")
+        return int(parts[0]), int(parts[1])
+
+    return uno_read(_read, None)
+
+
 class PreserveCalcView:
-    """Restore the controller's active sheet and selection when leaving the block.
+    """Restore the controller's active sheet, selection, and cursor when leaving the block.
 
     Implemented as a class rather than ``@contextmanager`` so pyuno exceptions
     propagating out of the body are never wrapped in ``RuntimeException``.
@@ -117,6 +175,8 @@ class PreserveCalcView:
     _controller: Any
     _sheet: Any
     _selection: Any
+    _selection_address: Any
+    _cursor: tuple[int, int] | None
 
     def __init__(self, doc: Any, *, when: Callable[[], bool] | None = None) -> None:
         self._doc = doc
@@ -124,6 +184,8 @@ class PreserveCalcView:
         self._controller = None
         self._sheet = None
         self._selection = None
+        self._selection_address = None
+        self._cursor = None
 
     def __enter__(self) -> PreserveCalcView:
         ctrl = uno_read(lambda: self._doc.getCurrentController(), None)
@@ -133,6 +195,16 @@ class PreserveCalcView:
             # getActiveSheet/getSelection; resolve the attributes inside the lambdas.
             self._sheet = uno_read(lambda: ctrl.getActiveSheet(), None)
             self._selection = uno_read(lambda: ctrl.getSelection(), None)
+            # A live SheetCellRange (a single cell is one too) moves when an undo
+            # inserts or deletes rows or columns; the user's cursor does not.
+            # Saving the address lets restore put the selection back on the same
+            # cells. SheetCellRanges and shapes stay as the live objects.
+            if self._selection is not None and supports_service(
+                self._selection, "com.sun.star.sheet.SheetCellRange"
+            ):
+                self._selection_address = uno_read(lambda: self._selection.getRangeAddress(), None)
+            if self._sheet is not None:
+                self._cursor = _calc_view_cursor(ctrl, self._sheet)
         return self
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
@@ -146,7 +218,119 @@ class PreserveCalcView:
         if self._sheet is not None:
             best_effort(lambda: ctrl.setActiveSheet(self._sheet), "restore active sheet")
         if self._selection is not None:
-            best_effort(lambda: ctrl.select(self._selection), "restore selection")
+            best_effort(self._restore_selection, "restore selection")
+
+    def _restore_selection(self) -> None:
+        ctrl = self._controller
+        selection = self._selection
+        if self._selection_address is not None:
+            a = self._selection_address
+            # Rebuild on the saved sheet object. An undo can remove a sheet in
+            # front of the user's, and the address's Sheet number would then
+            # name a different sheet. A 1x1 ``getCellRangeByPosition`` is
+            # ``ScCellRangeObj``, which does not support SheetCell
+            # (``sc/source/ui/unoobj/cellsuno.cxx``
+            # ``ScCellRangeObj::getSupportedServiceNames``); ``getCellByPosition``
+            # returns ``ScCellObj`` so the unmark path below still runs.
+            if a.StartColumn == a.EndColumn and a.StartRow == a.EndRow:
+                selection = self._sheet.getCellByPosition(a.StartColumn, a.StartRow)
+            else:
+                selection = self._sheet.getCellRangeByPosition(
+                    a.StartColumn, a.StartRow, a.EndColumn, a.EndRow
+                )
+        ctrl.select(selection)
+        # ``ScTabViewObj::select`` marks the range (``sc/source/ui/unoobj/viewuno.cxx``),
+        # so a plain cell comes back as a one-cell mark and Enter stays on that cell
+        # (``ScTabView::MoveCursorEnter``, ``sc/source/ui/view/tabview3.cxx``). An empty
+        # ``SheetCellRanges`` unmarks and leaves the cursor. A range restore puts the
+        # cursor on the range start; ``.uno:JumpToMark`` moves it and keeps the mark
+        # (``SID_JUMPTOMARK``, ``sc/source/ui/view/tabvwsh3.cxx``). Shape selections
+        # stay as ``select`` left them.
+        if supports_service(selection, "com.sun.star.sheet.SheetCell"):
+            ctrl.select(self._doc.createInstance("com.sun.star.sheet.SheetCellRanges"))
+        elif self._cursor is not None and (
+            supports_service(selection, "com.sun.star.sheet.SheetCellRange")
+            or supports_service(selection, "com.sun.star.sheet.SheetCellRanges")
+        ):
+            col, row = self._cursor
+            # Absolute A1 (`$C$5`). ``lcl_ParseRangeOrAddress`` tries the
+            # document's address syntax first (``sc/source/ui/view/tabvwsh3.cxx``);
+            # with Excel R1C1, ``C5`` means column 5. R1C1 cannot parse ``$C$5``,
+            # so LibreOffice falls through to the A1 parser.
+            bookmark = f"${index_to_column(col)}${row + 1}"
+            execute_dispatch(
+                get_ctx(),
+                ctrl,
+                ".uno:JumpToMark",
+                (create_property_value("Bookmark", bookmark),),
+            )
+
+
+class _FeatureEnabled(BaseStatusListener):
+    """Records whether a dispatched feature is enabled."""
+
+    enabled: bool = False
+
+    def on_status_changed(self, Event: Any) -> None:
+        self.enabled = bool(Event.IsEnabled)
+
+
+def _calc_command_enabled(uno_ctx: Any, frame: Any, command: str) -> bool:
+    """True when *command* is enabled on *frame*.
+
+    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
+    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
+    calls ``QueryState`` and delivers ``statusChanged`` synchronously
+    (``sfx2/source/control/unoctitm.cxx``).
+    """
+    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
+    url.Complete = command
+    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.URLTransformer", uno_ctx
+    )
+    parsed, url = transformer.parseStrict(url)
+    if not parsed:
+        return False
+    dispatch = frame.queryDispatch(url, "", 0)
+    if dispatch is None:
+        return False
+    listener = _FeatureEnabled()
+    dispatch.addStatusListener(listener, url)
+    try:
+        return listener.enabled
+    finally:
+        dispatch.removeStatusListener(listener, url)
+
+
+def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
+    """Raise for a step that would end the cell entry the user is typing.
+
+    LibreOffice has no property for an open cell entry. ``.uno:InsertMode``
+    (``SID_ATTR_INSERT``) is enabled while ``ScEditShell`` has an edit view on
+    the active pane. Pointing into another frozen pane makes that pane active,
+    so ``InsertMode`` reads disabled while the formula is still open
+    (``ScEditShell::GetState``, ``sc/source/ui/view/editsh.cxx``). In formula
+    mode ``GetState`` disables every slot and re-enables ``SID_TOGGLE_REL``,
+    and ``SelectAll`` stays off. Typing is ``InsertMode`` on, or
+    ``ToggleRelative`` on while ``SelectAll`` is off. No controller or no
+    frame means nobody is typing.
+    """
+    ctrl = uno_read(lambda: doc.getCurrentController(), None)
+    if ctrl is None:
+        return
+    frame = uno_read(lambda: ctrl.getFrame(), None)
+    if frame is None:
+        return
+
+    typing = _calc_command_enabled(uno_ctx, frame, ".uno:InsertMode") or (
+        _calc_command_enabled(uno_ctx, frame, ".uno:ToggleRelative")
+        and not _calc_command_enabled(uno_ctx, frame, ".uno:SelectAll")
+    )
+    if typing:
+        raise CalcError(
+            _("The user is typing in a cell. Nothing was changed; try again in a moment."),
+            code="USER_IS_TYPING",
+        )
 
 
 def selection_top_left_cell(controller: Any, sheet: Any) -> Any | None:
