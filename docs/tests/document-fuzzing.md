@@ -7,7 +7,7 @@ This is the fuzzer for edits in Writer, Calc, Impress and Draw. It makes changes
 | `landed` | Is the change there? |
 | `neighbours` | Is everything else as it was? |
 | `save` | Does it survive saving and reopening, in LibreOffice's own format and in Microsoft's? |
-| `undo` | Is it one undo step, and does Undo bring the old document back? |
+| `undo` | Is it one undo step, and does Undo bring the old document back? Calc also checks that formula results are not stale, and compares after each undone edit. Undo of Replace All can leave those results stale (LibreOffice `ScUndoReplace::Undo`, board issue 57). |
 | `refused` | If the tool said no, did it leave the document alone and give a specific error code? |
 
 The round trips of [Word files](word-files-round-trip.md) and [Excel files](excel-files-round-trip.md) are the simpler relative: they write the same content back, so nothing at all may change. [Compute fuzzing](compute-fuzzing.md) covers the compute service, which has no document. [Chat and script editor fuzzing](chat-and-editor-fuzzing.md) covers the sidebar and the script window.
@@ -18,7 +18,7 @@ The round trips of [Word files](word-files-round-trip.md) and [Excel files](exce
 2. The **tool** runs as it would for a model, through WriterAgent's tool registry.
 3. A second **snapshot** is compared with the first. A snapshot holds everything the checks can see: text and its looks, styles, tables, pictures, shapes, charts, headers, notes, comments, names, slide layouts and more.
 4. The document is **saved and reopened** in both formats. What LibreOffice changes when it saves the untouched document is measured first and doesn't count.
-5. **Undo** runs until the document should be back where it started, and is compared again.
+5. **Undo** runs until the document should be back where it started, and is compared again. Calc chains compare after every undone edit with the state before that edit, and stop at the first Undo that differs.
 
 Whether the checks can be trusted is tested too: faults are planted on purpose, such as doing the edit twice, in the wrong place or with an extra undo step, and each must be caught. `blind_spots.py` changes the properties of Writer's objects one by one and lists those a snapshot doesn't notice.
 
