@@ -834,7 +834,7 @@ class PersistentEditor:
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]],
     ) -> None:
         load, on_save, on_closed = queued
-        load = _refresh_run_script_load(load)
+        load = _refresh_load(load)
         if state.stop_run is None:
             self.end_session(state.session_id, call_closed=True)
         else:
@@ -1342,6 +1342,8 @@ def _register_load_session(
 
     run_script_doc = ipc_message.pop("run_script_doc", None)
     ipc_message.pop("doc", None)
+    # A callable cannot go on the pickle pipe.
+    ipc_message.pop("_refresh", None)
 
     if existing is not None:
         existing.on_save = on_save
@@ -1379,12 +1381,17 @@ def _register_load_session(
     return state, stamped
 
 
-def _refresh_run_script_load(load: dict[str, Any]) -> dict[str, Any]:
-    """Re-read the selected script for a ``run_script`` load.
+def _refresh_load(load: dict[str, Any]) -> dict[str, Any]:
+    """Re-read stored text for a load that was built before a save or unsaved-changes question.
 
-    The code in the load was read before the save or the unsaved-changes question,
-    so an old copy would replace text stored since.
+    An old copy would replace text stored since. ``run_script`` re-reads the selected
+    script here. A queued ``calc_cell`` load carries ``_refresh`` because this module
+    does not own the cell; ``launch_monaco_editor`` drops that callable on the
+    proceed path, where the open already read the stored cell.
     """
+    refresh = load.get("_refresh")
+    if callable(refresh):
+        load = cast("dict[str, Any]", refresh(load))
     if load.get("mode") != "run_script":
         return load
     doc = load.get("run_script_doc")
@@ -1505,8 +1512,11 @@ def launch_monaco_editor(
 
     # Re-read run_script before _activate_load ends the old session, and outside the
     # IPC try block so a read failure leaves an open session untouched.
+    # A cell re-read belongs on the queued save path: this open already stored the
+    # cell text, and Save answers through _load_after_save.
+    ipc_message.pop("_refresh", None)
     try:
-        ipc_message = _refresh_run_script_load(ipc_message)
+        ipc_message = _refresh_load(ipc_message)
     except Exception:
         focused = _PERSISTENT_EDITOR.focused()
         if focused is None:

@@ -69,6 +69,9 @@ def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     assert load["mode"] == "calc_cell"
     assert load["cell_address"] == "A1"
     assert load["code"] == "x"
+    cell.setString("saved-edit")
+    refreshed = load["_refresh"](load)
+    assert refreshed["code"] == "saved-edit"
 
 
 def test_same_cell_in_two_untitled_documents_gets_different_target_keys():

@@ -560,6 +560,31 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
         found = editor_error_markers(entry.message, entry.traceback, initial_code)
         if found:
             load_msg["markers"] = found
+
+    def _refresh_cell_load(load: dict[str, Any]) -> dict[str, Any]:
+        # The load was built before the unsaved-changes question; re-read after Save.
+        code, parts, refreshed_code_cell, refreshed_code_ref = load_python_cell_editor(doc, cell)
+        refreshed_follow = is_follow(refreshed_code_ref, refreshed_code_cell, cell)
+        refreshed_display = refreshed_code_cell if refreshed_follow else cell
+        refreshed_label = format_cell_a1(refreshed_display)
+        refreshed = {
+            **load,
+            "code": code,
+            "save_as_plain": editor_load_save_as_plain(parsed_parts=parts, initial_code=code, follow_code_ref=refreshed_follow),
+            "follow_code_ref": refreshed_follow,
+            "data_binding": data_binding_display(parts),
+            "cell_address": refreshed_label,
+            "resource": refreshed_label,
+        }
+        refreshed.pop("markers", None)
+        refreshed_entry = best_effort(lambda: get_diagnostics_store().latest_for_code(diagnostics_workbook_key(doc), code), "diagnostics lookup for editor markers", None)
+        if refreshed_entry is not None and refreshed_entry.is_error:
+            found_markers = editor_error_markers(refreshed_entry.message, refreshed_entry.traceback, code)
+            if found_markers:
+                refreshed["markers"] = found_markers
+        return refreshed
+
+    load_msg["_refresh"] = _refresh_cell_load
     # launch_monaco_editor confirms or flushes every unsaved buffer (calc cell, Run Script, init script, LaTeX) before this load replaces the window.
     launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
 

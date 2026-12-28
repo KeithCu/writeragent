@@ -324,11 +324,26 @@
       pollInFlight = true;
       window.pywebview.api.poll_messages().then(function (messages) {
         if (messages && messages.length) {
+          // Lists run before the shell handles this poll, so a Delete list can mark
+          // the buffer clean before a Run reply re-notifies dirty. Other picker
+          // messages stay in order with the shell, so a load still clears a later
+          // unsaved choice, and Save still uses the name the window shows.
+          if (window.handleScriptsManagerMessage) {
+            for (var pre = 0; pre < messages.length; pre++) {
+              var preMsg = messages[pre];
+              if (preMsg && preMsg.type === "scripts_list") {
+                window.handleScriptsManagerMessage(preMsg);
+              }
+            }
+          }
           for (var i = 0; i < messages.length; i++) {
             var msg = messages[i];
             if (msg && msg.type) {
               if (msg.session_id && sessionId && msg.session_id !== sessionId && msg.type !== "load") {
                 continue;
+              }
+              if (msg.type !== "scripts_list" && window.handleScriptsManagerMessage) {
+                window.handleScriptsManagerMessage(msg);
               }
               if (msg.type === "load") {
                 applyLoadMessage(msg);

@@ -102,15 +102,12 @@ Many failures were false alarms: the check was too strict, or the pretend person
 
 ### Known limits
 
-When a cell with unsaved edits is opened again and the person answers Save, the new code is stored but the window shows the old code as saved.
-
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
-- A Delete that is still on its way while the name changes, or a Save As is answered, can mark the wrong text as saved.
 - The question about unsaved changes can name a script the window no longer shows.
 - After a refused Save of a built-in helper, that question can name the earlier script.
 

@@ -24,7 +24,7 @@
   var documentReadonly = false;
   var documentStale = false;
   var initialRequested = false;
-  // The interceptor sees load before editor_shell.js stores the id, so keep it here.
+  // The manager sees load before editor_shell.js stores the id, so keep it here.
   var pageSessionId = "";
   var requestSeq = 0;
   // Last save_script for the current buffer: { request, code }. The host answers with
@@ -54,7 +54,7 @@
     }
     var api = uiApi();
     if (api && api.sessionId) {
-      // The shell polls the first load before setupInterception wraps poll_messages.
+      // The shell stores the id on load; the manager may see a picker call first.
       return api.sessionId() || "";
     }
     return "";
@@ -268,9 +268,11 @@
     var select = getSelectEl();
     var hadDeletedScript = false;
     if (pendingDelete !== null && replyTo === pendingDelete.request) {
-      hadDeletedScript = true;
-      currentSelectedName = "";
       pendingDelete = null;
+      // A script picked while Delete was in flight keeps the text now in the window.
+      if (currentSelectedName === "") {
+        hadDeletedScript = true;
+      }
     }
     updateDropdown();
     if (hadDeletedScript) {
@@ -533,6 +535,20 @@
     }
 
     var restored = false;
+    if (pendingDelete !== null) {
+      // An older list still names the script being deleted, or another row.
+      // A script picked while Delete was in flight keeps that name.
+      if (currentSelectedName && scriptIndex[currentSelectedName]) {
+        select.value = currentSelectedName;
+      } else {
+        select.value = "";
+        currentSelectedName = "";
+      }
+      updateDeleteButtonVisibility();
+      updateToolbarState();
+      syncDropdownOnly = false;
+      return;
+    }
     if (lastVal && scriptIndex[lastVal]) {
       select.value = lastVal;
       currentOrigin = scriptIndex[lastVal].origin;
@@ -839,26 +855,8 @@
     }
   }
 
-  function setupInterception() {
-    if (window.pywebview && window.pywebview.api) {
-      var originalPoll = window.pywebview.api.poll_messages;
-      if (originalPoll && !originalPoll.__intercepted) {
-        window.pywebview.api.poll_messages = function() {
-          return originalPoll.apply(this, arguments).then(function(messages) {
-            if (messages && messages.length) {
-              window.handleScriptsManagerMessage(messages);
-            }
-            return messages;
-          });
-        };
-        window.pywebview.api.poll_messages.__intercepted = true;
-      }
-    }
-  }
-
   function ensureInitialRequest() {
     if (initialRequested) return;
-    setupInterception();
     if (window.pywebview && window.pywebview.api && window.pywebview.api.request_scripts) {
       var btnRun = document.getElementById("btn-run");
       var isRunScript = (currentMode === "run_script") || (btnRun && !btnRun.classList.contains("toolbar-hidden"));

@@ -1783,6 +1783,42 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     assert activated == []
 
 
+def test_queued_cell_load_rereads_after_unsaved_save(monkeypatch):
+    editor = PersistentEditor()
+    activated: list[dict] = []
+    monkeypatch.setattr(
+        launch_mod,
+        "_activate_load",
+        lambda msg, on_save, on_closed: activated.append(dict(msg)),
+    )
+    stored = {"code": "old"}
+    state = launch_mod.EditorSessionState(
+        "sid-refresh",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=lambda *_a: {"type": "saved", "ok": True},
+        on_closed=lambda: None,
+    )
+    state.dirty = True
+    state.pending_load = {
+        "type": "load",
+        "mode": "calc_cell",
+        "code": "old",
+        "_refresh": lambda load: {**load, "code": stored["code"]},
+    }
+    state.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    state.pending_on_closed = lambda: None
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    editor.send = lambda message, *, session=None: None  # type: ignore[method-assign]
+    stored["code"] = "saved-edit"
+    editor._dispatch_incoming({"type": "save", "session_id": "sid-refresh", "code": "saved-edit"})
+    assert len(activated) == 1
+    assert activated[0]["code"] == "saved-edit"
+    assert activated[0]["mode"] == "calc_cell"
+
+
 @pytest.mark.parametrize("kind", ["save_script", "delete_script"])
 def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
     editor = PersistentEditor()
