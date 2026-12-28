@@ -538,6 +538,23 @@ class WriteCellRange(ToolBase):
                     int(dest_ra.StartRow) + rows - 1,
                 )
 
+            def _plan_copy(dest: Any) -> Any:
+                # LibreOffice replaces an array the destination completely covers.
+                dest_obj = bridge.resolve_range_or_address(dest)
+                dest_ra = dest_obj.getRangeAddress()
+                rows, cols = source_shape[0]
+                start_col = int(dest_ra.StartColumn)
+                start_row = int(dest_ra.StartRow)
+                manipulator._raise_if_intersects_array(
+                    dest_obj.getSpreadsheet(),
+                    start_col,
+                    start_row,
+                    start_col + cols - 1,
+                    start_row + rows - 1,
+                    allow_contained=True,
+                )
+                return dest
+
             def _format_copy(results: list[Any]) -> dict[str, Any]:
                 last = results[-1]
                 filtered = last.get("rows_filtered_out", 0)
@@ -561,6 +578,7 @@ class WriteCellRange(ToolBase):
                 _("WriterAgent: Copy range"),
                 lambda dest: manipulator.copy_formula_range(source, dest),
                 format_result=_format_copy,
+                plan_one=_plan_copy,
                 bridge=bridge,
                 resolve_range=_paste_target,
             )

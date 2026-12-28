@@ -45,7 +45,7 @@ from plugin.framework.scratch_writer import (
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, PreserveCalcView
-from plugin.calc.manipulator import check_editable, range_has_locked_cell
+from plugin.calc.manipulator import CellManipulator, check_editable, range_has_locked_cell
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
 
@@ -471,6 +471,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         max_row = int(sheet.getRows().getCount()) - 1
         is_protected = sheet.isProtected()
         direct_elements = elements[: max_row - addr.Row + 1]
+        arrays = CellManipulator(CalcBridge(doc))
         if (
             is_protected
             and direct_elements
@@ -479,6 +480,11 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 sheet.getCellRangeByPosition(addr.Column, addr.Row, addr.Column, addr.Row + len(direct_elements) - 1)
             )
         ):
+            # One cell is meant, so an array that sits entirely inside the filled
+            # rows is refused as well (allow_contained stays False).
+            arrays._raise_if_intersects_array(
+                sheet, int(addr.Column), int(addr.Row), int(addr.Column), int(addr.Row) + len(direct_elements) - 1
+            )
             step = "write protected unlocked cells"
             with UndoStepOrRollback(doc, _("WriterAgent: Insert HTML")):
                 for row_offset, para in enumerate(direct_elements):
@@ -490,7 +496,12 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         cols, rows = _paste_footprint(elements)
         end_col = min(addr.Column + cols - 1, max_col)
         end_row = min(addr.Row + rows - 1, max_row)
-        # Refuse before clearing the anchor or calling insertTransferable:
+        # Refuse an array in the paste footprint before clearing the anchor or
+        # calling insertTransferable. One cell is meant, so an array that sits
+        # entirely inside the footprint is refused too.
+        arrays._raise_if_intersects_array(
+            sheet, int(addr.Column), int(addr.Row), int(end_col), int(end_row)
+        )
         # ScImportExport::StartPaste (sc/source/ui/docshell/impex.cxx:230) rejects
         # any range containing a locked cell with a dialog and returns false, which
         # ScTabViewObj::insertTransferable discards.

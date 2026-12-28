@@ -827,3 +827,23 @@ def test_insert_cell_html_keeps_merged_cells_uno(ctx, doc):
     )
     assert r_arr.get("status") == "error", r_arr
     assert sheet.getCellRangeByName("O5").getString() == "keep"
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_on_array_cell_is_refused_uno(ctx, doc):
+    """insert_html on a cell of an array formula answers an error and leaves the array intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "G4", "html": "<p>nope</p>"})
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, Sequence, 
 
 from com.sun.star.awt import FontWeight
 from com.sun.star.awt.FontSlant import ITALIC, NONE
-from com.sun.star.document import EmptyUndoStackException
+from com.sun.star.document import EmptyUndoStackException, XUndoManagerListener
 from com.sun.star.table import BorderLineStyle, TableSortField
 from com.sun.star.table.CellHoriJustify import BLOCK, CENTER, LEFT, RIGHT, STANDARD
 from com.sun.star.uno import RuntimeException
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from plugin.calc.python.formula_edit import PyFormula
 
 import uno
+import unohelper
 
 from plugin.calc.address_utils import (
     MAX_COL,
@@ -80,7 +81,7 @@ from plugin.calc.datetime_wire import (
     match_iso_temporal,
     should_preserve_temporal_format,
 )
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import UndoStepOrRollback, undo_titles
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException, best_effort, is_disposal, suggest_call, uno_read
 from plugin.framework.i18n import _
@@ -123,6 +124,59 @@ class MergeOutcome(NamedTuple):
     merged: bool
     hidden_count: int
     hidden_cells: list[str]
+
+
+class _UndoAddedWatch(unohelper.Base, XUndoManagerListener):
+    """Note whether LibreOffice recorded an undo action during one UNO call.
+
+    ``getAllUndoActionTitles`` lists only top-level actions, so while
+    ``UndoStepOrRollback`` holds a context open the titles stay unchanged even
+    after a nested ``Copy`` (``UndoManagerHelper::getAllUndoActionTitles``,
+    ``framework/source/fwe/helper/undomanagerhelper.cxx``).
+    ``XUndoManagerListener.undoActionAdded`` still fires for that nested action
+    (``offapi/com/sun/star/document/XUndoManagerListener.idl``).
+    """
+
+    added: bool
+
+    def __init__(self) -> None:
+        self.added = False
+
+    def disposing(self, Source: Any) -> None:
+        return None
+
+    def undoActionAdded(self, iEvent: Any) -> None:
+        self.added = True
+
+    def actionUndone(self, iEvent: Any) -> None:
+        return None
+
+    def actionRedone(self, iEvent: Any) -> None:
+        return None
+
+    def allActionsCleared(self, iEvent: Any) -> None:
+        return None
+
+    def redoActionsCleared(self, iEvent: Any) -> None:
+        return None
+
+    def resetAll(self, iEvent: Any) -> None:
+        return None
+
+    def enteredContext(self, iEvent: Any) -> None:
+        return None
+
+    def enteredHiddenContext(self, iEvent: Any) -> None:
+        return None
+
+    def leftContext(self, iEvent: Any) -> None:
+        return None
+
+    def leftHiddenContext(self, iEvent: Any) -> None:
+        return None
+
+    def cancelledContext(self, iEvent: Any) -> None:
+        return None
 
 
 class _DeleteHeldBack(CalcError):
@@ -3094,9 +3148,41 @@ class CellManipulator:
 
             filtered = _count_filtered_rows(source_obj, source_ra)
 
-            dest_cell = make_cell_address(dest_ra.Sheet, dest_ra.StartColumn, dest_ra.StartRow)
+            dest_col = int(dest_ra.StartColumn)
+            dest_row = int(dest_ra.StartRow)
+            dest_end_col = dest_col + cols - 1
+            dest_end_row = dest_row + rows - 1
+            # LibreOffice replaces an array the destination completely covers, and
+            # refuses a copy that only cuts one (ScTable::HasBlockMatrixFragment,
+            # sc/source/core/data/table2.cxx). Check before copyRange so a refusal
+            # leaves the sheet unchanged.
+            self._raise_if_intersects_array(
+                dest_sheet, dest_col, dest_row, dest_end_col, dest_end_row, allow_contained=True
+            )
 
-            dest_sheet.copyRange(dest_cell, source_ra)
+            dest_cell = make_cell_address(dest_ra.Sheet, dest_col, dest_row)
+            dest_range = dest_sheet.getCellRangeByPosition(dest_col, dest_row, dest_end_col, dest_end_row)
+            dest_before = (dest_range.getFormulaArray(), dest_range.getDataArray())
+            undo_before = undo_titles(self.bridge.doc)
+            watch = _UndoAddedWatch()
+            undo_mgr = self.bridge.doc.getUndoManager()
+            undo_mgr.addUndoManagerListener(watch)
+            try:
+                dest_sheet.copyRange(dest_cell, source_ra)
+            finally:
+                undo_mgr.removeUndoManagerListener(watch)
+
+            # ScTableSheetObj::copyRange (sc/source/ui/unoobj/cellsuno.cxx:6839) ignores
+            # MoveBlock's bool. A refused copy records no undo action: a source merge
+            # that lands on an already merged destination returns false
+            # (ScDocFunc::MoveBlock, sc/source/ui/docshell/docfunc.cxx:3047-3053).
+            dest_after = (dest_range.getFormulaArray(), dest_range.getDataArray())
+            undo_after = undo_titles(self.bridge.doc)
+            if not watch.added and undo_after == undo_before and dest_after == dest_before:
+                raise CalcError(
+                    f"Copying {source_str} onto {dest_str} did not change the sheet.",
+                    code="INVALID_PARAM",
+                )
 
             if rows == 1 and filtered == 1:
                 # ScDocument::CopyFromClip tries CopyOneCellFromClip

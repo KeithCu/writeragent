@@ -1991,3 +1991,62 @@ def test_insert_structure_names_crossing_array_formula(ctx, doc):
 
     after_ok = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "rows", "start": 5})
     assert after_ok.get("status") == "ok", after_ok
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_onto_part_of_array_is_refused_uno(ctx, doc):
+    """Copying onto part of an array answers an error and leaves the array intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    for r in range(4):
+        for c in range(3):
+            sheet.getCellByPosition(3 + c, 10 + r).setValue(100 + r * 10 + c)
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+    dest_before = sheet.getCellRangeByName("E8:G11").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E8"], "source": "D11:F14"})
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data
+    assert sheet.getCellRangeByName("E8:G11").getFormulaArray() == dest_before
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_onto_merged_cells_is_refused_uno(ctx, doc):
+    """A copy whose source merge lands on an already merged destination answers an error."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A6:C7").merge(True)
+    for i, value in enumerate((1, 2, 3, 4, 5), start=1):
+        sheet.getCellByPosition(0, i).setValue(value)
+    dest_before = sheet.getCellRangeByName("B7:B11").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B7"], "source": "A2:A6"})
+    assert res.get("status") == "error", res
+    assert sheet.getCellRangeByName("B7:B11").getFormulaArray() == dest_before
+    assert sheet.getCellRangeByName("A6:C7").getIsMerged() is True
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_covering_whole_array_succeeds_uno(ctx, doc):
+    """A copy that covers an entire array formula replaces it."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+        sheet.getCellByPosition(0, 19 + r).setValue(r)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["G2"], "source": "A20:A27"})
+    assert res.get("status") == "ok", res
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == tuple((float(r),) for r in range(8))
+    assert not str(sheet.getCellRangeByName("G2").getFormula()).startswith("{=")
