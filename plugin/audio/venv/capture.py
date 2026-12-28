@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import threading
 
 from plugin.audio.silence_detector import (
+    AUDIO_DISCONNECTED_ERROR,
     CHANNELS,
     MAX_RECORDING_DURATION_SEC,
     RECORDER_STATUS_AUTO_STOPPED,
@@ -23,6 +24,7 @@ from plugin.audio.silence_detector import (
     SAMPLE_RATE,
     SilenceDetector,
     SilenceDetectorConfig,
+    has_enough_audio_to_keep,
 )
 
 
@@ -62,7 +64,8 @@ def record_to_wav(
 ) -> bool:
     """Capture mono 16 kHz PCM to *output_path* until *stop_event* is set.
 
-    Returns True when silence detection triggered the stop (auto-stop), else False.
+    Returns True when capture ended automatically (silence auto-stop, duration cap,
+    or early stream end with at least MIN_SPEECH_MS recorded), else False.
     """
     sd = _import_sounddevice()
 
@@ -173,9 +176,14 @@ def record_to_wav(
             ) from latched_exc
         if rank == 2:
             raise RuntimeError(f"Audio capture failed: {latched_exc}") from latched_exc
-        raise RuntimeError(
-            "Audio capture stopped unexpectedly; the microphone may have been disconnected."
+        frames = wav_file.getnframes()
+        if not has_enough_audio_to_keep(frames):
+            raise RuntimeError(AUDIO_DISCONNECTED_ERROR)
+        log.warning(
+            "audio capture ended early after %.2fs; keeping recorded audio",
+            frames / SAMPLE_RATE,
         )
+        auto_stopped = True
 
     # Emit auto_stopped on the main thread after the WAV is closed. Emitting
     # from the PortAudio callback publishes a header whose length is still 0.
