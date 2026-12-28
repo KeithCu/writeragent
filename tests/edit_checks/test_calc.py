@@ -1325,18 +1325,9 @@ def test_calc_row_delete_of_the_only_row_writes_ref_columns() -> None:
     before = _orders_formula_snap("=SUM($Orders.3:3)")
     after = apply_row_delete(before, "Orders", 2)
     assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.$A#REF!:$XFD#REF!)"
-
-
-def test_calc_insert_past_the_used_area_does_not_inherit_look_or_dropdown() -> None:
-    look = _look(CharWeight=150.0)
-    before = _struct_snap(
-        {"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": look}},
-        used="A1:A1",
-        validation=[{"cell": "A1", "type": "LIST", "formula1": '"A;B"', "formula2": "", "operator": "EQUAL"}],
-    )
-    after = _apply_row_insert(before, "Sales", 1)
-    assert "A2" not in after["by_sheet"]["Sales"]["cells"]
-    assert [item["cell"] for item in after["by_sheet"]["Sales"]["validation"]] == ["A1"]
+    absolute = _orders_formula_snap("=SUM($Orders.$3:$3)")
+    after_abs = apply_row_delete(absolute, "Orders", 2)
+    assert after_abs["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.$A$#REF!:$XFD$#REF!)"
 
 
 def test_calc_save_xlsx_dollars_sheet_refs_written_by_the_edit() -> None:

@@ -15,7 +15,7 @@ from tests.edit_checks.calc_workbooks import open_workbook
 from tests.edit_checks.core import Action, PlantedFault, check_edits, edit_rng, run_with_fault
 
 _BY_NAME = {action.name: action for action in CALC_RANDOM_ACTIONS}
-# Three edits that can run on every everyday workbook and are not known Undo failures.
+# Three edits for each workbook that always draw with the chain seed and are not known Undo failures.
 _CHAIN_EDITS: dict[str, tuple[str, str, str]] = {
     "budget": ("random_sort", "random_sheet_copy", "random_clear"),
     "ledger": ("random_clear_filter", "random_sort", "random_sheet_copy"),

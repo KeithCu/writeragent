@@ -87,7 +87,7 @@ Most failures in the long chains were false alarms: page and list numbers that r
 - **Track Changes.** Every run has it off, and the tracking tools have no edits.
 - **Impress and Draw beyond their basic document.** Built documents, the combination map and two ways are for Writer only. Calc has everyday workbooks (`--app calc-random`) and `--files` for `.xlsx`.
 - **All pairs**, and the whole combination map (`--map all`), have not been run.
-- **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason.
+- **Blank cells outside a sheet's used area**, and the properties `blind_spots.py` leaves out, each group with its reason. Random Calc inserts stay inside the used area, and a clear or block write that would leave a formatted blank outside it is skipped.
 - **Microsoft Office.** Nothing opens a saved file in Word, Excel or PowerPoint.
 - **Mouse, keyboard, fonts and how a page looks.**
 

@@ -10,7 +10,7 @@ import copy
 import random
 from typing import Any
 
-from plugin.calc.address_utils import parse_address, parse_range_string
+from plugin.calc.address_utils import column_to_index, format_address, parse_address, parse_range_string
 from tests.edit_checks.calc import Allowed, apply_row_delete, calc_differences
 from tests.edit_checks.calc_random import (
     _cells_match,
@@ -18,6 +18,7 @@ from tests.edit_checks.calc_random import (
     _make_filter,
     _make_insert,
     _make_merge,
+    _make_write_block,
     _make_write_value,
     _formula_shapes,
     _make_copy_block,
@@ -452,6 +453,78 @@ def test_insert_draw_returns_a_row_or_column() -> None:
     insert_call = _make_insert(insert_view, random.Random(1))
     assert insert_call is not None
     assert insert_call.args["structure_type"] in ("rows", "columns")
+
+
+def test_insert_draw_stays_inside_the_used_area() -> None:
+    view = _snap({"A1": _cell("Item", "Item", "Item", cell_type="TEXT"), "C4": _cell("9", 9.0, "9")})
+    sc, sr, ec, er = used_box(view, "Budget")
+    for seed in range(400):
+        call = _make_insert(view, random.Random(seed))
+        assert call is not None
+        if call.args["structure_type"] == "rows":
+            assert sr <= call.args["start"] - 1 <= er
+        else:
+            assert sc <= column_to_index(call.args["start"]) <= ec
+
+
+def test_clear_draw_skips_emptying_a_formatted_last_row() -> None:
+    formatted = {**_look(), "number_format": "0%"}
+    view = _snap(
+        {
+            "A1": _cell("1", 1.0, "1"),
+            "A2": {**_cell("0.5", 0.5, "50%"), "look": formatted},
+        },
+        used="A1:A2",
+    )
+    drew_inside = False
+    for seed in range(400):
+        call = _make_clear(view, random.Random(seed))
+        if call is None:
+            continue
+        _sheet, label = call.args["range"][0].split(".", 1)
+        (left, top), (right, bottom) = parse_range_string(label)
+        assert not (left <= 0 <= right and top <= 1 <= bottom)
+        if top == 0 and bottom == 0:
+            drew_inside = True
+    assert drew_inside
+
+
+def test_write_block_skips_blanks_that_empty_a_formatted_last_row() -> None:
+    formatted = {**_look(), "number_format": "0%"}
+    view = _snap(
+        {
+            "A1": _cell("1", 1.0, "1"),
+            "B1": _cell("2", 2.0, "2"),
+            "A2": _cell("3", 3.0, "3"),
+            "B2": _cell("4", 4.0, "4"),
+            "A3": {**_cell("0.5", 0.5, "50%"), "look": formatted},
+            "B3": {**_cell("0.2", 0.2, "20%"), "look": formatted},
+        },
+        used="A1:B3",
+    )
+    drew = False
+    for seed in range(400):
+        call = _make_write_block(view, random.Random(seed))
+        if call is None:
+            continue
+        drew = True
+        _sheet, label = call.args["range"][0].split(".", 1)
+        (left, top), (_right, _bottom) = parse_range_string(label)
+        occupied = set(view["by_sheet"]["Budget"]["cells"])
+        for row_off, line in enumerate(call.args["values"]):
+            for col_off, item in enumerate(line):
+                addr = format_address(left + col_off, top + row_off)
+                if item is None:
+                    occupied.discard(addr)
+                else:
+                    occupied.add(addr)
+        last_col = max((parse_address(addr)[0] for addr in occupied), default=-1)
+        last_row = max((parse_address(addr)[1] for addr in occupied), default=-1)
+        for addr in ("A3", "B3"):
+            if addr not in occupied:
+                col, row = parse_address(addr)
+                assert col <= last_col and row <= last_row
+    assert drew
 
 
 def test_write_and_clear_draws_return_a_range() -> None:

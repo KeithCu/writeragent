@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from plugin.calc.address_utils import (
@@ -322,6 +322,29 @@ def _make_write_value(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
+def _hides_look(body: dict[str, Any], cleared: Sequence[str], written: Sequence[str] = ()) -> bool:
+    """True when emptying *cleared* leaves a formatted blank outside the used area, where the snapshot cannot see it."""
+    cells, blank = body["cells"], body["default_look"]
+
+    def keeps_used(addr: str, cell: dict[str, Any]) -> bool:
+        look = cell["look"]
+        # A fill or border counts as used (sc/source/core/data/table1.cxx, ScTable::GetPrintArea).
+        return (
+            (addr not in cleared and cell["type"] != "EMPTY")
+            or not look["IsCellBackgroundTransparent"]
+            or any(width for width, _color in look["borders"])
+        )
+
+    kept = [parse_address(a) for a in (*written, *(a for a, c in cells.items() if keeps_used(a, c)))]
+    last_col = max((col for col, _row in kept), default=-1)
+    last_row = max((row for _col, row in kept), default=-1)
+    return any(
+        cell["look"] != blank and (col > last_col or row > last_row)
+        for addr, cell in cells.items()
+        for col, row in (parse_address(addr),)
+    )
+
+
 def _make_write_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     drawn = draw_block(view, rng, min_w=2, min_h=2, max_w=3, max_h=3)
     if drawn is None:
@@ -347,6 +370,8 @@ def _make_write_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         written.append((format_address(sc, sr), 7))
         if format_address(sc, sr) in cleared:
             cleared.remove(format_address(sc, sr))
+    if _hides_look(view["by_sheet"][sheet], cleared, tuple(addr for addr, _val in written)):
+        return None
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cells = after["by_sheet"].get(sheet, {}).get("cells", {})
@@ -547,6 +572,8 @@ def _make_clear(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         return None
     sheet, sc, sr, ec, er = drawn
     addrs = _rect_addrs(sc, sr, ec, er)
+    if _hides_look(view["by_sheet"][sheet], addrs):
+        return None
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cells = after["by_sheet"].get(sheet, {}).get("cells", {})
@@ -624,7 +651,7 @@ def _make_insert(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         return None
     sc, sr, ec, er = used_box(view, sheet)
     if rng.choice((True, False)):
-        at = rng.randint(sr, er + 1)
+        at = rng.randint(sr, er)
 
         def landed(before: CalcSnap, after: CalcSnap) -> bool:
             expected = _apply_row_insert(before, sheet, at)
@@ -640,7 +667,7 @@ def _make_insert(view: CalcSnap, rng: random.Random) -> CalcCall | None:
             Allowed(insert_row=(sheet, at), formula_results=True),
             landed,
         )
-    at = rng.randint(sc, ec + 1)
+    at = rng.randint(sc, ec)
 
     def landed_col(before: CalcSnap, after: CalcSnap) -> bool:
         expected = _apply_col_insert(before, sheet, at)

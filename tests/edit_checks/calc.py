@@ -18,9 +18,6 @@ from typing import Any
 import uno
 from com.sun.star.sheet.FormulaResult import ERROR as FORMULA_RESULT_ERROR
 
-# FormulaResult.VALUE (offapi/com/sun/star/sheet/FormulaResult.idl:31).
-FORMULA_RESULT_VALUE = 1
-
 from plugin.calc.address_utils import (
     MAX_COL,
     MAX_ROW,
@@ -50,6 +47,10 @@ from tests.writer.roundtrip import (
     complex_color_theme,
     differences as roundtrip_differences,
 )
+
+# FormulaResult.VALUE (offapi/com/sun/star/sheet/FormulaResult.idl:31).
+# The unit-test stub at tests/conftest.py defines only ERROR, so this stays a number.
+FORMULA_RESULT_VALUE = 1
 
 CalcSnap = dict[str, Any]
 
@@ -989,9 +990,13 @@ def _lost_whole_col_ref(prefix: str | None, acol: str, acol2: str) -> str:
     return f"{prefix or ''}{acol}#REF!$1:{acol2}#REF!${last}"
 
 
-def _lost_whole_row_ref(prefix: str | None) -> str:
-    """A deleted whole row prints ``$A#REF!:$XFD#REF!`` for the same reason as a whole column."""
-    return f"{prefix or ''}$A#REF!:$XFD#REF!"
+def _lost_whole_row_ref(prefix: str | None, arow: str, arow2: str) -> str:
+    """A deleted whole row prints both ends, because it is no longer a singleton row.
+
+    The ``$`` flags on the row numbers stay, as they do on a deleted whole column
+    (``_lost_whole_col_ref``).
+    """
+    return f"{prefix or ''}$A{arow}#REF!:$XFD{arow2}#REF!"
 
 
 def _map_range_ends(
@@ -1121,7 +1126,7 @@ def _rewrite_formula(
             end_row = int(axis.group("row2")) - 1
             mapped = _map_range_ends((0, start_row), (0, end_row), mapper, deleted_col, deleted_row)
             if mapped is None:
-                return _lost_whole_row_ref(prefix)
+                return _lost_whole_row_ref(prefix, axis.group("arow"), axis.group("arow2"))
             (_sc, new_start), (_ec, new_end) = mapped
             if (relative_to_origin or keep_absolute_rows) and axis.group("arow") == "$":
                 new_start = start_row
@@ -1407,16 +1412,7 @@ def _apply_structure(
     # column A keep the default look (attarray.cxx:2258-2261, table2.cxx:331).
     # A dropdown on the neighbour is copied as well.
     default_look = body.get("default_look")
-    # An insert past the used area does not copy looks or dropdowns into the snapshot:
-    # formatted blank cells outside the used area are not snapshotted.
-    used_label = body.get("used")
-    past_used = False
-    if isinstance(used_label, str) and used_label[:1] != "<":
-        (_used_sc, _used_sr), (used_ec, used_er) = parse_range_string(used_label)
-        past_used = (row_insert is not None and row_insert > used_er) or (
-            col_insert is not None and col_insert > used_ec
-        )
-    if not past_used and ((row_insert is not None and row_insert > 0) or (col_insert is not None and col_insert > 0)):
+    if (row_insert is not None and row_insert > 0) or (col_insert is not None and col_insert > 0):
         src_row = row_insert - 1 if row_insert is not None else None
         src_col = col_insert - 1 if col_insert is not None else None
         for addr, cell in list(new_cells.items()):
@@ -2675,25 +2671,8 @@ def _normalize_xlsx_snap(snap: CalcSnap, *, is_open: bool) -> None:
                 # (sc/source/filter/excel/xestyle.cxx:1517, XclExpCellAlign::FillFromItemSet).
                 look["IsTextWrapped"] = True
             cell["look"] = look
-        filt = sheet.get("filter")
-        used = sheet.get("used")
-        start_col = 0
-        if isinstance(used, str) and used[:1] != "<":
-            (start_col, _sr), (_ec, _er) = parse_range_string(used)
-        if isinstance(filt, dict) and isinstance(filt.get("fields"), list):
-            _normalize_xlsx_filter_fields(filt["fields"], sheet.get("cells", {}), start_col)
-        pivots = sheet.get("pivots", ())
-        for pivot in pivots:
-            if isinstance(pivot.get("filter"), list):
-                _normalize_xlsx_filter_fields(pivot["filter"])
-        _normalize_xlsx_pivot_fields(pivots)
-    for db in snap.get("databases", ()):
-        if isinstance(db.get("fields"), list):
-            area = db.get("area")
-            start_col = int(area[1]) if isinstance(area, tuple) and len(area) > 1 else 0
-            sheet_name = area[0] if isinstance(area, tuple) else None
-            cells = snap.get("by_sheet", {}).get(sheet_name, {}).get("cells", {}) if sheet_name else None
-            _normalize_xlsx_filter_fields(db["fields"], cells, start_col)
+        _normalize_xlsx_pivot_fields(sheet.get("pivots", ()))
+    _normalize_filters(snap)
 
 
 def _normalize_xlsx_pair(open_0: CalcSnap, open_1: CalcSnap, saved_0: CalcSnap, saved_1: CalcSnap) -> None:
@@ -2848,8 +2827,8 @@ def _round_xlsx_floats(snap: CalcSnap) -> None:
                 cell["data"] = float(f"{data:.15g}")
 
 
-def _normalize_ods_filters(snap: CalcSnap) -> None:
-    """``.ods`` reload can also store a numeric filter criterion as text."""
+def _normalize_filters(snap: CalcSnap) -> None:
+    """Reload can store a numeric filter criterion as formatted text."""
     for sheet in snap.get("by_sheet", {}).values():
         filt = sheet.get("filter")
         used = sheet.get("used")
@@ -2911,7 +2890,7 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         _normalize_xlsx_pair(open_0, open_1, saved_0, saved_1)
     else:
         for snap in (open_0, open_1, saved_0, saved_1):
-            _normalize_ods_filters(snap)
+            _normalize_filters(snap)
     _strip_edited_pivot_fields(open_0, open_1, saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
