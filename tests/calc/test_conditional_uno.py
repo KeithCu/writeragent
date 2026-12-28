@@ -9,12 +9,13 @@
 # (at your option) any later version.
 
 from pathlib import Path
+import os
 import re
 import tempfile
 import zipfile
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
 from tests.writer.doc_builders import reloaded_as
@@ -582,7 +583,7 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
         assert res_add_p3.get("status") == "ok", res_add_p3
         p3_formats = _touching_sheet_formats(loaded_sheet, "D1:D6")
         assert len(p3_formats) == 2
-        assert any(int(fmt.getByIndex(0).getType()) == 1 for fmt in p3_formats)
+        assert any(int(fmt.getByIndex(0).getType()) != 0 for fmt in p3_formats)
 
 
 @native_test
@@ -773,19 +774,68 @@ def test_conditional_formatting_add_stale_and_mixed_ranges_uno(ctx, doc):
     assert len(e_range.getRangeAddresses()) == 1, e_range.getRangeAddressesAsString()
 
 
+_SPECIAL_FODS = """<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+<office:body><office:spreadsheet><table:table table:name="Sheet1">
+<table:table-row><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell office:value-type="float" office:value="5"><text:p>5</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="5"><text:p>5</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="5"><text:p>5</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="5"><text:p>5</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="5"><text:p>5</text:p></table:table-cell></table:table-row>
+<table:table-row><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="6"><text:p>6</text:p></table:table-cell></table:table-row>
+<calcext:conditional-formats>
+<calcext:conditional-format calcext:target-range-address="Sheet1.A1:Sheet1.A6"><calcext:data-bar calcext:max-length="80" calcext:negative-color="#ff0000" calcext:positive-color="#00aa00" calcext:axis-color="#0000ff"><calcext:formatting-entry calcext:value="1" calcext:type="number"/><calcext:formatting-entry calcext:value="90" calcext:type="percent"/></calcext:data-bar></calcext:conditional-format>
+<calcext:conditional-format calcext:target-range-address="Sheet1.B1:Sheet1.B6"><calcext:color-scale><calcext:color-scale-entry calcext:value="0" calcext:type="minimum" calcext:color="#ff0000"/><calcext:color-scale-entry calcext:value="50" calcext:type="percentile" calcext:color="#ffff00"/><calcext:color-scale-entry calcext:value="0" calcext:type="maximum" calcext:color="#00ff00"/></calcext:color-scale></calcext:conditional-format>
+<calcext:conditional-format calcext:target-range-address="Sheet1.C1:Sheet1.C6"><calcext:icon-set calcext:icon-set-type="3TrafficLights1"><calcext:formatting-entry calcext:value="0" calcext:type="percent"/><calcext:formatting-entry calcext:value="3" calcext:type="number"/><calcext:formatting-entry calcext:value="5" calcext:type="number"/></calcext:icon-set></calcext:conditional-format>
+<calcext:conditional-format calcext:target-range-address="Sheet1.D1:Sheet1.D6"><calcext:data-bar calcext:positive-color="#aa00aa" calcext:axis-color="#000000"><calcext:formatting-entry calcext:value="0" calcext:type="number"/><calcext:formatting-entry calcext:value="[.$F$1]" calcext:type="formula"/></calcext:data-bar></calcext:conditional-format>
+</calcext:conditional-formats></table:table></office:spreadsheet></office:body></office:document>
+"""
+
+
+def _saved_fods(doc) -> str:
+    fd, path = tempfile.mkstemp(suffix=".fods")
+    os.close(fd)
+    try:
+        doc.storeToURL(Path(path).as_uri(), (create_property_value("FilterName", "OpenDocument Spreadsheet Flat XML"),))
+        return Path(path).read_text(encoding="utf-8")
+    finally:
+        os.unlink(path)
+
+
+def _conditional_format_xml(saved: str, range_token: str) -> str:
+    blocks = re.findall(r"<calcext:conditional-format\b[^>]*>.*?</calcext:conditional-format>", saved, re.DOTALL)
+    hits = [block for block in blocks if range_token in block.split(">", 1)[0]]
+    assert len(hits) == 1, (range_token, hits)
+    return hits[0]
+
+
+def _load_special_fods(ctx):
+    fd, path = tempfile.mkstemp(suffix=".fods")
+    os.write(fd, _SPECIAL_FODS.encode("utf-8"))
+    os.close(fd)
+    desktop = get_desktop(ctx)
+    loaded = desktop.loadComponentFromURL(Path(path).as_uri(), "_blank", 0, (create_property_value("Hidden", True),))
+    return loaded, path
+
+
 @native_test
 @with_native_doc("calc", reuse=False)
 def test_conditional_formatting_add_keeps_data_bar_color_scale_icon_set_uno(ctx, doc):
-    sheet = doc.getSheets().getByIndex(0)
-    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR, 3 = ICONSET.
-    cases = (("G1:G4", 1), ("H1:H4", 2), ("I1:I4", 3))
-    for range_name, entry_type in cases:
-        _create_sheet_format(doc, sheet, range_name, entry_type)
-    _create_sheet_format(doc, sheet, "B1:B6", 2)
+    loaded, path = _load_special_fods(ctx)
+    try:
+        sheet = loaded.getSheets().getByIndex(0)
+        saved_before = _saved_fods(loaded)
+        before = {
+            "A1:A6": _conditional_format_xml(saved_before, "A1:"),
+            "B1:B6": _conditional_format_xml(saved_before, "B1:"),
+            "C1:C6": _conditional_format_xml(saved_before, "C1:"),
+            "D1:D6": _conditional_format_xml(saved_before, "D1:"),
+        }
+        assert 'max-length="80"' in before["A1:A6"]
+        assert "3TrafficLights1" in before["C1:C6"]
+        assert 'type="formula"' in before["D1:D6"]
 
-    with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
-        loaded_sheet = loaded.getSheets().getByIndex(0)
-        for range_name, entry_type in cases:
+        for range_name, token in (("A1:A6", "A1:"), ("B1:B6", "B1:"), ("C1:C6", "C1:"), ("D1:D6", "D1:")):
             res = _execute_calc_tool(
                 loaded,
                 ctx,
@@ -793,25 +843,79 @@ def test_conditional_formatting_add_keeps_data_bar_color_scale_icon_set_uno(ctx,
                 {"range": [range_name], "operator": "GREATER", "formula1": "1", "style": "Good"},
             )
             assert res.get("status") == "ok", res
-            touching = _touching_sheet_formats(loaded_sheet, range_name)
-            assert len(touching) == 1
-            types = [int(touching[0].getByIndex(i).getType()) for i in range(touching[0].getCount())]
-            assert entry_type in types and 0 in types, types
-            assert loaded_sheet.getCellRangeByName(range_name).getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE"
+            listed = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": [range_name]})
+            assert listed.get("count") == 1, listed
             loaded.getUndoManager().undo()
-            restored = _touching_sheet_formats(loaded_sheet, range_name)
-            assert len(restored) == 1 and int(restored[0].getByIndex(0).getType()) == entry_type
-            assert restored[0].getCount() == 1
+            assert _conditional_format_xml(_saved_fods(loaded), token) == before[range_name]
 
-        before = _touching_sheet_formats(loaded_sheet, "B1:B6")
-        assert len(before) == 1 and int(before[0].getByIndex(0).getType()) == 2
+        res = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A1:A6"], "operator": "GREATER", "formula1": "4", "style": "Good"},
+        )
+        assert res.get("status") == "ok", res
+        loaded.getUndoManager().undo()
+        leak = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["E1:E2"], "operator": "LESS", "formula1": "2", "style": "Bad"},
+        )
+        assert leak.get("status") == "ok", leak
+        assert _conditional_format_xml(_saved_fods(loaded), "A1:") == before["A1:A6"]
+        e_formats = _touching_sheet_formats(sheet, "A1:A6")
+        assert len(e_formats) == 1
+
         res = _execute_calc_tool(
             loaded,
             ctx,
             "conditional_formatting_add",
             {"range": ["B3:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"},
         )
+        if lo_version_below(26, 8):
+            assert res.get("status") == "ok", res
+            assert "not added" in res.get("message", "")
+            assert _conditional_format_xml(_saved_fods(loaded), "B1:") == before["B1:B6"]
+        else:
+            assert res.get("status") == "ok" and "message" not in res, res
+            listed = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": ["B3:B4"]})
+            assert listed.get("count") == 1, listed
+            loaded.getUndoManager().undo()
+            assert _conditional_format_xml(_saved_fods(loaded), "B1:") == before["B1:B6"]
+
+        assert _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A1:A3"]}).get("status") == "ok"
+        first = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A1:A3"], "operator": "GREATER", "formula1": "1", "style": "Good"},
+        )
+        second = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A1:A3"], "operator": "GREATER", "formula1": "2", "style": "Bad"},
+        )
+        assert first.get("status") == "ok" and "message" not in first, first
+        assert second.get("status") == "ok" and "message" not in second, second
+        listed = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": ["A1:A3"]})
+        assert listed.get("count") == 2, listed
+
+        loaded.getUndoManager().undo()
+        loaded.getUndoManager().undo()
+        loaded.getUndoManager().undo()
+        res = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["C1:C6"], "operator": "GREATER", "formula1": "1", "style": "Good"},
+        )
         assert res.get("status") == "ok", res
-        after = _touching_sheet_formats(loaded_sheet, "B1:B6")
-        assert len(after) == 1 and int(after[0].getByIndex(0).getType()) == 2
-        assert after[0].getCount() == 1
+        removed = _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["C1:C6"], "rule_index": 0})
+        assert removed.get("status") == "error" and removed.get("code") == "INVALID_PARAM", removed
+        assert "not removed" in removed.get("message", "")
+        assert "3TrafficLights1" in _conditional_format_xml(_saved_fods(loaded), "C1:")
+    finally:
+        loaded.close(True)
+        os.unlink(path)
