@@ -147,6 +147,11 @@ class AudioRecorder:
         self._stop_job: BackgroundHandle | None = None
         # Epoch of the start job that owes on_capture_stopped(None); older jobs cannot consume newer stops.
         self._commit_epoch: int | None = None
+        # Set until the start job's last commit check. The start thread can
+        # still be alive after a failed wait_ready has already cleaned up; Stop
+        # Rec in that window waits for on_capture_stopped, so liveness is this
+        # mark, which stays set through that last check.
+        self._start_open_epoch: int | None = None
         # Per-take cancel mark passed to _finish_stop so a later Record cannot un-discard an older stop job.
         self._take_discard: threading.Event = threading.Event()
         self.stream: Any = None
@@ -385,6 +390,30 @@ class AudioRecorder:
             if callback is not None:
                 best_effort(lambda: callback(None), "on_capture_stopped")
 
+    def _run_start_job(self, epoch: int) -> None:
+        try:
+            self._start_capture(epoch)
+        finally:
+            self._finish_start_job(epoch)
+
+    def _finish_start_job(self, epoch: int) -> None:
+        """Clear the start-pending mark and deliver a Stop Rec that arrived after cleanup.
+
+        wait_ready can fail and clean up before Stop Rec sets _commit_epoch. The
+        start thread is still running then, so Stop Rec waits for
+        on_capture_stopped. This last check is what delivers that None.
+        """
+        with self._lifecycle_lock:
+            deliver = self._commit_epoch == epoch
+            if deliver:
+                self._commit_epoch = None
+            if self._start_open_epoch == epoch:
+                self._start_open_epoch = None
+        if deliver:
+            callback = self._on_capture_stopped
+            if callback is not None:
+                best_effort(lambda: callback(None), "on_capture_stopped")
+
     def _start_capture(self, epoch: int) -> None:
         # Lazy: only needed when a capture starts.
         import wave
@@ -549,10 +578,11 @@ class AudioRecorder:
                 self._epoch += 1
                 epoch = self._epoch
                 self._commit_epoch = None
+                self._start_open_epoch = epoch
                 self._take_discard = threading.Event()
 
             self._start_job = run_in_background(
-                self._start_capture,
+                self._run_start_job,
                 epoch,
                 name="audio-rec-start",
                 dedicated=True,
@@ -582,7 +612,7 @@ class AudioRecorder:
                 self._teardown_capture()
 
             with self._lifecycle_lock:
-                start_alive = self._start_job is not None and self._start_job.is_alive()
+                start_pending = self._start_open_epoch is not None
                 recording = self._recording
                 monitor_started = recording is not None and recording.monitor_started
                 auto_path = self._auto_stopped_path
@@ -591,9 +621,10 @@ class AudioRecorder:
                 self._recording = None
                 self._auto_stopped_path = None
 
-                # If the start job is alive and the monitor has not started, bump epoch,
-                # kill the process tree without waiting on UI thread; the start job reaps.
-                if start_alive and not monitor_started and not stream_published:
+                # If the start job has not finished its last commit check and the
+                # monitor has not started, bump epoch, kill the process tree
+                # without waiting on the UI thread; the start job reaps.
+                if start_pending and not monitor_started and not stream_published:
                     invalidated = self._epoch
                     self._epoch += 1
                     if recording is not None:

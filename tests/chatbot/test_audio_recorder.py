@@ -1356,6 +1356,51 @@ def test_stale_start_exit_after_ready_delivers_none_and_cleans_up():
         term_proc.assert_called()
 
 
+def test_wait_ready_failure_then_stop_rec_delivers_none():
+    """wait_ready fails and cleans up; Stop Rec just after still gets on_capture_stopped(None)."""
+    fail_started = threading.Event()
+    notify_gate = threading.Event()
+    notify_waiting = threading.Event()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    child = _recording_child(proc)
+
+    def failing_ready(*args, **kwargs):
+        fail_started.set()
+        raise RuntimeError("child ended prematurely")
+
+    on_capture_stopped = MagicMock()
+    on_error = MagicMock()
+    with (
+        patch("plugin.chatbot.audio_recorder.resolve_recording_python", return_value=("/usr/bin/python", "")),
+        patch("plugin.chatbot.audio_recorder.spawn_recording_process", return_value=child),
+        patch.object(child, "wait_ready", side_effect=failing_ready),
+        patch.object(child, "terminate") as term_proc,
+    ):
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=on_capture_stopped, on_error=on_error)
+        orig_notify = recorder._notify_recording_error
+
+        def gated_notify(msg: str) -> None:
+            notify_waiting.set()
+            notify_gate.wait(timeout=5.0)
+            orig_notify(msg)
+
+        recorder._notify_recording_error = gated_notify  # type: ignore[method-assign]
+        recorder.start_recording()
+        assert fail_started.wait(timeout=5.0)
+        assert notify_waiting.wait(timeout=5.0)
+
+        returned = recorder.stop_recording()
+        assert returned is None
+        assert recorder.stop_deferred is True
+
+        notify_gate.set()
+        _settle(recorder)
+        on_capture_stopped.assert_called_once_with(None)
+        term_proc.assert_called()
+
+
 def test_stale_start_exit_in_venv_exception_delivers_none_and_skips_error():
     """Stop Rec during venv start when child exits early: delivers None, skips error callback."""
     fail_gate = threading.Event()

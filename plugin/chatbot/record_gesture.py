@@ -148,6 +148,20 @@ def gesture_release(gesture: RecordGesture) -> GestureStep:
     )
 
 
+def gesture_lost_release(gesture: RecordGesture) -> GestureStep:
+    """Drop a hold whose mouse-up VCL will not deliver.
+
+    A grey button does not get mouseReleased. Leaving DOWN or FIRED set would
+    make gesture_action swallow the next keyboard Record or Send.
+    """
+    if not gesture.holding:
+        return GestureStep(gesture)
+    return GestureStep(
+        dataclasses.replace(gesture, phase=RecordPhase.IDLE),
+        cancel_timer=True,
+    )
+
+
 def gesture_action(gesture: RecordGesture) -> GestureStep:
     """ActionEvent on the Send button, whatever the label says now.
 

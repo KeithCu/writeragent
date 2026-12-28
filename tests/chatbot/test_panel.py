@@ -1508,6 +1508,20 @@ class TestHandsFreeRecord:
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is False
 
+    def test_grey_send_drops_hold_so_keyboard_stop_rec_sends(self) -> None:
+        """A dropped mouse-up must not swallow the next keyboard Stop Rec."""
+        listener, send_model = _hands_free_listener()
+        notify_record_mouse_pressed(listener)
+        listener._voice._on_record_hold_elapsed()
+        assert listener._record_gesture.holding is True
+        listener._set_button_states(False, True)
+        assert listener._record_gesture.holding is False
+        send_model.Label = "Stop Rec"
+        listener._button_action = ButtonAction.STOP_REC
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_busy
+        assert listener.sidebar_state.send.is_recording is False
+
     def test_stop_rec_keeps_sticky_for_restart(self) -> None:
         listener, send_model = _hands_free_listener()
         notify_record_mouse_pressed(listener)
