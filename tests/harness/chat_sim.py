@@ -334,6 +334,7 @@ class SendRecord:
         self.voice_failed = False
         self.voice_transcribed = False
         self.is_slash_local = is_slash_local
+        self.compacted = False
         self.is_peer = is_peer
 
 
@@ -344,7 +345,7 @@ class SelectionTaskRecord:
         self.prompt = prompt
         self.sent: list[tuple[str, int]] = []
         self.applied = ""
-        self.errored = False
+        self.error_text: str | None = None
 
 
 class SelectionRunRecord:
@@ -684,9 +685,8 @@ def _openai_schemas(**kwargs: Any) -> list[dict[str, Any]]:
 class ChatWorld:
     """One seeded chat-sidebar run: VCL loop, chats, model, and recorded trace."""
 
-    def __init__(self, run: OrderRun, sched: Scheduler, *, scenario: str, spec: _ScenarioSpec, fresh_context: bool) -> None:
+    def __init__(self, run: OrderRun, sched: Scheduler, *, spec: _ScenarioSpec, fresh_context: bool) -> None:
         self.run = run
-        self.scenario = scenario
         self.spec = spec
         self.fresh_context = fresh_context
         self.sched = sched
@@ -782,7 +782,7 @@ def _config_table(approval: bool, *, rich_text: bool = False) -> dict[str, Any]:
     }
 
 
-def _patch_imports(approval: bool, *, rich_text: bool = False, chat_world: ChatWorld | None = None) -> list[Any]:
+def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = False) -> list[Any]:
     table = _config_table(approval, rich_text=rich_text)
 
     def fake_get_config(key: str) -> Any:
@@ -821,7 +821,6 @@ def _patch_imports(approval: bool, *, rich_text: bool = False, chat_world: ChatW
         **kwargs: Any,
     ) -> str:
         del client, model, on_spawn, kwargs
-        assert chat_world is not None
         send, spoken = chat_world.voice_takes[wav_path]
         delay = _STT_SEC[chat_world.sched.choose(len(_STT_SEC), "stt_delay")]
         half = delay / 2.0
@@ -875,6 +874,9 @@ def _patch_imports(approval: bool, *, rich_text: bool = False, chat_world: ChatW
                 world_ref.sched.sleep(delay)
         if is_cancelled(cancel):
             return CompactResult(compacted=False, reason="aborted")
+        send = client.chat.current_send
+        if send is not None:
+            send.compacted = True
         return CompactResult(compacted=True, reason="ok")
 
     patches = [
@@ -1157,8 +1159,7 @@ def _start_selection(chat: Chat, sel_run: SelectionRunRecord, ctx: FakeContext) 
                 task_rec.applied += chunk
 
         def on_error(exc: Exception) -> None:
-            del exc
-            task_rec.errored = True
+            task_rec.error_text = str(exc)
 
         return apply_chunk, on_error
 
@@ -1412,6 +1413,8 @@ def check_world(world: ChatWorld) -> None:
             fail(f"send {send.send_id} on {send.chat.letter} never ended")
         if send.ended_at - send.started_at > _SEND_LIMIT_SEC + 1e-6:
             fail(f"send {send.send_id} on {send.chat.letter} took {send.ended_at - send.started_at:.3f}s")
+        if send.is_slash_local and send.stopped_at is None and not send.compacted:
+            fail(f"/compact send {send.send_id} on {send.chat.letter} did not compact")
 
     for chat in world.chats.values():
         listener = chat.listener
@@ -1582,7 +1585,7 @@ def check_world(world: ChatWorld) -> None:
                 elif send.tool_failed:
                     continue
                 else:
-                    # run_async_worker_with_drain (plugin/framework/async_stream.py:1217)
+                    # run_async_worker_with_drain (plugin/framework/async_stream.py)
                     # refuses a nested drain while another chat already owns the UI pump.
                     refused = "Nested stream drain while" in answer_text and _overlaps_other_chat(world, send)
                     if not refused:
@@ -1618,15 +1621,16 @@ def check_world(world: ChatWorld) -> None:
         if sel.finish_count != 1:
             fail(f"Edit Selection {sel.run_id} finished {sel.finish_count} times")
         for task_idx, task in enumerate(sel.tasks):
-            if task.errored:
-                # run_async_worker_with_drain (plugin/framework/async_stream.py:1217)
+            if task.error_text is not None:
+                # run_async_worker_with_drain (plugin/framework/async_stream.py)
                 # refuses a nested drain while another chat already owns the UI pump.
-                # Only task 0 can hit that; later tasks wait for drain idle
-                # (plugin/chatbot/selection.py:255) and must never error.
-                if task_idx != 0 or sel.drain_owner_at_start is None:
+                # Only task 0 can hit that; later tasks wait for drain idle in
+                # run_next_task inside stream_completion_tasks (plugin/chatbot/selection.py)
+                # and must never error.
+                if task_idx != 0 or sel.drain_owner_at_start is None or "Nested stream drain while" not in task.error_text:
                     fail(
                         f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
-                        f"(idx={task_idx}, drain_owner={sel.drain_owner_at_start!r})"
+                        f"(idx={task_idx}, drain_owner={sel.drain_owner_at_start!r}, error={task.error_text!r})"
                     )
                 continue
             sent = "".join(piece for piece, _seq in task.sent)
@@ -1782,9 +1786,9 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
         with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed) as sched:
             run.scheduler = sched
             _tag_background(sched)
-            chat_world = ChatWorld(run, sched, scenario=scenario, spec=spec, fresh_context=use_fresh)
+            chat_world = ChatWorld(run, sched, spec=spec, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
-            patches = _patch_imports(spec.approval, rich_text=spec.rich_text, chat_world=chat_world)
+            patches = _patch_imports(spec.approval, chat_world=chat_world, rich_text=spec.rich_text)
             run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}")
 
             with patched(sched, _PATCH_MODULES, passthrough_threading=True, patch_queue=True):
