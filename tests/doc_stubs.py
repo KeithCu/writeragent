@@ -313,6 +313,9 @@ class CalcCellStub:
     def getRangeAddress(self):
         return _RangeAddress(self._col, self._row, self._col, self._row)
 
+    def queryIntersection(self, _range):
+        return SimpleNamespace(getCount=lambda: 1)
+
     def getPropertyValue(self, name):
         return self._props.get(name)
 

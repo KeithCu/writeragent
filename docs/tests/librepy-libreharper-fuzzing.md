@@ -17,6 +17,8 @@ For LibreHarper the real harper-ls ran, and the wavy lines were counted on a pic
 
 ## What was tried
 
+On December 28, 2026, in LibreOffice 26.8 on Linux. The bugs below were seen on master `4f12db5`.
+
 | Part | Sessions | What happened in them |
 |---|---|---|
 | LibrePy in Calc | about 100, 25 steps each | formulas of ten kinds typed, edited, copied, undone; data changed; rows moved; sheets copied; the editor, scripts, settings, the sidebar; session reset; Python child killed; save and reopen as .ods and .xlsx |
@@ -36,11 +38,11 @@ By hand, each once or a few times:
 
 ## What it found
 
-Little of it came from the random steps. Most came from looking at a plain situation that no test had: a new document closed again, two extensions installed, a formula filled down, a note typed under a notebook. Some examples:
+Little of it came from the random steps. Most came from looking at a plain situation that no test had: a new document closed again, two extensions installed, a formula filled down, a note typed under a notebook. These describe the build that was tested; the ones still there are under Open or in the linked docs. Some examples:
 
-- Two extensions that share the package name `plugin` stop each other from loading. unopkg installs them without a word.
+- All three extensions name their package `plugin`, and the first one loaded wins. LibreHarper installs beside LibrePy or WriterAgent without a message, and then one of them can fail to load. LibrePy and WriterAgent don't install together at all: unopkg stops with an error ([why](../scripting/librepy-split.md#coexistence-options)).
 - A new spreadsheet counted as changed before the user did anything.
-- Cells with the same code couldn't be told apart, so their spills kept old numbers.
+- Cells with the same code couldn't be told apart, so their spills kept old numbers ([still open](../calc/geometric-recalc-order.md#open)).
 - Running a notebook again removed the user's text and tables below a cell.
 - After harper-ls died, it was running again within a second, but some paragraphs kept no wavy lines until somebody edited them. Only the random sessions showed this.
 
@@ -49,18 +51,20 @@ What held up: killed Python children, quitting in the middle of work, the conver
 ## Things to know for the next run
 
 - Many failures were the script's own. Keys go to the wrong window right after a document opens. Writer capitalises the first word. A blank cell is NaN in `data`, so its sum is an error. `Text.getString()` can leave out tables. Two sessions that save to the same file look like a freeze, because one waits in the box about a locked document.
-- A fragment under 15 characters without a full stop isn't grammar checked, by design.
-- With WriterAgent installed, LibreOffice picks its proofreader for English, also while its grammar setting is off.
+- A fragment under 15 characters, not counting spaces, without a full stop isn't grammar checked, by design.
+- In a fresh profile with LibreHarper and WriterAgent, LibreOffice picks WriterAgent's proofreader for English, also while its grammar setting is off. A checker that was configured earlier stays first.
 - The release build drops debug and info messages, so a quiet log says little. Look at the window.
 
 ## Open
 
 - `[eng M few]` Put the session scripts into the repository as a run by hand, like the sidebar fuzzer, so that LibrePy.oxt and LibreHarper.oxt get random use before each release.
-- `[eng S many]` Install the three extensions in pairs in the nightly tests, in both orders, and create one service of each.
+- `[eng S many]` Install LibreHarper beside LibrePy and beside WriterAgent in the nightly tests, in both orders, and create one service of each.
 - `[eng S many]` After each random session, close the untouched documents and expect no question about saving.
 - `[eng S few]` Look again if it shows up once more: LibreOffice aborted once in about 90 Writer sessions, right after Run All in a notebook. It didn't come back in directed tries.
 - `[eng S few]` Run both extensions on Windows and macOS. Paths, the download and the script window differ there; only Linux was tried.
 - `[eng S few]` Update an installed LibrePy or LibreHarper to a newer version while LibreOffice holds documents from the old one.
 - `[eng S few]` Try LibrePy with a user interface in another language. Texts in dialogs were only looked at in English.
+- `[eng S few]` Bring the wavy lines back after harper-ls restarts. The request to check again can arrive while Writer is still in the pass that found harper-ls dead, and is then lost.
+- `[eng S few]` Keep a table below a notebook cell when the cell runs again. `clear_cell_output` doesn't stop at tables.
 - `[feature S few]` Put a table result of Run Python Script on the selected cell. It lands one row below, because LibreOffice puts a pasted table there.
-- `[feature S few]` Check short headings and list items with LibreHarper. The limit of 15 characters is there to save model requests, and Harper runs locally.
+- `[feature S few]` Check short headings and list items with LibreHarper. The limit of 15 characters saves model requests and keeps half-typed text from being checked. Harper runs locally, so only the second reason applies to it.

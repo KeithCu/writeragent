@@ -1459,6 +1459,81 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     html_import._raise_if_import_tokens_left(clean, nonce, model=None)
 
 
+def test_keep_deleted_inline_char_props_overlays_deleted_look():
+    """Partial inline replace starts from the deleted run's look; HTML old_content leaves emphasis to neighbours."""
+    neighbor = {
+        "CharFontName": "Liberation Serif",
+        "CharWeight": 150.0,
+        "CharLocale": "en",
+        "CharColor": 0x000000,
+    }
+    deleted = {
+        "CharFontName": "DejaVu Sans",
+        "CharHeight": 15.0,
+        "CharColor": 0xFF0000,
+        "CharHighlight": 0xFFFF00,
+        "CharCaseMap": 4,
+        "CharUnderline": 1,
+        "CharWeight": 100.0,
+        "CharPosture": 2,
+        "CharStrikeout": 1,
+    }
+    kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=True)
+    assert kept["CharFontName"] == "DejaVu Sans"
+    assert kept["CharHeight"] == 15.0
+    assert kept["CharColor"] == 0xFF0000
+    assert kept["CharHighlight"] == 0xFFFF00
+    assert kept["CharCaseMap"] == 4
+    assert kept["CharUnderline"] == 1
+    assert kept["CharPosture"] == 2
+    assert kept["CharStrikeout"] == 1
+    assert kept["CharLocale"] == "en"
+
+    tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=False)
+    assert tagged["CharFontName"] == "DejaVu Sans"
+    assert tagged["CharColor"] == 0xFF0000
+    assert tagged["CharWeight"] == 150.0
+    assert "CharUnderline" not in tagged
+    assert "CharPosture" not in tagged
+    assert "CharStrikeout" not in tagged
+
+    mixed_font = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {k: v for k, v in deleted.items() if k != "CharFontName"},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharFontName",),
+    )
+    assert mixed_font["CharFontName"] == "Liberation Serif"
+    assert mixed_font["CharColor"] == 0xFF0000
+
+    # CharComplexColor never compares equal through PyUNO, so it looks mixed on
+    # every multi-run phrase. A shared red must still win over the neighbour.
+    still_red = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        deleted,
+        keep_deleted_emphasis=True,
+        mixed_names=("CharComplexColor", "CharUnderline"),
+    )
+    assert still_red["CharColor"] == 0xFF0000
+    assert still_red["CharWeight"] == 100.0
+
+    # A mixed complex-script weight or height does not drop the shared western value.
+    western_weight = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {**deleted, "CharWeight": 150.0, "CharWeightComplex": 150.0},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharWeightComplex",),
+    )
+    assert western_weight["CharWeight"] == 150.0
+    western_height = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {**deleted, "CharHeightComplex": 15.0},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharHeightComplex",),
+    )
+    assert western_height["CharHeight"] == 15.0
+
+
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
     """Cleanup failure on the left marker must not mask an active error or skip the right marker."""
     from plugin.framework.errors import ToolExecutionError
