@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz mcp-live-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install coverage coverage-all \
@@ -259,6 +259,7 @@ help:
 	@echo "  make test-mock-sidebar FILTER=P   Dual Writer+Calc peer Packet (specialized-inner #673)"
 	@echo "  make test-mock-sidebar FILTER=K   Packet K compaction smoke (PR1 #712 + PR2 #713)"
 	@echo "  make sidebar-fuzz           Real-mouse sidebar click fuzzer in Xvfb+openbox (Linux only; MINUTES=5, SEED=..., REPLAY=...)"
+	@echo "  make mcp-live-fuzz          MCP agents and a typing user in real LibreOffice (Linux only; MINUTES=5, SEED=..., REPLAY=...)"
 	@echo "  make excel-py-roundtrip     Excel↔DAG sample fidelity over PythonExcelSamples/"
 	@echo ""
 	@echo "Benchmarks (prompt optimization / eval):"
@@ -922,6 +923,14 @@ sidebar-fuzz: SEED ?=
 sidebar-fuzz: REPLAY ?=
 sidebar-fuzz:
 	$(NICE) "$(PYTHON)" $(SCRIPTS)/sidebar_fuzz.py \
+		--lo-python "$(LO_PYTHON)" \
+		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(SEED)),--seed "$(SEED)",))
+
+mcp-live-fuzz: MINUTES ?= 5
+mcp-live-fuzz: SEED ?=
+mcp-live-fuzz: REPLAY ?=
+mcp-live-fuzz:
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/mcp_live_fuzz.py \
 		--lo-python "$(LO_PYTHON)" \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(SEED)),--seed "$(SEED)",))
 

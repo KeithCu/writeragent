@@ -37,7 +37,7 @@ from plugin.doc.udprops import read_document_property
 from plugin.framework.config import init_config, user_config_dir
 from plugin.testing_runner import native_test, setup, teardown
 from scripts.mock_llm_server import Completion, MOCK_MODEL_ID, MockLLMConfig
-from scripts.sidebar_fuzz import read_debug_log_since, save_failure_artifact
+from scripts.live_fuzz import read_debug_log_since, save_failure_artifact
 from tests.chatbot.mock_llm_harness import (
     find_open_writer,
     open_calc_for_dual_sidebar,
