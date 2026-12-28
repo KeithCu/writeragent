@@ -4,8 +4,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Pure session planner and invariant checks for real-sidebar random click fuzzing.
 
-Kept free of UNO imports so unit tests can exercise every check directly against
-plain JSON-serializable session records without launching LibreOffice.
+Kept free of UNO imports (only importing pure-Python constants from ``plugin``)
+so unit tests can exercise every check directly against plain JSON-serializable
+session records without launching LibreOffice.
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ import random
 import re
 from typing import Any
 
-STOP_BANNER = "[Stopped by user]"
+from plugin.chatbot.chat_session import STOP_BANNER
+from plugin.framework.client.shim_helpers import SNAPSHOT_HEADER
+
 STOP_GRACE_SEC = 0.5
 REST_TIMEOUT_SEC = 150.0
 VALID_IDLE_LABELS = frozenset({"Send", "Record"})
@@ -29,8 +32,6 @@ DOC_WORD_RE: dict[str, re.Pattern[str]] = {
     "W": re.compile(r"\b(?:Q-W\d+|tW\d+\.\d+\.\d+|E-W\d+-\d+-\d+|thinkW\d+\.\d+\.\d+)\b"),
     "C": re.compile(r"\b(?:Q-C\d+|tC\d+\.\d+\.\d+|E-C\d+-\d+-\d+|thinkC\d+\.\d+\.\d+)\b"),
 }
-
-_SNAPSHOT_MARKERS = ("[DOCUMENT SNAPSHOT]", "[DOCUMENT CONTENT]")
 
 
 def _seeded_rng(*parts: object) -> random.Random:
@@ -61,12 +62,8 @@ def _message_text(content: Any) -> str:
 
 
 def _strip_snapshot(text: str) -> str:
-    out = text
-    for marker in _SNAPSHOT_MARKERS:
-        pos = out.find(marker)
-        if pos >= 0:
-            out = out[:pos]
-    return out
+    pos = text.find(SNAPSHOT_HEADER)
+    return text[:pos] if pos >= 0 else text
 
 
 def extract_question_and_round(messages: list[dict[str, Any]]) -> tuple[str | None, int]:
@@ -296,6 +293,7 @@ def _question_windows(doc_actions: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "question": str(ask["question"]),
                 "t_ask": float(ask["t"]),
                 "t_next_ask": next_t,
+                "sent": ask.get("sent", True),
                 "effective_stops": effective_stops,
                 "grey_stops": grey_stops,
                 "clears": clears,
@@ -359,19 +357,27 @@ def _check_stored_and_shown(
         shown_text = str(state.get("shown_text") or "")
         turns = _parse_stored_turns(stored_rows)
 
-        # Cleared questions must not survive Clear in stored history or on screen.
+        # Cleared questions must not survive Clear in stored history (user or assistant rows) or on screen.
+        stored_all_text = "\n".join(
+            _message_text(row.get("content")) for row in stored_rows if row.get("role") != "system"
+        )
         for cq in cleared_qs:
             parsed = parse_question_id(cq)
             prefix = f"t{parsed[0]}{parsed[1]}." if parsed else ""
             if any(QUESTION_RE.search(u) and cq in u for u, _a in turns):
                 problems.append(f"check2({doc}): cleared question {cq} still present in stored rows")
+            elif prefix and prefix in stored_all_text:
+                problems.append(f"check2({doc}): cleared question {cq} tokens still present in stored rows")
             if cq in shown_text or (prefix and prefix in shown_text):
                 problems.append(f"check2({doc}): cleared question {cq} still present in shown text")
 
-        # Count stored user rows per question tag.
+        # Count stored user rows per question tag and reject orphan assistant rows.
         stored_by_q: dict[str, list[list[str]]] = {}
         stored_q_order: list[str] = []
         for user_text, assistant_texts in turns:
+            if not user_text and assistant_texts:
+                problems.append(f"check2({doc}): orphan stored assistant row without a preceding user row")
+                continue
             found_qs = [m.group(0) for m in QUESTION_RE.finditer(user_text)]
             if not found_qs:
                 if user_text.strip():
@@ -422,6 +428,8 @@ def _check_stored_and_shown(
 
         for w in kept_windows:
             q_tag = w["question"]
+            if w["sent"] is False:
+                problems.append(f"check2({doc}): question {q_tag} never reached the model")
             q_reqs = [
                 r
                 for r in requests
@@ -432,9 +440,7 @@ def _check_stored_and_shown(
             q_reqs.sort(key=lambda r: (int(r.get("round", 0)), float(r.get("t_received", 0.0))))
             expected_tokens: list[str] = []
             for r in q_reqs:
-                pieces = r.get("planned_pieces")
-                if pieces is None:
-                    pieces = r.get("sent_pieces") or []
+                pieces = r.get("planned_pieces") or []
                 expected_tokens.extend(str(p) for p in pieces)
 
             broke_off = any(bool(r.get("broke_off")) for r in q_reqs)
@@ -507,7 +513,7 @@ def _check_edits_and_post_stop(
             cutoff = first_cancel + STOP_GRACE_SEC
             for req in doc_reqs:
                 t_rec = float(req.get("t_received", 0.0))
-                if t_rec > cutoff and t_rec < w["t_next_ask"] and req.get("question") == w["question"]:
+                if t_rec > cutoff and req.get("question") == w["question"]:
                     problems.append(
                         f"check3({doc}): request for {w['question']} round {req.get('round')} "
                         f"sent at {t_rec:.3f}s after Stop/Clear at {first_cancel:.3f}s"

@@ -34,7 +34,7 @@ from scripts.mock_llm_server import (
     decide_completion,
     detect_scenario,
     is_compaction_summarizer,
-    iter_sse_payloads,
+    iter_sse_timed_payloads,
     make_handler_class,
     match_completion_rule,
     models_list_body,
@@ -1080,7 +1080,7 @@ def test_parallel_two_core_tools():
     body = sync_response_body(out, "m")
     tcs = body["choices"][0]["message"]["tool_calls"]
     assert len(tcs) == 2
-    chunks = list(iter_sse_payloads(out, "m"))
+    chunks = [obj for obj, _delay in iter_sse_timed_payloads(out, "m")]
     indexes = set()
     for obj in chunks:
         for tc in obj["choices"][0]["delta"].get("tool_calls") or []:
@@ -1530,12 +1530,13 @@ def test_http_sse_comments(mock_http_comments):
 
 
 def test_iter_sse_reasoning_split():
-    chunks = list(
-        iter_sse_payloads(
+    chunks = [
+        obj
+        for obj, _delay in iter_sse_timed_payloads(
             Completion(content="Hi.", reasoning="One two three four five six", reasoning_mode="reasoning"),
             "m",
         )
-    )
+    ]
     reasoning_bits = [c["choices"][0]["delta"].get("reasoning") for c in chunks if c["choices"][0]["delta"].get("reasoning")]
     assert len(reasoning_bits) >= 2
 

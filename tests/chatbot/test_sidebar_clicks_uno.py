@@ -11,7 +11,6 @@ named in CLI filters; ``make test-mock-sidebar`` skips it). Driven by
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -26,8 +25,21 @@ from typing import Any
 
 from com.sun.star.beans import PropertyValue
 
+from plugin.chatbot.dialogs import set_control_text
+from plugin.chatbot.history_db import get_chat_history
+from plugin.chatbot.sidebar_test_hooks import (
+    adopt_chat_sidebar,
+    chat_dialog_controls,
+    close_component,
+    control_enabled,
+    desktop_from_ctx,
+    ensure_sidebar_chat_mode,
+    find_calc_component,
+)
+from plugin.framework.config import init_config, user_config_dir
 from plugin.testing_runner import native_test, setup, teardown
 from scripts.mock_llm_server import Completion, MOCK_MODEL_ID, MockLLMConfig
+from scripts.sidebar_fuzz import read_debug_log_since, save_failure_artifact
 from tests.chatbot.mock_llm_harness import (
     find_open_writer,
     open_calc_for_dual_sidebar,
@@ -49,8 +61,9 @@ from tests.chatbot.sidebar_click_checks import (
 _WRITER_RECT = (0, 0, 1100, 1020)
 _CALC_RECT = (1100, 0, 1100, 1020)
 _POSSIZE_ALL = 15
-_CALIBRATION_OFFSETS = (21, 0, 24, 18, 28, 14, 32, 36, -21)
-_DEBUG_LOG_TAIL_CHARS = 32768
+_CALIBRATION_OFFSETS = (21, 0, 24, 18, 27, 15, 30, 12, 33, 36, 6, -21)
+_CALIBRATION_EDGE_INSET = 4
+_SEND_CONFIRM_TIMEOUT_SEC = 10.0
 _MAX_DEBUG_ERROR_LINES = 6
 
 _session: Any = None
@@ -72,64 +85,60 @@ def _position_window(doc: Any, rect: tuple[int, int, int, int]) -> None:
     """Unmaximize *doc*'s container window and place it at *rect*."""
     frame = doc.getCurrentController().getFrame()
     win = frame.getContainerWindow()
-    try:
-        win.IsMaximized = False
-    except Exception:
-        pass
+    win.IsMaximized = False
     win.setPosSize(rect[0], rect[1], rect[2], rect[3], _POSSIZE_ALL)
 
 
 def _bring_to_front(ctx: Any, doc: Any) -> None:
-    from plugin.chatbot.sidebar_test_hooks import desktop_from_ctx
-
     frame = doc.getCurrentController().getFrame()
     frame.getContainerWindow().toFront()
     desktop_from_ctx(ctx).setActiveFrame(frame)
 
 
-def _control_screen_center(ctrl: Any, y_offset: int) -> tuple[int, int]:
-    """Screen center of a UNO control via XAccessibleComponent + calibrated title-bar offset."""
+def _control_screen_rect(ctrl: Any) -> tuple[int, int, int, int]:
+    """Return ``(x, y, width, height)`` of a UNO control via XAccessibleComponent."""
     acc = ctrl.getAccessibleContext()
     if acc is None:
         raise RuntimeError("control has no accessible context")
     loc = acc.getLocationOnScreen()
     size = acc.getSize()
-    return int(loc.X) + max(1, int(size.Width)) // 2, int(loc.Y) + max(1, int(size.Height)) // 2 + y_offset
+    return int(loc.X), int(loc.Y), max(1, int(size.Width)), max(1, int(size.Height))
+
+
+def _control_screen_center(ctrl: Any, y_offset: int) -> tuple[int, int]:
+    x, y, w, h = _control_screen_rect(ctrl)
+    return x + w // 2, y + h // 2 + y_offset
 
 
 def _xdotool(*args: str) -> None:
     subprocess.run(["xdotool", *args], check=True, timeout=15)
 
 
+def _click_point(x: int, y: int) -> None:
+    _xdotool("mousemove", "--sync", str(x), str(y), "click", "1")
+
+
 def _click_control(ctrl: Any, y_offset: int) -> None:
     x, y = _control_screen_center(ctrl, y_offset)
-    _xdotool("mousemove", "--sync", str(x), str(y), "click", "1")
+    _click_point(x, y)
 
 
 def _control_text(ctrl: Any) -> str:
     if ctrl is None:
         return ""
-    try:
-        if hasattr(ctrl, "getText"):
-            return str(ctrl.getText() or "")
-        model = ctrl.getModel()
-        return str(getattr(model, "Text", "") or "")
-    except Exception:
-        return ""
+    if hasattr(ctrl, "getText"):
+        return str(ctrl.getText() or "")
+    model = ctrl.getModel()
+    return str(getattr(model, "Text", "") or "")
 
 
 def _button_label(ctrl: Any) -> str:
     if ctrl is None:
         return ""
-    try:
-        return str(getattr(ctrl.getModel(), "Label", "") or "")
-    except Exception:
-        return ""
+    return str(getattr(ctrl.getModel(), "Label", "") or "")
 
 
 def _stop_enabled(controls: dict[str, Any] | None) -> bool:
-    from plugin.chatbot.sidebar_test_hooks import control_enabled
-
     if not controls:
         return False
     return control_enabled(controls.get("stop")) is True
@@ -155,32 +164,37 @@ def _shown_text(controls: dict[str, Any] | None) -> str:
 
 def _select_mock_model(controls: dict[str, Any] | None) -> None:
     if controls and "model_selector" in controls:
-        from plugin.chatbot.dialogs import set_control_text
-
         set_control_text(controls["model_selector"], MOCK_MODEL_ID)
 
 
-def _calibrate_y_offset(controls: dict[str, Any]) -> int:
-    """Measure the X11 title-bar offset once by clicking Ask and typing one letter."""
-    from plugin.chatbot.dialogs import set_control_text
-
-    query = controls["query"]
-    for dy in _CALIBRATION_OFFSETS:
-        set_control_text(query, "")
+def _probe_ask_click(query: Any, x: int, y: int) -> bool:
+    """Click ``(x, y)``, type one letter, and return True if it lands in *query*."""
+    set_control_text(query, "")
+    time.sleep(0.05)
+    _click_point(x, y)
+    _xdotool("type", "--delay", "20", "--clearmodifiers", "z")
+    deadline = time.monotonic() + 0.35
+    while time.monotonic() < deadline:
+        if "z" in _control_text(query):
+            _xdotool("key", "--clearmodifiers", "ctrl+a", "BackSpace")
+            set_control_text(query, "")
+            return True
         time.sleep(0.05)
-        try:
-            _click_control(query, dy)
-            _xdotool("type", "--delay", "20", "--clearmodifiers", "z")
-        except Exception:
-            continue
-        deadline = time.monotonic() + 0.35
-        while time.monotonic() < deadline:
-            if "z" in _control_text(query):
-                _xdotool("key", "--clearmodifiers", "ctrl+a", "BackSpace")
-                set_control_text(query, "")
-                return dy
-            time.sleep(0.05)
-    raise RuntimeError("Could not calibrate Ask box y-offset with xdotool")
+    return False
+
+
+def _calibrate_y_offset(controls: dict[str, Any]) -> int:
+    """Measure the X11 title-bar offset by probing both top and bottom edges of Ask."""
+    query = controls["query"]
+    x, y, w, h = _control_screen_rect(query)
+    cx = x + w // 2
+    inset = min(_CALIBRATION_EDGE_INSET, max(0, (h - 1) // 2))
+    top_y = y + inset
+    bottom_y = y + h - 1 - inset
+    for dy in _CALIBRATION_OFFSETS:
+        if _probe_ask_click(query, cx, top_y + dy) and _probe_ask_click(query, cx, bottom_y + dy):
+            return dy
+    raise RuntimeError("Could not calibrate Ask box y-offset with xdotool (top and bottom edge probe failed)")
 
 
 def _reset_writer_doc(doc: Any) -> None:
@@ -198,34 +212,25 @@ def _reset_calc_doc(doc: Any) -> None:
 
 
 def _writer_doc_text(doc: Any) -> str:
-    try:
-        return str(doc.getText().getString() or "")
-    except Exception:
-        return ""
+    return str(doc.getText().getString() or "")
 
 
 def _calc_doc_text(doc: Any) -> str:
-    try:
-        sheet = doc.getSheets().getByIndex(0)
-        data = sheet.getCellRangeByPosition(0, 0, 5, 29).getDataArray()
-        vals: list[str] = []
-        for row in data:
-            for cell in row:
-                text = str(cell or "").strip()
-                if text:
-                    vals.append(text)
-        return "\n".join(vals)
-    except Exception:
-        return ""
+    sheet = doc.getSheets().getByIndex(0)
+    data = sheet.getCellRangeByPosition(0, 0, 5, 29).getDataArray()
+    vals: list[str] = []
+    for row in data:
+        for cell in row:
+            text = str(cell or "").strip()
+            if text:
+                vals.append(text)
+    return "\n".join(vals)
 
 
 def _doc_session_id(doc: Any) -> str:
-    try:
-        props = doc.getDocumentProperties().getUserDefinedProperties()
-        if props.getPropertySetInfo().hasPropertyByName("WriterAgentSessionID"):
-            return str(props.getPropertyValue("WriterAgentSessionID") or "")
-    except Exception:
-        pass
+    props = doc.getDocumentProperties().getUserDefinedProperties()
+    if props.getPropertySetInfo().hasPropertyByName("WriterAgentSessionID"):
+        return str(props.getPropertyValue("WriterAgentSessionID") or "")
     return ""
 
 
@@ -233,8 +238,6 @@ def _read_stored_rows(session_id: str) -> list[dict[str, Any]]:
     """Read persisted history rows for *session_id* from the isolated profile's DB."""
     if not session_id:
         return []
-    from plugin.framework.config import user_config_dir
-
     db_path = Path(user_config_dir()) / "writeragent_history.db"
     if db_path.is_file():
         rows: list[dict[str, Any]] = []
@@ -254,37 +257,18 @@ def _read_stored_rows(session_id: str) -> list[dict[str, Any]]:
             return rows
         finally:
             conn.close()
-    from plugin.chatbot.history_db import get_chat_history
-
     return list(get_chat_history(session_id).get_messages())
 
 
 def _debug_log_path() -> Path:
-    from plugin.framework.config import user_config_dir
-
     return Path(user_config_dir()) / "writeragent_debug.log"
 
 
 def _debug_log_size() -> int:
-    path = _debug_log_path()
     try:
-        return path.stat().st_size
+        return _debug_log_path().stat().st_size
     except OSError:
         return 0
-
-
-def _read_debug_log_since(offset: int) -> str:
-    path = _debug_log_path()
-    try:
-        with path.open("rb") as handle:
-            handle.seek(max(0, offset))
-            raw = handle.read()
-    except OSError:
-        return ""
-    text = raw.decode("utf-8", errors="replace")
-    if len(text) > _DEBUG_LOG_TAIL_CHARS:
-        return text[-_DEBUG_LOG_TAIL_CHARS:]
-    return text
 
 
 def _debug_log_error_lines(log_slice: str) -> list[str]:
@@ -296,22 +280,10 @@ def _debug_log_error_lines(log_slice: str) -> list[str]:
     return hits[-_MAX_DEBUG_ERROR_LINES:]
 
 
-def _capture_screenshot(dest: Path) -> str | None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.which("import") is not None:
-        proc = subprocess.run(["import", "-window", "root", str(dest)], check=False, timeout=15)
-        if proc.returncode == 0 and dest.is_file():
-            return str(dest)
-    if shutil.which("scrot") is not None:
-        proc = subprocess.run(["scrot", str(dest)], check=False, timeout=15)
-        if proc.returncode == 0 and dest.is_file():
-            return str(dest)
-    return None
-
-
-def _open_and_adopt_calc(ctx: Any) -> tuple[Any, dict[str, Any]]:
-    from plugin.chatbot.sidebar_test_hooks import adopt_chat_sidebar, ensure_sidebar_chat_mode
-
+def _open_and_adopt_calc(
+    ctx: Any, writer_doc: Any, fallback_writer_controls: dict[str, Any]
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Open Calc, adopt its sidebar, and refresh Writer's controls in case its deck rebuilt."""
     calc = open_calc_for_dual_sidebar(ctx, timeout=25.0)
     if calc is None:
         raise RuntimeError("Failed to open Calc window")
@@ -321,13 +293,12 @@ def _open_and_adopt_calc(ctx: Any) -> tuple[Any, dict[str, Any]]:
         raise RuntimeError("Calc chat sidebar controls did not appear")
     ensure_sidebar_chat_mode(controls, doc_type="calc", listener=listener)
     _select_mock_model(controls)
-    return calc, controls
+    refreshed_writer = chat_dialog_controls(ctx, writer_doc) or fallback_writer_controls
+    return calc, controls, refreshed_writer
 
 
 def _close_calc_via_uno(ctx: Any, calc_doc: Any, writer_doc: Any) -> None:
     """Close Calc with ``.uno:CloseDoc`` (no save prompt), then focus Writer."""
-    from plugin.chatbot.sidebar_test_hooks import find_calc_component
-
     calc_frame = calc_doc.getCurrentController().getFrame()
     smgr = ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
@@ -370,20 +341,33 @@ def _ask_question(controls: dict[str, Any], question: str, y_offset: int) -> Non
 
 def _wait_both_at_rest(
     controls_by_doc: dict[str, dict[str, Any]],
+    *,
     timeout: float = REST_TIMEOUT_SEC,
+    already_hung: dict[str, float] | None = None,
 ) -> dict[str, tuple[bool, float]]:
+    hung = already_hung or {}
     t0 = time.monotonic()
-    deadline = t0 + timeout
+    deadline = t0 + max(0.0, timeout)
     settled: dict[str, float] = {}
-    while time.monotonic() <= deadline:
-        for doc, controls in controls_by_doc.items():
-            if doc not in settled and _is_at_rest(controls):
+    pending = [doc for doc in controls_by_doc if doc not in hung]
+    while pending and time.monotonic() <= deadline:
+        for doc in list(pending):
+            if _is_at_rest(controls_by_doc[doc]):
                 settled[doc] = round(time.monotonic() - t0, 3)
-        if len(settled) == len(controls_by_doc):
+                pending.remove(doc)
+        if not pending:
             break
         time.sleep(0.15)
     elapsed = round(time.monotonic() - t0, 3)
-    return {doc: (doc in settled, settled.get(doc, elapsed)) for doc in controls_by_doc}
+    out: dict[str, tuple[bool, float]] = {}
+    for doc in controls_by_doc:
+        if doc in hung:
+            out[doc] = (False, hung[doc])
+        elif doc in settled:
+            out[doc] = (True, settled[doc])
+        else:
+            out[doc] = (False, elapsed)
+    return out
 
 
 def _infer_request_doc(payload: dict[str, Any], question: str) -> str:
@@ -474,30 +458,6 @@ def _install_session_hook(
     config.decide_hook = _decide
 
 
-def _save_failure_artifact(
-    out_dir: Path,
-    seed: int,
-    record: dict[str, Any],
-    problems: list[str],
-    debug_log_slice: str,
-) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    stem = f"fail-seed-{seed}-{stamp}"
-    shot_path = _capture_screenshot(out_dir / f"{stem}.png")
-    artifact = {
-        "seed": seed,
-        "actions": record["actions"],
-        "problems": problems,
-        "debug_log": debug_log_slice,
-        "screenshot": shot_path,
-        "record": record,
-    }
-    json_path = out_dir / f"{stem}.json"
-    json_path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False), encoding="utf-8")
-    return json_path
-
-
 def _write_state(state_file: Path | None, payload: dict[str, Any]) -> None:
     if state_file is None:
         return
@@ -508,7 +468,7 @@ def _write_state(state_file: Path | None, payload: dict[str, Any]) -> None:
 
 def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], bool, float, Path | None]:
     """Run one deterministic click session. Returns ``(problems, hung, elapsed_s, fail_path)``."""
-    global _calc_doc, _calc_controls
+    global _calc_doc, _calc_controls, _writer_controls
     assert _session is not None
     assert _writer_doc is not None and _writer_controls is not None
     assert _calc_doc is not None and _calc_controls is not None
@@ -533,13 +493,34 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
     q_index: dict[str, int] = {d: 0 for d in active_docs}
     waiting_idle: dict[str, bool] = {d: False for d in active_docs}
     current_q: dict[str, str] = {d: "" for d in active_docs}
+    ask_started_at: dict[str, float | None] = {d: None for d in active_docs}
+    ask_action_ref: dict[str, dict[str, Any] | None] = {d: None for d in active_docs}
+    canceled_current: dict[str, bool] = {d: False for d in active_docs}
     followup_due: dict[str, float | None] = {d: None for d in active_docs}
     second_stop_due: dict[str, float | None] = {d: None for d in active_docs}
+    hung_docs: dict[str, float] = {}
 
     close_calc_due: float | None = (
         session_t0 + float(plan["close_calc_after_s"]) if plan["close_calc"] else None
     )
     calc_closed = False
+
+    def _question_reached_model(doc: str, q_tag: str) -> bool:
+        with req_lock:
+            return any(r["doc"] == doc and r["question"] == q_tag for r in requests)
+
+    def _ask_confirmed(doc: str, now: float) -> bool:
+        if not waiting_idle[doc]:
+            return True
+        if canceled_current[doc] or _question_reached_model(doc, current_q[doc]):
+            return True
+        started = ask_started_at[doc]
+        if started is not None and (now - started) >= _SEND_CONFIRM_TIMEOUT_SEC:
+            ref = ask_action_ref[doc]
+            if ref is not None:
+                ref["sent"] = False
+            return True
+        return False
 
     try:
         while True:
@@ -550,10 +531,14 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
                 actions.append({"kind": "close_calc", "doc": "C", "t": round(now - session_t0, 4)})
                 _close_calc_via_uno(ctx, _calc_doc, _writer_doc)
                 calc_closed = True
-                _calc_doc, _calc_controls = _open_and_adopt_calc(ctx)
+                _calc_doc, _calc_controls, _writer_controls = _open_and_adopt_calc(
+                    ctx, _writer_doc, _writer_controls
+                )
                 controls_by_doc["C"] = _calc_controls
+                controls_by_doc["W"] = _writer_controls
 
             all_done = close_calc_due is None
+            loop_hung = False
             for doc in active_docs:
                 if doc == "C" and calc_closed:
                     continue
@@ -570,6 +555,7 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
                             enabled_before = _stop_enabled(ctrls)
                             t_click = round(time.monotonic() - session_t0, 4)
                             _click_control(ctrls["stop"], _y_offset)
+                            canceled_current[doc] = True
                             actions.append(
                                 {
                                     "kind": "stop",
@@ -584,6 +570,7 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
                         elif kind == "clear":
                             t_click = round(time.monotonic() - session_t0, 4)
                             _click_control(ctrls["clear"], _y_offset)
+                            canceled_current[doc] = True
                             actions.append({"kind": "clear", "doc": doc, "t": t_click})
 
                 due2 = second_stop_due[doc]
@@ -594,6 +581,7 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
                         enabled_before = _stop_enabled(ctrls)
                         t_click = round(time.monotonic() - session_t0, 4)
                         _click_control(ctrls["stop"], _y_offset)
+                        canceled_current[doc] = True
                         actions.append(
                             {
                                 "kind": "stop",
@@ -604,25 +592,48 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
                             }
                         )
 
+                # Bound how long the click loop waits on a hung turn so check 1 captures the full record.
+                started = ask_started_at[doc]
+                if waiting_idle[doc] and started is not None and (now - started) >= REST_TIMEOUT_SEC:
+                    if not _is_at_rest(ctrls):
+                        hung_docs[doc] = round(now - started, 3)
+                        loop_hung = True
+                        break
+
+                confirmed = _ask_confirmed(doc, now)
                 questions: list[str] = dp["questions"]
                 if q_index[doc] < len(questions):
                     all_done = False
-                    if (not waiting_idle[doc]) or _is_at_rest(ctrls):
+                    if (not waiting_idle[doc]) or (confirmed and _is_at_rest(ctrls)):
                         q_text = questions[q_index[doc]]
                         _ask_question(ctrls, q_text, _y_offset)
-                        t_ask = round(time.monotonic() - session_t0, 4)
-                        actions.append({"kind": "ask", "doc": doc, "t": t_ask, "question": q_text})
+                        t_now = time.monotonic()
+                        ask_rec: dict[str, Any] = {
+                            "kind": "ask",
+                            "doc": doc,
+                            "t": round(t_now - session_t0, 4),
+                            "question": q_text,
+                        }
+                        actions.append(ask_rec)
                         current_q[doc] = q_text
+                        ask_started_at[doc] = t_now
+                        ask_action_ref[doc] = ask_rec
+                        canceled_current[doc] = False
                         if q_index[doc] == dp["followup_q_index"] and dp["followup"] != "none":
-                            followup_due[doc] = time.monotonic() + float(dp["followup_delay_s"])
+                            followup_due[doc] = t_now + float(dp["followup_delay_s"])
                         q_index[doc] += 1
                         waiting_idle[doc] = True
+                elif waiting_idle[doc] and not confirmed:
+                    # Wait for the last question's Send click to reach the model (or Stop/Clear/timeout)
+                    # before exiting to the final rest check.
+                    all_done = False
 
-            if all_done:
+            if loop_hung or all_done:
                 break
             time.sleep(0.025)
 
-        rest_map = _wait_both_at_rest(controls_by_doc, timeout=REST_TIMEOUT_SEC)
+        final_timeout = 0.0 if hung_docs else REST_TIMEOUT_SEC
+        rest_map = _wait_both_at_rest(controls_by_doc, timeout=final_timeout, already_hung=hung_docs)
     finally:
         _session.config.decide_hook = None
 
@@ -666,8 +677,15 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
     elapsed = round(time.monotonic() - session_t0, 2)
     fail_path: Path | None = None
     if problems:
-        debug_slice = _read_debug_log_since(debug_offset)
-        fail_path = _save_failure_artifact(out_dir, seed, record, problems, debug_slice)
+        debug_slice = read_debug_log_since(_debug_log_path(), debug_offset)
+        fail_path = save_failure_artifact(
+            out_dir,
+            seed=seed,
+            actions=record["actions"],
+            problems=problems,
+            debug_log=debug_slice,
+            record=record,
+        )
         err_lines = _debug_log_error_lines(debug_slice)
         err_note = f" debug_errors={len(err_lines)}" if err_lines else ""
         print(
@@ -689,8 +707,6 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
 @setup
 def _setup_sidebar_clicks(ctx: Any) -> None:
     global _session, _writer_doc, _calc_doc, _writer_controls, _calc_controls, _y_offset
-    from plugin.framework.config import init_config
-
     _require_env()
     init_config(ctx)
     _session = start_mock_sidebar_session(
@@ -701,12 +717,6 @@ def _setup_sidebar_clicks(ctx: Any) -> None:
             "chatbot.prompt_for_web_research": False,
             "chatbot.chat_enter_key_sends_message": False,
         },
-    )
-
-    from plugin.chatbot.sidebar_test_hooks import (
-        adopt_chat_sidebar,
-        desktop_from_ctx,
-        ensure_sidebar_chat_mode,
     )
 
     writer = find_open_writer(ctx)
@@ -721,11 +731,7 @@ def _setup_sidebar_clicks(ctx: Any) -> None:
     ensure_sidebar_chat_mode(_writer_controls, doc_type="writer", listener=writer_listener)
     _select_mock_model(_writer_controls)
 
-    _calc_doc, _calc_controls = _open_and_adopt_calc(ctx)
-    # Refresh Writer controls after opening Calc in case Writer's deck rebuilt.
-    from plugin.chatbot.sidebar_test_hooks import chat_dialog_controls
-
-    _writer_controls = chat_dialog_controls(ctx, _writer_doc) or _writer_controls
+    _calc_doc, _calc_controls, _writer_controls = _open_and_adopt_calc(ctx, _writer_doc, _writer_controls)
     _y_offset = _calibrate_y_offset(_writer_controls)
     _reset_writer_doc(_writer_doc)
     _reset_calc_doc(_calc_doc)
@@ -734,8 +740,6 @@ def _setup_sidebar_clicks(ctx: Any) -> None:
 @teardown
 def _teardown_sidebar_clicks() -> None:
     global _session, _writer_doc, _calc_doc, _writer_controls, _calc_controls
-    from plugin.chatbot.sidebar_test_hooks import close_component
-
     try:
         if _session is not None:
             _session.config.decide_hook = None

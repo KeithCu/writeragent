@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from plugin.framework.client.shim_helpers import snapshot_text
 from tests.chatbot.sidebar_click_checks import (
     STOP_BANNER,
     calc_cell_for_edit,
@@ -38,7 +39,7 @@ def _good_record() -> dict[str, Any]:
                 "t_done": 0.45,
                 "messages": [
                     {"role": "system", "content": "Writer system prompt"},
-                    {"role": "user", "content": "Q-W1\n\n[DOCUMENT SNAPSHOT]\nSession start."},
+                    {"role": "user", "content": "Q-W1\n\n" + snapshot_text("Session start.")},
                 ],
                 "planned_pieces": ["tW1.0.0", "tW1.0.1"],
                 "tool_calls": [
@@ -348,6 +349,16 @@ def test_clear_and_closed_calc_handled_cleanly() -> None:
     bad_clear["final_state"]["C"]["shown_text"] = "Welcome\nYou: Q-C1\nAssistant: tC1.0.0"
     assert any("check2(C)" in p and "cleared question Q-C1" in p for p in check_session(bad_clear))
 
+    # Late assistant row stored after Clear with no preceding user row is caught by Check 2.
+    orphan_after_clear = copy.deepcopy(cleared)
+    orphan_after_clear["final_state"]["C"]["stored_rows"] = [
+        {"role": "system", "content": "Calc system prompt"},
+        {"role": "assistant", "content": "tC1.0.0 tC1.1.0 "},
+    ]
+    problems = check_session(orphan_after_clear)
+    assert any("check2(C)" in p and "orphan stored assistant row" in p for p in problems)
+    assert any("check2(C)" in p and "cleared question Q-C1" in p for p in problems)
+
     # Closed Calc replaced with a fresh blank Calc passes.
     closed_calc = _good_record()
     closed_calc["actions"].append({"kind": "close_calc", "doc": "C", "t": 1.2})
@@ -364,6 +375,61 @@ def test_clear_and_closed_calc_handled_cleanly() -> None:
     assert check_session(closed_calc) == []
 
 
+def test_check2_detects_question_that_never_reached_model() -> None:
+    rec = _good_record()
+    rec["actions"][0]["sent"] = False
+    problems = check_session(rec)
+    assert any("check2(W)" in p and "Q-W1 never reached the model" in p for p in problems)
+
+
+def test_check3_detects_late_request_after_stop_even_after_next_ask() -> None:
+    rec = _good_record()
+    rec["actions"].insert(
+        1, {"kind": "stop", "doc": "W", "t": 1.0, "stop_enabled_before": True, "question": "Q-W1"}
+    )
+    # Q-W2 is asked at 2.5 s; a late Q-W1 round-2 request arrives at 9.0 s (past Q-W2's ask time).
+    rec["requests"].append(
+        {
+            "doc": "W",
+            "question": "Q-W1",
+            "round": 2,
+            "t_received": 9.0,
+            "t_done": 9.2,
+            "messages": [
+                {"role": "system", "content": "Writer system prompt"},
+                {"role": "user", "content": "Q-W1"},
+            ],
+            "planned_pieces": [],
+            "tool_calls": [],
+            "broke_off": False,
+        }
+    )
+    problems = check_session(rec)
+    assert any("check3(W)" in p and "Q-W1 round 2" in p and "9.000s" in p for p in problems)
+
+
+def test_snapshot_header_is_stripped_for_question_extraction_and_check5() -> None:
+    tail = snapshot_text("Session start.\nnote mentioning Q-W1 and Q-W9 in doc")
+    q, r = extract_question_and_round(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Q-W3"},
+                    {"type": "text", "text": "\n\n" + tail},
+                ],
+            },
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "{}"},
+        ]
+    )
+    assert (q, r) == ("Q-W3", 1)
+
+    rec = _good_record()
+    rec["requests"][0]["messages"][1]["content"] = "Q-W1\n\n" + snapshot_text("Body repeating Q-W1")
+    assert check_session(rec) == []
+
+
 def test_planner_is_deterministic_and_within_bounds() -> None:
     assert plan_session(12345) == plan_session(12345)
     assert plan_reply(12345, "Q-W2", 0) == plan_reply(12345, "Q-W2", 0)
@@ -372,7 +438,7 @@ def test_planner_is_deterministic_and_within_bounds() -> None:
 
     q, r = extract_question_and_round(
         [
-            {"role": "user", "content": "Q-W3\n\n[DOCUMENT SNAPSHOT]\nbody"},
+            {"role": "user", "content": "Q-W3\n\n" + snapshot_text("body")},
             {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
             {"role": "tool", "tool_call_id": "c1", "content": "{}"},
         ]

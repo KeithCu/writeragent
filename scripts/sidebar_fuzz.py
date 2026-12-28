@@ -15,6 +15,7 @@ Linux only. Not part of ``make test``, PR CI, or the nightly run.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from datetime import datetime, timezone
 import json
 import os
@@ -39,9 +40,10 @@ DEFAULT_OUT_DIR = Path("build/sidebar-fuzz")
 DEFAULT_MINUTES = 5.0
 DEFAULT_REPLAY_TRIES = 10
 SCREEN_SPEC = "-screen 0 2200x1050x24"
-# Kill a wedged soffice if a single session exceeds the 150 s rest check plus slack.
-SESSION_HANG_TIMEOUT_SEC = 210.0
-_DEBUG_LOG_TAIL_CHARS = 32768
+# Outer inactivity ceiling covering LibreOffice startup, click phase, and one 150 s rest wait.
+SESSION_HANG_TIMEOUT_SEC = 300.0
+DEBUG_LOG_TAIL_CHARS = 32768
+_RUNNER_TAIL_LINES = 120
 
 _REQUIRED_TOOLS = ("xvfb-run", "dbus-run-session", "openbox", "xdotool")
 _SCREENSHOT_TOOLS = ("import", "scrot")
@@ -78,7 +80,11 @@ def format_missing_tools_message(missing: Sequence[str]) -> str:
 
 
 def isolated_env(home_dir: Path, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Build environment variables pointing HOME/XDG at *home_dir*."""
+    """Build environment variables pointing HOME/XDG at *home_dir* and forcing X11.
+
+    Drops ``WAYLAND_DISPLAY`` and sets ``XDG_SESSION_TYPE=x11`` so Qt/kf6 and
+    GTK open windows inside Xvfb rather than on a host Wayland desktop.
+    """
     env = dict(os.environ if base_env is None else base_env)
     home = str(home_dir.resolve())
     env["HOME"] = home
@@ -86,6 +92,8 @@ def isolated_env(home_dir: Path, base_env: dict[str, str] | None = None) -> dict
     env["XDG_DATA_HOME"] = str((home_dir / ".local" / "share").resolve())
     env["XDG_CACHE_HOME"] = str((home_dir / ".cache").resolve())
     env["WRITERAGENT_KEYSTORE"] = "0"
+    env.pop("WAYLAND_DISPLAY", None)
+    env["XDG_SESSION_TYPE"] = "x11"
     return env
 
 
@@ -129,7 +137,8 @@ def _prepare_isolated_profile(home_dir: Path, repo_root: Path) -> Path:
     return profile_dir
 
 
-def _capture_screenshot(dest: Path) -> str | None:
+def capture_screenshot(dest: Path) -> str | None:
+    """Capture the current X11 root window to *dest*, returning its path or None."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if shutil.which("import") is not None:
         proc = subprocess.run(["import", "-window", "root", str(dest)], check=False, timeout=15)
@@ -142,37 +151,43 @@ def _capture_screenshot(dest: Path) -> str | None:
     return None
 
 
-def _read_debug_log_since(profile_dir: Path, offset: int) -> str:
-    path = profile_dir / "user" / "config" / "writeragent_debug.log"
+def read_debug_log_since(log_path: Path, offset: int) -> str:
+    """Read *log_path* starting at byte *offset*, capped to ``DEBUG_LOG_TAIL_CHARS``."""
     try:
-        with path.open("rb") as handle:
+        with log_path.open("rb") as handle:
             handle.seek(max(0, offset))
             raw = handle.read()
     except OSError:
         return ""
     text = raw.decode("utf-8", errors="replace")
-    return text[-_DEBUG_LOG_TAIL_CHARS:] if len(text) > _DEBUG_LOG_TAIL_CHARS else text
+    return text[-DEBUG_LOG_TAIL_CHARS:] if len(text) > DEBUG_LOG_TAIL_CHARS else text
 
 
-def _save_crash_artifact(
+def save_failure_artifact(
     out_dir: Path,
-    profile_dir: Path,
+    *,
     seed: int,
-    reason: str,
-    debug_offset: int,
+    actions: list[dict[str, Any]],
+    problems: list[str],
+    debug_log: str,
+    record: dict[str, Any] | None,
+    runner_tail: list[str] | None = None,
 ) -> Path:
+    """Save one failing/crashed session JSON plus a root-window screenshot under *out_dir*."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     stem = f"fail-seed-{seed}-{stamp}"
-    shot = _capture_screenshot(out_dir / f"{stem}.png")
-    artifact = {
+    shot = capture_screenshot(out_dir / f"{stem}.png")
+    artifact: dict[str, Any] = {
         "seed": seed,
-        "actions": [],
-        "problems": [reason],
-        "debug_log": _read_debug_log_since(profile_dir, debug_offset),
+        "actions": actions,
+        "problems": problems,
+        "debug_log": debug_log,
         "screenshot": shot,
-        "record": None,
+        "record": record,
     }
+    if runner_tail is not None:
+        artifact["runner_tail"] = runner_tail
     json_path = out_dir / f"{stem}.json"
     json_path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False), encoding="utf-8")
     return json_path
@@ -197,8 +212,13 @@ def _run_runner_batch(
     replay_tries: int,
     tries_done: int,
     session_timeout: float,
-) -> tuple[int | None, bool]:
-    """Run one LibreOffice testing_runner batch until it exits or a session hangs."""
+) -> tuple[int | None, bool, list[str]]:
+    """Run one LibreOffice testing_runner batch until it exits or a session hangs.
+
+    Reads the stdout pipe unbuffered with ``os.read`` after ``select`` so
+    multi-line writes (like a ``FAIL`` line followed by ``debug_log:`` lines)
+    flush immediately instead of waiting in a Python text buffer.
+    """
     run_env = dict(env)
     run_env["WA_SIDEBAR_FUZZ_OUT_DIR"] = str(out_dir.resolve())
     run_env["WA_SIDEBAR_FUZZ_STATE_FILE"] = str(state_file.resolve())
@@ -206,7 +226,7 @@ def _run_runner_batch(
     run_env["WA_SIDEBAR_FUZZ_DEADLINE"] = str(deadline)
     run_env["WA_SIDEBAR_FUZZ_REPLAY_TRIES"] = str(replay_tries)
     run_env["WA_SIDEBAR_FUZZ_START_TRY"] = str(tries_done)
-    remaining = max(300, int(max(0.0, deadline - time.time())) + 240)
+    remaining = max(360, int(max(0.0, deadline - time.time())) + 300)
     if replay_tries > 0:
         remaining = max(remaining, replay_tries * 200)
     run_env["WRITERAGENT_UNO_TEST_TIMEOUT"] = str(remaining)
@@ -230,29 +250,44 @@ def _run_runner_batch(
         env=run_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
     )
     assert proc.stdout is not None
+    fd = proc.stdout.fileno()
+    buf = bytearray()
+    tail: deque[str] = deque(maxlen=_RUNNER_TAIL_LINES)
     last_activity = time.monotonic()
     timed_out = False
+
+    def _consume_line(raw_line: bytes) -> None:
+        nonlocal last_activity
+        stripped = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+        tail.append(stripped)
+        if stripped.startswith(("SIDEBAR_FUZZ ", "  debug_log:")):
+            print(stripped, flush=True)
+            last_activity = time.monotonic()
+
     try:
         while True:
-            ready, _w, _e = select.select([proc.stdout], [], [], 1.0)
+            ready, _w, _e = select.select([fd], [], [], 1.0)
             if ready:
-                line = proc.stdout.readline()
-                if line == "":
-                    if proc.poll() is not None:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    if buf:
+                        _consume_line(bytes(buf))
+                        buf.clear()
+                    break
+                buf.extend(chunk)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
                         break
-                else:
-                    stripped = line.rstrip("\r\n")
-                    if stripped.startswith(("SIDEBAR_FUZZ ", "  debug_log:")):
-                        print(stripped, flush=True)
-                        last_activity = time.monotonic()
+                    _consume_line(bytes(buf[:nl]))
+                    del buf[: nl + 1]
             else:
                 if proc.poll() is not None:
+                    if buf:
+                        _consume_line(bytes(buf))
+                        buf.clear()
                     break
                 if time.monotonic() - last_activity > session_timeout:
                     timed_out = True
@@ -265,7 +300,7 @@ def _run_runner_batch(
                     break
     finally:
         proc.stdout.close()
-    return proc.poll(), timed_out
+    return proc.poll(), timed_out, list(tail)
 
 
 def _run_in_xvfb(args: argparse.Namespace) -> int:
@@ -273,6 +308,7 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     home_dir = out_dir / "home"
     profile_dir = _profile_dir(home_dir)
+    debug_log_path = profile_dir / "user" / "config" / "writeragent_debug.log"
     state_file = out_dir / ".state.json"
 
     env = isolated_env(home_dir)
@@ -306,7 +342,7 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                 break
 
             state_file.unlink(missing_ok=True)
-            exit_code, timed_out = _run_runner_batch(
+            exit_code, timed_out, runner_tail = _run_runner_batch(
                 lo_python=args.lo_python,
                 env=env,
                 out_dir=out_dir,
@@ -317,11 +353,11 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                 tries_done=tries_done,
                 session_timeout=SESSION_HANG_TIMEOUT_SEC,
             )
-            _stop_home_office(home_dir)
             state = _read_state(state_file)
             status = state.get("status")
 
             if status == "done_session":
+                _stop_home_office(home_dir)
                 batch_run = int(state.get("sessions_run") or 0)
                 batch_fail = int(state.get("sessions_failed") or 0)
                 total_run += batch_run
@@ -333,19 +369,34 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                 if not state.get("needs_restart") and replay_tries == 0 and time.time() >= deadline:
                     break
             else:
-                # LibreOffice crashed, hung past the outer timeout, or failed during bootstrap.
+                # Take the screenshot before stopping soffice so a hung window is captured.
                 failed_seed = int(state.get("seed") or current_seed)
                 debug_offset = int(state.get("debug_log_offset") or 0)
                 reason = (
                     f"session hung for >{SESSION_HANG_TIMEOUT_SEC:.0f}s (LibreOffice restarted)"
                     if timed_out
-                    else f"LibreOffice exited unexpectedly (exit={exit_code})"
+                    else f"test runner exited unexpectedly (exit={exit_code})"
                 )
-                fail_path = _save_crash_artifact(out_dir, profile_dir, failed_seed, reason, debug_offset)
+                fail_path = save_failure_artifact(
+                    out_dir,
+                    seed=failed_seed,
+                    actions=[],
+                    problems=[reason],
+                    debug_log=read_debug_log_since(debug_log_path, debug_offset),
+                    record=None,
+                    runner_tail=runner_tail,
+                )
+                _stop_home_office(home_dir)
                 print(f"SIDEBAR_FUZZ seed={failed_seed} CRASH/HANG ({reason}) -> {fail_path}", flush=True)
-                total_run += 1
-                total_failed += 1
-                tries_done += 1
+                # Preserve sessions already completed earlier in this batch before counting the crash.
+                batch_run = int(state.get("sessions_run") or 0)
+                batch_fail = int(state.get("sessions_failed") or 0)
+                total_run += batch_run + 1
+                total_failed += batch_fail + 1
+                if state.get("tries_done") is not None:
+                    tries_done = int(state["tries_done"]) + 1
+                else:
+                    tries_done += batch_run + 1
                 if replay_tries == 0:
                     current_seed = failed_seed + 1
     finally:

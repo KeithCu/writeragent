@@ -38,7 +38,7 @@ import uuid
 import wave
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 from plugin.framework.client.shim_helpers import SNAPSHOT_HEADER, extract_snapshot_from_messages
@@ -311,7 +311,7 @@ class Completion:
     # Per-completion chunk cutoff when hang=True (None falls back to config.fail_after_chunks).
     hang_after_chunks: int | None = None
     # Optional hook invoked as on_stream_end(chunks_written, completed) when an SSE response finishes.
-    on_stream_end: Any = field(default=None, repr=False, compare=False)
+    on_stream_end: Callable[[int, bool], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -1828,12 +1828,6 @@ def iter_sse_timed_payloads(
     yield _chunk_obj(model, {}, finish_reason=completion.finish_reason or "stop"), None
 
 
-def iter_sse_payloads(completion: Completion, model: str, chunk_chars: int = DEFAULT_CHUNK_CHARS) -> Any:
-    """Yield SSE JSON objects; caller writes ``data:`` lines and ``[DONE]``."""
-    for obj, _delay in iter_sse_timed_payloads(completion, model, chunk_chars=chunk_chars):
-        yield obj
-
-
 def sync_response_body(completion: Completion, model: str) -> dict[str, Any]:
     content = completion.content
     if content is None and completion.content_pieces is not None:
@@ -2212,7 +2206,7 @@ def make_handler_class(config: MockLLMConfig, turns: _TurnState | None = None) -
                     self.wfile.flush()
                 completed = True
             finally:
-                if callable(completion.on_stream_end):
+                if completion.on_stream_end is not None:
                     completion.on_stream_end(written, completed)
 
     return MockLLMHandler
