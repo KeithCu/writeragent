@@ -1894,6 +1894,38 @@ def test_fetch_remote_image_log_hides_url_secrets(monkeypatch, caplog):
     assert "hunter2" not in caplog.text
 
 
+def test_fetch_remote_image_truncated_body_returns_none():
+    import socket
+    import threading
+    from plugin.notebook.writer_importer import _fetch_remote_image
+
+    payload = b"0123456789" * 500
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(4096)
+            headers = (
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: image/png\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(headers + payload[:6])
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        assert _fetch_remote_image(f"http://127.0.0.1:{port}/cut.png", timeout=2.0) is None
+    finally:
+        thread.join(timeout=5)
+        srv.close()
+
+
 def test_import_cells_keeps_later_cell_when_one_cell_fails(tmp_path, monkeypatch):
     ipynb = tmp_path / "two.ipynb"
     ipynb.write_text(
