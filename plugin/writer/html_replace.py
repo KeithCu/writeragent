@@ -355,7 +355,8 @@ def replace_single_range_with_content(
 
     *keep_deleted_emphasis* is false when the search needle or an anchor had HTML
     tags. Bold, italic, underline and strikethrough of the deleted text are then
-    left unrestored, so ``<b>two</b>`` replaced with ``<i>two</i>`` stays italic.
+    left unrestored, so ``<b>two</b>`` replaced with ``<i>two</i>`` stays italic
+    when only part of a paragraph is replaced.
     Returns the WriteReport for this replacement.
     """
     text_obj = text_range.getText()

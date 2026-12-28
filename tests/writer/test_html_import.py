@@ -1517,6 +1517,22 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert still_red["CharColor"] == 0xFF0000
     assert still_red["CharWeight"] == 100.0
 
+    # A mixed complex-script weight or height does not drop the shared western value.
+    western_weight = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {**deleted, "CharWeight": 150.0, "CharWeightComplex": 150.0},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharWeightComplex",),
+    )
+    assert western_weight["CharWeight"] == 150.0
+    western_height = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {**deleted, "CharHeightComplex": 15.0},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharHeightComplex",),
+    )
+    assert western_height["CharHeight"] == 15.0
+
 
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
     """Cleanup failure on the left marker must not mask an active error or skip the right marker."""

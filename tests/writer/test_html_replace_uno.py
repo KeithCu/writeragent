@@ -12,7 +12,7 @@ from typing import Any
 
 import uno  # noqa: F401
 from com.sun.star.awt import Size
-from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.style.CaseMap import SMALLCAPS
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
@@ -1262,7 +1262,15 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
     assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0
 
-    # Finding 1: mixed deleted fonts keep the paragraph font the neighbours share.
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc: Any) -> None:
+    """Mixed deleted runs follow the neighbours; nested tag styles keep both looks."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # Mixed deleted fonts keep the paragraph font the neighbours share.
     reset_body(doc, ctx, "The Seller shall pay now")
     para = find_first(doc, "The Seller shall pay now")
     para.setPropertyValue("CharFontName", "DejaVu Sans")
@@ -1276,7 +1284,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert float(buyer.getPropertyValue("CharHeight")) == 11.0
     assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
 
-    # Finding 1: a phrase that is all red but only partly underlined stays red.
+    # A phrase that is all red but only partly underlined stays red.
     reset_body(doc, ctx, "The Seller shall pay now")
     phrase = find_first(doc, "Seller shall")
     phrase.setPropertyValue("CharColor", 0xFF0000)
@@ -1287,7 +1295,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert int(buyer.getPropertyValue("CharColor")) == 0xFF0000
     assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
 
-    # Finding 2: <strong> still bolds a word that is directly not bold.
+    # <strong> still bolds a word that is directly not bold.
     reset_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharWeight", 100.0)
@@ -1298,7 +1306,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert float(paid.getPropertyValue("CharWeight")) >= 150.0
     assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
 
-    # Finding 3: a new background replaces Word highlighting.
+    # A new background replaces Word highlighting.
     reset_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharHighlight", 0xFFFF00)
@@ -1328,7 +1336,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     highlight = int(paid.getPropertyValue("CharHighlight"))
     assert highlight in (-1, 0xFFFFFFFF), highlight
 
-    # Finding 4: a regex needle with \[ is still plain text, so bold and underline stay.
+    # A regex needle with \[ is still plain text, so bold and underline stay.
     reset_body(doc, ctx, "Fill [Date] today")
     dated = find_first(doc, "[Date]")
     dated.setPropertyValue("CharWeight", 150.0)
@@ -1347,7 +1355,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert int(filled.getPropertyValue("CharUnderline")) == SINGLE
     assert filled.getPropertyValue("CharPosture") == ITALIC
 
-    # Finding 5: tagged anchors do not restore the deleted run's bold.
+    # Tagged anchors do not restore the deleted run's bold.
     reset_body(doc, ctx, "say one two three now")
     span = find_first(doc, "one two three")
     span.setPropertyValue("CharWeight", 150.0)
@@ -1362,3 +1370,59 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     uno_word = find_first(doc, "uno")
     assert uno_word.getPropertyValue("CharPosture") == ITALIC
     assert float(uno_word.getPropertyValue("CharWeight")) == 100.0
+
+    # A sentence in a character style keeps that style on text after a nested replace.
+    styles = doc.getStyleFamilies().getByName("CharacterStyles")
+    if not styles.hasByName("Defined"):
+        style = doc.createInstance("com.sun.star.style.CharacterStyle")
+        styles.insertByName("Defined", style)
+    styles.getByName("Defined").setPropertyValue("CharPosture", ITALIC)
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    sentence = find_first(doc, "Pay the Net Amount now")
+    sentence.setPropertyValue("CharStyleName", "Defined")
+    sentence.setPropertyValue("CharFontName", "DejaVu Sans")
+    sentence.setPropertyValue("CharHeight", 11.0)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Net Amount",
+        content="<p><strong>One</strong></p><p>Two</p>",
+    )
+    assert res.get("status") == "ok", res
+    two = find_first(doc, "Two")
+    assert two.getPropertyValue("CharStyleName") == "Defined", two.getPropertyValue("CharStyleName")
+    assert two.getPropertyValue("CharPosture") == ITALIC
+
+    # Nested <strong> and <em> keep both looks over a word that is directly not bold.
+    for content in ("<strong><em>$700</em></strong>", "<em><strong>$700</strong></em>"):
+        reset_body(doc, ctx, "Pay $700 now")
+        paid = find_first(doc, "$700")
+        paid.setPropertyValue("CharWeight", 100.0)
+        paid.setPropertyValue("CharPosture", SLANT_NONE)
+        res = tool.execute(tctx, target="search", old_content="$700", content=content)
+        assert res.get("status") == "ok", f"{content}: {res}"
+        paid = find_first(doc, "$700")
+        assert float(paid.getPropertyValue("CharWeight")) >= 150.0, content
+        assert paid.getPropertyValue("CharPosture") == ITALIC, content
+
+    # A mixed complex-script weight does not drop the shared western bold.
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    phrase = find_first(doc, "Net Amount")
+    phrase.setPropertyValue("CharWeight", 150.0)
+    find_first(doc, "Amount").setPropertyValue("CharWeightComplex", 150.0)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<i>Net Amount</i>")
+    assert res.get("status") == "ok", res
+    kept = find_first(doc, "Net Amount")
+    assert float(kept.getPropertyValue("CharWeight")) >= 150.0
+    assert kept.getPropertyValue("CharPosture") == ITALIC
+
+    # A mixed complex-script size does not drop the shared western size.
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    phrase = find_first(doc, "Net Amount")
+    phrase.setPropertyValue("CharHeight", 15.0)
+    find_first(doc, "Amount").setPropertyValue("CharHeightComplex", 15.0)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<b>Net Amount</b>")
+    assert res.get("status") == "ok", res
+    kept = find_first(doc, "Net Amount")
+    assert float(kept.getPropertyValue("CharHeight")) == 15.0
+    assert float(kept.getPropertyValue("CharWeight")) >= 150.0
