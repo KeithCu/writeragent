@@ -305,6 +305,11 @@ class McpServerConnection:
         """Scrub this server's credentials (as written or escaped) and common secret patterns from *text*."""
         return sanitize_error(redact_secrets(text, self._secrets))
 
+    def _no_answer(self, method: str, detail: str, status: int | None = None) -> McpClientError:
+        if method == "tools/call":
+            return McpClientError(OUTCOME_UNCERTAIN_MSG.format(s=self.name), status, code="MCP_OUTCOME_UNCERTAIN")
+        return McpClientError(detail, status)
+
     def _transport_error(
         self,
         exc: Exception,
@@ -319,9 +324,8 @@ class McpServerConnection:
             if sent and method != "initialize" and request_id is not None:
                 _notify_cancelled(url, dict(headers), request_id)
             return McpClientError("Stopped by user.", code="USER_STOPPED")
-        if sent and method == "tools/call":
-            return McpClientError(OUTCOME_UNCERTAIN_MSG.format(s=self.name), code="MCP_OUTCOME_UNCERTAIN")
-        return McpClientError(f"Cannot reach MCP server '{self.name}': {self._scrub(str(exc))}")
+        detail = f"Cannot reach MCP server '{self.name}': {self._scrub(str(exc))}"
+        return self._no_answer(method, detail) if sent else McpClientError(detail)
 
     def _parse_sse_event(self, event_bytes: bytes, request_id: int) -> dict[str, Any] | None:
         text = event_bytes.decode("utf-8", errors="replace")
@@ -353,10 +357,10 @@ class McpServerConnection:
         return None
 
     def _sse_too_big(self, method: str) -> McpClientError:
-        return McpClientError(f"MCP server '{self.name}' SSE event exceeds {MAX_BODY_BYTES} bytes for {method}.")
+        return self._no_answer(method, f"MCP server '{self.name}' SSE event exceeds {MAX_BODY_BYTES} bytes for {method}.")
 
     def _response_too_big(self, method: str) -> McpClientError:
-        return McpClientError(f"MCP server '{self.name}' response exceeds {MAX_BODY_BYTES} bytes for {method}.")
+        return self._no_answer(method, f"MCP server '{self.name}' response exceeds {MAX_BODY_BYTES} bytes for {method}.")
 
     def _read_sse(self, resp: http.client.HTTPResponse, method: str, request_id: int) -> dict[str, Any]:
         buf = bytearray()
@@ -386,7 +390,7 @@ class McpServerConnection:
             msg = self._parse_sse_event(bytes(buf), request_id)
             if msg is not None:
                 return msg
-        raise McpClientError(f"SSE stream ended without a response to {method}.")
+        raise self._no_answer(method, f"SSE stream ended without a response to {method}.")
 
     def _read_json(self, resp: http.client.HTTPResponse, method: str, request_id: int) -> dict[str, Any]:
         cl_hdr = resp.getheader("Content-Length")
@@ -402,9 +406,9 @@ class McpServerConnection:
         try:
             message = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError as e:
-            raise McpClientError(f"MCP server '{self.name}' sent an unreadable reply to {method}.") from e
+            raise self._no_answer(method, f"MCP server '{self.name}' sent an unreadable reply to {method}.") from e
         if not _is_response(message, request_id):
-            raise McpClientError(f"MCP server '{self.name}' sent an invalid JSON-RPC reply to {method}.")
+            raise self._no_answer(method, f"MCP server '{self.name}' sent an invalid JSON-RPC reply to {method}.")
         return message
 
     def _read_reply(self, resp: http.client.HTTPResponse, method: str, request_id: int | None) -> dict[str, Any] | None:
@@ -419,10 +423,10 @@ class McpServerConnection:
             err_text = self._scrub(raw_err.decode("utf-8", errors="replace"))
             err_head = " ".join(err_text.split())[:HTTP_ERROR_BODY_CHARS]
             detail = f": {err_head}" if err_head else ""
-            raise McpClientError(
-                f"MCP server '{self.name}' returned HTTP {resp.status} for {method}{detail}",
-                resp.status,
-            )
+            err_msg = f"MCP server '{self.name}' returned HTTP {resp.status} for {method}{detail}"
+            if resp.status in (502, 504):
+                raise self._no_answer(method, err_msg, resp.status)
+            raise McpClientError(err_msg, resp.status)
         assert request_id is not None
         content_type = resp.getheader("Content-Type") or ""
         if "text/event-stream" in content_type.lower():
@@ -559,7 +563,7 @@ class McpServerConnection:
         try:
             return self._rpc(method, params, timeout=timeout, cancel=cancel)
         except McpClientError as e:
-            if e.status != 404 or not self._session_id:
+            if e.status not in (400, 404) or not self._session_id:
                 raise
         self._initialize(cancel=cancel)
         return self._rpc(method, params, timeout=timeout, cancel=cancel)

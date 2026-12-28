@@ -65,6 +65,8 @@ class FakeMcpServer:
         self.sse = False
         self.sessions = False
         self.forget_sessions = False
+        self.unknown_session_status = 404
+        self.raw_reply: tuple[int, str, bytes] | None = None
         self.endless_cursor = False
         self.bare_cr = False
         self.server_request_same_id = False
@@ -128,9 +130,12 @@ class FakeMcpServer:
                         fake.live_sessions.clear()
                         fake.forget_sessions = False
                     if sid not in fake.live_sessions:
-                        return self._send(404, b"")
+                        return self._send(fake.unknown_session_status, b"")
                 if "id" not in body:
                     return self._send(202, b"")
+                if fake.raw_reply is not None and body.get("method") in ("tools/call", "tools/list"):
+                    code, ctype, payload = fake.raw_reply
+                    return self._send(code, payload, ctype)
 
                 if fake.hang_event is not None and body.get("method") == "tools/call":
                     fake.hang_event.wait(5.0)
@@ -350,6 +355,67 @@ def test_session_reinitialize_after_404_drops_cached_tools(fake):
     tools = conn.list_tools()
     assert [t["name"] for t in tools] == [TOOLS[0]["name"]]
     assert fake.methods().count("tools/list") == 2
+
+
+def test_session_rebuilt_after_400_on_unknown_session(fake):
+    fake.sessions = True
+    fake.unknown_session_status = 400
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.forget_sessions = True
+    assert render_call_result(conn.call_tool("nextcloud_list_files", {"path": "/"})) == {"result": "files in /"}
+    assert fake.methods()[-4:] == ["tools/call", "initialize", "notifications/initialized", "tools/call"]
+    assert fake.methods().count("initialize") == 2
+
+
+def test_400_on_known_session_raises_after_one_retry(fake):
+    fake.sessions = True
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.raw_reply = (400, "text/plain", b"Bad Request: invalid params")
+    with pytest.raises(McpClientError, match="HTTP 400") as info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert info.value.status == 400
+    assert fake.methods()[-4:] == ["tools/call", "initialize", "notifications/initialized", "tools/call"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "plain_match"),
+    [
+        ((200, "text/event-stream", b": ping\n\n"), "ended without a response"),
+        ((200, "application/json", b""), "unreadable reply"),
+        ((200, "text/html", b"<html>502 Bad Gateway</html>"), "unreadable reply"),
+        ((200, "application/json", b"[1, 2, 3]"), "invalid JSON-RPC reply"),
+        ((502, "text/plain", b"Bad Gateway"), "HTTP 502"),
+        ((504, "text/plain", b"Gateway Timeout"), "HTTP 504"),
+    ],
+)
+def test_lost_reply_is_uncertain_for_call_and_plain_for_list(fake, reply, plain_match):
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.raw_reply = reply
+    with pytest.raises(McpClientError) as call_info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert call_info.value.code == "MCP_OUTCOME_UNCERTAIN"
+    assert fake.methods().count("tools/call") == 1
+
+    list_conn = McpServerConnection(_server(fake))
+    with pytest.raises(McpClientError, match=plain_match) as list_info:
+        list_conn.list_tools()
+    assert list_info.value.code == "MCP_CLIENT_ERROR"
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_oversized_call_reply_is_uncertain(fake, monkeypatch, sse):
+    fake.sse = sse
+    conn = McpServerConnection(_server(fake))
+    conn.list_tools()
+    fake.oversized = True
+    monkeypatch.setattr(mcp_client, "MAX_BODY_BYTES", 1024)
+    with pytest.raises(McpClientError) as info:
+        conn.call_tool("nextcloud_list_files", {"path": "/"})
+    assert info.value.code == "MCP_OUTCOME_UNCERTAIN"
+    assert fake.methods().count("tools/call") == 1
 
 
 def test_wrong_token_is_an_error_not_a_retry(fake):

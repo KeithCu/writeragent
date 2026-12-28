@@ -62,7 +62,7 @@ Each server's tool list is cached in memory only, filled on first use (`tools/li
 
 - **The server config changes:** the connection is keyed by the full server entry, so editing it makes a new connection and re-lists; a running delegation finishes on the connection its tools were listed on.
 - **Settings OK is pressed:** keeps connections that a Settings probe just listed if their saved entry is unchanged, and drops all others so the next delegation re-initializes and re-lists them; this also resets dropped servers' pause (circuit breaker) and session, since pressing OK is an explicit user retry.
-- **A new session is initialized (for example after HTTP 404):** clears that server's cached list so the next delegation re-lists.
+- **A new session is initialized (for example after HTTP 400 or 404):** clears that server's cached list so the next delegation re-lists.
 - **`notifications/tools/list_changed` arrives in a POST SSE reply:** clears that server's cached list so the next delegation re-lists.
 - **An unknown-tool reply arrives (`tools/call`):** re-lists once and retries the already-approved call once if the tool is still offered.
 - **A transport failure occurs on `tools/call`:** drops the cached list so the next delegation re-lists (and notes the server unavailable if it is still down).
@@ -72,10 +72,10 @@ Config is read on every delegation and connections are made lazily, so edits tak
 ## Protocol, resilience, and Stop
 
 - **Transport:** MCP streamable HTTP using `LlmHttpTransport.send` (a fresh connection per request so failed POSTs are never retried). Negotiates `protocolVersion` (default `2025-06-18`) and sends `MCP-Protocol-Version` on subsequent requests. Skips `tools/list` when server capabilities omit `tools`.
-- **Sessions & paging:** `Mcp-Session-Id` is kept and sent back; a `404` with an active session re-initializes once. `tools/list` is capped at 50 pages.
+- **Sessions & paging:** `Mcp-Session-Id` is kept and sent back; a `400` or `404` with an active session re-initializes once. `tools/list` is capped at 50 pages.
 - **Redirects & URLs:** Only `http://` and `https://` URLs with a host are accepted. Same-origin `307`/`308` redirects are followed up to 3 hops; all other redirects are refused. Literal `${VAR}` placeholders in `url` or `headers` fail closed, and invalid header names are refused as `MCP_CLIENT_CONFIG` before any request.
 - **Body & SSE caps:** Finite JSON bodies and individual SSE events are capped at 10 MiB; SSE boundaries accept CR, LF, and CRLF. Replies match the first JSON-RPC response (`id` without `method`) without waiting for the stream to close.
-- **Errors & circuit breaker:** HTTP errors include the status and up to 300 characters of credential-redacted body text. Failures after sending a `tools/call` report an uncertain outcome. Three consecutive failures open a 60-second circuit breaker for that server (distinguishing unreachable servers from rejected calls).
+- **Errors & circuit breaker:** HTTP errors include the status and up to 300 characters of credential-redacted body text. Failures after sending a `tools/call` — including a dropped connection, a timeout, an SSE stream ending without a reply, an empty, unreadable, or invalid JSON-RPC reply, an oversized reply, or HTTP `502`/`504` — report an uncertain outcome (`MCP_OUTCOME_UNCERTAIN`). Three consecutive failures open a 60-second circuit breaker for that server (distinguishing unreachable servers from rejected calls).
 - **Stop:** Clicking Stop aborts in-flight HTTP waits immediately, sends one best-effort `notifications/cancelled` for in-flight requests, and does not trip the circuit breaker.
 
 ## Security model
