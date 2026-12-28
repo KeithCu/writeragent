@@ -19,6 +19,8 @@ listener, installed once from ``menu_handlers.register_common_handlers``:
 
 * On open events (``OnNew`` / ``OnLoad`` / ``OnCreate`` / ``OnLoadFinished``):
   geometric-recalc open, spill registry load and sheet dispatcher arm, and the ``WorkbookState`` unload-listener install.
+  These run inline on the event thread: a URP open holds SolarMutex, so waiting for the main thread times out.
+  Off the UI thread ``WorkbookState.for_doc`` is None; the first UI-thread ``=PY()`` or sheet modify finishes that setup.
 * On ``OnLoadFinished``: Excel-PY convert and the Collabora ``GETPY`` prefix rewrite.
 * On ``OnSave*Done``: Excel-PY export.
 """
@@ -40,7 +42,6 @@ from plugin.calc.python.spill import arm_spill_registry
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc
 from plugin.framework.errors import best_effort, uno_read
-from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import is_scratch_uid
 from plugin.framework.uno_context import get_runtime_uid
 from plugin.framework.uno_listeners import HAVE_UNO, BaseDocumentEventListener
@@ -322,7 +323,8 @@ def _geometric_open_job(ctx: Any, doc: Any) -> None:
 
 
 def _open_jobs(ctx: Any, doc: Any, read_settings: bool) -> None:
-    # One marshal for both, so an open that cannot reach the main thread waits for one timeout.
+    # Runs on the open-event thread. Off the UI thread, WorkbookState.for_doc is None
+    # and the first =PY() or sheet modify installs the listener and reads settings.
     best_effort(lambda: _geometric_open_job(ctx, doc), "python_workbook_lifecycle: geometric open")
     # Read the =PY() settings block now, outside any recalculation, so the cells' calls send the
     # cached copy. Only the events after which the document's settings are loaded ask for it.
@@ -380,12 +382,15 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
         if name in _OPEN_EVENTS:
             try:
                 log.info("python_workbook_lifecycle: open event=%s", name)
-                # VCL OnNew/OnCreate is often not Python's MainThread. main.run inlines when
-                # main.is_current() is true (including an untagged Dummy thread in dev
-                # builds), so a leftover shared =PY() sees the session id. Release bundles
-                # keep UNTAGGED_DUMMY_IS_CURRENT False, so a URP open there still marshals
-                # and can time out.
-                main.run(_open_jobs, self._ctx, doc, name in _SETTINGS_EVENTS)
+                # LibreOffice sends open events on the caller's thread with SolarMutex
+                # held (SfxBaseModel::load, sfx2/source/doc/sfxbasemodel.cxx). A URP
+                # loadComponentFromURL in a release build is not main.is_current(), so
+                # posting with main.run would wait 30 s for a main thread that cannot
+                # take SolarMutex. Run inline, like maybe_convert_excel_py_document.
+                # WorkbookState.for_doc returns None off the main thread, so geometric
+                # load, the unload listener, spill arm, and the settings read wait for
+                # the first UI-thread =PY() (build_cell_context) or sheet modify.
+                _open_jobs(self._ctx, doc, name in _SETTINGS_EVENTS)
             except Exception:
                 log.warning("geometric recalc or settings read on open failed", exc_info=True)
         if name == "OnLoadFinished" or name in _SAVE_DONE_EVENTS:
@@ -403,11 +408,11 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
                 # that cannot take SolarMutex, and then skip the conversion.
                 maybe_convert_excel_py_document(doc)
                 try:
-                    # URP OnLoadFinished can run on Dummy with SolarMutex held: main.run inlines when is_current().
-                    main.run(maybe_rewrite_collabora_py_formulas, doc)
+                    # Same SolarMutex / URP constraint as the convert and open jobs above.
+                    maybe_rewrite_collabora_py_formulas(doc)
                 except Exception:
                     # FIXME: failures are logged and the open continues. This also hides a
-                    # mis-wired main.run (TypeError); narrow it once a raise here is shown not
+                    # mis-wired rewrite call (TypeError); narrow it once a raise here is shown not
                     # to abort OnLoadFinished for other listeners.
                     log.warning("collabora PY rewrite on open failed", exc_info=True)
                 return

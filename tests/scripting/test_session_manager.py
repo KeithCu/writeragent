@@ -700,6 +700,109 @@ def test_save_as_skips_orphan_reset_when_property_remains() -> None:
     mock_reset.assert_not_called()
 
 
+class _DirtyingSessionDoc:
+    """Minimal unsaved/saved document whose session-property writes mark it modified."""
+
+    def __init__(self, *, url: str = "", modified: bool = False) -> None:
+        self.url = url
+        self._modified = modified
+        self.props: dict[str, str] = {}
+
+    def getURL(self) -> str:
+        return self.url
+
+    def isModified(self) -> bool:
+        return self._modified
+
+    def setModified(self, modified: bool) -> None:
+        self._modified = bool(modified)
+
+
+def test_mint_document_key_leaves_a_clean_unsaved_document_unmodified() -> None:
+    doc = _DirtyingSessionDoc()
+
+    def _get(_doc: Any, name: str, default: Any = None) -> Any:
+        return doc.props.get(name, default)
+
+    def _set(_doc: Any, name: str, value: Any) -> None:
+        doc.props[name] = str(value)
+        doc.setModified(True)
+
+    with (
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
+        patch("plugin.scripting.session_manager.set_document_property", side_effect=_set),
+    ):
+        session_manager.mint_document_key(doc)
+
+    assert session_manager.PYTHON_WORKBOOK_SESSION_PROP in doc.props
+    assert doc.isModified() is False
+
+
+def test_mint_document_key_keeps_an_already_modified_document_modified() -> None:
+    doc = _DirtyingSessionDoc(modified=True)
+
+    def _get(_doc: Any, name: str, default: Any = None) -> Any:
+        return doc.props.get(name, default)
+
+    def _set(_doc: Any, name: str, value: Any) -> None:
+        doc.props[name] = str(value)
+        doc.setModified(True)
+
+    with (
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
+        patch("plugin.scripting.session_manager.set_document_property", side_effect=_set),
+    ):
+        session_manager.mint_document_key(doc)
+
+    assert doc.isModified() is True
+
+
+def test_retire_orphaned_session_leaves_a_clean_saved_document_unmodified() -> None:
+    doc = _DirtyingSessionDoc(url="file:///saved.ods")
+    doc.props[session_manager.PYTHON_WORKBOOK_SESSION_PROP] = "unsaved:1234-uuid"
+
+    def _get(_doc: Any, name: str, default: Any = None) -> Any:
+        return doc.props.get(name, default)
+
+    def _remove(_doc: Any, name: str) -> bool:
+        doc.props.pop(name, None)
+        doc.setModified(True)
+        return True
+
+    with (
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
+        patch("plugin.scripting.session_manager.remove_document_property", side_effect=_remove),
+        patch("plugin.scripting.venv_worker.reset_python_session"),
+    ):
+        key = session_manager.mint_document_key(doc)
+
+    assert key == "file:///saved.ods"
+    assert session_manager.PYTHON_WORKBOOK_SESSION_PROP not in doc.props
+    assert doc.isModified() is False
+
+
+def test_retire_orphaned_session_keeps_an_already_modified_document_modified() -> None:
+    doc = _DirtyingSessionDoc(url="file:///saved.ods", modified=True)
+    doc.props[session_manager.PYTHON_WORKBOOK_SESSION_PROP] = "unsaved:1234-uuid"
+
+    def _get(_doc: Any, name: str, default: Any = None) -> Any:
+        return doc.props.get(name, default)
+
+    def _remove(_doc: Any, name: str) -> bool:
+        doc.props.pop(name, None)
+        doc.setModified(True)
+        return True
+
+    with (
+        patch("plugin.scripting.session_manager.get_document_property", side_effect=_get),
+        patch("plugin.scripting.session_manager.remove_document_property", side_effect=_remove),
+        patch("plugin.scripting.venv_worker.reset_python_session"),
+    ):
+        session_manager.mint_document_key(doc)
+
+    assert doc.isModified() is True
+
+
 def test_reset_off_main_marshals_body_once() -> None:
     ctx = MagicMock()
     with (

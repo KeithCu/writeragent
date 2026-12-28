@@ -75,6 +75,29 @@ PYTHON_WORKBOOK_SESSION_PROP = "WriterAgentPythonSessionId"
 _SESSION_MODE_KEY = "scripting.python_session_mode"
 
 
+def _document_is_unmodified(raw_doc: Any) -> bool:
+    """True when *raw_doc* reports unmodified. A failed read is treated as modified."""
+    try:
+        return not bool(raw_doc.isModified())
+    except Exception:
+        log.debug("session_manager: isModified failed", exc_info=True)
+        return False
+
+
+def _restore_unmodified_if_clean(raw_doc: Any, was_unmodified: bool) -> None:
+    """Clear the dirty flag after a session-property write or remove, only when it started clean.
+
+    Adding or removing ``WriterAgentPythonSessionId`` marks the document modified.
+    A file the user already edited stays dirty.
+    """
+    if not was_unmodified:
+        return
+    try:
+        raw_doc.setModified(False)
+    except Exception:
+        log.debug("session_manager: setModified(False) failed", exc_info=True)
+
+
 def python_session_mode() -> str:
     """Return ``isolated`` or ``shared`` from config (default ``isolated``)."""
     raw = str(get_config(_SESSION_MODE_KEY) or "isolated").strip().lower()
@@ -175,6 +198,7 @@ def _stored_session_prop(raw_doc: Any) -> str | None:
 def _retire_orphaned_unsaved_session(raw_doc: Any, url: str, existing: str | None) -> None:
     if not url or not existing:
         return
+    was_unmodified = _document_is_unmodified(raw_doc)
     try:
         # Remove the property so next Save As continues to follow URL
         remove_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP)
@@ -184,6 +208,8 @@ def _retire_orphaned_unsaved_session(raw_doc: Any, url: str, existing: str | Non
     except Exception:
         log.debug("session_manager: removing session property failed", exc_info=True)
         return
+    finally:
+        _restore_unmodified_if_clean(raw_doc, was_unmodified)
     if still_present:
         log.debug("session_manager: session property still present after remove; skipping reset")
         return
@@ -219,10 +245,13 @@ def mint_document_key(doc: Any) -> str:
         return key
     raw_doc = unwrap_uno(doc)
     new_id = new_unsaved_document_key()
+    was_unmodified = _document_is_unmodified(raw_doc)
     try:
         set_document_property(raw_doc, PYTHON_WORKBOOK_SESSION_PROP, new_id)
     except Exception:
         log.debug("session_manager: writing session property failed", exc_info=True)
+    finally:
+        _restore_unmodified_if_clean(raw_doc, was_unmodified)
     # A document with no UserDefinedProperties bag keeps no key, so each call
     # mints a new one. Do not use id(raw_doc): CPython recycles ids after GC,
     # so two unsaved documents opened in sequence could share a stale worker session.

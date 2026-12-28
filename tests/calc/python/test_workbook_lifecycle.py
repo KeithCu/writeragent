@@ -529,10 +529,8 @@ def test_doc_from_event_onnew_controller_throw_still_returns_calc_source():
     assert _doc_from_event(_OnNew()) is source
 
 
-def test_onload_rewrites_collabora_py_via_call():
-    """OnLoadFinished marshals geometric open with the settings read (one call), then Collabora rewrite (doc only)."""
-    from plugin.calc.python.collabora_formula import maybe_rewrite_collabora_py_formulas
-
+def test_onload_rewrites_collabora_py_inline():
+    """OnLoadFinished runs geometric open, the settings read, and the Collabora rewrite on the event thread."""
     ctx = MagicMock()
     listener = _installed(ctx)
     doc = CalcDocStub()
@@ -544,15 +542,18 @@ def test_onload_rewrites_collabora_py_via_call():
     event = _LoadEvent()
     with (
         patch("plugin.calc.excel_py_convert.auto_open.maybe_convert_excel_py_document") as convert,
+        patch.object(lifecycle, "_open_jobs") as open_jobs,
+        patch(
+            "plugin.calc.python.workbook_lifecycle.maybe_rewrite_collabora_py_formulas"
+        ) as rewrite,
         patch("plugin.framework.queue_executor.main.call") as marshal,
         patch("plugin.framework.queue_executor.main.is_current", return_value=False),
     ):
         listener.on_document_event(event)
         convert.assert_called_once()
-        assert [c.args for c in marshal.call_args_list] == [
-            (lifecycle._open_jobs, ctx, doc, True),
-            (maybe_rewrite_collabora_py_formulas, doc),
-        ]
+        open_jobs.assert_called_once_with(ctx, doc, True)
+        rewrite.assert_called_once_with(doc)
+        marshal.assert_not_called()
 
 
 def test_onload_collabora_rewrite_inlines_on_untagged_dummy():
@@ -650,8 +651,8 @@ def test_geometric_open_job_wires_unload_listener():
     for_doc_mock.assert_called_once_with(doc)
 
 
-def test_onnew_records_geometric_session_via_call():
-    """Factory Calc fires OnNew off-main; leftover still needs a marshaled record."""
+def test_onnew_records_geometric_session_inline_when_off_main():
+    """Factory Calc fires OnNew off-main; open jobs still run on that thread."""
     ctx = MagicMock()
     listener = _installed(ctx)
     doc = CalcDocStub()
@@ -664,12 +665,14 @@ def test_onnew_records_geometric_session_via_call():
         patch("plugin.calc.excel_py_convert.auto_open.maybe_convert_excel_py_document") as convert,
         patch("plugin.framework.queue_executor.main.call") as marshal,
         patch("plugin.framework.queue_executor.main.is_current", return_value=False),
+        patch(
+            "plugin.calc.python.workbook_lifecycle.maybe_geometric_on_document_open"
+        ) as open_geo,
     ):
         listener.on_document_event(_NewEvent())
         convert.assert_not_called()
-        assert [c.args for c in marshal.call_args_list] == [
-            (lifecycle._open_jobs, ctx, doc, True),
-        ]
+        marshal.assert_not_called()
+        open_geo.assert_called_once_with(ctx, doc)
 
 
 class _ProbeRecordingEvent:
@@ -820,6 +823,36 @@ def test_open_reads_the_settings_block_once_settings_are_loaded(monkeypatch: pyt
     monkeypatch.setattr(lifecycle, "_geometric_open_job", lambda _ctx, _doc: None)
     monkeypatch.setattr(lifecycle, "_doc_from_event", lambda _event: doc)
     monkeypatch.setattr(lifecycle, "calc_settings_for", lambda _ctx, d, _state: seen.append(d))
-    monkeypatch.setattr(lifecycle.main, "run", lambda fn, *args: fn(*args))
     lifecycle._GlobalDocumentEventListener(MagicMock()).on_document_event(MagicMock(EventName=event))
     assert seen == [doc] * reads
+
+
+def test_open_event_on_another_thread_returns_without_waiting_for_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Release thread-check: a URP-style Dummy open must not marshal onto the main thread."""
+    from plugin.framework import thread_guard
+    from tests.testing_utils import run_in_dummy_thread
+
+    monkeypatch.setattr(thread_guard, "UNTAGGED_DUMMY_IS_CURRENT", False)
+    ctx = MagicMock()
+    listener = _installed(ctx)
+    doc = CalcDocStub()
+    ran: list[str] = []
+
+    class _CreateEvent:
+        EventName = "OnCreate"
+        Source = doc
+
+    def _record_open_jobs(*_args: object) -> None:
+        ran.append("open")
+
+    def _boom_call(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("open event waited for the main thread")
+
+    monkeypatch.setattr(lifecycle, "_open_jobs", _record_open_jobs)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.call", _boom_call)
+
+    def _fire() -> None:
+        listener.on_document_event(_CreateEvent())
+
+    run_in_dummy_thread(_fire, timeout=2.0)
+    assert ran == ["open"]
