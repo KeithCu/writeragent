@@ -302,11 +302,13 @@ def _walk(
             got[sentence] = res
 
 
-def _join_harper_threads() -> None:
+def _join_harper_threads() -> list[str]:
     """Wait for in-flight ensure and lint workers before shutting the runtime down.
 
     ``mark_idle()`` can clear RESOLVING while a start job is still running, so
     joining these threads is what stops a late client install after shutdown.
+    Returns the names still alive after the wait so the caller can shut the
+    runtime down and reap children before asserting the list is empty.
     """
     deadline = time.monotonic() + 5.0
     while True:
@@ -316,13 +318,11 @@ def _join_harper_threads() -> None:
             if thread.name in ("harper-ensure-ready", "harper-lint-wait")
         ]
         if not pending:
-            return
+            return []
         for thread in pending:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if time.monotonic() >= deadline:
-            alive = [thread.name for thread in pending if thread.is_alive()]
-            assert not alive, f"Harper threads still running: {alive}"
-            return
+            return [thread.name for thread in pending if thread.is_alive()]
 
 
 def _await_ready(cfg: str, timeout: float = 0.8) -> None:
@@ -383,6 +383,7 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     run.record(f"sentences={sentences} two_walks={two_walks} steps={plan['steps']}")
     live: list[int] = []
     leftover_clients: list[str] = []
+    stuck: list[str] = []
     with record_started_pids() as started:
         try:
             _await_ready(str(order_dir))
@@ -423,13 +424,14 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert not missing, f"no result within 25s: {missing}"
             _assert_fake_clients(binary)
         finally:
-            _join_harper_threads()
+            stuck = _join_harper_threads()
             shutdown_harper_runtime()
             live = [pid for pid in set(started) if pid_is_alive(pid)]
             leftover_clients = list(harper_module.runtime.clients)
             _reap_pids(started)
     assert not live, f"harper-ls still alive: {live}"
     assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
+    assert not stuck, f"Harper threads still running: {stuck}"
 
 
 def _run_orders(
@@ -482,6 +484,7 @@ def _fixed_kill_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, wait_se
     ctx = object()
     live: list[int] = []
     leftover_clients: list[str] = []
+    stuck: list[str] = []
     with record_started_pids() as started:
         try:
             _await_ready(str(order_dir))
@@ -510,13 +513,14 @@ def _fixed_kill_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, wait_se
                 assert sentence in got
                 assert not got[sentence].get("gave_up")
         finally:
-            _join_harper_threads()
+            stuck = _join_harper_threads()
             shutdown_harper_runtime()
             live = [pid for pid in set(started) if pid_is_alive(pid)]
             leftover_clients = list(harper_module.runtime.clients)
             _reap_pids(started)
     assert not live, f"harper-ls still alive: {live}"
     assert not leftover_clients, f"Harper clients left after shutdown: {leftover_clients}"
+    assert not stuck, f"Harper threads still running: {stuck}"
 
 
 def test_sentence_that_kills_harper_is_given_up(

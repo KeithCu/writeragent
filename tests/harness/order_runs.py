@@ -5,7 +5,7 @@
 
 """Shared seeded order-run runner, diagnostics, planted-fault helper, and child-pid recorder.
 
-Used by both compute-service and chat/main-thread concurrency fuzz tests.
+Used by compute-service, chat/main-thread, Harper, and Python worker concurrency fuzz tests.
 """
 
 from __future__ import annotations

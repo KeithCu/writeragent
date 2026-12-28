@@ -125,14 +125,13 @@ def _expected_ok(kind: str, name: str) -> Any:
     return name
 
 
-def _wait_for_name(path: Path, seen: int, timeout: float, stop: threading.Event) -> int:
+def _wait_for_name(path: Path, seen: int, timeout: float, stop: threading.Event) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and not stop.is_set():
         n = len(_names_written(path))
         if n > seen:
-            return n
+            return
         time.sleep(0.01)
-    return len(_names_written(path))
 
 
 def _wait_for_first_name(path: Path, callers: list[threading.Thread], timeout: float) -> None:
@@ -175,6 +174,7 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
 
     def killer() -> None:
         sent = 0
+        killed: set[int] = set()
         try:
             while sent < n_signals:
                 if stop_killer.is_set():
@@ -188,15 +188,18 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
                 with lock:
                     mgr = current["mgr"]
                     pid = _child_pid(mgr)
-                if pid is None:
+                if pid is None or pid in killed:
                     time.sleep(0.02)
                     continue
                 sig = _pick_signal(killer_rng)
+                # A stopped child may still get another signal; a killed one must not.
+                if sig != signal.SIGSTOP:
+                    killed.add(pid)
                 run.record(f"signal {sent} pid={pid} sig={sig}")
                 try:
                     os.kill(pid, sig)
                 except ProcessLookupError:
-                    pass
+                    continue
                 sent += 1
                 if sig == signal.SIGSTOP:
                     stopped_pids.add(pid)
@@ -217,14 +220,18 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
                 execute_done = threading.Event()
                 beats: list[dict[str, Any]] = []
                 if stop is not None:
+                    # The delay draw must not depend on timing, or later scripts from this caller would change with the load.
+                    delay = local.uniform(0.0, 0.05)
+
                     def _stop_later(
                         scope: SendCancellation = stop,
                         written: str = name,
                         reset: bool = kind == "reset",
                         done: threading.Event = execute_done,
+                        delay: float = delay,
                     ) -> None:
                         if reset:
-                            time.sleep(local.uniform(0.0, 0.05))
+                            time.sleep(delay)
                             scope.cancel()
                             return
                         deadline = time.monotonic() + 2.0
@@ -234,7 +241,7 @@ def run_killed_child_order(run: OrderRun, tmp_path: Path) -> None:
                             time.sleep(0.01)
                         if done.is_set():
                             return
-                        time.sleep(local.uniform(0.0, 0.05))
+                        time.sleep(delay)
                         if not done.is_set():
                             scope.cancel()
 

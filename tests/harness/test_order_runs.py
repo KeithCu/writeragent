@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from tests.harness.order_runs import (
     CHAT_ORDERS_ENV,
     CHAT_SEED_ENV,
@@ -16,6 +19,7 @@ from tests.harness.order_runs import (
     COMPUTE_SEED_ENV,
     OrderFailure,
     OrderRun,
+    record_started_pids,
     resolve_seeds,
     run_orders,
 )
@@ -63,3 +67,24 @@ def test_custom_env_vars_override_seeds_and_replay_command(monkeypatch: pytest.M
     assert f"Replay: {CHAT_SEED_ENV}=11 .venv/bin/python -m pytest" in msg_no_target
     assert "test_pass_orders.py" not in msg_no_target
     assert "Events (0):" in msg_no_target
+
+
+def test_record_started_pids_lists_child_and_restores_start() -> None:
+    orig = ManagedSubprocess.start
+    proc = ManagedSubprocess(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        register=False,
+    )
+    try:
+        with record_started_pids() as started:
+            proc.start()
+            assert proc.popen is not None
+            assert int(proc.popen.pid) in started
+        assert ManagedSubprocess.start is orig
+    finally:
+        proc.kill_tree()
+        popen = proc.popen
+        if popen is not None:
+            popen.wait(timeout=5)
+        proc.join_stderr(1.0)
+        proc.unregister()
