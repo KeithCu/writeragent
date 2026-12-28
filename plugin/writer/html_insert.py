@@ -255,6 +255,7 @@ def insert_inline_at_cursor(
             unplaced_bookmarks=placed.unplaced,
             bookmark_markers=placed.markers,
             missing_pictures=missing_pictures,
+            dropped_datetimes=prepped.dropped_datetimes,
         )
 
 

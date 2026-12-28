@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
+import datetime
 from html import unescape as html_unescape
 import logging
 import re
@@ -136,7 +137,12 @@ def _parse_enum_attr(
 _DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
+def _field_token(
+    field_nonce: str,
+    title: str,
+    attrs: dict[str, str],
+    dropped_datetimes: list[str] | None = None,
+) -> str:
     props: list[str] = []
     spec = HEADER_FIELD_SPECS.get(title)
     if spec is not None:
@@ -161,10 +167,19 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                         # fixed date with the current day (SwDateTimeField constructor,
                         # sw/source/core/fields/flddat.cxx:57-61).
                         dt_raw = f"{dt_raw}T00:00:00"
+                    valid_dt = False
                     if UNO_DATETIME_RE.fullmatch(dt_raw):
+                        try:
+                            datetime.datetime.fromisoformat(dt_raw)
+                            valid_dt = True
+                        except ValueError:
+                            pass
+                    if valid_dt:
                         props.append(f"{prop.token_key}={dt_raw}")
                     elif dt_raw:
                         log.warning("Invalid field datetime attribute %r, dropping", raw)
+                        if dropped_datetimes is not None:
+                            dropped_datetimes.append(raw)
                 continue
             raw = attrs.get(prop.attr)
             if raw is None:
@@ -374,8 +389,18 @@ def raise_if_unrestorable_field_spans(html: str) -> None:
         )
 
 
-def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
-    """Replace XHTML field spans with placeholders the HTML import will keep."""
+def rewrite_exported_field_spans(
+    html: str,
+    nonce: str | None = None,
+    *,
+    dropped_datetimes: list[str] | None = None,
+) -> str:
+    """Replace XHTML field spans with placeholders the HTML import will keep.
+
+    If *dropped_datetimes* is given, append each unusable non-empty ``data-datetime``
+    value that was dropped so callers can warn instead of letting LibreOffice silently
+    fill in the current date/time.
+    """
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
         return html
     raise_if_unrestorable_field_spans(html)
@@ -387,7 +412,7 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
         if not restorable:
             continue
         out_chunks.append(html[pos:start])
-        out_chunks.append(_field_token(field_nonce, title, attrs))
+        out_chunks.append(_field_token(field_nonce, title, attrs, dropped_datetimes=dropped_datetimes))
         pos = end
     out_chunks.append(html[pos:])
     return "".join(out_chunks)

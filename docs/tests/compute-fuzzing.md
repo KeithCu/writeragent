@@ -48,6 +48,8 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 |---|---|
 | Everything on the scheduler, for as long as you like | `make compute-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
 | One failure from it again | `make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json` |
+| Chat and main-thread orders, for as long as you like | `make chat-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
+| One chat-order failure again | `make chat-fuzz REPLAY=build/chat-fuzz/two-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
@@ -58,7 +60,9 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 
 Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, about 8 minutes of one core, and then through the other parts with new seeds until the time is up. A failure doesn't stop it: each kind is saved once under `build/compute-fuzz/`, cut down to fewer events and threads, and listed at the end with the command that replays it.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15` and a few minutes of the real mix with broken connections. Both reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number.
+`make chat-fuzz` uses the same runner. It takes turns between every scenario named by a `test_*_orders` function in [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py), [`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) and [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py), with new seeds. One order in four runs with line switching; one in ten also uses `early_jump=0.03`. A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
+
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number.
 
 ## What was run
 
@@ -133,9 +137,9 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
 
-[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, and nested repaints. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to both.
+[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, and nested repaints. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to both. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
 
-[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one, including a seed the sweep skips.
+[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
 
 ## The files
 
@@ -148,4 +152,4 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |
 | [`stream_sim.py`](../../tests/harness/stream_sim.py) | the local socket server and seeded reply generator for `LlmClient` stream tests |
-| [`fuzz_compute_service.py`](../../scripts/fuzz_compute_service.py) | what `make compute-fuzz` runs |
+| [`fuzz_orders.py`](../../scripts/fuzz_orders.py) | what `make compute-fuzz` and `make chat-fuzz` run |

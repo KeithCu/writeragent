@@ -35,6 +35,7 @@ def test_build_slash_formula_prompt_uses_data_array_and_range_top_left():
     sheet.getCellByPosition.side_effect = lambda col, row: MagicMock(
         name=f"cell_{col}_{row}",
         getCellAddress=MagicMock(return_value=SimpleNamespace(Column=col, Row=row)),
+        getSpreadsheet=MagicMock(return_value=SimpleNamespace(isProtected=lambda: False)),
     )
     sheet.getCellRangeByPosition.return_value = header_range
     cursor = MagicMock()
@@ -45,7 +46,7 @@ def test_build_slash_formula_prompt_uses_data_array_and_range_top_left():
     selection = MagicMock()
     selection.getRangeAddress.return_value = SimpleNamespace(StartColumn=2, StartRow=3, EndColumn=4, EndRow=6)
     view = SimpleNamespace(ActiveSheet=sheet, getSelection=lambda: selection)
-    model = SimpleNamespace(CurrentController=view)
+    model = SimpleNamespace(CurrentController=view, isReadonly=lambda: False)
 
     prompt, target, _cell = build_slash_formula_prompt(model, "total qty")
     assert target == "C4"
@@ -64,7 +65,9 @@ def test_build_slash_formula_prompt_non_cell_selection():
 def test_insert_slash_formula_on_main_uses_undo_context():
     cell = MagicMock()
     cell.getError.return_value = 0
+    cell.getSpreadsheet.return_value.isProtected.return_value = False
     model = MagicMock()
+    model.isReadonly.return_value = False
     host = MagicMock()
     formula = "=SUM(A1:A2)"
     recorded: list[str] = []
@@ -108,6 +111,9 @@ def test_insert_slash_formula_on_main_uses_undo_context():
 def test_insert_slash_formula_reports_cell_error():
     cell = MagicMock()
     cell.getError.return_value = 508
+    cell.getSpreadsheet.return_value.isProtected.return_value = False
+    model = MagicMock()
+    model.isReadonly.return_value = False
     host = MagicMock()
     with patch("plugin.doc.compound_undo.commit_or_rollback") as mock_commit:
         from plugin.doc.compound_undo import UndoOutcome
@@ -117,7 +123,7 @@ def test_insert_slash_formula_reports_cell_error():
             with patch("plugin.doc.agent_undo.record_agent_turn_after"):
                 insert_slash_formula_on_main(
                     host,
-                    model=MagicMock(),
+                    model=model,
                     cell=cell,
                     target_addr="A1",
                     chunks=["=SUM(A1;A2)"],
@@ -154,9 +160,11 @@ class _InsertUndoManager:
 def test_insert_slash_formula_records_undo_and_undo_reverts():
     um = _InsertUndoManager()
     doc = MagicMock()
+    doc.isReadonly.return_value = False
     doc.getUndoManager.return_value = um
     cell = MagicMock()
     cell.getError.return_value = 0
+    cell.getSpreadsheet.return_value.isProtected.return_value = False
     host = MagicMock()
     formula = "=SUM(A1;A2)"
 
@@ -177,8 +185,10 @@ def test_insert_slash_formula_records_undo_and_undo_reverts():
 
 def test_insert_slash_formula_locked_undo_shows_user_message():
     doc = MagicMock()
+    doc.isReadonly.return_value = False
     doc.getUndoManager.return_value.isLocked.return_value = True
     cell = MagicMock()
+    cell.getSpreadsheet.return_value.isProtected.return_value = False
     host = MagicMock()
 
     with patch("plugin.doc.agent_undo.compute_doc_key", return_value="uid:formula-locked"):
@@ -292,7 +302,9 @@ def test_insert_slash_formula_on_main_reraises_disposed_without_touching_model()
     from plugin.framework.errors import DocumentDisposedError
 
     cell = MagicMock()
+    cell.getSpreadsheet.return_value.isProtected.return_value = False
     model = MagicMock()
+    model.isReadonly.return_value = False
     host = MagicMock()
     after_calls: list[object] = []
 
@@ -311,3 +323,144 @@ def test_insert_slash_formula_on_main_reraises_disposed_without_touching_model()
             )
 
     assert after_calls == []
+
+
+def test_build_slash_formula_prompt_refuses_protected_locked_cell():
+    from tests.doc_stubs import CalcDocStub, set_stub_locked
+
+    doc = CalcDocStub(data=[["Name", "Qty"], ["a", 1]], selection="A2")
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.isProtected = lambda: True
+    cell = sheet.getCellByPosition(0, 1)
+    set_stub_locked(cell, True)
+
+    with pytest.raises(SlashFormulaPromptError, match="protected"):
+        build_slash_formula_prompt(doc, "sum")
+
+
+def test_insert_slash_formula_on_main_refuses_protected_locked_cell():
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
+    from tests.doc_stubs import CalcDocStub, set_stub_locked
+
+    doc = CalcDocStub(data=[["Name", "Qty"], ["a", 1]])
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.isProtected = lambda: True
+    cell = sheet.getCellByPosition(1, 1)
+    set_stub_locked(cell, True)
+    host = SimpleNamespace(append_output=MagicMock(), _orphan_send_outcome="ready")
+
+    with (
+        patch("plugin.doc.agent_undo.record_agent_turn_before") as before,
+        patch("plugin.doc.compound_undo.commit_or_rollback") as commit,
+    ):
+        insert_slash_formula_on_main(
+            host,
+            model=doc,
+            cell=cell,
+            target_addr="B2",
+            chunks=["=SUM(B2:B2)"],
+        )
+
+    before.assert_not_called()
+    commit.assert_not_called()
+    assert cell.getFormula() == ""
+    assert send_outcome_is_error(host)
+    output = host.append_output.call_args[0][0]
+    assert "protected" in output.lower()
+    assert "sheet_protect" not in output
+
+
+def test_insert_slash_formula_on_main_refuses_readonly_workbook():
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
+    from tests.doc_stubs import CalcDocStub
+
+    doc = CalcDocStub(data=[["Name", "Qty"], ["a", 1]])
+    doc.isReadonly = lambda: True
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(1, 1)
+    host = SimpleNamespace(append_output=MagicMock(), _orphan_send_outcome="ready")
+
+    with (
+        patch("plugin.doc.agent_undo.record_agent_turn_before") as before,
+        patch("plugin.doc.compound_undo.commit_or_rollback") as commit,
+    ):
+        insert_slash_formula_on_main(
+            host,
+            model=doc,
+            cell=cell,
+            target_addr="B2",
+            chunks=["=SUM(B2:B2)"],
+        )
+
+    before.assert_not_called()
+    commit.assert_not_called()
+    assert cell.getFormula() == ""
+    assert send_outcome_is_error(host)
+    assert "read-only" in host.append_output.call_args[0][0].lower()
+
+
+def test_slash_formula_allows_unlocked_cell_on_protected_sheet():
+    from plugin.chatbot.tool_loop_actions import send_outcome_is_error
+    from plugin.doc.compound_undo import UndoOutcome
+    from tests.doc_stubs import CalcDocStub, set_stub_locked
+
+    doc = CalcDocStub(data=[["Name", "Qty"], ["a", 1]], selection="B2")
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.isProtected = lambda: True
+    cell = sheet.getCellByPosition(1, 1)
+    set_stub_locked(cell, False)
+    host = SimpleNamespace(append_output=MagicMock(), _orphan_send_outcome="ready")
+
+    prompt, target, returned_cell = build_slash_formula_prompt(doc, "sum")
+    assert target == "B2"
+    assert returned_cell is cell
+    assert "B2" in prompt
+
+    def fake_commit(_doc, _title, fn, **_kw):
+        fn()
+        return UndoOutcome()
+
+    with (
+        patch("plugin.doc.compound_undo.commit_or_rollback", side_effect=fake_commit),
+        patch("plugin.doc.agent_undo.record_agent_turn_before"),
+        patch("plugin.doc.agent_undo.record_agent_turn_after"),
+    ):
+        insert_slash_formula_on_main(
+            host,
+            model=doc,
+            cell=cell,
+            target_addr="B2",
+            chunks=["=SUM(B2;B2)"],
+        )
+
+    assert not send_outcome_is_error(host)
+    assert cell.getFormula() == "=SUM(B2;B2)"
+
+
+def test_insert_slash_formula_on_main_reraises_disposed_from_editability_check():
+    from plugin.framework.errors import DocumentDisposedError
+
+    class DisposedException(Exception):
+        pass
+
+    model = MagicMock()
+    model.isReadonly.side_effect = DisposedException("SfxBaseModel disposed")
+    cell = MagicMock()
+    host = MagicMock()
+    after_calls: list[object] = []
+
+    with (
+        patch("plugin.doc.agent_undo.record_agent_turn_before") as before,
+        patch("plugin.doc.agent_undo.record_agent_turn_after", side_effect=after_calls.append),
+    ):
+        with pytest.raises(DocumentDisposedError):
+            insert_slash_formula_on_main(
+                host,
+                model=model,
+                cell=cell,
+                target_addr="A1",
+                chunks=["=SUM(A1:A2)"],
+            )
+
+    before.assert_not_called()
+    assert after_calls == []
+    cell.setFormula.assert_not_called()

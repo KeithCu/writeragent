@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -269,6 +269,7 @@ help:
 	@echo "  make slowtests              Slow serialization once each: A/B fixtures, contracts/CrossHair, Hypothesis (vhs)"
 	@echo "  make vhs                    Hypothesis serialization fuzz with verbose output (Hypothesis step of slowtests)"
 	@echo "  make compute-fuzz           Multi-process compute-service concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
+	@echo "  make chat-fuzz              Multi-process chat-order concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
 	@echo "  make compute-mix            Real compute-service mixed workload with --rough (SECONDS=30, WORKBOOKS=4, SEED=7, OUT_DIR=build/compute-mix)"
 	@echo "  make verify                 Pytest formal-verification suite (-k verification)"
 	@echo "  make crosshair-check        CrossHair check on payload_codec.py (long; not in make test)"
@@ -874,7 +875,15 @@ compute-fuzz: MINUTES ?= 480
 compute-fuzz: JOBS ?=
 compute-fuzz: REPLAY ?=
 compute-fuzz:
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_compute_service.py \
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_orders.py compute \
+		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
+
+chat-fuzz: manifest
+chat-fuzz: MINUTES ?= 480
+chat-fuzz: JOBS ?=
+chat-fuzz: REPLAY ?=
+chat-fuzz:
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_orders.py chat \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
 
 sidebar-fuzz: MINUTES ?= 5

@@ -207,5 +207,9 @@ def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     assert '--minutes "5"' in sidebar_out
 
     compute_out = _make_dry_run("compute-fuzz")
-    assert "fuzz_compute_service.py" in compute_out
+    assert "fuzz_orders.py compute" in compute_out
     assert '--minutes "480"' in compute_out
+
+    chat_out = _make_dry_run("chat-fuzz")
+    assert "fuzz_orders.py chat" in chat_out
+    assert '--minutes "480"' in chat_out

@@ -217,8 +217,8 @@ jobs:
   compute-fuzz:
     name: Compute Service Fuzz (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Fuzz step (timeout 20m) + mix step (timeout 10m) + setup/upload headroom.
-    timeout-minutes: 35
+    # Compute fuzz (20m) + chat fuzz (20m) + mix (10m) + setup/upload headroom.
+    timeout-minutes: 55
 
     defaults:
       run:
@@ -260,6 +260,21 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
+      - name: Run chat-order fuzz (15 min)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          rc=0
+          make chat-fuzz MINUTES=15 | tee "$RUNNER_TEMP/chat-fuzz-report.txt" || rc=$?
+          {
+            echo "### Chat orders fuzz"
+            echo '```'
+            cat "$RUNNER_TEMP/chat-fuzz-report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
       - name: Run compute-service mix (3 min, rough)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
@@ -288,5 +303,6 @@ jobs:
           name: compute-fuzz-failures-${{ github.run_id }}
           path: |
             build/compute-fuzz/
+            build/chat-fuzz/
             build/compute-mix/
           if-no-files-found: ignore

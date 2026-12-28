@@ -1190,7 +1190,7 @@ def check_editable(doc: Any, *, cell_range: Any = None, allow_unlocked: bool = T
         target_sheet = cell_range.getSpreadsheet()
         if target_sheet.isProtected() and (not allow_unlocked or range_has_locked_cell(cell_range)):
             name = target_sheet.getName()
-            detail = " and the target range has locked cells" if allow_unlocked else ""
+            detail = f" and the target range {cell_range.AbsoluteName} has locked cells" if allow_unlocked else ""
             raise CalcError(
                 f"Sheet '{name}' is protected{detail}. "
                 "Ask the user before unprotecting it with sheet_protect.",
@@ -1210,6 +1210,18 @@ def not_editable_user_text(exc: BaseException) -> str | None:
         return _("This workbook is open read-only. Choose Edit Document, then try again.")
     if exc.code == "CELLS_PROTECTED":
         return _("The sheet is protected and the target cells are locked. Use unlocked cells, or turn off Tools > Protect Sheet, then try again.")
+    return None
+
+
+def not_editable_reason(doc: Any, *, cell_range: Any = None) -> str | None:
+    """Return user-facing refusal text when *doc* or *cell_range* is not editable, else None."""
+    try:
+        check_editable(doc, cell_range=cell_range)
+    except CalcError as exc:
+        msg = not_editable_user_text(exc)
+        if msg is not None:
+            return msg
+        raise
     return None
 
 
