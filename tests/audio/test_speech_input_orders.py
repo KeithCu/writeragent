@@ -10,7 +10,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import random
-import subprocess
 import sys
 import tempfile
 import threading
@@ -24,19 +23,23 @@ import pytest
 from plugin.audio.recorder_service import Recording, spawn_recording_process
 from plugin.audio.stt_service import transcribe
 from plugin.audio.tts_models import DownloadOutcome, _download_to
-from plugin.framework import config as config_mod
-from plugin.framework import config_schema
 from plugin.framework.config import save
 from plugin.framework.errors import ConfigError
 from plugin.framework.send_cancellation import SendCancellation
-from scripts.generate_manifest import load_sorted_modules
 from tests.harness.fake_speech import voicebox
+from tests.harness.speech_orders import (
+    close_server,
+    finish_run,
+    isolate_config,
+    live_pids,
+    restore_env,
+    run_jobs,
+    snippet,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux venv layout and POSIX process checks")
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _ORDERS = 6
-_WORKERS = 4
 _WHISPER_FAULTS = (
     "work",
     "slow",
@@ -48,10 +51,16 @@ _WHISPER_FAULTS = (
     "junk",
     "nothing",
     "empty",
+    "broken",
+    "half",
 )
 _WHISPER_OK = frozenset({"work", "slow", "stderr", "junk"})
+_RECORD_OK = frozenset({"work", "slow_open", "slow_stop"})
+_RECORD_START_FAIL = frozenset({"noportaudio", "nodevice"})
 _RECORD_FAULTS = ("work", "noportaudio", "nodevice", "slow_open", "unplugged", "crash", "slow_stop")
 _DOWNLOAD_FAULTS = ("work", "cut", "stall", "drip", "fail_once", "html")
+_DOWNLOAD_OK = frozenset({"work", "fail_once", "drip"})
+_MODULE = "tests.audio.test_speech_input_orders"
 
 
 class _DownloadHandler(BaseHTTPRequestHandler):
@@ -101,7 +110,7 @@ class _DownloadHandler(BaseHTTPRequestHandler):
             for byte in data:
                 self.wfile.write(bytes([byte]))
                 self.wfile.flush()
-                time.sleep(0.15)
+                time.sleep(0.04)
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
@@ -110,21 +119,13 @@ class _DownloadHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def _start_download_server(fault: str) -> tuple[ThreadingHTTPServer, str, type]:
+def _start_download_server(fault: str) -> tuple[ThreadingHTTPServer, threading.Thread, str, type]:
     handler = type("H", (_DownloadHandler,), {"fault": fault, "hits": 0})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
-    return server, f"http://{host}:{port}/model.bin", handler
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    return server, thread, f"http://{host}:{port}/model.bin", handler
 
 
 def _write_wav(path: str) -> None:
@@ -144,20 +145,19 @@ def _setup_run(seed: int, plan: dict[str, Any]) -> tuple[str, str, str]:
     os.environ[voicebox.RUN_ENV] = run
     os.environ["TMPDIR"] = run
     tempfile.tempdir = run
-    # Subprocess orders skip pytest's session fixture that fills MODULES when
-    # plugin/_manifest.py has not been generated.
-    if not config_schema.MODULES:
-        config_schema.set_manifest_modules(load_sorted_modules())
-    os.environ["WRITERAGENT_KEYSTORE"] = "0"
-    config_mod.reset_config_for_tests()
-    config_mod._resolved_config_path = os.path.join(run, "writeragent.json")
+    isolate_config(run)
     return run, venv_dir, venv_python
+
+
+def _whisper_engine_logged(run: str) -> bool:
+    return any(row.get("event") == "engine" and row.get("name") == "whisper" for row in voicebox.read_log(run))
 
 
 def _whisper_case(venv_dir: str, fault: str, kill_mid: bool) -> None:
     fd, wav = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     _write_wav(wav)
+    run = os.environ[voicebox.RUN_ENV]
     try:
         if fault == "novenv":
             save({"scripting.python_venv_path": "", "audio.stt_provider": "local"})
@@ -189,21 +189,29 @@ def _whisper_case(venv_dir: str, fault: str, kill_mid: bool) -> None:
             deadline = time.monotonic() + 2.0
             while not spawned and time.monotonic() < deadline:
                 time.sleep(0.02)
-            if kill_mid and spawned:
-                spawned[0].kill_tree()
+            if kill_mid:
+                logged_deadline = time.monotonic() + 2.0
+                while not _whisper_engine_logged(run) and time.monotonic() < logged_deadline:
+                    time.sleep(0.02)
+                if not _whisper_engine_logged(run):
+                    raise AssertionError("whisper never reached the pretend engine")
+                if spawned:
+                    spawned[0].kill_tree()
             worker.join(timeout=6.0)
             if worker.is_alive():
                 raise AssertionError("whisper did not finish after kill/hang")
-            if fault in _WHISPER_OK and not kill_mid:
-                if not result:
-                    raise AssertionError(f"expected transcript, got {error}")
+            if result:
+                if result[0] != voicebox.whisper_transcript():
+                    raise AssertionError(f"transcript {result[0]!r}")
+            elif fault in _WHISPER_OK and not kill_mid:
+                raise AssertionError(f"expected transcript, got {error}")
             else:
-                if result and fault not in _WHISPER_OK:
-                    raise AssertionError(f"fault {fault} returned text {result}")
                 if error and not isinstance(error[0], ConfigError):
                     raise AssertionError(f"expected ConfigError, got {error[0]!r}")
                 if error and not str(error[0]).strip():
                     raise AssertionError("ConfigError had an empty message")
+                if not error and fault != "empty":
+                    raise AssertionError(f"fault {fault} produced neither text nor ConfigError")
             if spawned and spawned[0].popen is not None and spawned[0].popen.poll() is None:
                 raise AssertionError("whisper process still running")
             return
@@ -211,10 +219,14 @@ def _whisper_case(venv_dir: str, fault: str, kill_mid: bool) -> None:
         try:
             text = transcribe(wav, on_spawn=on_spawn)
         except ConfigError as exc:
-            if fault in _WHISPER_OK:
+            if fault in _WHISPER_OK or fault == "empty":
                 raise AssertionError(f"working whisper failed: {exc}") from exc
             if not str(exc).strip():
                 raise AssertionError("ConfigError had an empty message")
+            return
+        if fault == "empty":
+            if text != "":
+                raise AssertionError(f"empty whisper returned {text!r}")
             return
         if fault not in _WHISPER_OK:
             raise AssertionError(f"fault {fault} returned {text!r}")
@@ -231,43 +243,58 @@ def _record_case(venv_python: str, fault: str) -> None:
     fd, out = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     rec: Recording | None = None
-    errors: list[str] = []
+    start_errors: list[str] = []
+    monitor_errors: list[str] = []
+    finish_errors: list[str] = []
     try:
         rec = spawn_recording_process(venv_python, out)
         try:
             rec.wait_ready(timeout_sec=3.0)
         except RuntimeError as exc:
-            errors.append(str(exc))
+            start_errors.append(str(exc))
             rec.terminate()
             if rec.popen.poll() is None:
                 raise AssertionError("recorder still running after start error")
-            if fault == "work":
+            if fault in _RECORD_OK or fault in ("unplugged", "crash"):
                 raise AssertionError(f"good take failed to start: {exc}") from exc
-            if len(errors) != 1:
-                raise AssertionError(f"expected one error, got {errors}")
+            if fault not in _RECORD_START_FAIL:
+                raise AssertionError(f"fault {fault} failed at start: {exc}") from exc
+            if len(start_errors) != 1:
+                raise AssertionError(f"expected one error, got {start_errors}")
             return
-        rec.start_monitor(on_auto_stopped=lambda _path: None, on_error=errors.append)
-        time.sleep(0.25)
+        rec.start_monitor(on_auto_stopped=lambda _path: None, on_error=monitor_errors.append)
+        time.sleep(0.35)
         rec.signal_stop()
         try:
             path = rec.finish(timeout_sec=3.0)
         except RuntimeError as exc:
-            errors.append(str(exc))
+            finish_errors.append(str(exc))
             if rec.popen.poll() is None:
                 raise AssertionError("recorder still running after finish error")
-            if fault == "work":
+            if fault in _RECORD_OK:
                 raise AssertionError(f"good take failed: {exc}") from exc
-            return
+            if fault == "unplugged":
+                if len(monitor_errors) != 1:
+                    raise AssertionError(f"unplugged on_error calls: {monitor_errors!r}")
+                if str(exc) != monitor_errors[0]:
+                    raise AssertionError(f"finish {exc!s} != on_error {monitor_errors[0]!r}")
+                return
+            if fault == "crash":
+                if len(monitor_errors) != 1:
+                    raise AssertionError(f"crash on_error calls: {monitor_errors!r}")
+                return
+            raise AssertionError(f"fault {fault} failed at finish: {exc}") from exc
         if rec.popen.poll() is None:
             raise AssertionError("recorder still running after finish")
-        if fault in ("work", "slow_open", "slow_stop"):
+        if fault in _RECORD_OK:
+            if monitor_errors:
+                raise AssertionError(f"good take reported {monitor_errors!r}")
             with wave.open(path, "rb") as handle:
                 if handle.getnchannels() != 1 or handle.getframerate() != 16000:
                     raise AssertionError("WAV header is not readable mono 16 kHz")
                 handle.readframes(1)
             return
-        if not errors:
-            raise AssertionError(f"fault {fault} produced a WAV and no error")
+        raise AssertionError(f"fault {fault} produced a WAV and no error")
     finally:
         if rec is not None and rec.popen.poll() is None:
             rec.kill_tree()
@@ -279,7 +306,7 @@ def _record_case(venv_python: str, fault: str) -> None:
 
 
 def _download_case(fault: str, callers: int, stop: bool) -> None:
-    server, url, _handler = _start_download_server(fault)
+    server, thread, url, _handler = _start_download_server(fault)
     dest_dir = tempfile.mkdtemp(prefix="wa-dl-")
     dest = os.path.join(dest_dir, "model.bin")
     outcomes: list[DownloadOutcome] = []
@@ -294,43 +321,56 @@ def _download_case(fault: str, callers: int, stop: bool) -> None:
 
     threads = [threading.Thread(target=_one) for _ in range(callers)]
     try:
-        for thread in threads:
-            thread.start()
+        for worker in threads:
+            worker.start()
         if stop:
             time.sleep(0.1)
             t0 = time.monotonic()
             cancel.cancel()
-            for thread in threads:
-                thread.join(timeout=0.6)
+            for worker in threads:
+                worker.join(timeout=0.6)
             held = time.monotonic() - t0
-            if any(thread.is_alive() for thread in threads):
+            if any(worker.is_alive() for worker in threads):
                 raise AssertionError("download Stop did not finish within 0.6s")
             if held > 0.6:
                 raise AssertionError(f"Stop held {held:.3f}s")
         else:
-            for thread in threads:
-                thread.join(timeout=6.0)
-            if any(thread.is_alive() for thread in threads):
+            for worker in threads:
+                worker.join(timeout=6.0)
+            if any(worker.is_alive() for worker in threads):
                 raise AssertionError("download callers did not finish")
         if errors:
             raise AssertionError(f"download raised {errors}")
+        if len(outcomes) != callers:
+            raise AssertionError(f"expected {callers} outcomes, got {outcomes}")
         whole = False
         if os.path.isfile(dest):
             with open(dest, "rb") as handle:
                 whole = handle.read() == _DownloadHandler.payload
-        if any(outcome is DownloadOutcome.OK for outcome in outcomes) and not whole:
-            raise AssertionError("OK without the whole file")
-        if whole and not any(outcome is DownloadOutcome.OK for outcome in outcomes) and not stop:
-            if fault in ("work", "fail_once"):
-                raise AssertionError(f"whole file without OK: {outcomes}")
+        if not stop:
+            if fault in _DOWNLOAD_OK:
+                if any(outcome is not DownloadOutcome.OK for outcome in outcomes) or not whole:
+                    raise AssertionError(f"{fault} without Stop: {outcomes} whole={whole}")
+            else:
+                if any(outcome is not DownloadOutcome.FAILED for outcome in outcomes) or whole or os.path.isfile(dest):
+                    raise AssertionError(f"{fault} without Stop: {outcomes} whole={whole}")
+        else:
+            for outcome in outcomes:
+                if outcome is DownloadOutcome.CANCELLED:
+                    continue
+                if outcome is DownloadOutcome.OK and whole:
+                    continue
+                if outcome is DownloadOutcome.FAILED and not whole:
+                    continue
+                raise AssertionError(f"{fault} with Stop: {outcomes} whole={whole}")
         leftovers = [name for name in os.listdir(dest_dir) if name.endswith(".tmp") or name.startswith("writeragent_tts_")]
         if leftovers:
             raise AssertionError(f"temp files left: {leftovers}")
-        if not whole and os.path.isfile(dest) and fault not in ("work", "fail_once"):
+        if not whole and os.path.isfile(dest) and fault not in _DOWNLOAD_OK:
             raise AssertionError("partial dest file left behind")
     finally:
         cancel.cancel()
-        server.shutdown()
+        close_server(server, thread)
         for name in os.listdir(dest_dir):
             try:
                 os.remove(os.path.join(dest_dir, name))
@@ -344,82 +384,89 @@ def run_seed(seed: int) -> None:
     whisper_fault = rng.choice(_WHISPER_FAULTS + ("novenv",))
     record_fault = rng.choice(_RECORD_FAULTS)
     download_fault = rng.choice(_DOWNLOAD_FAULTS)
+    kill_mid = rng.random() < 0.3
+    if kill_mid and whisper_fault != "novenv":
+        whisper_fault = "hang"
     plan = {
         "engines": {"whisper": whisper_fault if whisper_fault != "novenv" else "work", "record": record_fault},
         "transcript": f"seed {seed} transcript",
         "default_fault": "work",
     }
+    old_env = {key: os.environ.get(key) for key in ("TMPDIR", voicebox.RUN_ENV)}
     run, venv_dir, venv_python = _setup_run(seed, plan)
-    with patch("plugin.audio.stt_service._TRANSCRIBE_TIMEOUT_SEC", 1.5), patch(
-        "plugin.audio.recorder_service._RECORDING_READY_TIMEOUT_SEC", 3.0
-    ), patch("plugin.audio.recorder_service._RECORDING_STOP_TIMEOUT_SEC", 3.0):
-        _whisper_case(venv_dir, whisper_fault, kill_mid=rng.random() < 0.3)
-        _record_case(venv_python, record_fault)
-        _download_case(download_fault, callers=rng.randint(1, 3), stop=download_fault in ("stall", "drip") or rng.random() < 0.3)
-    live = []
-    for row in voicebox.read_log(run):
-        pid = int(row.get("pid") or 0)
-        if pid and pid != os.getpid() and _pid_alive(pid):
-            live.append(pid)
-    if live:
-        raise AssertionError(f"processes left: {sorted(set(live))}")
+    error: BaseException | None = None
+    try:
+        with patch("plugin.audio.stt_service._TRANSCRIBE_TIMEOUT_SEC", 1.5):
+            _whisper_case(venv_dir, whisper_fault, kill_mid=kill_mid)
+            _record_case(venv_python, record_fault)
+            stop_download = download_fault == "stall" or rng.random() < 0.3
+            _download_case(download_fault, callers=rng.randint(1, 3), stop=stop_download)
+        live = live_pids(voicebox.read_log(run), os.getpid())
+        if live:
+            raise AssertionError(f"processes left: {sorted(set(live))}")
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        restore_env(old_env)
+        finish_run(run, error)
 
 
-def _run_orders_in_processes() -> None:
-    pending = list(range(_ORDERS))
-    running: list[tuple[int, subprocess.Popen[str]]] = []
-    failures: list[str] = []
+def run_whisper_faults() -> None:
+    plan = {"engines": {"whisper": "work"}, "transcript": "fixed text", "default_fault": "work"}
+    old_env = {key: os.environ.get(key) for key in ("TMPDIR", voicebox.RUN_ENV)}
+    run, venv_dir, _py = _setup_run(99, plan)
+    error: BaseException | None = None
+    try:
+        with patch("plugin.audio.stt_service._TRANSCRIBE_TIMEOUT_SEC", 1.5):
+            for fault in _WHISPER_FAULTS:
+                plan["engines"]["whisper"] = fault
+                with open(os.path.join(os.environ[voicebox.RUN_ENV], "plan.json"), "w", encoding="utf-8") as handle:
+                    json.dump(plan, handle)
+                _whisper_case(venv_dir, fault, kill_mid=False)
+            _whisper_case(venv_dir, "novenv", kill_mid=False)
+            plan["engines"]["whisper"] = "hang"
+            with open(os.path.join(os.environ[voicebox.RUN_ENV], "plan.json"), "w", encoding="utf-8") as handle:
+                json.dump(plan, handle)
+            _whisper_case(venv_dir, "hang", kill_mid=True)
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        restore_env(old_env)
+        finish_run(run, error)
 
-    def _spawn(seed: int) -> subprocess.Popen[str]:
-        env = os.environ.copy()
-        env["PYTHONPATH"] = _REPO + os.pathsep + env.get("PYTHONPATH", "")
-        return subprocess.Popen(
-            [sys.executable, "-c", f"from tests.audio.test_speech_input_orders import run_seed; run_seed({seed})"],
-            cwd=_REPO,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
 
-    while pending or running:
-        while pending and len(running) < _WORKERS:
-            seed = pending.pop(0)
-            running.append((seed, _spawn(seed)))
-        still: list[tuple[int, subprocess.Popen[str]]] = []
-        for seed, proc in running:
-            rc = proc.poll()
-            if rc is None:
-                still.append((seed, proc))
-                continue
-            out, err = proc.communicate()
-            if rc != 0:
-                failures.append(f"seed {seed} exited {rc}\n{out}\n{err}")
-        running = still
-        if running:
-            time.sleep(0.05)
-    if failures:
-        raise AssertionError("\n\n".join(failures))
+def run_record_fault(fault: str) -> None:
+    plan = {"engines": {"whisper": "work", "record": fault}, "transcript": "fixed text", "default_fault": "work"}
+    old_env = {key: os.environ.get(key) for key in ("TMPDIR", voicebox.RUN_ENV)}
+    run, _venv, venv_python = _setup_run(abs(hash(fault)) % 1000, plan)
+    error: BaseException | None = None
+    try:
+        _record_case(venv_python, fault)
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        restore_env(old_env)
+        finish_run(run, error)
+
+
+def run_download_fault(fault: str, stop: bool) -> None:
+    _download_case(fault, callers=2, stop=stop)
 
 
 def test_speech_input_orders() -> None:
-    _run_orders_in_processes()
+    run_jobs([(f"seed {seed}", snippet(_MODULE, "run_seed", seed)) for seed in range(_ORDERS)])
 
 
 def test_whisper_each_fault() -> None:
-    plan = {"engines": {"whisper": "work"}, "transcript": "fixed text", "default_fault": "work"}
-    _run, venv_dir, _py = _setup_run(99, plan)
-    with patch("plugin.audio.stt_service._TRANSCRIBE_TIMEOUT_SEC", 1.5):
-        for fault in _WHISPER_FAULTS:
-            plan["engines"]["whisper"] = fault
-            with open(os.path.join(os.environ[voicebox.RUN_ENV], "plan.json"), "w", encoding="utf-8") as handle:
-                json.dump(plan, handle)
-            counts = os.path.join(os.environ[voicebox.RUN_ENV], "counts.json")
-            if os.path.isfile(counts):
-                os.remove(counts)
-            _whisper_case(venv_dir, fault, kill_mid=False)
-        _whisper_case(venv_dir, "novenv", kill_mid=False)
-        plan["engines"]["whisper"] = "hang"
-        with open(os.path.join(os.environ[voicebox.RUN_ENV], "plan.json"), "w", encoding="utf-8") as handle:
-            json.dump(plan, handle)
-        _whisper_case(venv_dir, "hang", kill_mid=True)
+    run_jobs([("whisper faults", snippet(_MODULE, "run_whisper_faults"))])
+
+
+def test_speech_input_fixed_cases() -> None:
+    jobs = [(f"record {fault}", snippet(_MODULE, "run_record_fault", fault)) for fault in _RECORD_FAULTS]
+    for fault in _DOWNLOAD_FAULTS:
+        jobs.append((f"download {fault}", snippet(_MODULE, "run_download_fault", fault, False)))
+        jobs.append((f"download {fault} stop", snippet(_MODULE, "run_download_fault", fault, True)))
+    run_jobs(jobs)

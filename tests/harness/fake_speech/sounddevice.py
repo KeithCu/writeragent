@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import threading
 import time
 from typing import Callable
@@ -41,8 +43,6 @@ class RawInputStream:
             time.sleep(0.6)
         if fault == "nodevice":
             raise OSError("No input device")
-        if fault == "crash":
-            raise RuntimeError("recorder crashed")
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -55,6 +55,9 @@ class RawInputStream:
             if self.callback is not None:
                 self.callback(silence, frames, None, None)
             n += 1
+            if fault == "crash" and n >= 3:
+                os.kill(os.getpid(), signal.SIGSEGV)
+                time.sleep(30.0)
             if fault == "unplugged" and n >= 3:
                 if self.finished_callback is not None:
                     self.finished_callback()

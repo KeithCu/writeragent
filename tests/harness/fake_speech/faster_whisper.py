@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,7 +21,17 @@ class WhisperModel:
 
     def transcribe(self, wav_path: str, **kwargs: Any) -> tuple[Any, None]:
         fault = self._fault
-        if fault in ("nothing", "empty", "broken", "half"):
-            raise RuntimeError(f"whisper {fault}")
+        if fault == "nothing":
+            raise SystemExit(0)
+        if fault == "broken":
+            sys.stdout.write("NOT-JSON whisper broken\n")
+            sys.stdout.flush()
+            raise SystemExit(0)
+        if fault == "half":
+            sys.stdout.write('{"status": "ok", "te')
+            sys.stdout.flush()
+            raise SystemExit(0)
+        if fault == "empty":
+            return iter((SimpleNamespace(text=""),)), None
         text = voicebox.whisper_transcript()
         return iter((SimpleNamespace(text=text),)), None

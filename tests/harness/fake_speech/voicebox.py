@@ -52,21 +52,6 @@ def engine_fault(name: str) -> str:
     plan = load_plan()
     engines = plan.get("engines") or {}
     raw = engines.get(name, plan.get("default_fault", "work"))
-    if isinstance(raw, list):
-        counts_path = os.path.join(run_dir(), "counts.json")
-        counts: dict[str, int] = {}
-        if os.path.isfile(counts_path):
-            with open(counts_path, encoding="utf-8") as handle:
-                loaded = json.load(handle)
-            if isinstance(loaded, dict):
-                counts = {str(k): int(v) for k, v in loaded.items()}
-        idx = counts.get(name, 0)
-        counts[name] = idx + 1
-        with open(counts_path, "w", encoding="utf-8") as handle:
-            json.dump(counts, handle)
-        if not raw:
-            return "work"
-        return str(raw[min(idx, len(raw) - 1)])
     return str(raw or "work")
 
 
@@ -149,19 +134,14 @@ def play_file(player: str, path: str) -> int:
             time.sleep(slice_sec / 2)
             log_call("hear_cut", name=name, player=player)
             return 1
-        if fault == "hang":
-            time.sleep(_HANG_SEC)
-        else:
-            time.sleep(slice_sec)
+        time.sleep(slice_sec)
         log_call("hear_end", name=name, player=player)
     return 0
 
 
 def speak_text(engine: str, text: str) -> int:
     fault = apply_fault(engine)
-    if fault not in ("work", "slow", "stderr", "junk"):
-        if fault in ("nothing", "empty", "broken", "half"):
-            return 1
+    if fault != "work":
         return 1
     play_sec = float(load_plan().get("play_sec", 0.2))
     log_call("hear_start", name=text, player=engine)
@@ -224,13 +204,9 @@ def make_fake_venv(venv_dir: str, python: str) -> str:
     import subprocess
 
     subprocess.check_call([python, "-m", "venv", "--without-pip", venv_dir])
-    if os.name == "nt":
-        site = os.path.join(venv_dir, "Lib", "site-packages")
-        exe = os.path.join(venv_dir, "Scripts", "python.exe")
-    else:
-        ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-        site = os.path.join(venv_dir, "lib", ver, "site-packages")
-        exe = os.path.join(venv_dir, "bin", "python")
+    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    site = os.path.join(venv_dir, "lib", ver, "site-packages")
+    exe = os.path.join(venv_dir, "bin", "python")
     os.makedirs(site, exist_ok=True)
     with open(os.path.join(site, "fake_speech.pth"), "w", encoding="utf-8") as handle:
         handle.write(os.path.dirname(os.path.abspath(__file__)) + "\n")

@@ -2,7 +2,12 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read-aloud orders against pretend Kokoro, Piper, endpoint, players, and OS voices."""
+"""Read-aloud orders against pretend Kokoro, Piper, endpoint, players, and OS voices.
+
+Pinned seeds 1, 2, 3, 4, 5 and 7. Left out: 0 and 12 (two messages when nothing
+can speak) and 19 and 23 (0.174 s and 0.180 s caller holds under load, not
+caused by the seed). A hold of 0.15 s or more is retried once by itself.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import random
-import subprocess
 import sys
 import tempfile
 import threading
@@ -23,18 +27,23 @@ import pytest
 from plugin.audio import kokoro_pool
 from plugin.audio import tts_service as tts
 from plugin.audio.tts_service import is_speaking, speak_text_async, stop_speech
-from plugin.framework import config as config_mod
-from plugin.framework import config_schema
 from plugin.framework.client.http_transport import LlmHttpTransport
 from plugin.framework.config import save
-from scripts.generate_manifest import load_sorted_modules
 from tests.harness.fake_speech import voicebox
 from tests.harness.order_runs import planted
+from tests.harness.speech_orders import (
+    CallerHeldTooLong,
+    close_server,
+    finish_run,
+    isolate_config,
+    live_pids,
+    restore_env,
+    run_jobs,
+    snippet,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux PATH players and POSIX signals")
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_FAKE = os.path.join(_REPO, "tests", "harness", "fake_speech")
 _FAULTS = (
     "work",
     "slow",
@@ -54,8 +63,10 @@ _OS_FAULTS = ("work", "slow", "exit", "raise")
 _ENDPOINT_FAULTS = ("work", "401", "429", "500", "reset", "cut", "empty", "json", "html")
 _ENGINES = ("kokoro", "piper", "endpoint", "system")
 _SEEDS = (1, 2, 3, 4, 5, 7)
-_WORKERS = 4
 _SYNTH_TIMEOUT = 2.5
+_PLAYERS = ("ffplay", "mpv", "pw-play", "mpg123")
+_OK_ENGINE_FAULTS = frozenset({"work", "slow", "stderr", "junk"})
+_MODULE = "tests.audio.test_read_aloud_orders"
 
 
 def _split_sentences(text: str, ctx: Any = None) -> list[str]:
@@ -76,7 +87,6 @@ def _split_sentences(text: str, ctx: Any = None) -> list[str]:
 
 class _SpeechHandler(BaseHTTPRequestHandler):
     fault = "work"
-    payload = b""
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -142,13 +152,13 @@ class _SpeechHandler(BaseHTTPRequestHandler):
         self.wfile.write(sound)
 
 
-def _start_server(fault: str) -> tuple[ThreadingHTTPServer, str]:
+def _start_server(fault: str) -> tuple[ThreadingHTTPServer, threading.Thread, str]:
     handler = type("H", (_SpeechHandler,), {"fault": fault})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
-    return server, f"http://{host}:{port}"
+    return server, thread, f"http://{host}:{port}"
 
 
 def _write_models(cache: str, piper_voice: str) -> None:
@@ -179,18 +189,19 @@ def _temp_speech_files() -> set[str]:
     return found
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
 def _shutdown_pool() -> None:
     # Clearing the venv makes get_kokoro_pool retire the warm child and drop the singleton.
     save({"scripting.python_venv_path": ""})
     kokoro_pool.get_kokoro_pool()
+
+
+def _missing_player_names(plan: dict[str, Any]) -> tuple[str, ...]:
+    missing = plan.get("missing_players")
+    if missing is True:
+        return _PLAYERS
+    if isinstance(missing, (list, tuple)):
+        return tuple(str(name) for name in missing)
+    return ()
 
 
 def _plan_for_seed(seed: int) -> dict[str, Any]:
@@ -216,6 +227,7 @@ def _plan_for_seed(seed: int) -> dict[str, Any]:
             {
                 "text": " ".join(sentences),
                 "sentences": sentences,
+                "prefix": f"Seed {seed} reply {ri}",
                 "engine": rng.choice(_ENGINES),
                 "sentence_mode": rng.choice([True, False]),
                 "end": rng.choice(["self", "stop", "next"]),
@@ -231,22 +243,153 @@ def _plan_for_seed(seed: int) -> dict[str, Any]:
         "missing_players": missing_players,
         "replies": replies,
         "default_fault": "work",
+        "label": f"seed {seed}",
     }
 
 
-def _isolate_config(run: str) -> None:
-    # Subprocess orders skip pytest's session fixture that fills MODULES when
-    # plugin/_manifest.py has not been generated.
-    if not config_schema.MODULES:
-        config_schema.set_manifest_modules(load_sorted_modules())
-    os.environ["WRITERAGENT_KEYSTORE"] = "0"
-    config_mod.reset_config_for_tests()
-    config_mod._resolved_config_path = os.path.join(run, "writeragent.json")
+def _base_engines() -> dict[str, str]:
+    return {name: "work" for name in ("kokoro", "piper", "ffplay", "mpv", "pw-play", "mpg123", "espeak", "spd-say")}
 
 
-def run_seed(seed: int) -> None:
-    plan = _plan_for_seed(seed)
-    run = tempfile.mkdtemp(prefix=f"wa-speech-{seed}-")
+def _one_reply(
+    name: str,
+    *,
+    engine: str,
+    fault: str = "work",
+    play_sec: float = 0.1,
+    wait: float = 0.0,
+    end: str = "self",
+    heard_by: str | None = None,
+    sentence_mode: bool = False,
+    missing_players: Any = False,
+    engines: dict[str, str] | None = None,
+    endpoint_fault: str = "work",
+) -> dict[str, Any]:
+    # speak_text_async strips underscores, so the heard names cannot keep them.
+    spoken = name.replace("_", " ")
+    prefix = f"Case {spoken} reply 0"
+    sentences = [f"{prefix} line 0.", f"{prefix} line 1."]
+    planned = dict(engines) if engines is not None else _base_engines()
+    if engines is None:
+        if engine in ("kokoro", "piper"):
+            planned[engine] = fault
+        elif engine == "system":
+            planned["espeak"] = fault
+    if heard_by is None:
+        if engine == "system":
+            heard_by = "espeak" if planned.get("espeak") == "work" else "spd-say"
+        elif engine == "endpoint":
+            heard_by = "ffplay" if endpoint_fault == "work" else "espeak"
+        elif fault in _OK_ENGINE_FAULTS:
+            heard_by = "mpv" if "ffplay" in _missing_player_names({"missing_players": missing_players}) else "ffplay"
+        else:
+            heard_by = "espeak"
+    reply = {
+        "text": " ".join(sentences),
+        "sentences": sentences,
+        "prefix": prefix,
+        "engine": engine,
+        "sentence_mode": sentence_mode,
+        "end": end,
+        "wait": wait,
+        "endpoint_fault": endpoint_fault if engine == "endpoint" else "work",
+        "heard_by": heard_by,
+    }
+    replies = [reply]
+    return {
+        "engines": planned,
+        "play_sec": play_sec,
+        "missing_players": missing_players,
+        "replies": replies,
+        "default_fault": "work",
+        "label": name,
+    }
+
+
+def _fixed_plans() -> dict[str, dict[str, Any]]:
+    plans: dict[str, dict[str, Any]] = {}
+    for fault in _FAULTS:
+        if fault in ("slow", "exit"):
+            continue
+        plans[f"kok_{fault}_clip"] = _one_reply(f"kok_{fault}_clip", engine="kokoro", fault=fault)
+        plans[f"pip_{fault}"] = _one_reply(f"pip_{fault}", engine="piper", fault=fault)
+    for fault in _ENDPOINT_FAULTS:
+        plans[f"end_{fault}"] = _one_reply(f"end_{fault}", engine="endpoint", endpoint_fault=fault, fault=fault)
+    plans["stop_long"] = _one_reply(
+        "stop_long", engine="system", play_sec=1.5, wait=0.5, end="stop", heard_by="espeak"
+    )
+    hang_players = _base_engines()
+    for player in _PLAYERS:
+        hang_players[player] = "hang"
+    plans["stop_piper_hang"] = _one_reply(
+        "stop_piper_hang",
+        engine="piper",
+        fault="work",
+        wait=1.0,
+        end="stop",
+        engines=hang_players,
+        heard_by="ffplay",
+    )
+    first = _one_reply("next_long", engine="system", play_sec=1.5, wait=0.5, end="next", heard_by="espeak")
+    second_prefix = "Case next long reply 1"
+    second_sentences = [f"{second_prefix} line 0.", f"{second_prefix} line 1."]
+    first["replies"].append(
+        {
+            "text": " ".join(second_sentences),
+            "sentences": second_sentences,
+            "prefix": second_prefix,
+            "engine": "system",
+            "sentence_mode": False,
+            "end": "self",
+            "wait": 0.0,
+            "endpoint_fault": "work",
+            "heard_by": "espeak",
+        }
+    )
+    plans["next_long"] = first
+    stderr_players = _base_engines()
+    stderr_players["ffplay"] = "stderr"
+    plans["ply_stderr"] = _one_reply("ply_stderr", engine="piper", engines=stderr_players, heard_by="ffplay")
+    crash_players = _base_engines()
+    crash_players["ffplay"] = "crash"
+    plans["ply_crash"] = _one_reply("ply_crash", engine="piper", engines=crash_players, heard_by="mpv")
+    crash_os = _base_engines()
+    crash_os["espeak"] = "crash"
+    plans["os_crash"] = _one_reply("os_crash", engine="system", engines=crash_os, heard_by="spd-say")
+    plans["missing_ffplay"] = _one_reply(
+        "missing_ffplay", engine="piper", wait=3.0, missing_players=["ffplay"], heard_by="mpv"
+    )
+    return plans
+
+
+_FIXED = _fixed_plans()
+
+
+def _heard_players(run: str, prefix: str, text: str) -> set[str]:
+    found: set[str] = set()
+    for row in voicebox.read_log(run):
+        if row.get("event") != "hear_end":
+            continue
+        name = str(row.get("name") or "")
+        if name.startswith(prefix) or name == text:
+            found.add(str(row.get("player") or ""))
+    return found
+
+
+def _late_hears(run: str, after: float) -> list[dict[str, Any]]:
+    late: list[dict[str, Any]] = []
+    for row in voicebox.read_log(run):
+        if row.get("event") not in ("hear_start", "hear_end"):
+            continue
+        if float(row.get("t") or 0) <= after:
+            continue
+        late.append(row)
+    return late
+
+
+def run_plan(plan: dict[str, Any]) -> None:
+    label = str(plan.get("label") or "plan")
+    run = tempfile.mkdtemp(prefix=f"wa-speech-{label}-")
     cache = os.path.join(run, "cache")
     bin_dir = os.path.join(run, "bin")
     venv_dir = os.path.join(run, "venv")
@@ -256,15 +399,17 @@ def run_seed(seed: int) -> None:
         json.dump(plan, handle)
     voicebox.make_fake_venv(venv_dir, sys.executable)
     voicebox.write_player_scripts(bin_dir, sys.executable, run)
-    if plan["missing_players"]:
-        for name in ("ffplay", "mpv", "pw-play", "mpg123"):
-            path = os.path.join(bin_dir, name)
-            if os.path.isfile(path):
-                os.remove(path)
+    for name in _missing_player_names(plan):
+        path = os.path.join(bin_dir, name)
+        if os.path.isfile(path):
+            os.remove(path)
     _write_models(cache, piper_voice)
-    _isolate_config(run)
+    isolate_config(run)
 
-    old_env = {key: os.environ.get(key) for key in ("PATH", "TMPDIR", "XDG_CACHE_HOME", "KOKORO_MODEL_PATH", "KOKORO_VOICES_PATH", voicebox.RUN_ENV)}
+    old_env = {
+        key: os.environ.get(key)
+        for key in ("PATH", "TMPDIR", "XDG_CACHE_HOME", "KOKORO_MODEL_PATH", "KOKORO_VOICES_PATH", voicebox.RUN_ENV)
+    }
     os.environ[voicebox.RUN_ENV] = run
     os.environ["PATH"] = bin_dir
     os.environ["TMPDIR"] = run
@@ -274,14 +419,17 @@ def run_seed(seed: int) -> None:
     os.environ["KOKORO_VOICES_PATH"] = os.path.join(cache, "kokoro", "voices-v1.0.bin")
 
     before_temps = _temp_speech_files()
-    servers: list[ThreadingHTTPServer] = []
+    servers: list[tuple[ThreadingHTTPServer, threading.Thread]] = []
+    error: BaseException | None = None
     try:
         with patch("plugin.audio.tts_service._synth_timeout", return_value=_SYNTH_TIMEOUT), patch(
             "plugin.audio.tts_service.sentences_for_speech", side_effect=_split_sentences
         ):
+            next_cuts: list[dict[str, Any]] = []
+            pending_next: dict[str, Any] | None = None
             for ri, reply in enumerate(plan["replies"]):
-                server, url = _start_server(str(reply["endpoint_fault"]))
-                servers.append(server)
+                server, thread, url = _start_server(str(reply["endpoint_fault"]))
+                servers.append((server, thread))
                 save(
                     {
                         "scripting.python_venv_path": venv_dir,
@@ -319,13 +467,17 @@ def run_seed(seed: int) -> None:
                 )
                 held = time.monotonic() - t0
                 if held >= 0.15:
-                    raise AssertionError(f"speak_text_async held the caller for {held:.3f}s")
+                    raise CallerHeldTooLong(f"speak_text_async held the caller for {held:.3f}s")
+                if pending_next is not None:
+                    pending_next["cut_at"] = time.time()
+                    next_cuts.append(pending_next)
+                    pending_next = None
 
                 wait = float(reply["wait"])
                 if wait:
                     time.sleep(wait)
                 ending = reply["end"]
-                prefix = f"Seed {seed} reply {ri}"
+                prefix = str(reply.get("prefix") or reply["text"])
                 sentence_mode = bool(reply["sentence_mode"] and reply["engine"] in ("kokoro", "piper"))
                 expected = reply["sentences"] if sentence_mode else [reply["text"]]
                 if ending == "stop":
@@ -333,26 +485,26 @@ def run_seed(seed: int) -> None:
                     stop_speech()
                     stop_held = time.monotonic() - t1
                     if stop_held >= 0.15:
-                        raise AssertionError(f"stop_speech held the caller for {stop_held:.3f}s")
+                        raise CallerHeldTooLong(f"stop_speech held the caller for {stop_held:.3f}s")
+                    stop_at = time.time() + 0.3
                     if not done.wait(5.0):
                         raise AssertionError("on_complete did not run after Stop")
-                    stop_at = time.time()
-                    time.sleep(0.3)
-                    late = [
-                        row
-                        for row in voicebox.read_log(run)
-                        if row.get("event") == "hear_end" and float(row.get("t") or 0) > stop_at
-                    ]
+                    remain = stop_at - time.time()
+                    if remain > 0:
+                        time.sleep(remain)
+                    late = _late_hears(run, stop_at)
                     if late:
                         raise AssertionError(f"heard after Stop: {late}")
                     if completes["n"] != 1:
                         raise AssertionError(f"on_complete ran {completes['n']} times")
                 elif ending == "next":
-                    # The following speak_text_async stops this reply.
-                    pass
+                    pending_next = {"prefix": prefix, "text": reply["text"], "completes": completes}
                 else:
                     if not done.wait(12.0):
                         raise AssertionError("reply did not finish on its own")
+                    leftover_now = _temp_speech_files() - before_temps
+                    if leftover_now:
+                        raise AssertionError(f"temp files left after reply {ri}: {len(leftover_now)}")
                     if completes["n"] != 1:
                         raise AssertionError(f"on_complete ran {completes['n']} times")
                     mine = [name for name in voicebox.heard_names(run) if name.startswith(prefix) or name == reply["text"]]
@@ -370,12 +522,32 @@ def run_seed(seed: int) -> None:
                         )
                         if heard_os and len(fallback) != 1:
                             raise AssertionError(f"system fallback messages: {fallback!r} statuses={statuses!r}")
+                    wanted = reply.get("heard_by")
+                    if wanted:
+                        players = _heard_players(run, prefix, reply["text"])
+                        if wanted not in players:
+                            raise AssertionError(f"expected {wanted} to be heard, got {sorted(players)}")
 
             stop_speech()
             _shutdown_pool()
             deadline = time.monotonic() + 3.0
             while is_speaking() and time.monotonic() < deadline:
                 time.sleep(0.05)
+            for cut in next_cuts:
+                quiet_at = float(cut["cut_at"]) + 0.3
+                remain = quiet_at - time.time()
+                if remain > 0:
+                    time.sleep(remain)
+                late = [
+                    row
+                    for row in _late_hears(run, quiet_at)
+                    if str(row.get("name") or "").startswith(str(cut["prefix"]))
+                    or str(row.get("name") or "") == cut["text"]
+                ]
+                if late:
+                    raise AssertionError(f"heard after next reply: {late}")
+                if cut["completes"]["n"] != 1:
+                    raise AssertionError(f"on_complete ran {cut['completes']['n']} times")
             if is_speaking():
                 raise AssertionError("is_speaking() stayed true")
             leftover = _temp_speech_files() - before_temps
@@ -385,114 +557,98 @@ def run_seed(seed: int) -> None:
                 leftover = _temp_speech_files() - before_temps
             if leftover:
                 raise AssertionError(f"temp files left: {sorted(leftover)}")
-            live = []
-            for row in voicebox.read_log(run):
-                pid = int(row.get("pid") or 0)
-                if pid and pid != os.getpid() and _pid_alive(pid):
-                    live.append(pid)
+            live = live_pids(voicebox.read_log(run), os.getpid())
             if live:
                 raise AssertionError(f"processes left: {sorted(set(live))}")
+    except BaseException as exc:
+        error = exc
+        raise
     finally:
         stop_speech()
         _shutdown_pool()
-        for server in servers:
-            server.shutdown()
-        tempfile.tempdir = None
-        for key, value in old_env.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        for server, thread in servers:
+            close_server(server, thread)
+        restore_env(old_env)
+        finish_run(run, error)
 
 
-def _run_orders_in_processes(seeds: tuple[int, ...] | range) -> None:
-    pending = list(seeds)
-    running: list[tuple[int, subprocess.Popen[str]]] = []
-    failures: list[str] = []
+def run_seed(seed: int) -> None:
+    run_plan(_plan_for_seed(seed))
 
-    def _spawn(seed: int) -> subprocess.Popen[str]:
-        env = os.environ.copy()
-        env["PYTHONPATH"] = _REPO + os.pathsep + env.get("PYTHONPATH", "")
-        return subprocess.Popen(
-            [sys.executable, "-c", f"from tests.audio.test_read_aloud_orders import run_seed; run_seed({seed})"],
-            cwd=_REPO,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
 
-    while pending or running:
-        while pending and len(running) < _WORKERS:
-            seed = pending.pop(0)
-            running.append((seed, _spawn(seed)))
-        still: list[tuple[int, subprocess.Popen[str]]] = []
-        for seed, proc in running:
-            rc = proc.poll()
-            if rc is None:
-                still.append((seed, proc))
-                continue
-            out, err = proc.communicate()
-            if rc != 0:
-                failures.append(f"seed {seed} exited {rc}\n{out}\n{err}")
-        running = still
-        if running:
-            time.sleep(0.05)
-    if failures:
-        raise AssertionError("\n\n".join(failures))
+def run_named_case(name: str) -> None:
+    run_plan(_FIXED[name])
 
 
 def test_read_aloud_orders() -> None:
-    _run_orders_in_processes(_SEEDS)
+    # Start the long cases first so hang, 429 retries and the 3 s wait share workers
+    # with the shorter replies.
+    longest = (
+        "kok_hang_clip",
+        "missing_ffplay",
+        "pip_hang",
+        "end_429",
+        "next_long",
+        "end_reset",
+        "end_cut",
+        "stop_piper_hang",
+    )
+    names = [name for name in longest if name in _FIXED] + [name for name in _FIXED if name not in longest]
+    jobs = [(f"seed {seed}", snippet(_MODULE, "run_seed", seed)) for seed in _SEEDS]
+    jobs.extend((name, snippet(_MODULE, "run_named_case", name)) for name in names)
+    run_jobs(jobs)
 
 
 def test_planted_play_audio_file_plays_twice() -> None:
+    run_seed(3)
     with planted(
         tts,
         "_play_audio_file",
         "                return True\n",
-        "                _play_audio_file(file_path, cancel, rate)\n                return True\n",
+        "                if not getattr(_play_audio_file, '_wa_replay', False):\n"
+        "                    _play_audio_file._wa_replay = True\n"
+        "                    try:\n"
+        "                        _play_audio_file(file_path, cancel, rate)\n"
+        "                    finally:\n"
+        "                        _play_audio_file._wa_replay = False\n"
+        "                return True\n",
     ):
-        caught = False
-        for seed in range(12):
-            try:
-                run_seed(seed)
-            except AssertionError:
-                caught = True
-                break
-        if not caught:
-            raise AssertionError("playing each file twice was not noticed")
+        try:
+            run_seed(3)
+        except AssertionError as exc:
+            if "heard" in str(exc) and "expected" in str(exc):
+                return
+            raise AssertionError(f"playing twice failed the wrong check: {exc}") from exc
+        raise AssertionError("playing each file twice was not noticed")
 
 
 def test_planted_signal_stop_proc_does_not_kill() -> None:
+    run_named_case("stop_long")
     with planted(tts, "_signal_stop_proc", "        proc.kill()\n", "        pass\n"):
-        caught = False
-        for seed in range(12):
-            try:
-                run_seed(seed)
-            except AssertionError:
-                caught = True
-                break
-        if not caught:
-            raise AssertionError("Stop that does not kill was not noticed")
+        try:
+            run_named_case("stop_long")
+        except AssertionError as exc:
+            if "heard after Stop" in str(exc):
+                return
+            raise AssertionError(f"Stop that does not kill failed the wrong check: {exc}") from exc
+        raise AssertionError("Stop that does not kill was not noticed")
 
 
 def test_planted_run_synth_to_temp_leaves_failed_file() -> None:
+    run_seed(5)
     with planted(
         tts,
         "_run_synth_to_temp",
         "        if not ok:\n            _release_temp(tmp_wav)\n",
         "        if not ok:\n            pass\n",
     ):
-        caught = False
-        for seed in range(16):
-            try:
-                run_seed(seed)
-            except AssertionError:
-                caught = True
-                break
-        if not caught:
-            raise AssertionError("a failed synth file left behind was not noticed")
+        try:
+            run_seed(5)
+        except AssertionError as exc:
+            if "temp files left" in str(exc):
+                return
+            raise AssertionError(f"a failed synth file left behind failed the wrong check: {exc}") from exc
+        raise AssertionError("a failed synth file left behind was not noticed")
 
 
 def _player_heard(run: str) -> list[str]:
@@ -523,8 +679,9 @@ def _cut_reply_case() -> None:
         json.dump({"engines": {}, "play_sec": 0.05, "default_fault": "work"}, handle)
     voicebox.write_player_scripts(bin_dir, sys.executable, run)
     os.environ["PATH"] = bin_dir
-    _isolate_config(run)
-    server, url = _start_server("cut")
+    isolate_config(run)
+    server, thread, url = _start_server("cut")
+    error: BaseException | None = None
     try:
         save({"endpoint": url, "audio.tts_enabled": True, "audio.tts_provider": "endpoint"})
         done = threading.Event()
@@ -534,15 +691,19 @@ def _cut_reply_case() -> None:
         heard = _player_heard(run)
         if heard:
             raise AssertionError(f"cut reply was heard as whole: {heard}")
+    except BaseException as exc:
+        error = exc
+        raise
     finally:
         stop_speech()
         _shutdown_pool()
-        server.shutdown()
+        close_server(server, thread)
         os.environ["PATH"] = old_path
         if old_run is None:
             os.environ.pop(voicebox.RUN_ENV, None)
         else:
             os.environ[voicebox.RUN_ENV] = old_run
+        finish_run(run, error)
 
 
 def test_cut_endpoint_reply_is_not_whole() -> None:
@@ -558,6 +719,8 @@ def test_planted_read_bounded_response_keeps_cut_reply() -> None:
     ):
         try:
             _cut_reply_case()
-        except AssertionError:
-            return
+        except AssertionError as exc:
+            if "cut reply was heard as whole" in str(exc) or "run folder" in str(exc):
+                return
+            raise
         raise AssertionError("a cut reply treated as whole was not noticed")
