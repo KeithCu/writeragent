@@ -380,6 +380,13 @@ class LlmHttpTransport:
                 wait_sec = min(wait_sec, remaining)
             done.wait(wait_sec)
         handle.join(timeout=0.05)
+        # Stop's socket shutdown can wake the worker (returning EOF or raising
+        # AttributeError after conn.close() clears response.fp) before the poll
+        # loop observes cancellation; treat that as STOPPED, not a short body.
+        if is_cancelled(cancel):
+            cancelled.set()
+            self._drop_stopped_connection(conn)
+            raise stopped_error()
         error = outcome.get("error")
         if isinstance(error, Exception):
             raise error
@@ -537,6 +544,7 @@ class LlmHttpTransport:
         def read_body(resp: http.client.HTTPResponse) -> bytes:
             # Shared by redirect body drains and the final response body.
             # Bounded reads use the socket's read timeout; Stop aborts via _run_abortable.
+            self._raise_if_stopped(cancel)
             if max_bytes is not None:
                 bounded_limit = max_bytes
 
@@ -544,10 +552,13 @@ class LlmHttpTransport:
                     return self._read_bounded_response(resp, max_bytes=bounded_limit, cancel=cancel)
             else:
                 read = resp.read
-            if cancel is not None and self._persistent_conn is not None:
-                raw_bytes: bytes = self._run_abortable(self._persistent_conn, cancel, name="http-read", fn=read)
+            conn = self._persistent_conn
+            if cancel is not None and conn is not None:
+                raw_bytes: bytes = self._run_abortable(conn, cancel, name="http-read", fn=read)
                 return raw_bytes
-            return read()
+            raw_bytes = read()
+            self._raise_if_stopped(cancel)
+            return raw_bytes
 
         def dispatch(current_body: Any) -> tuple[Literal["again", "done"], Any]:
             nonlocal method, path, wire_headers, redirects_followed, current_model, wire_secrets

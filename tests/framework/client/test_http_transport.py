@@ -1248,3 +1248,31 @@ def test_drop_stopped_connection_non_current_keeps_saved_socket():
     transport.close()
 
     saved.shutdown.assert_called_once()
+
+
+def test_exchange_stop_during_unbounded_read_checks_stop_before_parsing_json():
+    transport = LlmHttpTransport(lambda: "https://example.invalid", lambda: 5)
+    cancel = SendCancellation()
+    response = MagicMock()
+    response.status = 200
+    response.reason = "OK"
+    response.getheader.return_value = None
+
+    def read_body() -> bytes:
+        cancel.cancel()
+        return b""
+
+    response.read.side_effect = read_body
+
+    with pytest.raises(NetworkError) as err:
+        transport.exchange(
+            "POST",
+            "/v1/chat/completions",
+            b"{}",
+            {},
+            sender=lambda *_a, **_kw: response,
+            parse_json=True,
+            cancel=cancel,
+        )
+
+    assert err.value.code == "STOPPED"

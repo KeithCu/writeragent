@@ -800,15 +800,27 @@ class LlmClient:
                         except CONNECTION_ERRORS as exc:
                             if not (content_finished or last_finish_reason):
                                 raise
-                            log.info(
-                                "streaming_loop: ignoring tail error after completion (%s): %s",
-                                type(exc).__name__,
-                                exc,
-                            )
+                            if not self._stop_latched(active):
+                                log.info(
+                                    "streaming_loop: ignoring tail error after completion (%s): %s",
+                                    type(exc).__name__,
+                                    exc,
+                                )
                             tail_broken = True
                             return
 
                 for payload in _iter_payloads():
+                    # stop() cancels the scope and closes the socket, which can
+                    # leave buffered SSE lines or a half-received JSON line.
+                    # Check Stop before parsing so a cut line is not logged as a
+                    # decode error and buffered lines do not reach on_content.
+                    if self._stop_latched(active):
+                        log.debug("streaming_loop: Stop requested.")
+                        last_finish_reason = "stop"
+                        # Close connection immediately on stop so response.read() does not block.
+                        self.close_connection()
+                        break
+
                     if payload == "[DONE]":
                         log.info("streaming_loop: [DONE] received")
                         content_finished = True
@@ -852,16 +864,6 @@ class LlmClient:
 
                     if content_finished:
                         continue
-
-                    # stop() cancels the scope and closes the socket, but http.client
-                    # can already have buffered SSE lines. Checking is_cancelled here
-                    # avoids parsing buffered lines and passing them to on_content.
-                    if self._stop_latched(active):
-                        log.debug("streaming_loop: Stop requested.")
-                        last_finish_reason = "stop"
-                        # Close connection immediately on stop so response.read() does not block.
-                        self.close_connection()
-                        break
 
                     # Check for mid-stream provider error objects inside a 200 stream.
                     stream_err = stream_error_message(chunk)
@@ -1049,8 +1051,10 @@ class LlmClient:
                             log.debug("Consumed extra %d bytes after loop", len(remaining))
                     except Exception:
                         log.debug("stream trailing read failed", exc_info=True)
-                    # Honor Connection: close so we don't try to reuse when the server closed.
-                    self._close_if_connection_close(response)
+                        self.close_connection()
+                    else:
+                        # Honor Connection: close so we don't try to reuse when the server closed.
+                        self._close_if_connection_close(response)
                 else:
                     self.close_connection()
             if slot["pending"] is not None:
@@ -1323,11 +1327,11 @@ class LlmClient:
             tool_calls = coalesce_split_tool_calls(tool_calls) or None
             if stream and tool_calls is not None and log.isEnabledFor(logging.DEBUG):
                 log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
-        if last_finish_reason == "stop" and tool_calls:
-            if request_cancelled:
-                tool_calls = None
-            else:
-                last_finish_reason = "tool_calls"
+        if request_cancelled:
+            tool_calls = None
+            last_finish_reason = "stop"
+        elif last_finish_reason == "stop" and tool_calls:
+            last_finish_reason = "tool_calls"
 
         if content:
             cleaned = strip_leaked_chat_template_control_tokens(content)
