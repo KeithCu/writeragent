@@ -147,6 +147,8 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 
 [`test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) uses the same runner to send requests from one to four real `LlmClient`s to a local HTTP server that answers, returns 429/503/529/500, resets, cuts the reply, delays or stalls, with Stop on some clients. `WRITERAGENT_BUSY_ORDERS=100` runs more seeds and `WRITERAGENT_BUSY_SEED=17` repeats one. A repeat is close but not exact, because real sockets add timing noise. The seeded orders run in the nightly tier.
 
+[`test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) runs the real MCP HTTP server against two to eight clients that leave, reset, send half a request or cancel. [`test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) runs the real MCP client against a pretend server that fails, restarts and forgets sessions. `WRITERAGENT_MCP_ORDERS=<n>` runs more seeds and `WRITERAGENT_MCP_SEED=<n>` repeats one, for both files.
+
 ## The files
 
 | | |
