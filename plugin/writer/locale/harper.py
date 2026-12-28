@@ -449,11 +449,15 @@ class HarperRuntime:
         lint_text = normalize_spaces_1to1(text)
         error_count = 0
         try:
+            # After two failed lints of this text, the next stall is the last
+            # try: keep published diagnostics even if codeAction fails.
+            keep_errors = self.failed_lints[text] >= _MAX_LINT_FAILURES - 1
             results = client.lint(
                 lint_text,
                 bcp47=bcp47,
                 deadline=deadline,
                 cancel_event=cancel_event,
+                keep_errors_without_suggestions=keep_errors,
             )
             # Harper diagnostics map against `lint_text`, the text actually
             # sent to Harper. Mapping against the original `text` misaligns
@@ -833,6 +837,7 @@ class HarperLSClient:
         *,
         deadline: float | None = None,
         cancel_event: threading.Event | None = None,
+        keep_errors_without_suggestions: bool = False,
     ) -> list[Any]:
         # One lint at a time: HarperRuntime.lint_now holds runtime.lock across this call.
         if deadline is None:
@@ -852,7 +857,17 @@ class HarperLSClient:
             try:
                 self._sync_document(text, version)
                 diagnostics = self._collect_diagnostics(version, deadline)
-                return [{"diagnostic": diag, "suggestions": self._suggestions_for_diagnostic(diag, deadline)} for diag in diagnostics]
+                try:
+                    return [{"diagnostic": diag, "suggestions": self._suggestions_for_diagnostic(diag, deadline)} for diag in diagnostics]
+                except Exception:
+                    if not keep_errors_without_suggestions:
+                        raise
+                    # Diagnostics already arrived. Dropping them here would
+                    # cache a give-up with no errors and Writer would paint
+                    # no underline for this sentence.
+                    log.exception("[harper] suggestion fetch failed on last try; keeping errors without suggestions")
+                    self.close()
+                    return [{"diagnostic": diag, "suggestions": []} for diag in diagnostics]
             except Exception:
                 log.exception("[harper] Exception during linting, closing client")
                 self.close()

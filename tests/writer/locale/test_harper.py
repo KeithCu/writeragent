@@ -1452,6 +1452,29 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
     assert len(ensure_jobs) == 4
 
 
+def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list[str]) -> None:
+    """After two stalled suggestion fetches, the last try keeps the underline without suggestions."""
+    sentence = "this is text."
+    results: list[dict[str, Any] | None] = []
+    for _ in range(3):
+        client = _bare_harper_client()
+        _publish_one_diagnostic(client)
+        client.stdout_queue.put(None)
+        with patch.object(client, "_write", lambda _payload: None):
+            _ready_runtime(client)
+            results.append(harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()))
+    assert results[0] is None
+    assert results[1] is None
+    last = results[2]
+    assert last is not None
+    assert last.get("gave_up") is not True
+    errors = last["errors"]
+    assert len(errors) == 1
+    assert errors[0]["wrong"] == "this"
+    assert errors[0]["suggestions"] == []
+    assert errors[0]["correct"] == ""
+
+
 def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
     mock_client = MagicMock()
     mock_client.is_alive.return_value = True
@@ -1523,6 +1546,37 @@ def test_lint_code_action_timeout_raises() -> None:
     with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
         client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
     assert "textDocument/codeAction" in sent
+    assert client.proc is None
+
+
+def test_lint_last_try_eof_keeps_errors_without_suggestions() -> None:
+    """On the last try, EOF during codeAction still returns the published diagnostic."""
+    client = _bare_harper_client()
+    _publish_one_diagnostic(client)
+    client.stdout_queue.put(None)
+    with patch.object(client, "_write", lambda _payload: None):
+        results = client.lint("this is text.", bcp47="en-US", keep_errors_without_suggestions=True)
+    assert len(results) == 1
+    assert results[0]["diagnostic"]["code"] == "SentenceCapitalization"
+    assert results[0]["suggestions"] == []
+    assert client.proc is None
+
+
+def test_lint_last_try_code_action_timeout_keeps_errors_without_suggestions() -> None:
+    """On the last try, a codeAction timeout still returns the published diagnostic."""
+    client = _bare_harper_client()
+    _publish_one_diagnostic(client)
+    sent: list[str] = []
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])):
+        results = client.lint(
+            "this is text.",
+            bcp47="en-US",
+            deadline=time.monotonic() + 0.5,
+            keep_errors_without_suggestions=True,
+        )
+    assert "textDocument/codeAction" in sent
+    assert len(results) == 1
+    assert results[0]["suggestions"] == []
     assert client.proc is None
 
 
