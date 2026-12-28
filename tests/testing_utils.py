@@ -32,13 +32,15 @@ from unittest.mock import MagicMock, patch
 # plugin.tests.testing_utils; alias both so keeper/pool state is shared.
 def _register_testing_utils_aliases() -> None:
     this = sys.modules[__name__]
-    # Parent packages must exist before the dotted names are injected
-    # Import order: parent packages must exist before dotted names land in sys.modules.
-    import plugin.tests  # noqa: F401
-    import tests  # noqa: F401
+    # sys.modules alone is not enough: pytest monkeypatch walks parent
+    # attributes. The first import may be either dotted name, so bind both.
+    import plugin.tests as plugin_tests
+    import tests as tests_pkg
 
-    for name in ("plugin.tests.testing_utils", "tests.testing_utils"):
-        sys.modules[name] = this
+    sys.modules["plugin.tests.testing_utils"] = this
+    sys.modules["tests.testing_utils"] = this
+    plugin_tests.testing_utils = this
+    tests_pkg.testing_utils = this
 
 
 _register_testing_utils_aliases()

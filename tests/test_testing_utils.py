@@ -6,6 +6,8 @@
 
 from pathlib import Path
 from unittest.mock import MagicMock
+import subprocess
+import sys
 import weakref
 
 import pytest
@@ -360,6 +362,37 @@ def test_testing_utils_identity_when_tests_name_imported_first():
         assert tests_tu._STATE.keeper_doc is keeper_doc
     finally:
         plugin_tu.set_harness_keeper_uid("")
+
+
+def test_alias_import_binds_parent_packages_for_monkeypatch():
+    """First import of either dotted name must attach the module on both parents.
+
+    CI run 52251712135 failed ``monkeypatch.setattr("plugin.tests.testing_utils...")``
+    after collection imported ``tests.testing_utils`` first: the alias lived in
+    ``sys.modules`` but ``plugin.tests`` had no ``testing_utils`` attribute.
+    """
+    code = """
+import plugin.tests
+import tests
+import tests.testing_utils as tests_tu
+import tests.doc_stubs as tests_stubs
+assert plugin.tests.testing_utils is tests_tu
+assert tests.testing_utils is tests_tu
+assert plugin.tests.doc_stubs is tests_stubs
+assert tests.doc_stubs is tests_stubs
+import plugin.tests.testing_utils as plugin_tu
+import plugin.tests.doc_stubs as plugin_stubs
+assert plugin_tu is tests_tu
+assert plugin_stubs is tests_stubs
+from _pytest.monkeypatch import derive_importpath
+derive_importpath("plugin.tests.testing_utils.pid_is_alive", True)
+derive_importpath("tests.testing_utils.pid_is_alive", True)
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        check=True,
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
 
 
 @pytest.mark.parametrize(

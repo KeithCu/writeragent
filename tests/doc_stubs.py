@@ -13,11 +13,15 @@ from plugin.calc.address_utils import index_to_column, quote_sheet_name
 
 def _register_doc_stubs_aliases() -> None:
     this = sys.modules[__name__]
-    import plugin.tests  # noqa: F401
-    import tests  # noqa: F401
+    # Same parent-attribute bind as testing_utils: sys.modules alone leaves
+    # plugin.tests.doc_stubs missing from getattr walks.
+    import plugin.tests as plugin_tests
+    import tests as tests_pkg
 
-    for name in ("plugin.tests.doc_stubs", "tests.doc_stubs"):
-        sys.modules[name] = this
+    sys.modules["plugin.tests.doc_stubs"] = this
+    sys.modules["tests.doc_stubs"] = this
+    plugin_tests.doc_stubs = this
+    tests_pkg.doc_stubs = this
 
 
 _register_doc_stubs_aliases()

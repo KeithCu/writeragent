@@ -19,7 +19,7 @@ from typing import Any, IO
 from plugin.framework import config as config_mod
 from plugin.framework import config_schema
 from scripts.generate_manifest import load_sorted_modules
-from tests.testing_utils import pid_is_alive
+from plugin.tests.testing_utils import pid_is_alive
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _WORKERS = 4
