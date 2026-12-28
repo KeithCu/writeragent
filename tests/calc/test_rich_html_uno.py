@@ -988,6 +988,19 @@ def test_insert_cell_html_keeps_uniform_bold_and_escapement_uno(ctx, doc):
     assert leak.getString() == "aa bb cc"
     assert all(p.getPropertyValue("CharEscapement") == 0 for p in _cell_portions(leak))
 
+    # Mixed text that starts with a number takes the XText branch and keeps the date format.
+    dated = sheet.getCellByPosition(0, 44)
+    dated.FormulaLocal = "2024-03-04"
+    dated_shown = dated.getString()
+    dated_format = dated.getPropertyValue("NumberFormat")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A45", "html": "<b>5</b> apples"})
+    assert res.get("status") == "ok", res
+    assert dated.getString() == "5 apples"
+    assert dated.getPropertyValue("NumberFormat") == dated_format
+    doc.getUndoManager().undo()
+    assert dated.getString() == dated_shown
+    assert dated.getPropertyValue("NumberFormat") == dated_format
+
     unlocked = uno.createUnoStruct("com.sun.star.util.CellProtection")
     unlocked.IsLocked = False
     protected = sheet.getCellByPosition(0, 43)

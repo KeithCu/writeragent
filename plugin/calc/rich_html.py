@@ -448,6 +448,14 @@ def _write_paragraph_into_cell(
             cell.setPropertyValue("FormulaLocal", raw_text)
             _apply_detected_format(doc, uno_ctx, cell, raw_text)
             return
+    # Each insertString stores the cell. While the stored text is still a number
+    # such as "5", ScDocFunc::SetStringCell (sc/source/ui/docshell/docfunc.cxx)
+    # calls ScColumn::ParseString (sc/source/core/data/column3.cxx) with
+    # setTextInput(), which applies the Text format without an undo action.
+    # Setting NumberFormat first and putting the old format back afterwards
+    # records both changes, so Undo restores the prior format.
+    kept_format = direct_para_values(cell, ("NumberFormat",))
+    cell.setPropertyValue("NumberFormat", CellManipulator(CalcBridge(doc)).number_format_key("@"))
     cell_text = cell.getText()
     cursor = cell_text.createTextCursor()
     cursor.gotoStart(False)
@@ -480,6 +488,10 @@ def _write_paragraph_into_cell(
     if cursor.getString():
         cursor.setString("")
     _apply_link_look(cell, portions)
+    if kept_format:
+        cell.setPropertyValue("NumberFormat", kept_format["NumberFormat"])
+    else:
+        cell.setPropertyToDefault("NumberFormat")
     # After the link look: a cell holding only a link would otherwise take the
     # link's color and underline as its own. This also puts whole-text bold,
     # color or size back when Calc stored that styling on the cell.
