@@ -374,10 +374,8 @@ def test_start_stt_worker_runs_on_done_under_send_scope(tmp_path, failed: bool):
 
 
 def test_start_stt_worker_runs_parked_close_after_on_done(tmp_path):
-    from plugin.framework.async_stream import clear_drain_capture
     from plugin.framework.send_cancellation import SendCancellation
 
-    clear_drain_capture()
     wav = tmp_path / "fallback_parked.wav"
     wav.write_bytes(b"RIFF")
 
@@ -413,10 +411,8 @@ def test_start_stt_worker_runs_parked_close_after_on_done(tmp_path):
 
 
 def test_start_stt_worker_runs_parked_close_when_on_done_raises(tmp_path):
-    from plugin.framework.async_stream import clear_drain_capture
     from plugin.framework.send_cancellation import SendCancellation
 
-    clear_drain_capture()
     wav = tmp_path / "fallback_parked_err.wav"
     wav.write_bytes(b"RIFF")
 

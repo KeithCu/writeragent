@@ -570,7 +570,7 @@ class ToolCallingMixin:
             # so a mid-send combobox change marks this model, not the new one.
             started.text_model = str(api_config.get("model") or "") or None
             started.endpoint = client.endpoint()
-        if started is None or started.session is None:
+        if started is None:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
             self._abort_before_user_row(
@@ -590,6 +590,8 @@ class ToolCallingMixin:
             return
 
         self._panel._set_status(_("Reading document..."))
+        # running_turn checked can_write, so session is non-None.
+        assert started.session is not None
         turn_session = started.session
         try:
             # Capture the Writer selection on the UI thread at Send so a caret
