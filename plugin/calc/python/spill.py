@@ -1182,9 +1182,10 @@ def write_spill_after_recalc(
 def adopt_copied_spills(ctx: Any, doc: Any, state: WorkbookState, code: str, origins: list[FormulaOrigin]) -> None:
     """Give a copied =PY() cell a record for the spill that was copied with it.
 
-    Copying a sheet copies the spilled values but not their record. A cell without a record is
-    such a copy when a cell at the same place on another sheet has the same code and the same
-    remembered values. Equal values anywhere else may be the user's own, so they go through the
+    Copying a sheet copies the spilled values but not their record, so they would
+    block the copy's own spill. A cell without a record is such a copy when a cell
+    at the same place on another sheet has the same code and the same remembered
+    values. Equal values anywhere else may be the user's own, so they go through the
     normal collision check. Call before writing any spill of *code*, while the remembered values
     are still the ones that were copied.
     """

@@ -1674,7 +1674,7 @@ def test_filled_column_records_follow_a_row_insert(monkeypatch: pytest.MonkeyPat
 
 
 def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A copied sheet whose neighbours equal the same-place record of the same code gets that record."""
+    """A copied sheet adopts a same-place record of the same code and values, and leaves other-value, other-code, and other-place cells alone."""
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     sheet1 = CalcSheetStub("Sheet1")
     sheet2 = CalcSheetStub("Sheet2")
@@ -1682,20 +1682,30 @@ def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.
     st = WorkbookState.for_doc(doc)
     assert st is not None
     code = "result = [1, 2]"
+    other_code = "result = [3, 4]"
     sheet1.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
     sheet1.getCellByPosition(1, 0).setValue(10.0)
     st.spills[("Sheet1", 0, 0)] = _seen_record(sheet1, 0, 0, code, 1, 2)
+    sheet1.getCellByPosition(0, 1).setFormula(f'=PY("{code}")')
+    sheet1.getCellByPosition(1, 1).setValue(10.0)
+    st.spills[("Sheet1", 1, 0)] = _seen_record(sheet1, 1, 0, code, 1, 2)
+    sheet1.getCellByPosition(0, 3).setFormula(f'=PY("{other_code}")')
+    sheet1.getCellByPosition(1, 3).setValue(10.0)
+    st.spills[("Sheet1", 3, 0)] = _seen_record(sheet1, 3, 0, other_code, 1, 2)
 
     sheet2.getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
     sheet2.getCellByPosition(1, 0).setValue(10.0)
     sheet2.getCellByPosition(0, 1).setFormula(f'=PY("{code}")')
     sheet2.getCellByPosition(1, 1).setValue(99.0)
+    sheet2.getCellByPosition(0, 3).setFormula(f'=PY("{code}")')
+    sheet2.getCellByPosition(1, 3).setValue(10.0)
     sheet1.getCellByPosition(0, 2).setFormula(f'=PY("{code}")')
     sheet1.getCellByPosition(1, 2).setValue(10.0)
     origins = [
         FormulaOrigin(sheet1, sheet1.getCellByPosition(0, 0), "Sheet1", 0, 0),
         FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 0), "Sheet2", 0, 0),
         FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 1), "Sheet2", 1, 0),
+        FormulaOrigin(sheet2, sheet2.getCellByPosition(0, 3), "Sheet2", 3, 0),
         FormulaOrigin(sheet1, sheet1.getCellByPosition(0, 2), "Sheet1", 2, 0),
     ]
     _spill.adopt_copied_spills(MagicMock(), doc, st, code, origins)
@@ -1703,6 +1713,7 @@ def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.
     assert ("Sheet2", 0, 0) in st.spills
     assert st.spills[("Sheet2", 0, 0)].values == st.spills[("Sheet1", 0, 0)].values
     assert ("Sheet2", 1, 0) not in st.spills
+    assert ("Sheet2", 3, 0) not in st.spills
     assert ("Sheet1", 2, 0) not in st.spills
 
 
