@@ -75,13 +75,12 @@ def test_custom_env_vars_override_seeds_and_replay_command(monkeypatch: pytest.M
 
 def test_run_orders_timeout_names_the_seed() -> None:
     """pytest-timeout raises Failed, which is not an Exception, so the seed must still be named."""
-    from _pytest.outcomes import Failed
 
     def timed_out(run: OrderRun) -> None:
         run.record("started")
-        raise Failed("Timeout (>1.0s) from pytest-timeout.")
+        raise pytest.fail.Exception("Timeout (>1.0s) from pytest-timeout.")
 
-    with pytest.raises(OrderFailure, match="seed=42") as exc_info:
+    with pytest.raises(pytest.fail.Exception, match="seed=42") as exc_info:
         run_orders(timed_out, [42], respect_env=False)
     assert "Timeout (>1.0s) from pytest-timeout." in str(exc_info.value)
 

@@ -892,7 +892,9 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
             cursor.merge(False)
         except Exception:
             pass
-        cursor.clearContents(_CALC_CLEAR_ALL)
+        # The used area can leave out cells that have only a conditional format or other
+        # direct formatting, so the whole sheet is cleared.
+        sheet.clearContents(_CALC_CLEAR_ALL)
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents done")
     except Exception:
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents fallback start")

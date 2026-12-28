@@ -201,7 +201,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report (including the seed when pytest times out), `planted`, `record_started_pids`, and `kill_live_pids` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report (the seed is named when pytest times out with the `signal` method, the `pyproject.toml` default for a direct pytest run; `make pytest` uses `thread`, which ends the process without naming it), `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
 | [`acp_sim.py`](../../tests/harness/acp_sim.py) | the pretend ACP agent CLI and its pipes, and the checks after each ACP order run |
 | [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |

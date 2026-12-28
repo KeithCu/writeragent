@@ -385,6 +385,7 @@ def test_reset_basic_calc_clears_conditional_formats_outside_fixture_uno(ctx: An
             for addr in fmt.getPropertyValue("Range").getRangeAddresses()
         ]
         assert leftover == [(1, 1, 1, 3)], leftover
+        assert sales.getCellRangeByName("Z20").getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE"
 
 
 @native_test

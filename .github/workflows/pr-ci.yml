@@ -170,8 +170,11 @@ jobs:
         if: ${{ inputs.test_mock_sidebar != true }}
         timeout-minutes: 20
         # TYPECHECK_FULL=1 is required: make typecheck ignores CI=true, so PR CI must ask for the full run.
+        run: TYPECHECK_FULL=1 make typecheck
+
+      - name: Check docs/OPEN.md is current
+        if: ${{ inputs.test_mock_sidebar != true }}
         run: |
-          TYPECHECK_FULL=1 make typecheck
           if [ -x .venv/bin/python ]; then
             PY=.venv/bin/python
           else

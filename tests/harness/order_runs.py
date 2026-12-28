@@ -20,6 +20,8 @@ import sys
 import textwrap
 from typing import Any
 
+import pytest
+
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from tests.harness.thread_scheduler import Scheduler
 
@@ -196,15 +198,16 @@ def run_orders(
         run = OrderRun(seed=seed)
         try:
             scenario(run)
-        except BaseException as exc:
-            # pytest-timeout ends the test with pytest.fail, which raises Failed.
-            # Failed is a BaseException, so Exception alone would drop the seed.
-            if not isinstance(exc, Exception) and type(exc).__name__ != "Failed":
-                raise
+        except (Exception, pytest.fail.Exception) as exc:
+            # pytest-timeout's signal method (the pyproject.toml default for a direct
+            # pytest run) raises Failed, so the seed is named. make pytest uses thread,
+            # which ends the process without naming it.
             msg = (
                 f"Order failed on seed={seed}\n"
                 f"Failed check: {type(exc).__name__}: {exc}\n"
                 f"{format_order_diagnostics(run)}\n"
                 f"Replay: {_replay_command(seed, replay, seed_env=seed_env)}"
             )
+            if isinstance(exc, pytest.fail.Exception):
+                raise pytest.fail.Exception(msg) from exc
             raise OrderFailure(msg) from exc
