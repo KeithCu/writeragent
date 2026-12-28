@@ -17,6 +17,7 @@ from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 import contextvars
+from dataclasses import dataclass
 import gc
 import json
 import logging
@@ -26,17 +27,17 @@ from typing import Any
 from unittest.mock import patch
 
 from plugin.audio import stt_service
+from plugin.chatbot import compaction
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, ChatSession
+from plugin.chatbot.compaction import CompactResult
 from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
 from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
 from plugin.chatbot.send_state import SendEvent, SendEventKind
 from plugin.doc.peer_message import PeerPendingTurn, peer_queue, schedule_peer_turn
-from plugin.framework import async_drain_guard, async_stream, blocking_wait, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
+from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
 from plugin.framework.async_stream import set_drain_scheduler_override
 from plugin.framework.client import model_fetcher
-from plugin.framework.errors import BlockingWaitStopped
-from plugin.framework.llm_lanes import llm_request_lane
 from plugin.framework.queue_executor import MainThread, Policy, main
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, is_cancelled
 from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
@@ -328,6 +329,7 @@ class SendRecord:
         self.requests: list[list[dict[str, Any]]] = []
         self.cleared = False
         self.expected_answer: str | None = None
+        self.tool_failed = False
         self.is_voice = is_voice
         self.voice_failed = False
         self.voice_transcribed = False
@@ -354,6 +356,7 @@ class SelectionRunRecord:
         self.tasks = tasks
         self.finish_count = 0
         self.stopped_seq: int | None = None
+        self.drain_owner_at_start: str | None = None
 
 
 class Chat:
@@ -380,7 +383,6 @@ class Chat:
         self.sends: list[SendRecord] = []
         self.current_send: SendRecord | None = None
         self.closed = False
-        self.closed_at: float | None = None
         self.closed_seq: int | None = None
         self.active_selection: SelectionRunRecord | None = None
 
@@ -511,14 +513,14 @@ class FakeLlmClient:
         if (cancel is not None and cancel.is_cancelled()) or self.stopped():
             return stopped
         want_tools = self.world.sched.choose(3, "want_tools") != 0
-        if self.world.scenario == "approval":
+        if self.world.spec.force_web_tool:
             want_tools = True
         tool_calls = None
         if want_tools:
             n_tools = 1 + self.world.sched.choose(3, "n_tools")
             tool_calls = []
             for t_idx in range(n_tools):
-                if self.world.scenario == "approval":
+                if self.world.spec.force_web_tool:
                     name = "web_research"
                 else:
                     name = _TOOL_NAMES[self.world.sched.choose(len(_TOOL_NAMES), "tool_name")]
@@ -574,7 +576,7 @@ class _WebResearchTool(ToolBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         query = str(kwargs.get("query") or "")
         world = ctx.doc.chat.world
-        if world.scenario in ("web", "web_approval"):
+        if ctx.doc.chat.mode == "web_research":
             send = world.send_for_scope(ctx.send_cancellation) or ctx.doc.chat.current_send
             pause = _PAUSE_SEC[world.sched.choose(len(_PAUSE_SEC), "web_pause")]
             if pause > 0.0:
@@ -593,6 +595,8 @@ class _WebResearchTool(ToolBase):
             if pause2 > 0.0:
                 world.sched.sleep(pause2)
             if world.sched.choose(5, "web_error") == 0:
+                if send is not None:
+                    send.tool_failed = True
                 raise RuntimeError("web search failed")
             answer = f"web-{0 if send is None else send.send_id} {query}"
             if send is not None:
@@ -637,6 +641,8 @@ class _ImageGenerateTool(ToolBase):
         if ctx.status_callback is not None:
             ctx.status_callback("Generating image...")
         if world.sched.choose(5, "image_error") == 0:
+            if send is not None:
+                send.tool_failed = True
             raise RuntimeError("image generation failed")
         main.call(lambda: ctx.doc.note_edit(f"img:{prompt}"))
         note = f"img-{0 if send is None else send.send_id} {prompt}"
@@ -678,9 +684,10 @@ def _openai_schemas(**kwargs: Any) -> list[dict[str, Any]]:
 class ChatWorld:
     """One seeded chat-sidebar run: VCL loop, chats, model, and recorded trace."""
 
-    def __init__(self, run: OrderRun, sched: Scheduler, *, scenario: str, fresh_context: bool) -> None:
+    def __init__(self, run: OrderRun, sched: Scheduler, *, scenario: str, spec: _ScenarioSpec, fresh_context: bool) -> None:
         self.run = run
         self.scenario = scenario
+        self.spec = spec
         self.fresh_context = fresh_context
         self.sched = sched
         self.chats: dict[str, Chat] = {}
@@ -830,43 +837,49 @@ def _patch_imports(approval: bool, *, rich_text: bool = False, chat_world: ChatW
         send.voice_transcribed = True
         return spoken
 
+    def fake_global_get_config(key: str) -> Any:
+        # run_slash_compact_sync reads chat_compaction_enabled via plugin.framework.config.get_config;
+        # tool_loop keeps False through its own patched get_config so automatic compaction stays off.
+        if key == "chat_compaction_enabled":
+            return True
+        return fake_get_config(key)
+
     def fake_prepare_compact(host: Any, ctx: Any) -> tuple[Any, list[Any]]:
         del ctx
         return (host.client, [])
 
-    def fake_run_compact_sync(
-        *,
-        focus: str,
+    def fake_compact_session(
         session: Any,
-        cancel: SendCancellation | None,
         client: Any,
-        tools: list[Any],
-    ) -> tuple[str, Any]:
-        del focus, session, tools
+        *,
+        window: int | None,
+        tools: Any = None,
+        max_tokens: int | None = None,
+        cancel: SendCancellation | None = None,
+        force: bool = False,
+        status_callback: Any = None,
+        focus: str | None = None,
+    ) -> CompactResult:
+        del session, window, tools, max_tokens, force, status_callback, focus
         world_ref = client.world
-        if is_cancelled(cancel):
-            return ("\nCompaction cancelled.\n", "stopped")
         delay = _COMPACT_SEC[world_ref.sched.choose(len(_COMPACT_SEC), "compact_delay")]
-        try:
-            with llm_request_lane():
-                if delay > 0.0:
-                    if cancel is not None:
-                        waiter = world_ref.sched.threading_facade(passthrough=True).Event()
-                        cancel.register_on_cancel(waiter.set)
-                        try:
-                            waiter.wait(delay)
-                        finally:
-                            cancel.unregister_on_cancel(waiter.set)
-                    else:
-                        world_ref.sched.sleep(delay)
-        except BlockingWaitStopped:
-            return ("\nCompaction cancelled.\n", "stopped")
+        if delay > 0.0:
+            if cancel is not None:
+                waiter = world_ref.sched.threading_facade(passthrough=True).Event()
+                cancel.register_on_cancel(waiter.set)
+                try:
+                    waiter.wait(delay)
+                finally:
+                    cancel.unregister_on_cancel(waiter.set)
+            else:
+                world_ref.sched.sleep(delay)
         if is_cancelled(cancel):
-            return ("\nCompaction cancelled.\n", "stopped")
-        return ("\nConversation compacted.\n", "ready")
+            return CompactResult(compacted=False, reason="aborted")
+        return CompactResult(compacted=True, reason="ok")
 
     patches = [
-        patch("plugin.framework.config.get_config", fake_get_config),
+        patch("plugin.framework.config.get_config", fake_global_get_config),
+        patch.object(config_mod, "fill_api_key", fake_fill),
         patch.object(tool_loop, "get_config", fake_get_config),
         patch.object(tool_loop, "get_api_config", fake_get_api_config),
         patch.object(tool_loop, "get_current_endpoint", lambda: "http://sim.invalid"),
@@ -889,8 +902,10 @@ def _patch_imports(approval: bool, *, rich_text: bool = False, chat_world: ChatW
         patch.object(model_fetcher, "get_text_model", lambda: "sim-model"),
         patch.object(model_fetcher, "get_stt_model", lambda: ""),
         patch.object(model_fetcher, "has_native_audio", lambda *a, **k: False),
+        patch.object(model_fetcher, "resolve_context_window", lambda _client: 32_768),
         patch.object(slash_commands, "prepare_slash_compact_on_ui_thread", fake_prepare_compact),
-        patch.object(slash_commands, "run_slash_compact_sync", fake_run_compact_sync),
+        patch.object(compaction, "compact_session", fake_compact_session),
+        patch.object(compaction, "auth_line_for_client", lambda _client: None),
         patch.object(panel_mod, "update_activity_state", lambda *a, **k: None),
         patch.object(tool_loop, "update_activity_state", lambda *a, **k: None),
         patch.object(llm_lanes, "config", type("Cfg", (), {"get_config": staticmethod(fake_get_config)})()),
@@ -979,6 +994,8 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
     orig_peer = listener._do_send_extracted_peer
 
     def _tracked_peer(query_text: str) -> None:
+        # Peer turns spawn their worker synchronously inside _do_send_extracted_peer,
+        # so the SendRecord and scope must exist before the call runs.
         send = _start_send_record(chat, query_text, scope=listener._send_cancellation, is_peer=True)
         world.record(f"t={world.sched.now:.3f} {chat.letter} PeerStart {query_text!r} send={send.send_id}")
         orig_peer(query_text)
@@ -988,6 +1005,8 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
     orig_close = listener._close_turn_ui
 
     def _tracked_close(*, speak: bool) -> None:
+        # A closed panel or peer turn has no later click calling _wait_idle,
+        # so ended_at must be stamped here or Chat.idle() never turns true for it.
         closing = chat.current_send
         try:
             orig_close(speak=speak)
@@ -1112,7 +1131,6 @@ def _close_panel(chat: Chat) -> None:
     listener = chat.listener
     assert listener is not None
     chat.closed = True
-    chat.closed_at = chat.world.sched.now
     chat.closed_seq = chat.world.next_seq()
     _note_click(chat, "Disposing")
     chat.doc.notify_disposing()
@@ -1149,6 +1167,7 @@ def _start_selection(chat: Chat, sel_run: SelectionRunRecord, ctx: FakeContext) 
         sel_run.finish_count += 1
         end_selection_cancel(arm)
 
+    sel_run.drain_owner_at_start = async_drain_guard.get_drain_owner()
     try:
         stream_completion_tasks(ctx, client, tasks, prepare_task, on_finished, cancel=arm.scope)
     except BaseException:
@@ -1368,8 +1387,19 @@ def _count_piece(haystack: str, piece: str) -> int:
         pos = found + len(token)
 
 
+def _overlaps_other_chat(world: ChatWorld, send: SendRecord) -> bool:
+    assert send.ended_at is not None
+    return any(
+        other.chat is not send.chat
+        and other.ended_at is not None
+        and other.started_at <= send.ended_at
+        and send.started_at <= other.ended_at
+        for other in world.sends
+    )
+
+
 def check_world(world: ChatWorld) -> None:
-    """Run the seven quiet-state checks. Failures include clicks, requests, edits, and rows."""
+    """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
 
     def fail(msg: str) -> None:
         raise AssertionError(f"{msg}\n{world.diagnostics()}")
@@ -1396,18 +1426,18 @@ def check_world(world: ChatWorld) -> None:
             fail(f"chat {chat.letter} still has an approval card")
         if listener._stt_inflight:
             fail(f"chat {chat.letter} still has STT in flight")
+        for edit in chat.doc.edits:
+            send_id = edit["send_id"]
+            if send_id is None:
+                fail(f"edit {edit['text']!r} was not attributed to a send")
+            send = next((s for s in chat.sends if s.send_id == send_id), None)
+            if send is None:
+                fail(f"edit {edit['text']!r} on {chat.letter} ran under another chat's send {send_id}")
+            if chat.closed and chat.closed_seq is not None and edit["started_seq"] > chat.closed_seq:
+                fail(f"edit {edit['text']!r} started after panel {chat.letter} closed")
+            if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
+                fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
         if chat.closed:
-            for edit in chat.doc.edits:
-                send_id = edit["send_id"]
-                if send_id is None:
-                    fail(f"edit {edit['text']!r} was not attributed to a send")
-                send = next((s for s in chat.sends if s.send_id == send_id), None)
-                if send is None:
-                    fail(f"edit {edit['text']!r} on {chat.letter} ran under another chat's send {send_id}")
-                if chat.closed_seq is not None and edit["started_seq"] > chat.closed_seq:
-                    fail(f"edit {edit['text']!r} started after panel {chat.letter} closed")
-                if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
-                    fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
             continue
         send_model = listener.send_control.getModel()
         stop_model = listener.stop_control.getModel()
@@ -1520,10 +1550,11 @@ def check_world(world: ChatWorld) -> None:
                     if isinstance(content, str) and "SendCancelled" in content:
                         fail(f"tool {call_id!r} failed with SendCancelled")
             # Tool lines stay as open rows in history. Only a leftover last
-            # open row means the turn never closed (except a stopped or failed voice take).
+            # open row means the turn never closed (except when the latest voice take stopped or failed).
             if msg.get(OPEN_TRANSCRIPT) and idx == len(messages) - 1:
                 content = str(msg.get("content") or "")
-                voice_ok = any(s.is_voice and (s.stopped_at is not None or s.voice_failed) for s in live_sends)
+                last_voice = next((s for s in reversed(live_sends) if s.is_voice), None)
+                voice_ok = last_voice is not None and (last_voice.stopped_at is not None or last_voice.voice_failed)
                 if not (voice_ok and "[Transcribing]" in content):
                     fail("open transcript row still last at the end")
 
@@ -1542,11 +1573,20 @@ def check_world(world: ChatWorld) -> None:
                 answers = [m for m in later if m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT)]
                 if len(answers) != 1:
                     fail(f"{chat.mode} send {send.send_id} has {len(answers)} answer rows")
+                answer_text = str(answers[0].get("content") or "")
                 if send.expected_answer is not None:
                     if stored.count(send.expected_answer) != 1:
                         fail(f"{chat.mode} send {send.send_id} answer {send.expected_answer!r} stored {stored.count(send.expected_answer)} times")
-                    if send.expected_answer not in str(answers[0].get("content") or ""):
+                    if send.expected_answer not in answer_text:
                         fail(f"{chat.mode} send {send.send_id} answer row does not hold {send.expected_answer!r}")
+                elif send.tool_failed:
+                    continue
+                else:
+                    # run_async_worker_with_drain (plugin/framework/async_stream.py:1217)
+                    # refuses a nested drain while another chat already owns the UI pump.
+                    refused = "Nested stream drain while" in answer_text and _overlaps_other_chat(world, send)
+                    if not refused:
+                        fail(f"{chat.mode} send {send.send_id} produced neither an answer nor a chosen tool failure (got {answer_text!r})")
 
         for send in chat.sends:
             for req in send.requests:
@@ -1556,16 +1596,6 @@ def check_world(world: ChatWorld) -> None:
                         fail("request has two user messages in a row")
                 if roles and roles[-1] == "assistant":
                     fail("request ends with the assistant's own answer")
-
-        for edit in chat.doc.edits:
-            send_id = edit["send_id"]
-            if send_id is None:
-                fail(f"edit {edit['text']!r} was not attributed to a send")
-            send = next((s for s in chat.sends if s.send_id == send_id), None)
-            if send is None:
-                fail(f"edit {edit['text']!r} on {chat.letter} ran under another chat's send {send_id}")
-            if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
-                fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
 
         if chat.sends:
             last_send = chat.sends[-1]
@@ -1587,16 +1617,27 @@ def check_world(world: ChatWorld) -> None:
     for sel in world.selection_runs:
         if sel.finish_count != 1:
             fail(f"Edit Selection {sel.run_id} finished {sel.finish_count} times")
-        for task in sel.tasks:
+        for task_idx, task in enumerate(sel.tasks):
+            if task.errored:
+                # run_async_worker_with_drain (plugin/framework/async_stream.py:1217)
+                # refuses a nested drain while another chat already owns the UI pump.
+                # Only task 0 can hit that; later tasks wait for drain idle
+                # (plugin/chatbot/selection.py:255) and must never error.
+                if task_idx != 0 or sel.drain_owner_at_start is None:
+                    fail(
+                        f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
+                        f"(idx={task_idx}, drain_owner={sel.drain_owner_at_start!r})"
+                    )
+                continue
             sent = "".join(piece for piece, _seq in task.sent)
             if sel.stopped_seq is None:
-                if not task.errored and task.applied != sent:
+                if task.applied != sent:
                     fail(f"Edit Selection {sel.run_id} task {task.prompt!r} applied {task.applied!r} != sent {sent!r}")
             else:
                 if not sent.startswith(task.applied):
                     fail(f"Edit Selection {sel.run_id} task {task.prompt!r} applied {task.applied!r} is not a prefix of {sent!r}")
                 arrived = "".join(piece for piece, seq in task.sent if seq < sel.stopped_seq)
-                if not task.errored and not task.applied.startswith(arrived):
+                if not task.applied.startswith(arrived):
                     fail(f"Edit Selection {sel.run_id} task {task.prompt!r} applied {task.applied!r} dropped arrived text {arrived!r}")
 
     if world.peer_messages:
@@ -1615,12 +1656,13 @@ def check_world(world: ChatWorld) -> None:
                 fail(f"peer message {peer_text!r} has no answer row")
             later_text = "\n".join(str(m.get("content") or "") for m in later if m.get("role") == "assistant")
             peer_send = next((s for s in peer_chat.sends if s.is_peer and s.question == peer_text), None)
-            if peer_send is not None:
-                for piece in peer_send.text_pieces:
-                    if _find_piece(later_text, piece) < 0:
-                        fail(f"peer message {peer_text!r} answer row is missing its own piece {piece!r}")
+            if peer_send is None:
+                fail(f"peer message {peer_text!r} has no peer send record")
+            for piece in peer_send.text_pieces:
+                if _find_piece(later_text, piece) < 0:
+                    fail(f"peer message {peer_text!r} answer row is missing its own piece {piece!r}")
 
-    if world.scenario == "one_mcp":
+    if world.spec.check_mcp:
         expected = [("mcp", idx) for idx in range(5)]
         if world.mcp_results != expected:
             fail(f"MCP calls returned {world.mcp_results!r}")
@@ -1641,27 +1683,75 @@ def check_world(world: ChatWorld) -> None:
         fail("VCL still has callbacks or clicks")
 
 
-_TWO_CHAT_SCENARIOS = frozenset({
-    "two",
-    "two_calm",
-    "image_and_chat",
-    "voice_two",
-    "compact_two",
-    "selection_and_chat",
-    "peer_both",
-    "peer_a_only",
-    "close_with_chat",
-    "repaint_two",
-})
+@dataclass(frozen=True)
+class _ScenarioSpec:
+    actors: tuple[tuple[str, Callable[[ChatWorld, FakeContext], None]], ...]
+    letters: tuple[str, ...] = ("A",)
+    mode_a: str = "chat"
+    approval: bool = False
+    rich_text: bool = False
+    settle: bool = False
+    discard_batchers: bool = False
+    check_mcp: bool = False
+    force_web_tool: bool = False
+
+
+def _person_actor(
+    letter: str,
+    *,
+    allow_stop: bool = True,
+    approval: bool = False,
+    voice: bool = False,
+    compact: bool = False,
+) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
+    def _run(chat_world: ChatWorld, _ctx: FakeContext) -> None:
+        _person(chat_world.chats[letter], allow_stop=allow_stop, approval=approval, voice=voice, compact=compact)
+
+    return (f"person-{letter}", _run)
+
+
+def _selection_actor(letter: str) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
+    return (f"sel-{letter}", lambda chat_world, ctx: _selection_person(chat_world.chats[letter], ctx))
+
+
+def _closer_actor(letter: str) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
+    return (f"closer-{letter}", lambda chat_world, _ctx: _closer(chat_world.chats[letter]))
+
+
+_MCP_ACTOR: tuple[str, Callable[[ChatWorld, FakeContext], None]] = ("mcp", lambda chat_world, _ctx: _mcp_worker(chat_world))
+_PEER_ACTOR: tuple[str, Callable[[ChatWorld, FakeContext], None]] = ("peer-A-to-B", lambda chat_world, _ctx: _peer_sender(chat_world))
+
+_SCENARIOS: dict[str, _ScenarioSpec] = {
+    "one": _ScenarioSpec(actors=(_person_actor("A"),)),
+    "one_mcp": _ScenarioSpec(actors=(_person_actor("A"), _MCP_ACTOR), check_mcp=True),
+    "two": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B"))),
+    "two_calm": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A", allow_stop=False), _person_actor("B"))),
+    "approval": _ScenarioSpec(approval=True, force_web_tool=True, actors=(_person_actor("A", approval=True),)),
+    "web": _ScenarioSpec(mode_a="web_research", actors=(_person_actor("A"),)),
+    "web_approval": _ScenarioSpec(mode_a="web_research", approval=True, actors=(_person_actor("A", approval=True),)),
+    "image": _ScenarioSpec(mode_a="image", actors=(_person_actor("A"),)),
+    "image_and_chat": _ScenarioSpec(letters=("A", "B"), mode_a="image", actors=(_person_actor("A"), _person_actor("B"))),
+    "voice": _ScenarioSpec(actors=(_person_actor("A", voice=True),)),
+    "voice_two": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A", voice=True), _person_actor("B"))),
+    "compact": _ScenarioSpec(actors=(_person_actor("A", compact=True),)),
+    "compact_two": _ScenarioSpec(letters=("A", "B"), actors=(_person_actor("A", compact=True), _person_actor("B", compact=True))),
+    "selection": _ScenarioSpec(discard_batchers=True, actors=(_selection_actor("A"),)),
+    "selection_and_chat": _ScenarioSpec(letters=("A", "B"), discard_batchers=True, actors=(_selection_actor("A"), _person_actor("B"))),
+    "peer_both": _ScenarioSpec(letters=("A", "B"), settle=True, actors=(_person_actor("A"), _person_actor("B", allow_stop=False), _PEER_ACTOR)),
+    "peer_a_only": _ScenarioSpec(letters=("A", "B"), settle=True, actors=(_person_actor("A"), _PEER_ACTOR)),
+    "close": _ScenarioSpec(settle=True, actors=(_person_actor("A"), _closer_actor("A"))),
+    "close_with_chat": _ScenarioSpec(letters=("A", "B"), settle=True, actors=(_person_actor("A"), _person_actor("B"), _closer_actor("A"))),
+    "repaint": _ScenarioSpec(rich_text=True, actors=(_person_actor("A"),)),
+    "repaint_two": _ScenarioSpec(letters=("A", "B"), rich_text=True, actors=(_person_actor("A"), _person_actor("B"))),
+}
 
 
 @contextmanager
 def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
+    spec = _SCENARIOS[scenario]
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
     use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
-    approval = scenario in ("approval", "web_approval")
-    rich_text = scenario in ("repaint", "repaint_two")
     choose = random_chooser(seed)
     line_files = _LINE_FILES if use_line else ()
     line_share = 0.03 if use_line else 0.0
@@ -1692,10 +1782,10 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
         with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed) as sched:
             run.scheduler = sched
             _tag_background(sched)
-            chat_world = ChatWorld(run, sched, scenario=scenario, fresh_context=use_fresh)
+            chat_world = ChatWorld(run, sched, scenario=scenario, spec=spec, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
-            patches = _patch_imports(approval, rich_text=rich_text, chat_world=chat_world)
-            run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={approval}")
+            patches = _patch_imports(spec.approval, rich_text=spec.rich_text, chat_world=chat_world)
+            run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}")
 
             with patched(sched, _PATCH_MODULES, passthrough_threading=True, patch_queue=True):
                 tf = sched.threading_facade(passthrough=True)
@@ -1715,67 +1805,20 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                     ctx = FakeContext(chat_world.vcl)
                     main.set_context(ctx)
 
-                    letters = ("A", "B") if scenario in _TWO_CHAT_SCENARIOS else ("A",)
-                    for letter in letters:
-                        mode = "chat"
-                        if letter == "A" and scenario in ("web", "web_approval"):
-                            mode = "web_research"
-                        elif letter == "A" and scenario in ("image", "image_and_chat"):
-                            mode = "image"
-                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=rich_text)
+                    for letter in spec.letters:
+                        mode = spec.mode_a if letter == "A" else "chat"
+                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=spec.rich_text)
 
                     def driver() -> None:
                         vcl_handle = sched.spawn(chat_world.vcl.pump, "vcl")
-                        people = []
-                        if scenario in ("two", "image_and_chat", "repaint_two"):
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False), "person-B"))
-                        elif scenario == "two_calm":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=False, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False), "person-B"))
-                        elif scenario in ("approval", "web_approval"):
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=True), "person-A"))
-                        elif scenario == "voice":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False, voice=True), "person-A"))
-                        elif scenario == "voice_two":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False, voice=True), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False), "person-B"))
-                        elif scenario == "compact":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False, compact=True), "person-A"))
-                        elif scenario == "compact_two":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False, compact=True), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False, compact=True), "person-B"))
-                        elif scenario == "selection":
-                            people.append(sched.spawn(lambda: _selection_person(chat_world.chats["A"], ctx), "sel-A"))
-                        elif scenario == "selection_and_chat":
-                            people.append(sched.spawn(lambda: _selection_person(chat_world.chats["A"], ctx), "sel-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False), "person-B"))
-                        elif scenario == "peer_both":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=False, approval=False), "person-B"))
-                            people.append(sched.spawn(lambda: _peer_sender(chat_world), "peer-A-to-B"))
-                        elif scenario == "peer_a_only":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _peer_sender(chat_world), "peer-A-to-B"))
-                        elif scenario == "close":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _closer(chat_world.chats["A"]), "closer-A"))
-                        elif scenario == "close_with_chat":
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["B"], allow_stop=True, approval=False), "person-B"))
-                            people.append(sched.spawn(lambda: _closer(chat_world.chats["A"]), "closer-A"))
-                        else:
-                            people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
-                        mcp_handle = sched.spawn(lambda: _mcp_worker(chat_world), "mcp") if scenario == "one_mcp" else None
-                        for handle in people:
+                        handles = [sched.spawn(lambda fn=fn: fn(chat_world, ctx), name) for name, fn in spec.actors]
+                        for handle in handles:
                             handle.join()
-                        if mcp_handle is not None:
-                            mcp_handle.join()
-                        if scenario in ("peer_both", "peer_a_only", "close", "close_with_chat"):
+                        if spec.settle:
                             _wait_all_settled(chat_world)
                         chat_world.vcl.close()
                         vcl_handle.join()
-                        if scenario in ("selection", "selection_and_chat"):
+                        if spec.discard_batchers:
                             # run_stream_completion_async lets GC stop its batcher timer;
                             # _HELD_BATCHERS keeps them alive until here, so stop them now.
                             for batcher in _HELD_BATCHERS:
