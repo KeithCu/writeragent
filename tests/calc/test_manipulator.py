@@ -910,14 +910,18 @@ def test_set_cell_style_writes_requested_props_on_hard_formatted_text():
     bridge.resolve_range_or_address.return_value = target
 
     portion = MagicMock()
-    portion.getPropertyState.side_effect = lambda name: SimpleNamespace(
-        value="DIRECT_VALUE" if name == "CharWeight" else "DEFAULT_VALUE"
+    portion.getPropertyStates.side_effect = lambda names: tuple(
+        SimpleNamespace(
+            value="DIRECT_VALUE"
+            if name in {"CharColor", "CharHeight", "CharHeightAsian", "CharHeightComplex"}
+            else "DEFAULT_VALUE"
+        )
+        for name in names
     )
     para = MagicMock()
     para.createEnumeration.return_value = _Enum([portion])
     cell = MagicMock()
     cell.createEnumeration.return_value = _Enum([para])
-    cell.getPropertyValue.side_effect = lambda name: f"saved-{name}"
     cursor = MagicMock()
     cursor.getPropertySetInfo.return_value.hasPropertyByName.return_value = False
     cell.createTextCursor.return_value = cursor
@@ -927,7 +931,7 @@ def test_set_cell_style_writes_requested_props_on_hard_formatted_text():
 
     CellManipulator(bridge).set_cell_style("A1", font_color=0xC00000, font_size=14)
 
-    target.queryContentCells.assert_called_once_with(4)
+    target.queryContentCells.assert_called_once_with(512)
     cursor.gotoStart.assert_called_once_with(False)
     cursor.gotoEnd.assert_called_once_with(True)
     cursor.setPropertyValue.assert_any_call("CharColor", 0xC00000)
@@ -935,7 +939,7 @@ def test_set_cell_style_writes_requested_props_on_hard_formatted_text():
     cursor.setPropertyValue.assert_any_call("CharHeightAsian", 14)
     cursor.setPropertyValue.assert_any_call("CharHeightComplex", 14)
     assert not any(call.args[0] == "CharWeight" for call in cursor.setPropertyValue.call_args_list)
-    cell.setPropertyValue.assert_any_call("CharHeight", "saved-CharHeight")
+    cell.setPropertyValue.assert_not_called()
 
 
 def test_plan_write_lets_bridge_error_through():
