@@ -241,6 +241,7 @@ class PromptRecord:
     running_cancels: int = 0
     started_at: float = 0.0
     log_pos: int = 0
+    req_id: Any = None
     ended_at: float | None = None
     reply_swallowed: bool = False
     reply_delivered: bool = False
@@ -253,7 +254,6 @@ class PermissionRecord:
     agent: PretendAgent
     prompt: PromptRecord | None = None
     answers: list[Any] = field(default_factory=list)
-    asked: bool = True
     waited: bool = False
     log_pos: int = 0
     end_pos: int = 0
@@ -268,7 +268,6 @@ class FsRequest:
     req_id: Any
     agent: PretendAgent
     prompt: PromptRecord | None
-    asked_at: float
     swallowed: bool = False
 
 
@@ -310,7 +309,6 @@ class PretendAgent:
         self.init_plan = "ok"
         self.session_plan = "ok"
         self.model_plan = "ok"
-        self._open_line = False
         self.raw_out = bytearray()
         self.model_failed_sessions: set[str] = set()
         self._choose_plans()
@@ -373,16 +371,11 @@ class PretendAgent:
         except ValueError:
             return False
         self.raw_out.extend(data)
-        if data.endswith(b"\n"):
-            self._open_line = False
-        elif data:
-            self._open_line = True
         return True
 
     def _write_msg(self, msg: dict[str, Any]) -> bool:
         """Write one JSON-RPC line. False when it never fully left, or a half line swallowed it."""
         raw = (json.dumps(msg, ensure_ascii=True) + "\n").encode("utf-8")
-        glued = self._open_line
         if self.sched.choose(12, "split_msg") == 0 and len(raw) > 4:
             cut = 1 + self.sched.choose(len(raw) - 2, "split_at")
             if not self._write_stdout(raw[:cut]):
@@ -394,7 +387,9 @@ class PretendAgent:
                 return False
         elif not self._write_stdout(raw):
             return False
-        if glued:
+        # Another prompt thread can write between the parts of a line. The
+        # message arrived only if stdout now ends with it as a line of its own.
+        if self.raw_out != raw and not self.raw_out.endswith(b"\n" + raw):
             self.world.note_swallowed(self, msg)
             return False
         return True
@@ -406,7 +401,7 @@ class PretendAgent:
         else:
             msg["result"] = result if result is not None else {}
         delivered = self._write_msg(msg)
-        rec = self.current_prompt
+        rec = next((p for p in self.prompts if p.req_id == req_id), None)
         if rec is not None:
             if delivered:
                 rec.reply_delivered = True
@@ -535,7 +530,6 @@ class PretendAgent:
         self.world.session_news.append(
             {
                 "pid": self.pid,
-                "cwd": params.get("cwd"),
                 "mcp": params.get("mcpServers"),
                 "t": self.sched.now,
                 "pos": self.world.log_pos,
@@ -564,7 +558,6 @@ class PretendAgent:
         chosen = str(params.get("modelId") or params.get("value") or "")
         if chosen:
             self.model = chosen
-        self.world.set_models.append({"pid": self.pid, "session_id": self.session_id, "model": self.model, "t": self.sched.now})
         self._reply(req_id, {})
 
     def _prompt_text(self, params: dict[str, Any]) -> str:
@@ -598,6 +591,7 @@ class PretendAgent:
             had_manual=_MANUAL in text,
             started_at=self.sched.now,
             log_pos=self.world.log_pos,
+            req_id=req_id,
         )
         self.prompts.append(rec)
         self.current_prompt = rec
@@ -633,7 +627,7 @@ class PretendAgent:
                 if hi_ok and lo_ok:
                     rec.texts.append(_EMOJI)
             elif kind == 4:
-                self._ask_permission(wait=self.sched.choose(2, "perm_wait") == 0, title=f"perm-{question}-{piece_i}")
+                self._ask_permission(wait=self.sched.choose(2, "perm_wait") == 0, title=f"perm-{question}-{piece_i}", prompt=rec)
             elif kind == 5:
                 self._ask_fs()
             elif kind == 6:
@@ -799,7 +793,7 @@ class PretendAgent:
             }
         )
 
-    def _ask_permission(self, *, wait: bool, title: str) -> None:
+    def _ask_permission(self, *, wait: bool, title: str, prompt: PromptRecord | None = None) -> None:
         req_id = self.next_agent_id
         self.next_agent_id += 1
         unique = f"{title}-{req_id}"
@@ -807,8 +801,7 @@ class PretendAgent:
             req_id=req_id,
             title=unique,
             agent=self,
-            prompt=self.current_prompt,
-            asked=bool(self.world.settings.get("agent_backend.prompt_for_permission")),
+            prompt=prompt,
             waited=wait,
             log_pos=self.world.log_pos,
             asked_at=self.sched.now,
@@ -832,6 +825,7 @@ class PretendAgent:
             }
         )
         rec.swallowed = not delivered
+        rec.asked_at = self.sched.now
         if wait:
             while self.alive and not event.is_set():
                 if self.current_prompt is not None and self.current_prompt.cancel_count:
@@ -843,7 +837,7 @@ class PretendAgent:
         self.next_agent_id += 1
         event = self.sched.threading_facade(passthrough=True).Event()
         self.pending_client[req_id] = {"event": event, "msg": None}
-        req = FsRequest(pid=self.pid, req_id=req_id, agent=self, prompt=self.current_prompt, asked_at=self.sched.now)
+        req = FsRequest(pid=self.pid, req_id=req_id, agent=self, prompt=self.current_prompt)
         self.world.fs_requests.append(req)
         delivered = self._write_msg({"jsonrpc": "2.0", "id": req_id, "method": "fs/read_text_file", "params": {"path": "/tmp/nope"}})
         req.swallowed = not delivered
@@ -924,7 +918,6 @@ class AcpWorld:
         self.permissions: dict[tuple[int, Any], PermissionRecord] = {}
         self.fs_requests: list[FsRequest] = []
         self.client_answers: dict[tuple[int, Any], list[Any]] = {}
-        self.set_models: list[dict[str, Any]] = []
         self.clears: list[tuple[float, str]] = []
         self.deaths: list[tuple[float, int]] = []
         self.boxes: list[dict[str, Any]] = []
@@ -1025,16 +1018,14 @@ def _bind_box(acp: AcpWorld, box: dict[str, Any]) -> None:
     for rec in acp.permissions.values():
         if rec.title == title and rec.box is None:
             rec.box = box
-            box["req_id"] = rec.req_id
-            box["pid"] = rec.agent.pid
             return
 
 
 def _show_approval(ctx: Any, description: str, tool_name: str = "", parent_frame: Any = None) -> bool:
-    del ctx, parent_frame
+    del ctx, parent_frame, tool_name
     acp = _acp()
     title = _(_APPROVAL_TITLE)
-    box = {"title": title, "description": description, "tool_name": tool_name, "answer": None, "opened_at": acp.sched.now, "closed_at": None}
+    box = {"title": title, "description": description, "answer": None, "opened_at": acp.sched.now, "closed_at": None}
     acp.open_box = box
     acp.boxes.append(box)
     _bind_box(acp, box)
@@ -1501,17 +1492,16 @@ def check_acp_world(acp: AcpWorld) -> None:
                     if prompt.model not in wanted_models:
                         fail(f"prompt {send.question!r} used model {prompt.model!r} not {sorted(wanted_models)}")
                 if session is not None:
-                    used_at = float(session["t"])
-                    # A reused session kept the mcpServers from the send that
-                    # created it; only a session/new during this send is judged
-                    # against this send's settings window.
-                    if used_at + 1e-9 >= send.started_at:
-                        mcp_vals = _values_between(acp, "mcp", acp.sent_pos[send.question], int(session["pos"]))
-                        session_mcp = bool(session.get("mcp"))
-                        if session_mcp not in mcp_vals:
-                            if session_mcp:
-                                fail(f"prompt {send.question!r} sent MCP servers while MCP was off")
-                            fail(f"prompt {send.question!r} missed the MCP setting")
+                    # MCP servers are fixed at session/new, so a reused session must
+                    # still match a setting that was in force during this send.
+                    created_here = float(session["t"]) + 1e-9 >= send.started_at
+                    last = int(session["pos"]) if created_here else prompt.log_pos
+                    mcp_vals = _values_between(acp, "mcp", acp.sent_pos[send.question], last)
+                    session_mcp = bool(session.get("mcp"))
+                    if session_mcp not in mcp_vals:
+                        if session_mcp:
+                            fail(f"prompt {send.question!r} sent MCP servers while MCP was off")
+                        fail(f"prompt {send.question!r} missed the MCP setting")
                 if send.stopped_at is not None:
                     in_flight = prompt.ended_at is None or prompt.ended_at > send.stopped_at + 1e-9
                     died_at = next((when for when, pid in acp.deaths if pid == prompt.agent.pid), None)
@@ -1593,7 +1583,8 @@ def check_acp_world(acp: AcpWorld) -> None:
             continue
         if len(rec.answers) != 1:
             box = rec.box
-            stop_first = send is not None and send.stopped_at is not None and (died_at is None or send.stopped_at + 1e-9 < died_at)
+            # WriterAgent can only answer a request that arrived before the agent died.
+            stop_first = send is not None and send.stopped_at is not None and (died_at is None or max(send.stopped_at, rec.asked_at) + 1e-9 < died_at)
             died_before_box = died_at is not None and (box is None or died_at <= float(box["opened_at"]) + 1e-9)
             died_before_close = (
                 died_at is not None
@@ -1678,13 +1669,10 @@ def check_acp_world(acp: AcpWorld) -> None:
                 prev_end = prompt.ended_at
             if prev_session and prompt.session_id:
                 url_changed = bool(prev_url and prompt.document_url and prev_url != prompt.document_url)
-                prev_sn = _session_new_for(acp, prev_session)
-                this_sn = _session_new_for(acp, prompt.session_id)
-                mcp_changed = prev_sn is not None and this_sn is not None and bool(prev_sn.get("mcp")) != bool(this_sn.get("mcp"))
                 letter = prompt.question[:1]
                 cleared_since = any(letter == clear_letter and prev_started < when <= prompt.started_at + 1e-9 for when, clear_letter in acp.clears)
-                if (url_changed or mcp_changed or cleared_since) and prompt.session_id == prev_session:
-                    why = "address" if url_changed else ("MCP" if mcp_changed else "Clear")
+                if (url_changed or cleared_since) and prompt.session_id == prev_session:
+                    why = "address" if url_changed else "Clear"
                     fail(f"prompt {prompt.question!r} reused session {prompt.session_id} after a {why} change")
             if prompt.session_id:
                 prev_session = prompt.session_id

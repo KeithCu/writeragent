@@ -19,8 +19,9 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | [`tests/framework/client/test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) |
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
+| ACP agents | Send, Stop, Clear, the drain, `ACPBackend`, `ACPConnection` | the agent CLI and its pipes, and the person | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
 
-A tenth part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
+An eleventh part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
 ## How it works
 
@@ -32,7 +33,7 @@ A tenth part, the MCP port taken by another program while the server starts, sto
 
 ## Running it
 
-Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders and the ACP orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 ## What is checked
 

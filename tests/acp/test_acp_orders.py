@@ -11,13 +11,17 @@ the real ACP connection talks to a pretend CLI on the cooperative scheduler.
 
 from __future__ import annotations
 
+import json
+import types
+
 import pytest
 
 from plugin.acp.acp_backend import ACPBackend
 from plugin.acp.acp_connection import ACPConnection
 from plugin.chatbot.send_handlers import SendHandlersMixin
-from tests.harness.acp_sim import run_acp_order
+from tests.harness.acp_sim import PretendAgent, PromptRecord, run_acp_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, OrderRun, planted, run_orders
+from tests.harness.thread_scheduler import Scheduler, random_chooser
 
 # 60 orders of each scenario pass; the file stays under 25 s at this count.
 _DEFAULT_ORDERS = 10
@@ -114,6 +118,17 @@ def test_planted_ensure_session_ignores_address() -> None:
             _run_scenario("calm", (0, 5))
 
 
+def test_planted_ensure_session_ignores_mcp() -> None:
+    with planted(
+        ACPBackend,
+        "_ensure_session",
+        "self._session_id and self._session_url == url_key and self._session_mcp_url == effective_mcp",
+        "self._session_id and self._session_url == url_key",
+    ):
+        with pytest.raises(OrderFailure, match="MCP setting"):
+            _run_scenario("calm", (6, 8))
+
+
 def test_planted_retained_backend_skips_shutdown() -> None:
     with planted(SendHandlersMixin, "_retained_agent_backend", 'best_effort(held.shutdown, "ACP shutdown on backend switch")', "pass"):
         with pytest.raises(OrderFailure, match="live agents"):
@@ -174,6 +189,71 @@ def test_planted_yes_becomes_reject() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, False)"):
         with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
             _run_scenario("calm", (4, 12))
+
+
+def test_planted_yes_becomes_cancelled() -> None:
+    # In these seeds the first boxed permission that shows the fault belongs to a later handshake.
+    with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=cancelled_permission()"):
+        with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
+            _run_scenario("faults", (135, 187))
+
+
+def test_reply_marks_the_prompt_that_owns_the_request() -> None:
+    with Scheduler(random_chooser(0)) as sched:
+        world = types.SimpleNamespace(sched=sched, calm=True, note_swallowed=lambda _agent, _msg: None)
+        agent = PretendAgent(world, ["hermes"])
+        first = PromptRecord(
+            agent=agent,
+            session_id="s1",
+            question="A-q1",
+            prompt_text="A-q1",
+            backend_id="hermes",
+            model="sim-a",
+            document_url="",
+            mcp_on=False,
+            had_manual=True,
+            req_id=1,
+        )
+        second = PromptRecord(
+            agent=agent,
+            session_id="s1",
+            question="A-q2",
+            prompt_text="A-q2",
+            backend_id="hermes",
+            model="sim-a",
+            document_url="",
+            mcp_on=False,
+            had_manual=False,
+            req_id=2,
+        )
+        agent.prompts.extend((first, second))
+        agent.current_prompt = second
+        agent._reply(1, {"stopReason": "end_turn"})
+        assert first.reply_delivered
+        assert not second.reply_delivered
+
+
+def test_delivery_record_matches_whole_stdout_lines() -> None:
+    for seed in range(200):
+        with Scheduler(random_chooser(seed)) as sched:
+            world = types.SimpleNamespace(sched=sched, calm=True, note_swallowed=lambda _agent, _msg: None)
+            agent = PretendAgent(world, ["hermes"])
+            claims: dict[int, bool] = {}
+
+            def write(idx: int, agent: PretendAgent = agent, claims: dict[int, bool] = claims) -> None:
+                claims[idx] = agent._write_msg({"id": idx})
+
+            for idx in range(4):
+                sched.spawn(lambda idx=idx: write(idx))
+            sched.run()
+            lines = bytes(agent.raw_out).split(b"\n")
+            for idx, delivered in claims.items():
+                assert delivered == (json.dumps({"id": idx}).encode() in lines), f"seed {seed} message {idx}"
+
+
+def test_permission_asked_as_agent_exits_after_stop() -> None:
+    # The agent asks after Stop and exits in the same instant, so no answer is due.
+    _run_scenario("killed", (225,))
 
 
 def test_planted_model_never_sent() -> None:
