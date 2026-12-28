@@ -658,22 +658,39 @@ def test_ensure_notebook_import_styles_creates_and_resolves():
     assert all(call.args[0] != "ParaKeepWithNext" for call in new_style.setPropertyValue.call_args_list)
 
 
-def test_output_para_style_prefers_preformatted_text():
+def test_output_para_style_uses_own_style_when_preformatted_exists():
+    """Own output style so FollowStyle can be Text Body without changing Preformatted Text."""
     doc = MagicMock()
+    names = ["Text Body", "Preformatted Text"]
+    styles = {"Preformatted Text": MagicMock(), "Text Body": MagicMock()}
+
     para_styles = MagicMock()
-    para_styles.hasByName.side_effect = lambda name: name == "Preformatted Text"
+    para_styles.hasByName.side_effect = lambda name: name in names
+    para_styles.getElementNames.side_effect = lambda: list(names)
+    para_styles.getByName.side_effect = lambda name: styles[name]
+
+    def _insert(name, style):
+        names.append(name)
+        styles[name] = style
+
+    para_styles.insertByName.side_effect = _insert
     families = MagicMock()
     families.getByName.return_value = para_styles
     doc.getStyleFamilies.return_value = families
+    created = MagicMock()
+    doc.createInstance.return_value = created
 
-    assert output_para_style(doc) == "Preformatted Text"
-    doc.createInstance.assert_not_called()
+    assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
+    created.setParentStyle.assert_called_with("Preformatted Text")
+    styles[_STYLE_NOTEBOOK_OUT].setPropertyValue.assert_any_call("FollowStyle", "Text Body")
+    assert all(call.args[0] != "FollowStyle" for call in styles["Preformatted Text"].setPropertyValue.call_args_list)
 
 
-def test_output_para_style_creates_fallback_when_preformatted_missing():
-    """Text Body stdout is a cell boundary; the fallback style is not."""
+def test_output_para_style_parents_on_text_body_when_preformatted_missing():
+    """Without Preformatted Text, the notebook output style parents on Text Body."""
     doc = MagicMock()
     names = ["Text Body"]
+    created = MagicMock()
 
     para_styles = MagicMock()
     para_styles.hasByName.side_effect = lambda name: name in names
@@ -686,11 +703,13 @@ def test_output_para_style_creates_fallback_when_preformatted_missing():
     families = MagicMock()
     families.getByName.return_value = para_styles
     doc.getStyleFamilies.return_value = families
-    doc.createInstance.return_value = MagicMock()
+    doc.createInstance.return_value = created
 
     assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
     assert names[-1] == _STYLE_NOTEBOOK_OUT
     doc.createInstance.assert_called_once()
+    created.setParentStyle.assert_called_with("Text Body")
+    created.setPropertyValue.assert_any_call("FollowStyle", "Text Body")
     # Second call finds the style that was just inserted.
     assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
     doc.createInstance.assert_called_once()
