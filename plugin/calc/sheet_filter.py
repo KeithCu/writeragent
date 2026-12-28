@@ -135,11 +135,13 @@ def _sheet_protection_allows_autofilter(ctx: ToolContext, cell_range: Any) -> bo
     The worksheet part number is the sheet index plus one
     (``sc/source/filter/excel/excdoc.cxx:696``).
     """
-    # xlsx export temporarily renames sheet names longer than 31 characters
-    # (``XclExpXmlStream::validateTabNames``, ``sc/source/filter/excel/xestream.cxx:1196``).
-    # A formula waiting to recalculate that names the sheet in text, such as
-    # INDIRECT, can keep #REF! after the names are restored.
-    if any(len(name) > 31 for name in ctx.doc.getSheets().getElementNames()):
+    # xlsx export temporarily renames sheet names longer than 31 UTF-16 units
+    # (``XclExpXmlStream::validateTabNames`` uses ``OUString::getLength()``,
+    # ``sc/source/filter/excel/xestream.cxx:1218``). LibreOffice counts UTF-16
+    # units, so an emoji is two. A formula waiting to recalculate that names
+    # the sheet in text, such as INDIRECT, can keep #REF! after the names
+    # are restored.
+    if any(len(name.encode("utf-16-le")) // 2 > 31 for name in ctx.doc.getSheets().getElementNames()):
         return False
     manager = ctx.ctx.getServiceManager()
     written = manager.createInstance("com.sun.star.io.SequenceOutputStream")

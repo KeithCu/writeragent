@@ -361,9 +361,11 @@ def test_sheet_filter_prepare_tool_call_rejects_nan_value():
 
 def test_sheet_protection_allows_autofilter_refuses_long_sheet_name():
     ctx = SimpleNamespace(doc=MagicMock(), ctx=MagicMock())
-    ctx.doc.getSheets.return_value.getElementNames.return_value = ("A" * 32,)
-    assert _sheet_protection_allows_autofilter(ctx, MagicMock()) is False
-    ctx.doc.storeToURL.assert_not_called()
+    for name in ("A" * 32, "A" * 30 + "\U0001F600"):
+        ctx.doc.getSheets.return_value.getElementNames.return_value = (name,)
+        ctx.doc.storeToURL.reset_mock()
+        assert _sheet_protection_allows_autofilter(ctx, MagicMock()) is False
+        ctx.doc.storeToURL.assert_not_called()
 
 
 def test_sheet_filter_refused_on_protected_sheet():
