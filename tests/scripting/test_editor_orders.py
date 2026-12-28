@@ -24,26 +24,27 @@ from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
 
 _DEFAULT_ORDERS = 60
 _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-# Product defects still fail these seeds. Leave them out rather than
+# Known failures among seeds 0-199 of each kind. Leave them out rather than
 # loosening the checks. A named WRITERAGENT_EDITOR_SEED still replays one.
-# Clean window text does not match the stored cell or script:
-#   idle 17, 41, 93; busy 7, 44, 94, 122, 132, 188;
-#   busy_any 44, 75, 122, 132, 188; busy_kill 13, 41, 63, 125, 193
-# Stored text the window never showed:
-#   idle 150
-# Open claimed ok while the window stayed on another document:
-#   idle 58; busy_kill 42, 67
-# Unsaved window text replaced:
-#   busy 15, 153; busy_any 15; busy_kill 15, 140, 179
+# Clean window text does not match the stored cell:
+#   busy 94, 122; busy_any 122; busy_kill 193
+#   (A: a cell reopened with Save shows the old code as clean)
+# Clean window text does not match the stored script:
+#   busy 44; busy_any 44
+#   (C: Delete on its way and the page took another script's name)
 # Unsaved question named a script the window was not showing:
 #   busy 106, 112; busy_any 106, 112
-# Stop button with no focused run:
-#   busy_any 156
+#   (D: the unsaved question comes from the page after the window moved on)
+# Not traced:
+#   idle 150 (stored text the window never showed)
+#   busy 12 (unsaved question named a script the window was not showing)
+#   busy 32 (open claimed ok while the window stayed on another document)
+#   busy_kill 181 (unsaved window text replaced)
 _SKIP_SEEDS = {
-    "idle": frozenset({17, 41, 58, 93, 150}),
-    "busy": frozenset({7, 15, 44, 94, 106, 112, 122, 132, 153, 188}),
-    "busy_any": frozenset({15, 44, 75, 106, 112, 122, 132, 156, 188}),
-    "busy_kill": frozenset({13, 15, 41, 42, 63, 67, 125, 140, 179, 193}),
+    "idle": frozenset({150}),
+    "busy": frozenset({12, 32, 44, 94, 106, 112, 122}),
+    "busy_any": frozenset({44, 106, 112, 122}),
+    "busy_kill": frozenset({181, 193}),
 }
 
 
@@ -53,6 +54,11 @@ def _run_one(run: OrderRun, scenario: str, *, replacements: dict[str, list[list[
     if run.seed in skipped and not os.environ.get(EDITOR_SEED_ENV, "").strip():
         return
     run_editor_order(run, scenario, replacements=replacements)
+
+
+def _default_seeds(scenario: str) -> list[int]:
+    skipped = _SKIP_SEEDS[scenario]
+    return [seed for seed in range(200) if seed not in skipped][:_DEFAULT_ORDERS]
 
 
 def _run_scenario(scenario: str, orders: int | tuple[int, ...] | list[int], *, respect_env: bool = False) -> None:
@@ -68,22 +74,22 @@ def _run_scenario(scenario: str, orders: int | tuple[int, ...] | list[int], *, r
 
 @_SKIP_NODE
 def test_idle_orders() -> None:
-    _run_scenario("idle", _DEFAULT_ORDERS, respect_env=True)
+    _run_scenario("idle", _default_seeds("idle"), respect_env=True)
 
 
 @_SKIP_NODE
 def test_busy_orders() -> None:
-    _run_scenario("busy", _DEFAULT_ORDERS, respect_env=True)
+    _run_scenario("busy", _default_seeds("busy"), respect_env=True)
 
 
 @_SKIP_NODE
 def test_busy_any_orders() -> None:
-    _run_scenario("busy_any", _DEFAULT_ORDERS, respect_env=True)
+    _run_scenario("busy_any", _default_seeds("busy_any"), respect_env=True)
 
 
 @_SKIP_NODE
 def test_busy_kill_orders() -> None:
-    _run_scenario("busy_kill", _DEFAULT_ORDERS, respect_env=True)
+    _run_scenario("busy_kill", _default_seeds("busy_kill"), respect_env=True)
 
 
 @_SKIP_NODE

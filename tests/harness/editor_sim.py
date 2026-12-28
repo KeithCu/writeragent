@@ -45,7 +45,7 @@ from plugin.scripting.sample_scripts import SAMPLES_DISPLAY_PREFIX, get_sample_s
 from plugin.scripting.venv import venv_sandbox  # noqa: F401  — child load swaps stdlib modules; import before that
 from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
-from tests.harness.vcl_sim import FakeContext, FakeVclLoop, _FakeCallback
+from tests.harness.vcl_sim import FakeCallback, FakeContext, FakeVclLoop
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _PAGE_JS = os.path.join(_REPO, "tests", "harness", "editor_page.js")
@@ -375,8 +375,6 @@ class EditorWorld:
         self.kill_windows = scenario == "busy_kill"
         self.replacements = replacements or {"shell": [], "manager": []}
         self.page = PageClient()
-        # Chat worlds wrap some events in a fresh contextvars.Context; editor worlds do not.
-        self.fresh_context = False
         self.vcl = FakeVclLoop(self, before_event=self._busy_sleep, on_error=self._vcl_error)
         self.ctx = FakeContext(self.vcl)
         self.docs = [
@@ -415,6 +413,7 @@ class EditorWorld:
         self.last_open: tuple[str, str] | None = None
         self.last_open_ok = False
         self.cancel_or_save_fail = False
+        self.save_asked_session: str | None = None
         self.last_open_at = -1.0
         self.focus = "lo"
         self.failures: list[str] = []
@@ -683,7 +682,15 @@ class EditorWorld:
         if any(doc.RuntimeUID in python_runner._monaco_run_in_flight for doc in self.docs):
             if not run_live:
                 self.fail("document cannot run a script again")
-        if self.last_open_ok and self.page_visible and not self.cancel_or_save_fail and self.last_open is not None:
+        # A Save answer that left the same session dirty did not store the text,
+        # so the queued load was dropped and the window stays on that document.
+        failed_save = (
+            self.save_asked_session is not None
+            and focused is not None
+            and focused.session_id == self.save_asked_session
+            and bool(focused.dirty)
+        )
+        if self.last_open_ok and self.page_visible and not self.cancel_or_save_fail and not failed_save and self.last_open is not None:
             kind, ident = self.last_open
             manager = bool((self.page_state.get("visible") or {}).get("manager"))
             shown_uid = "" if focused is None else str(focused.target.get("doc_uid") or "")
@@ -701,17 +708,18 @@ def _person(world: EditorWorld) -> None:
             return
         time.sleep(world.rng.choice(_PAUSE_SEC))
         world.step += 1
+        # One kill in 15 steps: 1 in 100 almost never kills inside 12 actions,
+        # so the default orders would barely exercise a killed window.
         if world.kill_windows and world.rng.randrange(15) == 0:
             _kill_window(world)
         action = world.rng.randrange(14)
-        before = len(world.run.events)
+        did: str | None = None
         try:
-            _do_action(world, action)
+            did = _do_action(world, action)
         except Exception as exc:
             world.fail(f"person action raised {type(exc).__name__}: {exc}")
         world.check_step()
-        if len(world.run.events) > before:
-            _run_burst(world, world.run.events[-1])
+        _run_burst(world, did)
     _settle(world)
     world.check_quiet()
     if world.proc is not None:
@@ -747,20 +755,21 @@ def _burst_type(world: EditorWorld) -> None:
 
 
 def _burst_open(world: EditorWorld) -> None:
+    _switch_focus(world, "lo")
     world.vcl.call_on_main(lambda: _open_scripts(world, world.current_doc))
     world.record("burst open")
 
 
-def _run_burst(world: EditorWorld, last: str) -> None:
-    if last.endswith(" save") or last.endswith(" run") or last.endswith(" stop-or-run"):
+def _run_burst(world: EditorWorld, did: str | None) -> None:
+    if did in ("save", "run"):
         _burst_pause(world)
         _burst_type(world)
         world.check_step()
-    elif " type " in last:
+    elif did == "type":
         _burst_pause(world)
         _burst_open(world)
         world.check_step()
-    elif " choose " in last:
+    elif did == "choose":
         _burst_pause(world)
         _burst_type(world)
         world.check_step()
@@ -775,20 +784,23 @@ def _switch_focus(world: EditorWorld, target: str) -> None:
         world.focus = target
 
 
-def _do_action(world: EditorWorld, action: int) -> None:
+def _do_action(world: EditorWorld, action: int) -> str | None:
     if action <= 8:
-        _switch_focus(world, "editor")
+        # A hidden or killed window is reopened from LibreOffice, so the person
+        # takes the window-switch time before that open.
         if not world.page_visible or world.proc is None or world.proc.poll() is not None:
+            _switch_focus(world, "lo")
             world.vcl.call_on_main(lambda: _open_scripts(world, world.current_doc))
-            return
+            return None
+        _switch_focus(world, "editor")
         state = world.snapshot_page()
         visible = state.get("visible") or {}
         manager = bool(visible.get("manager"))
         if action == 0:
             if world.sched.now - world.last_open_at < _NO_TYPE_SEC:
-                return
+                return None
             if state.get("readOnly"):
-                return
+                return None
             text = str(state.get("text") or "") + world.rng.choice(("x", "y", "z", "\n"))
             world.deleted = False
             world.discarded = False
@@ -796,26 +808,30 @@ def _do_action(world: EditorWorld, action: int) -> None:
             world.typed_since_load = True
             world.page_cmd({"cmd": "type", "text": text})
             world.record(f"type {text!r}")
-        elif action == 1:
+            return "type"
+        if action == 1:
             world.page_cmd({"cmd": "click", "id": "btn-save"})
             world.record("save")
-        elif action == 2:
+            return "save"
+        if action == 2:
             if not visible.get("run"):
-                return
+                return None
             world.page_cmd({"cmd": "click", "id": "btn-run"})
             world.record("run")
-        elif action == 3:
+            return "run"
+        if action == 3:
             # Same click as action 2: the doubled weight on Run/Stop is on purpose.
             if not visible.get("run"):
-                return
+                return None
             world.page_cmd({"cmd": "click", "id": "btn-run"})
             world.record("stop-or-run")
-        elif action == 4:
+            return "run"
+        if action == 4:
             if not manager:
-                return
+                return None
             names = list(state.get("list") or [])
             if not names:
-                return
+                return None
             current = str(state.get("script") or "")
             if world.rng.random() < 1 / 3 and current in names:
                 idx = names.index(current)
@@ -824,9 +840,10 @@ def _do_action(world: EditorWorld, action: int) -> None:
                 name = world.rng.choice(names)
             world.page_cmd({"cmd": "choose", "name": name})
             world.record(f"choose {name}")
-        elif action == 5:
+            return "choose"
+        if action == 5:
             if not manager:
-                return
+                return None
             world.page_cmd({"cmd": "click", "id": "btn-new-script"})
             state = world.snapshot_page()
             if (state.get("visible") or {}).get("modal"):
@@ -834,9 +851,10 @@ def _do_action(world: EditorWorld, action: int) -> None:
                 world.pending_new_or_delete = True
                 world.page_cmd({"cmd": "modal", "name": name, "attach": world.rng.random() < 0.5})
                 world.record(f"new {name}")
-        elif action == 6:
+            return None
+        if action == 6:
             if not manager:
-                return
+                return None
             world.page_cmd({"cmd": "click", "id": "btn-save-as"})
             state = world.snapshot_page()
             if (state.get("visible") or {}).get("modal"):
@@ -844,30 +862,39 @@ def _do_action(world: EditorWorld, action: int) -> None:
                 world.save_as_from = str(state.get("script") or "")
                 world.page_cmd({"cmd": "modal", "name": name, "attach": world.rng.random() < 0.5})
                 world.record(f"save as {name}")
-        elif action == 7:
+            return None
+        if action == 7:
             if not manager:
-                return
+                return None
+            before_state = world.snapshot_page()
+            before_name = str(before_state.get("script") or "")
+            before_text = str(before_state.get("text") or "")
             world.pending_new_or_delete = True
             world.deleted = True
-            before = str(world.snapshot_page().get("text") or "")
             world.page_cmd({"cmd": "click", "id": "btn-delete-script"})
             world.record("delete")
-            # Wait for the delete reply so the page has a name again, and keep
-            # Delete marked until that reply replaces the buffer.
-            deadline = world.sched.now + 3.0
+            after_name = str(world.snapshot_page().get("script") or "")
+            # A delete is on its way only when the page had a name and cleared it.
+            # Built-in helpers and an empty picker leave the name in place.
+            if not before_name or after_name:
+                world.pending_new_or_delete = False
+                world.deleted = False
+                return None
+            # Wait for the reply; a busy LibreOffice can take longer than 3 s.
+            # Leave deleted set: _absorb_page clears it on the replace it excuses,
+            # on a new session, and the next keystroke clears it too.
+            deadline = world.sched.now + 12.0
             while world.sched.now < deadline:
                 time.sleep(0.05)
                 state = world.snapshot_page()
-                if str(state.get("script") or "") and str(state.get("text") or "") != before:
+                if str(state.get("script") or "") and str(state.get("text") or "") != before_text:
                     break
             world.pending_new_or_delete = False
-            world.deleted = False
-
-        else:
-            world.closed_window = True
-            world.page_cmd({"cmd": "click", "id": "btn-cancel"})
-            world.record("close")
-        return
+            return None
+        world.closed_window = True
+        world.page_cmd({"cmd": "click", "id": "btn-cancel"})
+        world.record("close")
+        return None
     _switch_focus(world, "lo")
     if action <= 11:
         doc = world.docs[action - 9]
@@ -875,12 +902,14 @@ def _do_action(world: EditorWorld, action: int) -> None:
     else:
         doc = world.docs[action - 12]
         world.vcl.call_on_main(lambda d=doc: _open_cell(world, d))
+    return None
 
 
 def _open_scripts(world: EditorWorld, doc: FakeDoc) -> None:
     world.current_doc = doc
     world.last_open = ("scripts", doc.RuntimeUID)
     world.cancel_or_save_fail = False
+    world.save_asked_session = None
     try:
         ok = python_runner._run_python_monaco(
             world.ctx,
@@ -903,6 +932,7 @@ def _open_cell(world: EditorWorld, doc: FakeDoc) -> None:
     world.current_doc = doc
     world.last_open = ("cell", doc.RuntimeUID)
     world.cancel_or_save_fail = False
+    world.save_asked_session = None
 
     def on_save(code: str, _plain: bool, data_binding: str | None = None, _action: str = "cell_save", **_kwargs: Any) -> dict[str, Any]:
         del data_binding
@@ -1014,6 +1044,9 @@ def _ask_unsaved(world: EditorWorld, label: str) -> str:
         world.discarded = True
     if choice == "cancel":
         world.cancel_or_save_fail = True
+    if choice == "save":
+        focused = editor_host._PERSISTENT_EDITOR.focused()
+        world.save_asked_session = None if focused is None else focused.session_id
     world.record(f"ask {label!r} -> {choice}")
     return choice
 
@@ -1177,7 +1210,7 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
                 patch.object(document_scripts, "save_sample_script", save_sample_script),
                 patch.object(document_scripts, "get_sample_script_templates", sample_templates),
                 patch.object(sample_scripts, "get_sample_script_templates", sample_templates),
-                patch.object(queue_executor, "make_xcallback", _FakeCallback),
+                patch.object(queue_executor, "make_xcallback", FakeCallback),
             ]
             patch_modules = (editor_host, python_runner, document_scripts, sample_scripts, queue_executor, vcl_pumping, worker_pool, sys.modules[__name__])
             with patched(sched, patch_modules, passthrough_threading=True, patch_queue=True):

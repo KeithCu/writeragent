@@ -23,7 +23,7 @@ from typing import Any
 from plugin.framework.queue_executor import MainThread
 
 
-class _FakeCallback:
+class FakeCallback:
     """Minimal stand-in for UNO ``XCallback``."""
 
     def __init__(self, fn: Callable[[], None]) -> None:
@@ -43,10 +43,12 @@ class FakeVclLoop:
         *,
         before_event: Callable[[], None] | None = None,
         on_error: Callable[[BaseException], None] | None = None,
+        fresh_context: bool = False,
     ) -> None:
         self.world = world
         self.before_event = before_event
         self.on_error = on_error
+        self.fresh_context = fresh_context
         tf = world.sched.threading_facade(passthrough=True)
         self._cond = tf.Condition(tf.Lock())
         self.callbacks: deque[tuple[Any, Any]] = deque()
@@ -90,7 +92,7 @@ class FakeVclLoop:
         if self.before_event is not None:
             self.before_event()
         try:
-            if not nested and self.world.fresh_context:
+            if not nested and self.fresh_context:
                 contextvars.Context().run(click if click is not None else (lambda: callback.notify(data)))
             elif click is not None:
                 click()

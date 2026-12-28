@@ -48,7 +48,7 @@ from plugin.chatbot import tool_loop
 from plugin.chatbot import tool_loop_actions
 from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
-from tests.harness.vcl_sim import FakeContext, FakeVclLoop, _FakeCallback
+from tests.harness.vcl_sim import FakeCallback, FakeContext, FakeVclLoop
 
 _LINE_FILES = (
     os.path.realpath(async_stream.__file__),
@@ -811,7 +811,7 @@ class ChatWorld:
             self.idle_poll = 0.080
         # The loop needs this world, so it is built here rather than passed in.
         # It uses the scheduler facade, not the later module patches.
-        self.vcl = FakeVclLoop(self)
+        self.vcl = FakeVclLoop(self, fresh_context=fresh_context)
 
     def begin_request(self) -> None:
         if self._inflight:
@@ -1125,10 +1125,10 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(tool_loop.model_fetcher, "has_native_vision", lambda *a, **k: False),
         patch("plugin.chatbot.dialogs.show_web_search_query_edit_dialog", lambda ctx, initial: initial + " edited"),
         patch("plugin.framework.client.model_fetcher.has_native_vision", lambda *a, **k: False),
-        patch.object(queue_executor, "make_xcallback", _FakeCallback),
+        patch.object(queue_executor, "make_xcallback", FakeCallback),
         # async_stream binds make_xcallback at import, so the drain would
         # otherwise build the real UNO callback class on the first run only.
-        patch.object(async_stream, "make_xcallback", _FakeCallback),
+        patch.object(async_stream, "make_xcallback", FakeCallback),
         patch.object(stream_batch.BatchingStreamQueue, "__init__", _hold_batch_init),
     ]
     return patches
