@@ -1849,6 +1849,8 @@ class ClearButtonListener(BaseActionListener):
         # the stale topic with an empty history.
         sl._mode_topic = ""
         self.session.clear()
+        if sl._acp_backend is not None:
+            sl._acp_backend.forget_session()
 
         greeting = self.greeting
         if not greeting:

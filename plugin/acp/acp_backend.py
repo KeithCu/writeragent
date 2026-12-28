@@ -699,6 +699,7 @@ class ACPBackend(AgentBackend):
 
             # Pass only the extra variables. ACPConnection.start merges them over os.environ.
             conn = ACPConnection(cmd_line=cmd_line, env=self.get_env_vars() or None)
+            conn.waiting_for_user = lambda: bool(self._pending_permissions)
             with self._state_lock:
                 self._conn = conn
                 self._ready = False
@@ -767,7 +768,8 @@ class ACPBackend(AgentBackend):
         """Open an ACP session for this document, or keep the one it already has.
 
         The same document URL reuses ``sessionId``. A different URL, including
-        the first save, starts another session on this process.
+        the first save, starts another session on this process. Clear drops
+        ``sessionId`` so the next prompt starts a new session on this process.
         """
         from plugin.framework.config import get_config
         from plugin.framework.config_schema import as_bool
@@ -1085,6 +1087,15 @@ class ACPBackend(AgentBackend):
         pending = [(req_id, conn) for req_id, (conn, _options) in self._pending_permissions.items()]
         self._pending_permissions.clear()
         return pending
+
+    def forget_session(self) -> None:
+        """Start the next prompt in a new session, on the same process.
+
+        Clear calls this: the CLI keeps the conversation, so an empty chat
+        would otherwise go on with what the user cleared.
+        """
+        with self._state_lock:
+            self._session_id = None
 
     def _clear_slot_locked(self, conn: ACPConnection | None) -> None:
         """Forget ``conn`` and its session. Caller holds ``_state_lock``.

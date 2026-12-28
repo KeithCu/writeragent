@@ -1914,6 +1914,45 @@ class TestSessionId:
         conn.stop.assert_not_called()
         assert backend._session_id == "sess-1"
 
+    def test_forget_session_starts_a_new_session_on_the_same_process(self):
+        """Clear drops the session id. The next send on the same URL opens session/new again."""
+        backend = _bare_backend()
+        conn = _mock_conn()
+        calls = []
+        session_n = {"n": 0}
+
+        def send_request(method, params=None, timeout=120):
+            calls.append((method, params))
+            if method == "session/new":
+                session_n["n"] += 1
+                return {"sessionId": f"sess-{session_n['n']}"}
+            if method == "session/prompt":
+                return {"stopReason": "end_turn"}
+            raise AssertionError(method)
+
+        conn.send_request.side_effect = send_request
+
+        def ensure_connection(cancel=None):
+            backend._conn = conn
+            backend._ready = True
+
+        backend._ensure_connection = ensure_connection
+        q = queue.Queue()
+        with patch("plugin.framework.config.get_config", return_value="false"):
+            backend.send(queue=q, user_message="one", document_context="doc", document_url="file:///a.odt", system_prompt="MANUAL")
+            backend.forget_session()
+            backend.send(queue=q, user_message="two", document_context="doc", document_url="file:///a.odt", system_prompt="MANUAL")
+        new_calls = [params for method, params in calls if method == "session/new"]
+        prompts = [params for method, params in calls if method == "session/prompt"]
+        assert len(new_calls) == 2
+        assert len(prompts) == 2
+        assert prompts[0]["sessionId"] == "sess-1"
+        assert prompts[1]["sessionId"] == "sess-2"
+        assert "MANUAL\n\n" in [block["text"] for block in prompts[1]["prompt"]]
+        conn.stop.assert_not_called()
+        assert backend._conn is conn
+        assert backend._session_id == "sess-2"
+
     def test_different_document_url_starts_a_new_session(self):
         backend = _bare_backend()
         conn = _mock_conn()

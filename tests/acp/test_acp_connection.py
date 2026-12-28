@@ -13,6 +13,7 @@ delivered, not replaced by the reader-exit sweep.
 
 from tests.harness.strip_bundle import is_release_build
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -1246,3 +1247,182 @@ def test_is_healthy_and_reader_exit_kills_tree(monkeypatch):
     assert conn.is_alive is True
     assert conn.is_healthy is False
     assert killed == [proc]
+
+
+def _lone_surrogate_in(value: Any) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= ch <= "\udfff" for ch in value)
+    if isinstance(value, dict):
+        return any(_lone_surrogate_in(k) or _lone_surrogate_in(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_lone_surrogate_in(item) for item in value)
+    return False
+
+
+def _update_line(text_escape: str) -> bytes:
+    return (
+        '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'
+        + text_escape
+        + '"}}}}\n'
+    ).encode("ascii")
+
+
+def test_split_emoji_halves_are_joined_before_the_callback():
+    """A JavaScript agent can cut 😀 between \\ud83d and \\ude00. PyUNO must not see either half."""
+    conn = ACPConnection(cmd_line=["agent"])
+    proc = _live_proc()
+    proc.stdout.readline.side_effect = [_update_line("\\ud83d"), _update_line("\\ude00"), b""]
+    conn._proc = proc
+    conn._running = True
+    received: list[Any] = []
+    conn.set_notification_callback(lambda method, params, msg_id: received.append(params))
+    conn._reader_loop()
+    texts = [params["update"]["content"]["text"] for params in received]
+    assert texts
+    assert not any(_lone_surrogate_in(params) for params in received)
+    assert "".join(texts) == "😀"
+
+
+def test_unpaired_surrogate_half_becomes_replacement():
+    conn = ACPConnection(cmd_line=["agent"])
+    proc = _live_proc()
+    proc.stdout.readline.side_effect = [_update_line("\\ude00"), b""]
+    conn._proc = proc
+    conn._running = True
+    received: list[Any] = []
+    conn.set_notification_callback(lambda method, params, msg_id: received.append(params))
+    conn._reader_loop()
+    assert len(received) == 1
+    text = received[0]["update"]["content"]["text"]
+    assert text == "\ufffd"
+    assert not _lone_surrogate_in(received[0])
+
+
+def test_waiting_for_user_holds_the_idle_timeout():
+    """A permission box can stay open past the idle budget. The wait ends after the box closes."""
+    conn = ACPConnection(["agent"])
+    conn._proc = _live_proc()
+    conn._running = True
+    waiting = {"on": True}
+    conn.waiting_for_user = lambda: waiting["on"]
+    errors: list[BaseException] = []
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            conn.send_request("session/prompt", {}, timeout=0.2)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert _wait_until(lambda: bool(conn._pending))
+        assert not done.wait(timeout=0.5)
+        waiting["on"] = False
+        assert done.wait(timeout=2)
+        worker.join(timeout=2)
+        assert worker.is_alive() is False
+        assert errors
+        assert isinstance(errors[0], ACPTimeoutError)
+    finally:
+        waiting["on"] = False
+        conn.stop()
+        worker.join(timeout=2)
+
+
+def test_send_response_restarts_the_idle_clock():
+    """Answering the agent starts its silence again, the same way an inbound line does."""
+    conn = ACPConnection(["agent"])
+    proc = _live_proc()
+    conn._proc = proc
+    conn._running = True
+
+    def bump() -> None:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not conn._pending:
+            time.sleep(0.01)
+        assert conn._pending
+        time.sleep(0.05)
+        end = time.monotonic() + 0.55
+        while time.monotonic() < end:
+            conn.send_response(99, result={})
+            time.sleep(0.04)
+
+    bumper = threading.Thread(target=bump)
+    bumper.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(ACPTimeoutError):
+            conn.send_request("session/prompt", {}, timeout=0.3)
+    finally:
+        conn.stop()
+        bumper.join(timeout=2)
+    assert time.monotonic() - started >= 0.5
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process group")
+def test_dead_child_holding_stdout_fails_the_request(monkeypatch):
+    """The agent exits, a grandchild keeps stdout, and the request must not sit on the idle timeout."""
+    monkeypatch.setattr("plugin.acp.acp_connection._DEAD_CHILD_SILENCE_SEC", 0.1)
+    script = r"""
+import subprocess
+import sys
+sys.stdin.readline()
+subprocess.Popen(["sleep", "60"], stdout=sys.stdout, stderr=sys.stderr)
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    leader_pid = proc.pid
+    conn = ACPConnection(cmd_line=["agent"])
+    conn._proc = proc
+    conn._running = True
+    reader = threading.Thread(target=conn._reader_loop, daemon=True)
+    reader.start()
+    errors: list[BaseException] = []
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            conn.send_request("session/prompt", {"sessionId": "s"}, timeout=10)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        # Hang guard: the idle timeout is 10s, so finishing sooner means the dead child ended the wait.
+        assert done.wait(timeout=3)
+        worker.join(timeout=2)
+        assert worker.is_alive() is False
+        assert errors
+        assert isinstance(errors[0], ToolExecutionError)
+        assert "ACP process terminated" in str(errors[0])
+        gone = False
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(leader_pid, 0)
+            except ProcessLookupError:
+                gone = True
+                break
+            time.sleep(0.01)
+        assert gone
+    finally:
+        conn.stop()
+        worker.join(timeout=2)
+        reader.join(timeout=2)
+        try:
+            os.killpg(leader_pid, 9)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=2)

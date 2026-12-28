@@ -30,11 +30,15 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from plugin.framework.client.stream_normalizer import SurrogateJoiner, has_surrogate_escape
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.worker_pool import BackgroundHandle, StderrTail, run_in_background
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +49,9 @@ class ACPTimeoutError(ToolExecutionError):
 
 _JSONRPC_VERSION = "2.0"
 _STDOUT_LINE_MAX = 1024 * 1024
+# A child of a dead agent can hold stdout open, so EOF never comes.
+# After this much silence the rest of the process tree is killed.
+_DEAD_CHILD_SILENCE_SEC = 2.0
 # Not a JSON-RPC id. None is a valid id, so rejection cannot use None.
 _BAD_ID = object()
 
@@ -169,6 +176,7 @@ class ACPConnection:
     _inbound_cv: threading.Condition
     _last_inbound_at: float
     _managed: ManagedSubprocess | None
+    waiting_for_user: Callable[[], bool]
 
     def __init__(self, cmd_line: list[str], env: dict[str, str] | None = None, cwd: str | None = None) -> None:
         self._cmd_line = cmd_line
@@ -190,6 +198,9 @@ class ACPConnection:
         self._writer_thread = None
         self._inbound_cv = threading.Condition()
         self._last_inbound_at = time.monotonic()
+        # True while a permission box is open. The agent is silent because the
+        # user has not answered yet, so that silence does not end the request.
+        self.waiting_for_user = lambda: False
 
     def _notify_idle(self, at: float | None = None) -> None:
         with self._inbound_cv:
@@ -474,6 +485,10 @@ class ACPConnection:
         if not self._wait_idle(event, timeout):
             with self._lock:
                 self._pending.pop(req_id, None)
+                proc = self._proc
+            if proc is not None and proc.poll() is not None:
+                _kill_acp_tree(proc)
+                raise ToolExecutionError("ACP error: ACP process terminated")
             raise ACPTimeoutError(f"ACP request {method} timed out after {timeout}s")
 
         with self._lock:
@@ -501,6 +516,9 @@ class ACPConnection:
         """True when ``event`` is set before ``timeout`` seconds of silence.
 
         Wakes when an inbound line updates the idle clock, or when the response/failure event is set.
+        Silence while ``waiting_for_user`` is true does not count: the agent is
+        blocked on a permission answer. A dead child that left a grandchild
+        holding stdout is treated as finished after ``_DEAD_CHILD_SILENCE_SEC``.
         """
         with self._inbound_cv:
             self._last_inbound_at = time.monotonic()
@@ -509,9 +527,14 @@ class ACPConnection:
                     return True
                 idle_for = time.monotonic() - self._last_inbound_at
                 if idle_for >= timeout:
+                    if not self.waiting_for_user():
+                        return False
+                    self._last_inbound_at = time.monotonic()
+                    continue
+                proc = self._proc
+                if proc is not None and proc.poll() is not None and idle_for >= _DEAD_CHILD_SILENCE_SEC:
                     return False
-                remaining = timeout - idle_for
-                self._inbound_cv.wait(timeout=remaining)
+                self._inbound_cv.wait(timeout=min(timeout - idle_for, _DEAD_CHILD_SILENCE_SEC))
 
     def send_notification(self, method: str, params: Any = None) -> None:
         """Send a JSON-RPC notification (no response expected)."""
@@ -536,6 +559,8 @@ class ACPConnection:
 
         line = json.dumps(msg) + "\n"
         self._enqueue(_QueuedWrite(proc, line.encode("utf-8")))
+        # The agent was waiting for this. Its silence starts now.
+        self._notify_idle(time.monotonic())
 
     def _answer_without_callback(self, method: str, msg_id: Any) -> None:
         """Reply to an agent request that arrived after the turn callback was cleared."""
@@ -552,6 +577,7 @@ class ACPConnection:
     def _reader_loop(self) -> None:
         """Read JSON-RPC messages from stdout and dispatch them."""
         log.info("Reader loop started")
+        joiner = SurrogateJoiner()
         try:
             # Popen.poll() becomes set the moment the child exits, even with unread stdout.
             # The loop therefore does not test poll(): a child can write its session/prompt
@@ -588,6 +614,9 @@ class ACPConnection:
                     msg = _accept_message(line)
                     if msg is None:
                         continue
+                    # A lone UTF-16 half from a split emoji crashes LibreOffice in PyUNO.
+                    if has_surrogate_escape(line) or joiner.has_pending:
+                        msg = joiner.clean(msg)
                     # Silence is what times out a prompt. Any accepted line,
                     # including session/update, resets that clock.
                     self._notify_idle(time.monotonic())
