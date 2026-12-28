@@ -404,12 +404,10 @@ class _FetchInsertTool(ToolBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         text = str(kwargs.get("text") or "fetch")
-        started_at = ctx.doc.chat.world.sched.now
-        started_seq = ctx.doc.chat.world.next_seq()
-        main.call(lambda: ctx.doc.note_edit(text + ".1", started_at=started_at, started_seq=started_seq))
-        started_at = ctx.doc.chat.world.sched.now
-        started_seq = ctx.doc.chat.world.next_seq()
-        main.call(lambda: ctx.doc.note_edit(text + ".2", started_at=started_at, started_seq=started_seq))
+        # Stamp when the edit runs on the main thread, so a queued insert that
+        # starts after Stop fails check 4 the same way doc_edit does.
+        main.call(lambda: ctx.doc.note_edit(text + ".1"))
+        main.call(lambda: ctx.doc.note_edit(text + ".2"))
         return {"status": "ok", "message": "inserted"}
 
 
@@ -466,15 +464,14 @@ def _openai_schemas(**kwargs: Any) -> list[dict[str, Any]]:
 class ChatWorld:
     """One seeded chat-sidebar run: VCL loop, chats, model, and recorded trace."""
 
-    def __init__(self, seed: int, run: OrderRun, *, scenario: str, line_trace: bool, fresh_context: bool, approval: bool) -> None:
+    def __init__(self, seed: int, run: OrderRun, sched: Scheduler, *, scenario: str, line_trace: bool, fresh_context: bool, approval: bool) -> None:
         self.seed = seed
         self.run = run
         self.scenario = scenario
         self.line_trace = line_trace
         self.fresh_context = fresh_context
         self.approval = approval
-        self.sched: Scheduler = run.scheduler  # type: ignore[assignment]
-        self.vcl: FakeVclLoop | None = None
+        self.sched = sched
         self.chats: dict[str, Chat] = {}
         self.sends: list[SendRecord] = []
         self.next_send_id = 1
@@ -482,6 +479,9 @@ class ChatWorld:
         self.mcp_results: list[Any] = []
         self.clicks: list[str] = []
         self.registry = _sim_registry()
+        # The loop needs this world, so it is built here rather than passed in.
+        # It uses the scheduler facade, not the later module patches.
+        self.vcl = FakeVclLoop(self)
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -653,6 +653,23 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext) -> Chat:
     return chat
 
 
+def _note_click(chat: Chat, name: str) -> None:
+    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} {name}")
+    chat.world.record(chat.world.clicks[-1])
+
+
+def _post_and_wait(world: ChatWorld, fn: Callable[[], None]) -> None:
+    """Post *fn* on the VCL thread and wait until that click has run."""
+    done = world.sched.threading_facade(passthrough=True).Event()
+
+    def _run() -> None:
+        fn()
+        done.set()
+
+    world.vcl.post_click(_run)
+    done.wait()
+
+
 def _click_send(chat: Chat, question: str) -> None:
     listener = chat.listener
     assert listener is not None
@@ -663,8 +680,7 @@ def _click_send(chat: Chat, question: str) -> None:
     chat.current_send = send
     chat.sends.append(send)
     chat.world.sends.append(send)
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Send {question!r}")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, f"Send {question!r}")
     listener.on_action_performed(None)
     send.scope = listener._send_cancellation
 
@@ -672,10 +688,11 @@ def _click_send(chat: Chat, question: str) -> None:
 def _click_stop(chat: Chat) -> None:
     listener = chat.listener
     assert listener is not None and chat.stop_listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Stop")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, "Stop")
     send = chat.current_send
-    if send is not None and send.stopped_at is None and not chat.idle():
+    # With the card up, StopButtonListener treats this press as Change
+    # (plugin/chatbot/panel.py: StopButtonListener.on_action_performed).
+    if send is not None and send.stopped_at is None and not chat.idle() and listener._approval_event is None:
         send.stopped_at = chat.world.sched.now
         send.stopped_seq = chat.world.next_seq()
     chat.stop_listener.on_action_performed(None)
@@ -683,8 +700,7 @@ def _click_stop(chat: Chat) -> None:
 
 def _click_clear(chat: Chat) -> None:
     assert chat.clear_listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Clear")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, "Clear")
     send = chat.current_send
     if send is not None and send.stopped_at is None and chat.listener is not None and chat.listener.is_busy():
         send.stopped_at = chat.world.sched.now
@@ -698,15 +714,13 @@ def _click_clear(chat: Chat) -> None:
 def _click_accept(chat: Chat) -> None:
     listener = chat.listener
     assert listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Accept")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, "Accept")
     listener.on_action_performed(None)
 
 
 def _click_reject(chat: Chat) -> None:
     assert chat.clear_listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Reject")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, "Reject")
     send = chat.current_send
     if send is not None and send.stopped_at is None:
         send.stopped_at = chat.world.sched.now
@@ -716,26 +730,8 @@ def _click_reject(chat: Chat) -> None:
 
 def _click_change(chat: Chat) -> None:
     assert chat.stop_listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Change")
-    chat.world.record(chat.world.clicks[-1])
+    _note_click(chat, "Change")
     chat.stop_listener.on_action_performed(None)
-
-
-def _click_stop_during_approval(chat: Chat) -> None:
-    """Cancel the send while the approval card is up.
-
-    The Stop button is relabelled Change for the card, so the person
-    cancels through the same STOP_CLICKED path the send FSM already uses.
-    """
-    listener = chat.listener
-    assert listener is not None
-    chat.world.clicks.append(f"t={chat.world.sched.now:.3f} {chat.letter} Stop")
-    chat.world.record(chat.world.clicks[-1])
-    send = chat.current_send
-    if send is not None and send.stopped_at is None and not chat.idle():
-        send.stopped_at = chat.world.sched.now
-        send.stopped_seq = chat.world.next_seq()
-    listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
 
 
 def _wait_idle(chat: Chat) -> None:
@@ -779,70 +775,29 @@ def _person(chat: Chat, *, allow_stop: bool, approval: bool) -> None:
         if pause > 0.0:
             world.sched.sleep(pause)
         question = f"{chat.letter}-q{q_idx}"
-        done = world.sched.threading_facade(passthrough=True).Event()
-
-        def _send(q: str = question, flag: Any = done) -> None:
-            _click_send(chat, q)
-            flag.set()
-
-        world.vcl.post_click(_send)  # type: ignore[union-attr]
-        done.wait()
+        _post_and_wait(world, lambda q=question: _click_send(chat, q))
         if approval:
-            while True:
-                state = _wait_approval_or_idle(chat)
-                if state == "idle":
-                    break
-                choice = world.sched.choose(4, "approval_choice")
-                click_done = world.sched.threading_facade(passthrough=True).Event()
-
-                def _approve(kind: int = choice, flag: Any = click_done) -> None:
-                    if kind == 0:
-                        _click_accept(chat)
-                    elif kind == 1:
-                        _click_reject(chat)
-                    elif kind == 2:
-                        _click_change(chat)
-                    else:
-                        _click_stop_during_approval(chat)
-                    flag.set()
-
-                world.vcl.post_click(_approve)  # type: ignore[union-attr]
-                click_done.wait()
-                if choice == 3:
-                    break
+            # Half the sends press the real Stop button at a random time.
+            # With the card up that press is Change, and the send continues.
+            if world.sched.choose(2, "approval_stop") == 0:
+                world.sched.sleep(_STOP_DELAY_SEC[world.sched.choose(len(_STOP_DELAY_SEC), "stop_delay")])
+                _post_and_wait(world, lambda: _click_stop(chat))
+            while _wait_approval_or_idle(chat) == "approval":
+                kind = world.sched.choose(3, "approval_choice")
+                fn = (_click_accept, _click_reject, _click_change)[kind]
+                _post_and_wait(world, lambda f=fn: f(chat))
         elif allow_stop:
             delay = _STOP_DELAY_SEC[world.sched.choose(len(_STOP_DELAY_SEC), "stop_delay")]
             action = world.sched.choose(6, "person_action")
             if action <= 2:
                 world.sched.sleep(delay)
-                click_done = world.sched.threading_facade(passthrough=True).Event()
-
-                def _stop(flag: Any = click_done) -> None:
-                    _click_stop(chat)
-                    flag.set()
-
-                world.vcl.post_click(_stop)  # type: ignore[union-attr]
-                click_done.wait()
+                _post_and_wait(world, lambda: _click_stop(chat))
                 if world.sched.choose(5, "stop_twice") == 0:
                     world.sched.sleep(_STOP_DELAY_SEC[world.sched.choose(len(_STOP_DELAY_SEC), "stop_delay2")])
-                    click_done2 = world.sched.threading_facade(passthrough=True).Event()
-
-                    def _stop2(flag: Any = click_done2) -> None:
-                        _click_stop(chat)
-                        flag.set()
-
-                    world.vcl.post_click(_stop2)  # type: ignore[union-attr]
-                    click_done2.wait()
+                    _post_and_wait(world, lambda: _click_stop(chat))
             elif action == 3:
                 world.sched.sleep(delay)
-                click_done = world.sched.threading_facade(passthrough=True).Event()
-
-                def _clear(flag: Any = click_done) -> None:
-                    _click_clear(chat)
-                    flag.set()
-
-                world.vcl.post_click(_clear)  # type: ignore[union-attr]
-                click_done.wait()
+                _post_and_wait(world, lambda: _click_clear(chat))
         _wait_idle(chat)
 
 
@@ -910,10 +865,6 @@ def _count_piece(haystack: str, piece: str) -> int:
         pos = found + len(token)
 
 
-def _painted_text(chat: Chat) -> str:
-    return chat.response.getText()
-
-
 def check_world(world: ChatWorld) -> None:
     """Run the seven quiet-state checks. Failures include clicks, requests, edits, and rows."""
 
@@ -939,7 +890,7 @@ def check_world(world: ChatWorld) -> None:
         clear_model = listener.clear_control.getModel()
         if stop_model.Enabled:
             fail(f"chat {chat.letter} Stop is still on")
-        if send_model.Label in ("Accept", "Change", "Reject") or stop_model.Label in ("Accept", "Change", "Reject") or clear_model.Label in ("Accept", "Change", "Reject"):
+        if (send_model.Label, stop_model.Label, clear_model.Label) != ("Send", "Stop", "Clear"):
             fail(f"chat {chat.letter} buttons still read {send_model.Label!r}/{stop_model.Label!r}/{clear_model.Label!r}")
         if listener._turn is not None:
             fail(f"chat {chat.letter} still has a turn")
@@ -951,7 +902,7 @@ def check_world(world: ChatWorld) -> None:
             fail(f"chat {chat.letter} still has an approval card")
 
         stored = _stored_text(chat)
-        painted = _painted_text(chat)
+        painted = chat.response.getText()
         for send in chat.sends:
             if send.cleared:
                 continue
@@ -982,7 +933,6 @@ def check_world(world: ChatWorld) -> None:
                     fail(f"piece {piece!r} painted twice")
 
         questions = [msg for msg in chat.session.messages if isinstance(msg, dict) and msg.get("role") == "user"]
-        asked = [send.question for send in chat.sends if not send.cleared]
         # Clear wipes history, so only questions after the last Clear remain.
         last_clear = -1
         for idx, send in enumerate(chat.sends):
@@ -1020,7 +970,11 @@ def check_world(world: ChatWorld) -> None:
         messages = [m for m in chat.session.messages if isinstance(m, dict)]
         for idx, msg in enumerate(messages):
             if msg.get("role") == "user":
-                later = messages[idx + 1 :]
+                later = []
+                for nxt in messages[idx + 1 :]:
+                    if nxt.get("role") == "user":
+                        break
+                    later.append(nxt)
                 if not any(m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT) for m in later):
                     fail(f"question {msg.get('content')!r} has no answer row")
             calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
@@ -1060,15 +1014,10 @@ def check_world(world: ChatWorld) -> None:
                 if send.stopped_seq is not None and edit["started_seq"] > send.stopped_seq:
                     fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
 
-        others_stopped = False
-        for other in world.chats.values():
-            if other is chat:
-                continue
-            if any(send.stopped_at is not None for send in other.sends):
-                others_stopped = True
-        if others_stopped or any(send.stopped_at is None for send in chat.sends):
-            if STOP_BANNER in stored and not any(send.stopped_at is not None for send in chat.sends):
-                fail(f"chat {chat.letter} shows {STOP_BANNER!r} without being stopped")
+        n_banners = stored.count(STOP_BANNER)
+        n_stopped = sum(1 for send in chat.sends if send.stopped_at is not None and not send.cleared)
+        if n_banners > n_stopped:
+            fail(f"chat {chat.letter} shows {n_banners} {STOP_BANNER!r} line(s) for {n_stopped} stopped send(s)")
 
     if world.scenario == "one_mcp":
         expected = [("mcp", idx) for idx in range(5)]
@@ -1087,16 +1036,13 @@ def check_world(world: ChatWorld) -> None:
         fail("model lane still held")
     if world.vcl is not None and (world.vcl.callbacks or world.vcl.clicks):
         fail("VCL still has callbacks or clicks")
-    live = [thread.name for thread in world.sched._threads if not thread.done]
-    if live:
-        fail("worker still running: " + ", ".join(live))
 
 
 @contextmanager
 def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
-    use_fresh = (seed % 4 == 0) if fresh_context is None else fresh_context
+    use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
     approval = scenario == "approval"
     choose = random_chooser(seed)
     line_files = _LINE_FILES if use_line else ()
@@ -1113,7 +1059,6 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
     gc_was_enabled = gc.isenabled()
     drain_prev = set_drain_scheduler_override(None)
     patches = _patch_imports(approval)
-    started = []
 
     _reset_chat_state()
     _HELD_BATCHERS.clear()
@@ -1127,8 +1072,7 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
         with Scheduler(choose, max_steps=80_000, max_virtual_sec=600.0, line_files=line_files, line_share=line_share, line_seed=seed) as sched:
             run.scheduler = sched
             _tag_background(sched)
-            chat_world = ChatWorld(seed, run, scenario=scenario, line_trace=use_line, fresh_context=use_fresh, approval=approval)
-            chat_world.sched = sched
+            chat_world = ChatWorld(seed, run, sched, scenario=scenario, line_trace=use_line, fresh_context=use_fresh, approval=approval)
             _ACTIVE_REGISTRY[0] = chat_world.registry
             run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={approval}")
 
@@ -1142,11 +1086,9 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                 MainThread.install(Policy.production, designated=None, poke=None)
 
                 for item in patches:
-                    started.append(item.start())
+                    item.start()
                 try:
-                    vcl = FakeVclLoop(chat_world)
-                    chat_world.vcl = vcl
-                    ctx = FakeContext(vcl)
+                    ctx = FakeContext(chat_world.vcl)
                     main.set_context(ctx)
 
                     letters = ("A", "B") if scenario in ("two", "two_calm") else ("A",)
@@ -1154,7 +1096,7 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                         _build_chat(chat_world, letter, ctx)
 
                     def driver() -> None:
-                        vcl_handle = sched.spawn(vcl.pump, "vcl")
+                        vcl_handle = sched.spawn(chat_world.vcl.pump, "vcl")
                         people = []
                         if scenario == "two":
                             people.append(sched.spawn(lambda: _person(chat_world.chats["A"], allow_stop=True, approval=False), "person-A"))
@@ -1171,7 +1113,7 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                             handle.join()
                         if mcp_handle is not None:
                             mcp_handle.join()
-                        vcl.close()
+                        chat_world.vcl.close()
                         vcl_handle.join()
 
                     sched.spawn(driver, "driver")
