@@ -1748,30 +1748,20 @@ class TestStreamStopAndTail:
         assert result["finish_reason"] == "stop"
         assert len(srv.requests) == 2
 
+    @pytest.mark.parametrize("status", [200, 500])
     @pytest.mark.parametrize("mode", ["connection_close", "content_length", "chunked"])
-    def test_non_streaming_stop_on_silent_body_returns_stop(self, mode: str, caplog):
+    def test_non_streaming_stop_on_silent_body_returns_stop(self, status: int, mode: str, caplog):
         headers_sent = threading.Event()
         outcome: dict[str, object] = {}
-        header_map = {
-            "connection_close": (
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: application/json\r\n"
-                b"Connection: close\r\n\r\n"
-            ),
-            "content_length": (
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: application/json\r\n"
-                b"Content-Length: 50\r\n\r\n"
-            ),
-            "chunked": (
-                b"HTTP/1.1 200 OK\r\n"
-                b"Content-Type: application/json\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n"
-            ),
+        status_line = b"HTTP/1.1 200 OK\r\n" if status == 200 else b"HTTP/1.1 500 Internal Server Error\r\n"
+        framing_headers = {
+            "connection_close": b"Connection: close\r\n\r\n",
+            "content_length": b"Content-Length: 50\r\n\r\n",
+            "chunked": b"Transfer-Encoding: chunked\r\n\r\n",
         }
 
         def handler(conn, _idx, stop_event):
-            conn.sendall(header_map[mode])
+            conn.sendall(status_line + b"Content-Type: application/json\r\n" + framing_headers[mode])
             headers_sent.set()
             conn.settimeout(0.2)
             while not stop_event.is_set():
@@ -1806,17 +1796,17 @@ class TestStreamStopAndTail:
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 try:
-                    assert headers_sent.wait(timeout=5), f"server never sent headers ({mode})"
+                    assert headers_sent.wait(timeout=5), f"server never sent headers ({status} {mode})"
                     time.sleep(0.05)
                     cancel.cancel()
                     thread.join(timeout=5)
-                    assert not thread.is_alive(), f"non-streaming Stop stayed blocked ({mode})"
+                    assert not thread.is_alive(), f"non-streaming Stop stayed blocked ({status} {mode})"
                 finally:
                     cancel.cancel()
                     client.close_connection()
                     thread.join(timeout=5)
 
-        assert "error" not in outcome, f"unexpected error on non-streaming Stop ({mode}): {outcome.get('error')!r}"
+        assert "error" not in outcome, f"unexpected error on non-streaming Stop ({status} {mode}): {outcome.get('error')!r}"
         result = outcome["result"]
         assert isinstance(result, dict)
         assert result["finish_reason"] == "stop"

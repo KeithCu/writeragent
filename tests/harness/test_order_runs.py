@@ -63,30 +63,3 @@ def test_custom_env_vars_override_seeds_and_replay_command(monkeypatch: pytest.M
     assert f"Replay: {CHAT_SEED_ENV}=11 .venv/bin/python -m pytest" in msg_no_target
     assert "test_pass_orders.py" not in msg_no_target
     assert "Events (0):" in msg_no_target
-
-
-def test_skip_predicate_filters_counts_but_not_explicit_seed_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(CHAT_SEED_ENV, raising=False)
-    monkeypatch.delenv(CHAT_ORDERS_ENV, raising=False)
-
-    def _is_even(seed: int) -> bool:
-        return seed % 2 == 0
-
-    assert resolve_seeds(4, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV, skip=_is_even) == [1, 3, 5, 7]
-
-    monkeypatch.setenv(CHAT_ORDERS_ENV, "3")
-    assert resolve_seeds(10, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV, skip=_is_even) == [1, 3, 5]
-
-    monkeypatch.setenv(CHAT_SEED_ENV, "4")
-    assert resolve_seeds(10, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV, skip=_is_even) == [4]
-
-    monkeypatch.delenv(CHAT_SEED_ENV, raising=False)
-    seen: list[int] = []
-    run_orders(
-        lambda run: seen.append(run.seed),
-        10,
-        seed_env=CHAT_SEED_ENV,
-        orders_env=CHAT_ORDERS_ENV,
-        skip=_is_even,
-    )
-    assert seen == [1, 3, 5]

@@ -1051,10 +1051,8 @@ class LlmClient:
                             log.debug("Consumed extra %d bytes after loop", len(remaining))
                     except Exception:
                         log.debug("stream trailing read failed", exc_info=True)
-                        self.close_connection()
-                    else:
-                        # Honor Connection: close so we don't try to reuse when the server closed.
-                        self._close_if_connection_close(response)
+                    # Honor Connection: close so we don't try to reuse when the server closed.
+                    self._close_if_connection_close(response)
                 else:
                     self.close_connection()
             if slot["pending"] is not None:
@@ -1310,15 +1308,14 @@ class LlmClient:
 
         # Shared post-processing.
         # A model that finishes with stop plus a complete tool_calls list
-        # remaps to tool_calls. Skip that when the request scope is cancelled
-        # (caller cancel= or this client's owned scope): a Stop that already
-        # delivered a partial tool-call delta must not look like a call the UI
-        # should run, and the text fallback is skipped too because the Hermes
-        # parser (returned for any model id) accepts an unclosed <tool_call>
-        # and would turn the stopped text into a call. A reply cut off by the
-        # output limit (finish_reason="length") also skips the text fallback,
-        # because the parser accepts an unclosed <tool_call> and repairs
-        # truncated JSON, so a cut-off call would run with truncated arguments.
+        # remaps to tool_calls. When the request scope is cancelled (caller
+        # cancel= or this client's owned scope), Stop overrides every finish
+        # reason to "stop" and drops all tool_calls (partial deltas as well as
+        # complete calls from finish_reason="tool_calls" or "length") because
+        # no tool may run after Stop. The text fallback is skipped on Stop and
+        # on finish_reason="length" because the Hermes parser (returned for any
+        # model id) accepts an unclosed <tool_call> and repairs truncated JSON,
+        # which would turn stopped or cut-off text into a tool call.
         request_cancelled = self._stop_latched(cancel)
         # Coalesce before the stop->tool_calls remap and the parser gate so an
         # all-phantom list becomes None. The stream debug log also runs on the
