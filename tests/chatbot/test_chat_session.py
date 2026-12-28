@@ -678,3 +678,119 @@ def test_readonly_history_db_loads_old_messages_and_ignores_new_write(tmp_path):
         reset_history_keepers_for_tests()
         for path in touched:
             os.chmod(path, 0o644)
+
+
+def test_clear_retries_after_write_failure_and_resumes_saving(tmp_path):
+    from plugin.chatbot.history_db import get_chat_history, reset_history_keepers_for_tests
+
+    db_path = tmp_path / "writeragent_history.db"
+    sid = "sid-clear-retry"
+    try:
+        with patch(
+            "plugin.chatbot.chat_session.get_chat_history",
+            side_effect=lambda session_id: get_chat_history(session_id, str(db_path)),
+        ):
+            session = ChatSession(system_prompt="Sys", session_id=sid)
+            session.add_user_message("secret question")
+            session.add_assistant_message("secret answer")
+
+            with patch.object(
+                session.db,
+                "add_message",
+                side_effect=sqlite3.OperationalError("database is locked"),
+            ):
+                session.add_user_message("q2")
+
+            assert session.db is None
+            assert session.history_notice == history_save_failed_text()
+
+            session.clear()
+
+            assert session.db is not None
+            assert session.history_notice == ""
+
+            reopened = ChatSession(system_prompt="Sys", session_id=sid)
+            assert reopened.messages == [{"role": "system", "content": "Sys"}]
+    finally:
+        reset_history_keepers_for_tests()
+
+
+def test_clear_retry_failure_keeps_db_dropped_and_notice_set():
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = []
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-clear-retry-fail")
+
+    mock_db.add_message.side_effect = sqlite3.OperationalError("database is locked")
+    session.add_user_message("q1")
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+
+    mock_db.replace_messages.side_effect = sqlite3.OperationalError("still locked")
+    session.clear()
+
+    assert session.messages == [{"role": "system", "content": "Sys"}]
+    assert session.db is None
+    assert session.history_notice == history_save_failed_text()
+
+
+def test_save_failure_notice_appears_after_failing_row_not_under_greeting():
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = [
+        {"role": "system", "content": "Sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "assistant", "content": "a2"},
+    ]
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-notice-pos")
+
+    mock_db.add_message.side_effect = sqlite3.OperationalError("readonly database")
+    session.add_user_message("u3")
+
+    notice = history_save_failed_text()
+    assert session_history_items(session, greeting="Hi") == [
+        ("assistant", "Hi"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+        ("assistant", notice),
+    ]
+
+    session.add_assistant_message("a3")
+    assert session_history_items(session, greeting="Hi") == [
+        ("assistant", "Hi"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+        ("assistant", notice),
+        ("assistant", "a3"),
+    ]
+
+
+def test_answer_write_failure_followed_by_stop_joins_banner_to_answer():
+    from plugin.chatbot.tool_loop_actions import STOP_LINE
+
+    mock_db = MagicMock()
+    mock_db.get_messages.return_value = [
+        {"role": "system", "content": "Sys"},
+        {"role": "user", "content": "q1"},
+    ]
+    with patch("plugin.chatbot.chat_session.get_chat_history", return_value=mock_db):
+        session = ChatSession(system_prompt="Sys", session_id="sid-stop-notice")
+
+    mock_db.add_message.side_effect = sqlite3.OperationalError("disk full")
+    session.add_assistant_message("partial")
+    session.add_assistant_message(STOP_LINE)
+
+    assert session_history_items(session, greeting="Hi") == [
+        ("assistant", "Hi"),
+        ("user", "q1"),
+        ("assistant", "partial\n\n[Stopped by user]"),
+        ("assistant", history_save_failed_text()),
+    ]

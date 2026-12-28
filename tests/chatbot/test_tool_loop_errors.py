@@ -55,8 +55,7 @@ class MockSession:
         self.messages.append({"role": "user", "content": text})
 
     def save_last_user_content(self, content):
-        if self.db is not None:
-            self.db.update_last_user_content(content)
+        pass
 
     def add_assistant_message(self, content=None, tool_calls=None, reasoning_replay=None):
         pass
@@ -1144,7 +1143,6 @@ def test_stream_error_cleans_failed_image_from_history(test_instance):
     assert not any(isinstance(m.get("content"), list) for m in test_instance.session.messages)
     # And persisted DB content was updated through save_last_user_content
     mock_save.assert_called_once_with("describe the image")
-    test_instance.session.db.update_last_user_content.assert_called_once_with("describe the image")
 
 
 def test_text_send_without_wav_stamps_turn_model(test_instance, mock_get_tools):
@@ -1417,7 +1415,6 @@ def test_native_audio_stt_fallback_replaces_db_row_and_uses_turn_model(turn_mode
     assert user_rows[0]["content"] == "typed query\nspoken words"
     assert "input_audio" not in str(host.session.messages)
     mock_save.assert_called_once_with("typed query\nspoken words")
-    host.session.db.update_last_user_content.assert_called_once_with("typed query\nspoken words")
     host.session.db.add_message.assert_not_called()
     host._tool_calling.spawn_llm_worker.assert_called_once()
 
@@ -1453,7 +1450,6 @@ def test_native_audio_stt_fallback_keeps_attached_image():
     assert user_rows[0]["content"] == expected_content
     assert "input_audio" not in str(host.session.messages)
     mock_save.assert_called_once_with(expected_content)
-    host.session.db.update_last_user_content.assert_called_once_with(expected_content)
     host.session.db.add_message.assert_not_called()
     host._tool_calling.spawn_llm_worker.assert_called_once()
 
@@ -1609,10 +1605,8 @@ def test_stream_error_image_strip_uses_turn_session(test_instance):
     mock_set_vision.assert_called_once_with("gpt-oss-20b:nitro", "https://openrouter.ai/api", supported=False)
     assert old_session.messages[-1]["content"] == "describe the image"
     mock_old_save.assert_called_once_with("describe the image")
-    old_session.db.update_last_user_content.assert_called_once_with("describe the image")
     assert isinstance(new_session.messages[-1]["content"], list)
     mock_new_save.assert_not_called()
-    new_session.db.update_last_user_content.assert_not_called()
 
 
 def test_do_send_skip_append_user_does_not_append_audio_row(test_instance, mock_get_tools):
