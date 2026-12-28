@@ -306,8 +306,14 @@ class McpServerConnection:
         return sanitize_error(redact_secrets(text, self._secrets))
 
     def _no_answer(self, method: str, detail: str, status: int | None = None) -> McpClientError:
+        """Report a lost or unusable reply; a tool call may already have run, so the model must check before repeating it.
+
+        Other methods are safe to repeat, so they keep the plain error.
+        """
         if method == "tools/call":
-            return McpClientError(OUTCOME_UNCERTAIN_MSG.format(s=self.name), status, code="MCP_OUTCOME_UNCERTAIN")
+            return McpClientError(
+                OUTCOME_UNCERTAIN_MSG.format(s=self.name, detail=detail), status, code="MCP_OUTCOME_UNCERTAIN"
+            )
         return McpClientError(detail, status)
 
     def _transport_error(
@@ -424,7 +430,8 @@ class McpServerConnection:
             err_head = " ".join(err_text.split())[:HTTP_ERROR_BODY_CHARS]
             detail = f": {err_head}" if err_head else ""
             err_msg = f"MCP server '{self.name}' returned HTTP {resp.status} for {method}{detail}"
-            if resp.status in (502, 504):
+            # A proxy sends 502, 504 or Cloudflare's 524 after it may have forwarded the call.
+            if resp.status in (502, 504, 524):
                 raise self._no_answer(method, err_msg, resp.status)
             raise McpClientError(err_msg, resp.status)
         assert request_id is not None
@@ -492,6 +499,10 @@ class McpServerConnection:
                         current_url = new_origin + new_path
                         continue
                     return self._read_reply(resp, method, request_id)
+                except McpClientError as e:
+                    if is_cancelled(cancel):
+                        raise self._transport_error(e, method, True, cancel, current_url, current_headers, request_id) from e
+                    raise
                 except (NetworkError, OSError, ValueError, AttributeError, http.client.HTTPException) as e:
                     raise self._transport_error(e, method, True, cancel, current_url, current_headers, request_id) from e
             finally:
@@ -563,6 +574,9 @@ class McpServerConnection:
         try:
             return self._rpc(method, params, timeout=timeout, cancel=cancel)
         except McpClientError as e:
+            # TypeScript SDK src/examples/server/simpleStreamableHttp.ts (1.10-1.25) and Python SDK
+            # src/mcp/server/streamable_http_manager.py (v1.8-v1.20) answer 400 rather than 404 to
+            # an unknown session, refusing before dispatching any tool, so one retry is safe.
             if e.status not in (400, 404) or not self._session_id:
                 raise
         self._initialize(cancel=cancel)
