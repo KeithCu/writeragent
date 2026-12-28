@@ -53,6 +53,18 @@ RECORDER_STATUS_ERROR = "error"
 RECORDER_STATUS_AUTO_STOPPED = "auto_stopped"
 RECORDER_STATUS_SILENCE_PROGRESS = "silence_progress"
 RECORDER_COMMAND_STOP = "stop"
+AUDIO_DISCONNECTED_ERROR = (
+    "Audio capture stopped unexpectedly; the microphone may have been disconnected."
+)
+
+
+def has_enough_audio_to_keep(frames_written: int, sample_rate: int = SAMPLE_RATE) -> bool:
+    """True when an early stream end has recorded enough audio to keep instead of failing.
+
+    The WAV on disk is complete up to the moment the stream ended. This threshold
+    counts all captured audio (including silence), not committed speech.
+    """
+    return frames_written * 1000 >= MIN_SPEECH_MS * sample_rate
 
 
 @dataclass(frozen=True)

@@ -1035,7 +1035,7 @@ class ToolRegistry:
                 # offered names) rather than an opaque traceback via execute_fn's
                 # unexpected-exception handler.
                 # This covers hallucinated names (e.g. 'write_formulas') and the
-                # 'unknown' sentinel from null tool-name tool calls alike.
+                # 'unnamed_tool' sentinel from blank tool-name calls alike.
                 return self._unknown_tool_error(tool_name, ctx)
 
             # Check document compatibility using cached doc_type / UNO services (no live doc probe).

@@ -13,16 +13,14 @@ document, and the model client are pretend and run on
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-import contextvars
 from dataclasses import dataclass
 import gc
 import json
 import logging
 import os
-import threading
+import sqlite3
 from typing import Any
 from unittest.mock import patch
 
@@ -30,7 +28,13 @@ from plugin.audio import stt_service
 from plugin.chatbot import compaction
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, STOP_BANNER, ChatSession
 from plugin.chatbot.compaction import CompactResult, estimate_tokens, tool_schema_tokens
-from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
+from plugin.chatbot.panel import (
+    ClearButtonListener,
+    SendButtonListener,
+    StopButtonListener,
+    attach_record_mouse_listener,
+    attach_stop_mouse_listener,
+)
 from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
 from plugin.chatbot.send_state import SendEvent, SendEventKind
@@ -38,6 +42,8 @@ from plugin.doc.peer_message import PeerPendingTurn, peer_queue, schedule_peer_t
 from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
 from plugin.framework.async_stream import set_drain_scheduler_override
 from plugin.framework.client import model_fetcher
+from plugin.framework.client.auth import AuthError
+from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.framework.queue_executor import MainThread, Policy, main
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation
 from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
@@ -51,6 +57,7 @@ from plugin.chatbot import tool_loop
 from plugin.chatbot import tool_loop_actions
 from tests.harness.order_runs import OrderRun
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
+from tests.harness.vcl_sim import FakeCallback, FakeContext, FakeVclLoop
 
 _LINE_FILES = (
     os.path.realpath(async_stream.__file__),
@@ -75,6 +82,13 @@ _SEND_LIMIT_SEC = 60.0
 _IDLE_POLL_SEC = 0.020
 _PATCH_MODULES = (panel_mod, send_handlers, tool_loop, tool_loop_actions, panel_voice, async_stream, stream_batch, async_drain_guard, blocking_wait, vcl_pumping, queue_executor, send_cancellation, llm_lanes, tool_mod)
 _TOOL_NAMES = ("doc_edit", "fetch_insert", "web_research")
+_HIST_WRITE_ERRORS = (
+    "attempt to write a readonly database",
+    "database is locked",
+    "database or disk is full",
+)
+_HIST_FAIL_FROM = (1, 2, 3, 4, 6)
+_FAILING_TOOL_NAMES = frozenset({"doc_edit", "fetch_insert"})
 # Hold every batcher for the run. Refcount can call BatchingStreamQueue.__del__
 # even with GC off, and that stop() takes a scheduler lock mid-callback.
 _HELD_BATCHERS: list[Any] = []
@@ -103,6 +117,7 @@ class FakeControl:
     def __init__(self, *, label: str = "", text: str = "", enabled: bool = True) -> None:
         self._model = _ControlModel(label=label, text=text, enabled=enabled)
         self._text = text
+        self._mouse_listeners: list[Any] = []
 
     def getModel(self) -> _ControlModel:
         return self._model
@@ -122,6 +137,13 @@ class FakeControl:
 
     def getPeer(self) -> None:
         return None
+
+    def addMouseListener(self, listener: Any) -> None:
+        self._mouse_listeners.append(listener)
+
+    def removeMouseListener(self, listener: Any) -> None:
+        if listener in self._mouse_listeners:
+            self._mouse_listeners.remove(listener)
 
 
 class FakeRichTextWidget:
@@ -184,126 +206,6 @@ class FakeDocument:
         seq = world.next_seq() if started_seq is None else started_seq
         self.edits.append({"t": world.sched.now, "started_at": started, "started_seq": seq, "text": text, "chat": self.chat.letter, "send_id": None if send is None else send.send_id})
         world.record(f"t={world.sched.now:.3f} edit {self.chat.letter} {text} send={None if send is None else send.send_id}")
-
-
-class _FakeCallback:
-    """Minimal stand-in for UNO ``XCallback``."""
-
-    def __init__(self, fn: Callable[[], None]) -> None:
-        self._fn = fn
-
-    def notify(self, aData: Any = None) -> None:
-        del aData
-        self._fn()
-
-
-class FakeVclLoop:
-    """One LibreOffice event-loop thread with AsyncCallback events and clicks."""
-
-    def __init__(self, world: ChatWorld) -> None:
-        self.world = world
-        tf = world.sched.threading_facade(passthrough=True)
-        self._cond = tf.Condition(tf.Lock())
-        self.callbacks: deque[tuple[Any, Any]] = deque()
-        self.clicks: deque[Callable[[], None]] = deque()
-        self._closed = False
-        self.errors: list[BaseException] = []
-
-    def addCallback(self, callback: Any, data: Any) -> None:
-        with self._cond:
-            self.callbacks.append((callback, data))
-            self._cond.notify()
-
-    def post_click(self, fn: Callable[[], None]) -> None:
-        with self._cond:
-            self.clicks.append(fn)
-            self._cond.notify()
-
-    def close(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._cond.notify_all()
-
-    def _pop_event(self, *, wait: bool) -> tuple[Callable[[], None] | None, Any, Any] | None:
-        with self._cond:
-            if wait:
-                while not self.callbacks and not self.clicks and not self._closed:
-                    self._cond.wait()
-            if not self.callbacks and not self.clicks:
-                return None
-            take_click = False
-            if self.callbacks and self.clicks:
-                take_click = self.world.sched.choose(2, "vcl_kind") == 1
-            elif self.clicks:
-                take_click = True
-            if take_click:
-                return (self.clicks.popleft(), None, None)
-            callback, data = self.callbacks.popleft()
-            return (None, callback, data)
-
-    def _run_event(self, click: Callable[[], None] | None, callback: Any, data: Any, *, nested: bool) -> None:
-        try:
-            if not nested and self.world.fresh_context:
-                contextvars.Context().run(click if click is not None else (lambda: callback.notify(data)))
-            elif click is not None:
-                click()
-            else:
-                callback.notify(data)
-        except BaseException as exc:
-            self.errors.append(exc)
-            self.world.record(f"t={self.world.sched.now:.3f} vcl exception {type(exc).__name__}: {exc}")
-            raise
-
-    def pump(self) -> None:
-        MainThread.designated = threading.current_thread()
-        while True:
-            item = self._pop_event(wait=True)
-            if item is None:
-                return
-            click, callback, data = item
-            self._run_event(click, callback, data, nested=False)
-
-    def pump_to_idle(self) -> None:
-        """Drain queued events synchronously on the caller's stack, like VCLXToolkit::processEventsToIdle."""
-        while True:
-            item = self._pop_event(wait=False)
-            if item is None:
-                return
-            click, callback, data = item
-            self._run_event(click, callback, data, nested=True)
-
-
-class _FakeServiceManager:
-    """Fake UNO ServiceManager returning the pretend AsyncCallback service."""
-
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def createInstanceWithContext(self, name: str, ctx: Any) -> Any:
-        del ctx
-        if name == "com.sun.star.awt.AsyncCallback":
-            return self._vcl
-        if name == "com.sun.star.awt.Toolkit":
-            return _FakeToolkit(self._vcl)
-        raise RuntimeError(f"unexpected service {name!r}")
-
-
-class _FakeToolkit:
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self._vcl = vcl
-
-    def processEventsToIdle(self) -> None:
-        self._vcl.pump_to_idle()
-
-
-class FakeContext:
-    """Component context whose ServiceManager is the pretend VCL host."""
-
-    def __init__(self, vcl: FakeVclLoop) -> None:
-        self.ServiceManager = _FakeServiceManager(vcl)
-
-    def getServiceManager(self) -> _FakeServiceManager:
-        return self.ServiceManager
 
 
 class FakeFrame:
@@ -503,6 +405,8 @@ class FakeLlmClient:
             self.world.record(f"t={self.world.sched.now:.3f} request {self.chat.letter} send={send.send_id} n={len(messages)}")
         self.chat.request_n += 1
         req = self.chat.request_n
+        if self.world.spec.failing_model and self.world.sched.choose(8, "fail_model") == 0:
+            return self._failing_model_reply(req, append_callback)
         n_pieces = self.world.sched.choose(6, "n_pieces")
         error_halfway = n_pieces > 0 and self.world.sched.choose(8, "error_halfway") == 0
         content_parts: list[str] = []
@@ -544,7 +448,30 @@ class FakeLlmClient:
                     name = _TOOL_NAMES[self.world.sched.choose(len(_TOOL_NAMES), "tool_name")]
                 args = {"text": f"{self.chat.letter}{req}t{t_idx}"} if name != "web_research" else {"query": f"{self.chat.letter}{req}q{t_idx}"}
                 tool_calls.append({"id": f"call_{self.chat.letter}_{req}_{t_idx}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}})
+            if self.world.spec.odd_calls:
+                tool_calls = _odd_tool_calls(self.world, tool_calls)
         return {"role": "assistant", "content": "".join(content_parts), "tool_calls": tool_calls, "finish_reason": "tool_calls" if tool_calls else "stop", "images": [], "usage": {}}
+
+    def _failing_model_reply(self, req: int, append_callback: Any) -> dict[str, Any]:
+        """One scheduler-chosen model fault: HTTP error, timeout, auth, empty, or length."""
+        kind = self.world.sched.choose(6, "fail_model_kind")
+        if kind == 0:
+            raise NetworkError("HTTP Error 400: bad request")
+        if kind == 1:
+            raise NetworkError("HTTP Error 500: server error")
+        if kind == 2:
+            raise NetworkError("Request Timed Out.")
+        if kind == 3:
+            raise AuthError("invalid api key", provider="sim")
+        if kind == 4:
+            return {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
+        piece = f"{self.chat.letter}{req}.0 "
+        send = self.chat.current_send
+        if send is not None:
+            send.text_pieces.append(piece)
+        if append_callback is not None:
+            append_callback(piece)
+        return {"role": "assistant", "content": piece, "tool_calls": None, "finish_reason": "length", "images": [], "usage": {}}
 
     # Separate from request_with_tools: no thinking pieces, no mid-reply error, long tracked text, and a server token limit.
     def _compaction_request(
@@ -775,6 +702,109 @@ def _sim_registry() -> ToolRegistry:
     return registry
 
 
+class _FailingHistory:
+    """In-memory history backend that raises ``sqlite3.OperationalError`` on chosen writes."""
+
+    def __init__(self, world: ChatWorld) -> None:
+        self.world = world
+        self.rows: list[dict[str, Any]] = []
+        self.writes = 0
+
+    def _before_write(self) -> None:
+        self.writes += 1
+        if self.writes < self.world.history_fail_from:
+            return
+        if self.world.history_fail_once and self.writes > self.world.history_fail_from:
+            return
+        raise sqlite3.OperationalError(self.world.history_fail_msg)
+
+    def add_message(self, role: str, content: Any) -> None:
+        self._before_write()
+        self.rows.append({"role": role, "content": content})
+
+    def update_last_user_content(self, content: Any) -> None:
+        self._before_write()
+        for idx in range(len(self.rows) - 1, -1, -1):
+            if self.rows[idx].get("role") == "user":
+                self.rows[idx] = {"role": "user", "content": content}
+                return
+        self.rows.append({"role": "user", "content": content})
+
+    def replace_messages(self, messages: list[dict[str, Any]]) -> None:
+        self._before_write()
+        self.rows = [dict(msg) for msg in messages]
+
+
+def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rewrite 3 in 10 calls into a malformed shape the loop has to survive."""
+    out: list[dict[str, Any]] = []
+    # Ids repeated from an earlier reply are left out: with_ids_and_names
+    # (plugin/chatbot/tool_loop_state.py) makes ids unique only within one reply.
+    prev_id: str | None = None
+    for call in tool_calls:
+        mutated = dict(call)
+        func = dict(call["function"])
+        mutated["function"] = func
+        if world.sched.choose(10, "odd_call") < 3:
+            kind = world.sched.choose(9, "odd_call_kind")
+            if kind == 0:
+                func["name"] = "no_such_tool"
+            elif kind == 1:
+                func["name"] = ""
+            elif kind == 2:
+                mutated.pop("id", None)
+            elif kind == 3:
+                mutated["id"] = prev_id if prev_id is not None else ""
+            elif kind == 4:
+                func["arguments"] = '{"text": "cut'
+            elif kind == 5:
+                func["arguments"] = ""
+            elif kind == 6:
+                func["arguments"] = ["text"] if world.sched.choose(2, "odd_args_shape") == 0 else 12
+            elif kind == 7:
+                func["arguments"] = json.dumps({**json.loads(func["arguments"]), "extra": "x"})
+            else:
+                mutated.pop("type", None)
+        out.append(mutated)
+        call_id = mutated.get("id")
+        prev_id = call_id if isinstance(call_id, str) else prev_id
+    return out
+
+
+def _install_failing_tools(world: ChatWorld) -> None:
+    """Make a third of ``doc_edit`` and ``fetch_insert`` calls raise or return a bad result."""
+    for name in _FAILING_TOOL_NAMES:
+        tool = world.registry.get(name)
+        assert tool is not None
+        orig = tool.execute
+
+        def execute(ctx: ToolContext, *, _orig: Any = orig, **kwargs: Any) -> Any:
+            if world.sched.choose(3, "fail_tool") != 0:
+                return _orig(ctx, **kwargs)
+            kind = world.sched.choose(9, "fail_tool_kind")
+            if kind == 0:
+                raise RuntimeError("tool failed before edit")
+            if kind == 1:
+                _orig(ctx, **kwargs)
+                raise RuntimeError("tool failed after edit")
+            if kind == 2:
+                raise ToolExecutionError("tool refused the edit", details={"reason": "sim"})
+            if kind == 3:
+                raise MemoryError("tool ran out of memory")
+            _orig(ctx, **kwargs)
+            if kind == 4:
+                return None
+            if kind == 5:
+                return "edited"
+            if kind == 6:
+                return {"message": "edited"}
+            if kind == 7:
+                return {"status": "ok", "blob": b"edited"}
+            return {"status": "error", "message": "tool said no"}
+
+        tool.execute = execute  # type: ignore[method-assign]
+
+
 class _FakeServices:
     def __init__(self) -> None:
         self.events = _FakeBus()
@@ -903,7 +933,6 @@ class ChatWorld:
     def __init__(self, run: OrderRun, sched: Scheduler, *, spec: _ScenarioSpec, fresh_context: bool) -> None:
         self.run = run
         self.spec = spec
-        self.fresh_context = fresh_context
         self.sched = sched
         self.chats: dict[str, Chat] = {}
         self.sends: list[SendRecord] = []
@@ -916,7 +945,17 @@ class ChatWorld:
         self.selection_tasks: dict[str, SelectionTaskRecord] = {}
         self.peer_messages: list[str] = []
         self.voice_takes: dict[str, tuple[SendRecord, str]] = {}
+        self.voice: Any = None
         self.registry = _sim_registry()
+        self.history_fail_from = 0
+        self.history_fail_once = False
+        self.history_fail_msg = ""
+        if spec.failing_history:
+            self.history_fail_from = _HIST_FAIL_FROM[sched.choose(len(_HIST_FAIL_FROM), "hist_from")]
+            self.history_fail_once = sched.choose(10, "hist_once") < 4
+            self.history_fail_msg = _HIST_WRITE_ERRORS[sched.choose(len(_HIST_WRITE_ERRORS), "hist_err")]
+        if spec.failing_tools:
+            _install_failing_tools(self)
         self.window = 32_768
         self.server_limit = 32_768
         self.slash_quarters = False
@@ -933,7 +972,7 @@ class ChatWorld:
             self.idle_poll = 0.080
         # The loop needs this world, so it is built here rather than passed in.
         # It uses the scheduler facade, not the later module patches.
-        self.vcl = FakeVclLoop(self)
+        self.vcl = FakeVclLoop(self, fresh_context=fresh_context)
 
     def begin_request(self) -> None:
         if self._inflight:
@@ -1048,8 +1087,8 @@ def _reset_chat_state() -> None:
     blocking_wait._gc_suspend_depth = 0
 
 
-def _config_table(approval: bool, *, rich_text: bool = False, compaction_enabled: bool = False) -> dict[str, Any]:
-    return {
+def _config_table(approval: bool, *, rich_text: bool = False, compaction_enabled: bool = False, recorder: bool = False) -> dict[str, Any]:
+    table = {
         "chat_max_tokens": 512,
         "chat_compaction_enabled": compaction_enabled,
         "chatbot.prompt_for_web_research": approval,
@@ -1071,11 +1110,30 @@ def _config_table(approval: bool, *, rich_text: bool = False, compaction_enabled
         "core.log_level": "WARNING",
         "endpoint": "http://sim.invalid",
     }
+    if recorder:
+        table.update(
+            {
+                "audio.tts_enabled": True,
+                "audio.tts_provider": "piper",
+                "audio.tts_sentence_mode": True,
+                "audio.tts_speed": 1.0,
+                "audio.tts_voice": "",
+                "audio.tts_voice_piper": "",
+                "audio.tts_model": "",
+                "is_openrouter": False,
+                "audio.stt_provider": "local",
+                "audio.stt_local_model": "base",
+                "chatbot.audio_silence_stop_ms": 3000,
+                "audio_support_map": {},
+            }
+        )
+    return table
 
 
 def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = False) -> list[Any]:
     real_compaction = chat_world.spec.real_compaction
-    table = _config_table(approval, rich_text=rich_text, compaction_enabled=real_compaction)
+    recorder = chat_world.spec.recorder
+    table = _config_table(approval, rich_text=rich_text, compaction_enabled=real_compaction, recorder=recorder)
 
     def fake_get_config(key: str) -> Any:
         # Real get_config loads the file on first use and calls main.is_current().
@@ -1241,16 +1299,19 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(ChatSession, "refresh_document_context", fake_refresh),
         patch("plugin.doc.agent_undo.record_agent_turn_before", lambda doc: None),
         patch("plugin.doc.agent_undo.record_agent_turn_after", lambda doc: None),
-        patch("plugin.chatbot.audio_recorder.AudioRecorder.is_supported", return_value=False),
+        patch(
+            "plugin.chatbot.audio_recorder.AudioRecorder.is_supported",
+            return_value=recorder,
+        ),
         patch.object(PanelEventsController, "subscribe_mcp_events", lambda self: None),
         patch("plugin.app.get_tools", lambda: _ACTIVE_REGISTRY[0]),
         patch.object(tool_loop.model_fetcher, "has_native_vision", lambda *a, **k: False),
         patch("plugin.chatbot.dialogs.show_web_search_query_edit_dialog", lambda ctx, initial: initial + " edited"),
         patch("plugin.framework.client.model_fetcher.has_native_vision", lambda *a, **k: False),
-        patch.object(queue_executor, "make_xcallback", _FakeCallback),
+        patch.object(queue_executor, "make_xcallback", FakeCallback),
         # async_stream binds make_xcallback at import, so the drain would
         # otherwise build the real UNO callback class on the first run only.
-        patch.object(async_stream, "make_xcallback", _FakeCallback),
+        patch.object(async_stream, "make_xcallback", FakeCallback),
         patch.object(stream_batch.BatchingStreamQueue, "__init__", _hold_batch_init),
     ]
     return patches
@@ -1315,8 +1376,10 @@ def _other_chat_busy(chat: Chat) -> bool:
     return any(not other.idle() for other in chat.world.chats.values() if other is not chat)
 
 
-def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False) -> Chat:
+def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False, recorder: bool = False) -> Chat:
     chat = Chat(world, letter, mode=mode)
+    if world.spec.failing_history:
+        chat.session.db = _FailingHistory(world)
     listener = SendButtonListener(ctx, chat.frame, chat.send_btn, chat.stop_btn, chat.query, chat.response, None, chat.model_selector, chat.status, chat.session, clear_control=chat.clear_btn)
     listener.cached_doc_type = "calc"
     listener.client = FakeLlmClient(world, chat)
@@ -1364,6 +1427,9 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
     chat.listener = listener
     chat.stop_listener = StopButtonListener(listener)
     chat.clear_listener = ClearButtonListener(chat.session, chat.status, listener, greeting="")
+    if recorder:
+        attach_record_mouse_listener(chat.send_btn, listener)
+        attach_stop_mouse_listener(chat.stop_btn, listener)
     world.chats[letter] = chat
     return chat
 
@@ -1800,12 +1866,8 @@ def _count_piece(haystack: str, piece: str) -> int:
         pos = found + len(token)
 
 
-def check_world(world: ChatWorld) -> None:
-    """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
-
-    def fail(msg: str) -> None:
-        raise AssertionError(f"{msg}\n{world.diagnostics()}")
-
+def check_quiet_world(world: ChatWorld, fail: Callable[[str], None]) -> None:
+    """Shared quiet-state, answer-row, and leftover checks for chat and voice orders."""
     if world.vcl.errors:
         fail(f"exception reached LibreOffice: {world.vcl.errors[0]!r}")
 
@@ -1843,15 +1905,67 @@ def check_world(world: ChatWorld) -> None:
                 fail(f"edit {edit['text']!r} started after Stop for send {send_id}")
         if chat.closed:
             continue
+        if listener.stop_control.getModel().Enabled:
+            fail(f"chat {chat.letter} Stop is still on")
+        if listener._send_cancellation is not None:
+            fail(f"chat {chat.letter} still has a send scope")
+
+        messages = [m for m in chat.session.messages if isinstance(m, dict)]
+        for idx, msg in enumerate(messages):
+            if msg.get("role") == "user":
+                later = []
+                for nxt in messages[idx + 1 :]:
+                    if nxt.get("role") == "user":
+                        break
+                    later.append(nxt)
+                answers = [m for m in later if m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT)]
+                if not answers:
+                    fail(f"question {msg.get('content')!r} has no answer row")
+            calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
+            if isinstance(calls, list):
+                for call in calls:
+                    call_id = call.get("id") if isinstance(call, dict) else None
+                    results = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
+                    if len(results) != 1:
+                        fail(f"tool call {call_id!r} has {len(results)} results")
+                    content = results[0].get("content")
+                    if isinstance(content, str) and "SendCancelled" in content:
+                        fail(f"tool {call_id!r} failed with SendCancelled")
+
+    if len(peer_queue) != 0:
+        fail(f"{len(peer_queue)} peer turn(s) still queued")
+    if async_stream._open_drains or async_stream._event_drain is not None:
+        fail("drain still open")
+    if async_drain_guard.get_drain_owner() is not None:
+        fail("drain owner still set")
+    if send_cancellation._AGENT_OPEN_SCOPES:
+        fail("agent session still open")
+    if main.pending_work_count() != 0:
+        fail(f"{main.pending_work_count()} queue item(s) still waiting")
+    if llm_lanes._LLM_REQUEST_LOCK.locked():
+        fail("model lane still held")
+    if world.vcl.callbacks or world.vcl.clicks:
+        fail("VCL still has callbacks or clicks")
+
+
+def check_world(world: ChatWorld) -> None:
+    """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
+
+    def fail(msg: str) -> None:
+        raise AssertionError(f"{msg}\n{world.diagnostics()}")
+
+    check_quiet_world(world, fail)
+
+    for chat in world.chats.values():
+        listener = chat.listener
+        assert listener is not None
+        if chat.closed:
+            continue
         send_model = listener.send_control.getModel()
         stop_model = listener.stop_control.getModel()
         clear_model = listener.clear_control.getModel()
-        if stop_model.Enabled:
-            fail(f"chat {chat.letter} Stop is still on")
         if (send_model.Label, stop_model.Label, clear_model.Label) != ("Send", "Stop", "Clear"):
             fail(f"chat {chat.letter} buttons still read {send_model.Label!r}/{stop_model.Label!r}/{clear_model.Label!r}")
-        if listener._send_cancellation is not None:
-            fail(f"chat {chat.letter} still has a send scope")
 
         stored = _stored_text(chat)
         painted = chat.response.getText()
@@ -1934,25 +2048,6 @@ def check_world(world: ChatWorld) -> None:
 
         messages = [m for m in chat.session.messages if isinstance(m, dict)]
         for idx, msg in enumerate(messages):
-            if msg.get("role") == "user":
-                later = []
-                for nxt in messages[idx + 1 :]:
-                    if nxt.get("role") == "user":
-                        break
-                    later.append(nxt)
-                answers = [m for m in later if m.get("role") == "assistant" and not m.get(OPEN_TRANSCRIPT)]
-                if not answers:
-                    fail(f"question {msg.get('content')!r} has no answer row")
-            calls = msg.get("tool_calls") if msg.get("role") == "assistant" else None
-            if isinstance(calls, list):
-                for call in calls:
-                    call_id = call.get("id") if isinstance(call, dict) else None
-                    results = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
-                    if len(results) != 1:
-                        fail(f"tool call {call_id!r} has {len(results)} results")
-                    content = results[0].get("content")
-                    if isinstance(content, str) and "SendCancelled" in content:
-                        fail(f"tool {call_id!r} failed with SendCancelled")
             # Tool lines stay as open rows in history. Only a leftover last
             # open row means the turn never closed (except when the latest voice take stopped or failed).
             if msg.get(OPEN_TRANSCRIPT) and idx == len(messages) - 1:
@@ -2072,21 +2167,6 @@ def check_world(world: ChatWorld) -> None:
         if world.mcp_results != expected:
             fail(f"MCP calls returned {world.mcp_results!r}")
 
-    if len(peer_queue) != 0:
-        fail(f"{len(peer_queue)} peer turn(s) still queued")
-    if async_stream._open_drains or async_stream._event_drain is not None:
-        fail("drain still open")
-    if async_drain_guard.get_drain_owner() is not None:
-        fail("drain owner still set")
-    if send_cancellation._AGENT_OPEN_SCOPES:
-        fail("agent session still open")
-    if main.pending_work_count() != 0:
-        fail(f"{main.pending_work_count()} queue item(s) still waiting")
-    if llm_lanes._LLM_REQUEST_LOCK.locked():
-        fail("model lane still held")
-    if world.vcl.callbacks or world.vcl.clicks:
-        fail("VCL still has callbacks or clicks")
-
 
 @dataclass(frozen=True)
 class _ScenarioSpec:
@@ -2099,7 +2179,12 @@ class _ScenarioSpec:
     discard_batchers: bool = False
     check_mcp: bool = False
     force_web_tool: bool = False
+    recorder: bool = False
     real_compaction: bool = False
+    failing_history: bool = False
+    failing_tools: bool = False
+    odd_calls: bool = False
+    failing_model: bool = False
 
 
 def _person_actor(
@@ -2155,17 +2240,39 @@ SCENARIOS: dict[str, _ScenarioSpec] = {
     "repaint_two": _ScenarioSpec(letters=("A", "B"), rich_text=True, actors=(_person_actor("A"), _person_actor("B"))),
     "auto": _ScenarioSpec(real_compaction=True, actors=(_compaction_actor("A"),)),
     "auto_two": _ScenarioSpec(real_compaction=True, letters=("A", "B"), actors=(_compaction_actor("A"), _compaction_actor("B"))),
+    "fail_one": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A"),)),
+    "fail_two": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B"))),
+    # Web mode runs web_research directly without a model reply, so tool, odd-call, and model faults never fire.
+    "fail_web": _ScenarioSpec(failing_history=True, mode_a="web_research", actors=(_person_actor("A"),)),
+    "fail_voice": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", voice=True),)),
+    "fail_compact": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", compact=True),)),
+    # Forced web calls never reach doc_edit or fetch_insert, so failing_tools would do nothing.
+    "fail_approval": _ScenarioSpec(failing_history=True, odd_calls=True, failing_model=True, approval=True, force_web_tool=True, actors=(_person_actor("A", approval=True),)),
 }
 
 
 @contextmanager
-def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool | None = None, fresh_context: bool | None = None, early_jump: float = 0.0) -> Generator[ChatWorld, None, None]:
+def world(
+    seed: int,
+    run: OrderRun,
+    *,
+    scenario: str = "one",
+    line_trace: bool | None = None,
+    fresh_context: bool | None = None,
+    early_jump: float = 0.0,
+    spec: _ScenarioSpec | None = None,
+    extra_modules: tuple[Any, ...] = (),
+    extra_line_files: tuple[str, ...] = (),
+    extra_patches: list[Any] | None = None,
+    after_patch: Callable[[ChatWorld, Scheduler], None] | None = None,
+    before_drive: Callable[[ChatWorld, FakeContext], None] | None = None,
+) -> Generator[ChatWorld, None, None]:
     """Put the real sidebar on the scheduler with pretend LO, controls, document, and model."""
-    spec = SCENARIOS[scenario]
+    spec = SCENARIOS[scenario] if spec is None else spec
     use_line = (seed % 2 == 1) if line_trace is None else line_trace
     use_fresh = (seed % 8 in (0, 1)) if fresh_context is None else fresh_context
     choose = random_chooser(seed)
-    line_files = _LINE_FILES if use_line else ()
+    line_files = (_LINE_FILES + extra_line_files) if use_line else ()
     line_share = 0.03 if use_line else 0.0
 
     orig_policy = MainThread._policy
@@ -2197,12 +2304,14 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
             chat_world = ChatWorld(run, sched, spec=spec, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
             patches = _patch_imports(spec.approval, chat_world=chat_world, rich_text=spec.rich_text)
+            if extra_patches:
+                patches.extend(extra_patches)
             run.record(
                 f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}"
                 f" window={chat_world.window} server_limit={chat_world.server_limit} slash_quarters={chat_world.slash_quarters}"
             )
 
-            with patched(sched, _PATCH_MODULES, passthrough_threading=True, patch_queue=True):
+            with patched(sched, _PATCH_MODULES + extra_modules, passthrough_threading=True, patch_queue=True):
                 tf = sched.threading_facade(passthrough=True)
                 send_cancellation._AGENT_ACTIVE_LOCK = tf.Lock()
                 async_drain_guard._drain_lock = tf.Lock()
@@ -2213,6 +2322,8 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
                 vcl_pumping._secondary_idle_lock = tf.Lock()
                 main.__init__(None)
                 MainThread.install(Policy.production, designated=None, poke=None)
+                if after_patch is not None:
+                    after_patch(chat_world, sched)
 
                 for item in patches:
                     item.start()
@@ -2222,7 +2333,9 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
 
                     for letter in spec.letters:
                         mode = spec.mode_a if letter == "A" else "chat"
-                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=spec.rich_text)
+                        _build_chat(chat_world, letter, ctx, mode=mode, rich_text=spec.rich_text, recorder=spec.recorder)
+                    if before_drive is not None:
+                        before_drive(chat_world, ctx)
 
                     def driver() -> None:
                         vcl_handle = sched.spawn(chat_world.vcl.pump, "vcl")
@@ -2268,6 +2381,11 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
 
 def run_chat_order(run: OrderRun, scenario: str, *, line_trace: bool | None = None, early_jump: float = 0.0) -> list[tuple[float, str, str]]:
     """Run one scenario for *run.seed* and check the quiet state."""
+    # Cycle: voice_sim imports chat_sim for the shared world and quiet checks.
+    from tests.harness.voice_sim import VOICE_SCENARIOS, run_voice_order
+
+    if scenario in VOICE_SCENARIOS:
+        return run_voice_order(run, scenario, line_trace=line_trace, early_jump=early_jump)
     with world(run.seed, run, scenario=scenario, line_trace=line_trace, early_jump=early_jump) as chat_world:
         if chat_world.live_error is not None:
             raise AssertionError(str(chat_world.live_error))

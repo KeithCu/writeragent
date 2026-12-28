@@ -12,6 +12,7 @@ from plugin.framework.client.requests import sync_request
 from plugin.framework.send_cancellation import SendCancellation
 
 from plugin.framework.client.request_controls import (
+    RETRY_MAX_ATTEMPTS,
     StreamOverload,
     enable_local_unverified,
     mark_host_sent,
@@ -977,6 +978,7 @@ def test_exchange_with_max_bytes_uses_chunked_read():
     response = MagicMock()
     response.status = 200
     response.reason = "OK"
+    response.length = None
     response.read.side_effect = [b"chunk1", b"chunk2", b""]
     response.getheader.return_value = None
 
@@ -1026,6 +1028,41 @@ def test_exchange_redirect_body_respects_max_bytes():
     assert exc_info.value.code == "HTTP_ERROR"
     assert "exceeded 100 bytes" in str(exc_info.value)
     assert calls["n"] == 1
+
+
+def test_exchange_follows_redirect_with_cut_body():
+    cut_302 = (
+        b"HTTP/1.1 302 Found\r\n"
+        b"Location: /real.png\r\n"
+        b"Content-Length: 154\r\n"
+        b"Connection: close\r\n\r\n"
+    )
+    ok_200 = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nIMAGE"
+    hits: list[str] = []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        for _idx in range(2):
+            conn, _ = srv.accept()
+            with conn:
+                path = conn.recv(4096).split()[1].decode("ascii")
+                hits.append(path)
+                conn.sendall(ok_200 if path == "/real.png" else cut_302)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    transport = LlmHttpTransport(lambda: f"http://127.0.0.1:{port}", lambda: 5, connect_timeout=5.0)
+    try:
+        result = transport.exchange("GET", "/start", None, {}, max_bytes=10_000)
+        assert result.body == b"IMAGE"
+        assert hits == ["/start", "/real.png"]
+    finally:
+        transport.close()
+        thread.join(timeout=5)
+        srv.close()
 
 
 def test_exchange_content_length_over_max_bytes_closes_connection():
@@ -1102,6 +1139,66 @@ def test_exchange_with_max_bytes_survives_body_pause_under_read_timeout():
         )
         assert result == {"ok": True, "items": [1, 2, 3]}
     finally:
+        thread.join(timeout=5)
+        srv.close()
+
+
+def _serve_bounded_replies(payload: bytes, whole_flags: list[bool]) -> tuple[socket.socket, threading.Thread, int]:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(len(whole_flags))
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        for whole in whole_flags:
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(4096)
+                headers = (
+                    f"HTTP/1.1 200 OK\r\n"
+                    f"Content-Type: application/octet-stream\r\n"
+                    f"Content-Length: {len(payload)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                conn.sendall(headers + (payload if whole else payload[:6]))
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return srv, thread, port
+
+
+def test_exchange_with_max_bytes_retries_cut_body_and_returns_whole():
+    payload = b"0123456789" * 500
+    srv, thread, port = _serve_bounded_replies(payload, [False, True])
+    transport = LlmHttpTransport(lambda: f"http://127.0.0.1:{port}", lambda: 5, connect_timeout=5.0)
+    try:
+        with (
+            patch("plugin.framework.client.http_transport.wait_abortable", return_value=True),
+            patch("plugin.framework.client.http_transport.backoff_delay_sec", return_value=0.0),
+        ):
+            result = transport.exchange("GET", "/file.bin", None, {}, max_bytes=10_000)
+        assert result.body == payload
+    finally:
+        transport.close()
+        thread.join(timeout=5)
+        srv.close()
+
+
+def test_exchange_with_max_bytes_repeated_cut_body_raises_network_error():
+    payload = b"0123456789" * 500
+    srv, thread, port = _serve_bounded_replies(payload, [False] * RETRY_MAX_ATTEMPTS)
+    transport = LlmHttpTransport(lambda: f"http://127.0.0.1:{port}", lambda: 5, connect_timeout=5.0)
+    try:
+        with (
+            patch("plugin.framework.client.http_transport.wait_abortable", return_value=True),
+            patch("plugin.framework.client.http_transport.backoff_delay_sec", return_value=0.0),
+        ):
+            with pytest.raises(NetworkError) as exc_info:
+                transport.exchange("GET", "/file.bin", None, {}, max_bytes=10_000)
+        assert exc_info.value.code == "CONNECTION_ERROR"
+        assert isinstance(exc_info.value.__cause__, http.client.IncompleteRead)
+    finally:
+        transport.close()
         thread.join(timeout=5)
         srv.close()
 

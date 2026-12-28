@@ -48,9 +48,9 @@ from tests.harness.order_runs import (
 if sys.platform == "win32":
     pytest.skip("POSIX signals", allow_module_level=True)
 
-# Seed 0 sends several signals. Seed 44 hits
-# EXECUTION_TIMEOUT and a venv path change. The others keep two or more orders
-# at four or more delivered signals, including another path change on seed 11.
+# Seed 0 sends several signals. Seed 44 hits EXECUTION_TIMEOUT and a venv path
+# change. The others keep two or more orders at four or more delivered signals,
+# including another path change on seed 11.
 _DEFAULT_SEEDS = (0, 11, 25, 44, 52)
 _SEED_ENV = "WRITERAGENT_KILLED_CHILD_SEED"
 _ORDERS_ENV = "WRITERAGENT_KILLED_CHILD_ORDERS"

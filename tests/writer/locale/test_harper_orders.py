@@ -370,17 +370,21 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     live: list[int] = []
     leftover_clients: list[str] = []
     stuck: list[str] = []
+    got_lock = threading.Lock()
+    stop_walkers = threading.Event()
+    threads: list[threading.Thread] = []
     with record_started_pids() as started:
         try:
             _await_ready(str(order_dir))
             _assert_fake_clients(binary)
             deadline = time.monotonic() + _SENTENCE_WAIT_SEC
             walk_errors: list[BaseException] = []
-            got_lock = threading.Lock()
 
             def walker() -> None:
                 try:
                     while True:
+                        if stop_walkers.is_set():
+                            return
                         with got_lock:
                             pending = [s for s in sentences if s not in got]
                         if not pending:
@@ -391,12 +395,14 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
                         with got_lock:
                             pending = [s for s in sentences if s not in got]
                         if pending:
+                            if stop_walkers.is_set():
+                                return
                             harper_ensure_ready_async(str(order_dir), "en-US")
                             time.sleep(0.01)
                 except BaseException as exc:
                     walk_errors.append(exc)
 
-            threads = [threading.Thread(target=walker, name=f"walk-{run.seed}-0")]
+            threads.append(threading.Thread(target=walker, name=f"walk-{run.seed}-0"))
             if two_walks:
                 threads.append(threading.Thread(target=walker, name=f"walk-{run.seed}-1"))
             for thread in threads:
@@ -410,6 +416,10 @@ def run_harper_order(run: OrderRun, tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert not missing, f"no result within 25s: {missing}"
             _assert_fake_clients(binary)
         finally:
+            stop_walkers.set()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(timeout=3.0)
             stuck = _join_harper_threads()
             shutdown_harper_runtime()
             live = kill_live_pids(started)

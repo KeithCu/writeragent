@@ -119,7 +119,7 @@ def test_speak_text_async_enabled_system():
                 mock_sys.assert_called_once()
                 assert mock_sys.call_args.args == ("Testing system speech",)
                 assert mock_sys.call_args.kwargs["speed"] == 1.0
-                assert isinstance(mock_sys.call_args.kwargs["cancel"], SendCancellation)
+                assert isinstance(mock_sys.call_args.kwargs["utt"], tts.Utterance)
                 assert completed is True
 
 
@@ -420,8 +420,8 @@ def test_ready_queue_backpressure_stops_past_the_cap(max_clips):
     def play(path, cancel=None, rate=1.0):
         del path, rate, cancel
 
-    def speak_system(text, speed=1.0, *, cancel=None):
-        del text, speed, cancel
+    def speak_system(text, speed=1.0, *, utt=None):
+        del text, speed, utt
         release_play.wait(30)
 
     utt = tts._begin_utterance()
@@ -855,10 +855,13 @@ def test_speak_system_security(mock_which, mock_popen):
 
     text = "don't `rm -rf` --version"
     cancel = SendCancellation()
+    utt = tts.Utterance(cancel)
+    mock_popen.return_value.returncode = 0
+    mock_popen.return_value.wait.return_value = 0
 
     # macOS uses -f <temp_file>
     with patch("sys.platform", "darwin"):
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         assert mock_popen.called
         cmd = mock_popen.call_args.args[0]
         assert cmd[0] == "/usr/bin/say"
@@ -870,7 +873,7 @@ def test_speak_system_security(mock_which, mock_popen):
     # Linux spd-say chunks argv
     with patch("sys.platform", "linux"):
         mock_which.side_effect = lambda x: "/usr/bin/spd-say" if x == "spd-say" else None
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         mock_popen.assert_called_with(["spd-say", "-r", "0", "-w", "--", text], cancel)
 
     mock_popen.reset_mock()
@@ -878,7 +881,7 @@ def test_speak_system_security(mock_which, mock_popen):
     # Linux espeak uses --stdin
     with patch("sys.platform", "linux"):
         mock_which.side_effect = lambda x: "/usr/bin/espeak" if x == "espeak" else None
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         cmd = mock_popen.call_args.args[0]
         assert cmd == ["espeak", "-s", "160", "--stdin"]
         assert mock_popen.call_args.kwargs["stdin"] == subprocess.PIPE
@@ -888,7 +891,7 @@ def test_speak_system_security(mock_which, mock_popen):
     # Linux espeak-ng fallback uses --stdin when espeak is absent
     with patch("sys.platform", "linux"):
         mock_which.side_effect = lambda x: "/usr/bin/espeak-ng" if x == "espeak-ng" else None
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         cmd = mock_popen.call_args.args[0]
         assert cmd == ["espeak-ng", "-s", "160", "--stdin"]
         assert mock_popen.call_args.kwargs["stdin"] == subprocess.PIPE
@@ -898,7 +901,7 @@ def test_speak_system_security(mock_which, mock_popen):
     # Linux prefers espeak over espeak-ng when both are installed
     with patch("sys.platform", "linux"):
         mock_which.side_effect = lambda x: f"/usr/bin/{x}" if x in ("espeak", "espeak-ng") else None
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         cmd = mock_popen.call_args.args[0]
         assert cmd == ["espeak", "-s", "160", "--stdin"]
 
@@ -906,7 +909,7 @@ def test_speak_system_security(mock_which, mock_popen):
 
     # Windows passes file path in WA_SAPI_FILE env
     with patch("sys.platform", "win32"):
-        _speak_system(text, speed=1.0, cancel=cancel)
+        _speak_system(text, speed=1.0, utt=utt)
         cmd = mock_popen.call_args.args[0]
         assert text not in " ".join(cmd)
         assert "$env:WA_SAPI_FILE" in cmd[-1]
@@ -1027,7 +1030,7 @@ def test_windows_player_nonzero_exit_triggers_os_fallback():
              patch("plugin.audio.tts_service.download_endpoint_speech", return_value=_EndpointClip(b"ID3fake", ".mp3")), \
              patch("plugin.audio.tts_service._popen_for_speech", return_value=mock_proc), \
              patch("plugin.audio.tts_service._speak_system") as mock_system:
-            tts._speak_endpoint("Hello world.", "https://example.com/api", "key", cancel=utt.scope)
+            tts._speak_endpoint("Hello world.", "https://example.com/api", "key", utt=utt)
         mock_system.assert_called_once()
         assert mock_system.call_args.args[0] == "Hello world."
     finally:
@@ -1648,13 +1651,15 @@ def test_spd_say_nonzero_exit_stops_remaining_chunks() -> None:
 
     mock_proc = MagicMock()
     mock_proc.wait.return_value = 1
-    cancel = SendCancellation()
+    statuses: list[str] = []
+    utt = tts.Utterance(SendCancellation(), on_status=statuses.append)
 
     with patch("sys.platform", "linux"), \
          patch("shutil.which", side_effect=fake_which), \
          patch("plugin.audio.tts_service._popen_for_speech", return_value=mock_proc) as mock_popen:
-        _speak_system("a" * 4001, speed=1.0, cancel=cancel)
+        _speak_system("a" * 4001, speed=1.0, utt=utt)
     mock_popen.assert_called_once()
+    assert statuses == ["Couldn't read this aloud: no working speech program. See Settings → Speech."]
 
 
 def test_spd_say_zero_exit_speaks_every_chunk() -> None:
@@ -1665,20 +1670,23 @@ def test_spd_say_zero_exit_speaks_every_chunk() -> None:
 
     mock_proc = MagicMock()
     mock_proc.wait.return_value = 0
-    cancel = SendCancellation()
+    statuses: list[str] = []
+    utt = tts.Utterance(SendCancellation(), on_status=statuses.append)
 
     with patch("sys.platform", "linux"), \
          patch("shutil.which", side_effect=fake_which), \
          patch("plugin.audio.tts_service._popen_for_speech", return_value=mock_proc) as mock_popen:
-        _speak_system("a" * 4001, speed=1.0, cancel=cancel)
+        _speak_system("a" * 4001, speed=1.0, utt=utt)
     assert mock_popen.call_count == 2
+    assert statuses == []
 
 
 def test_spd_say_killed_by_stop_does_not_warn(caplog: pytest.LogCaptureFixture) -> None:
     def fake_which(cmd: str) -> str | None:
         return "/usr/bin/spd-say" if cmd == "spd-say" else None
 
-    utt = tts._begin_utterance()
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
 
     scope = utt.scope
     try:
@@ -1694,9 +1702,10 @@ def test_spd_say_killed_by_stop_does_not_warn(caplog: pytest.LogCaptureFixture) 
              patch("shutil.which", side_effect=fake_which), \
              patch.object(tts, "_popen_for_speech", return_value=mock_proc) as mock_popen:
             with caplog.at_level("WARNING", logger="plugin.audio.tts_service"):
-                tts._speak_system("a" * 4001, speed=1.0, cancel=scope)
+                tts._speak_system("a" * 4001, speed=1.0, utt=utt)
         mock_popen.assert_called_once()
         assert [r for r in caplog.records if r.name == "plugin.audio.tts_service"] == []
+        assert statuses == []
     finally:
         tts.stop_speech()
 
@@ -1807,7 +1816,7 @@ def test_stop_before_fetch_skips_playback_and_fallback():
     with patch("plugin.audio.tts_service.download_endpoint_speech") as mock_dl, \
          patch("plugin.audio.tts_service._play_audio_file") as mock_play, \
          patch("plugin.audio.tts_service._speak_system") as mock_fallback:
-        tts._speak_endpoint("hello", "https://example.com/api", "key", cancel=scope)
+        tts._speak_endpoint("hello", "https://example.com/api", "key", utt=utt)
 
         mock_dl.assert_not_called()
         mock_play.assert_not_called()
@@ -2050,7 +2059,7 @@ def test_endpoint_clip_rate_reaches_player():
                 model="google/gemini-3.1-flash-tts-preview",
                 voice="Aoede",
                 speed=1.25,
-                cancel=utt.scope,
+                utt=utt,
             )
         assert mock_popen.called
         argv = mock_popen.call_args.args[0]
@@ -2143,7 +2152,7 @@ def test_speak_endpoint_stop_during_temp_alloc_does_not_log_failure(
         ), patch("plugin.audio.tts_service._speak_system") as mock_system, \
              patch.object(tts, "run_in_background", side_effect=track_bg), \
              caplog.at_level("WARNING", logger="plugin.audio.tts_service"):
-            tts._speak_endpoint("Hello world.", "https://example.com/api", "key", cancel=utt.scope)
+            tts._speak_endpoint("Hello world.", "https://example.com/api", "key", utt=utt)
             assert len(producers) == 1
             for handle, _done in producers:
                 handle.join(5)
@@ -2271,11 +2280,11 @@ def test_play_audio_file_and_speak_system_not_wrapped_in_flatpak(
     wav = tmp_path / "clip.wav"
     wav.write_bytes(b"RIFF")
 
-    cancel = SendCancellation()
+    utt = tts.Utterance(SendCancellation())
     try:
         with patch("plugin.audio.tts_service.shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("pw-play", "espeak") else None):
-            assert tts._play_audio_file(str(wav), cancel=cancel) is True
-            tts._speak_system("hello", cancel=cancel)
+            assert tts._play_audio_file(str(wav), cancel=utt.scope) is True
+            tts._speak_system("hello", utt=utt)
         assert len(captured_cmds) == 2
         assert captured_cmds[0] == ["pw-play", str(wav)]
         assert captured_cmds[1] == ["espeak", "-s", "160", "--stdin"]
@@ -2295,3 +2304,261 @@ def test_new_speech_temp_uses_host_shared_dir_in_flatpak(tmp_path, monkeypatch: 
     finally:
         tts._release_temp(path)
     assert not os.path.exists(path)
+
+
+def test_speak_text_async_no_system_voice_tells_once_and_completes_once() -> None:
+    statuses: list[str] = []
+    completions: list[int] = []
+    completed = threading.Event()
+    handles: list[BackgroundHandle] = []
+    real_bg = tts.run_in_background
+
+    def _tracking_bg(fn, *args, **kwargs):
+        handle = real_bg(fn, *args, **kwargs)
+        handles.append(handle)
+        return handle
+
+    def _on_complete() -> None:
+        completions.append(1)
+        completed.set()
+
+    try:
+        with patch("sys.platform", "linux"), \
+             patch("plugin.audio.tts_service.shutil.which", return_value=None), \
+             patch("plugin.audio.tts_service.sentence_speak_enabled", return_value=True), \
+             patch("plugin.audio.tts_service.sentences_for_speech", return_value=["One.", "Two.", "Three."]), \
+             patch("plugin.audio.tts_service.configured_venv_python", return_value="/venv/bin/python"), \
+             patch(
+                 "plugin.audio.tts_service._synthesize_sentence_clip",
+                 side_effect=lambda sentence, *_args, **_kwargs: tts._ReadyClip(None, sentence, 0),
+             ), \
+             patch("plugin.audio.tts_service.run_in_background", side_effect=_tracking_bg):
+            speak_text_async(
+                "One. Two. Three.",
+                provider="kokoro",
+                enabled=True,
+                ctx=object(),
+                on_status=statuses.append,
+                on_complete=_on_complete,
+            )
+            assert completed.wait(timeout=2.0), "on_complete did not fire"
+        assert statuses == ["Couldn't read this aloud: no working speech program. See Settings → Speech."]
+        assert len(completions) == 1
+    finally:
+        stop_speech()
+        for h in handles:
+            h.join(timeout=2.0)
+
+
+def test_speak_system_espeak_fails_falls_through_to_spd_say() -> None:
+    calls: list[list[str]] = []
+
+    def _fake_popen(cmd: list[str], *_args: Any, **_kwargs: Any) -> MagicMock:
+        calls.append(list(cmd))
+        proc = MagicMock()
+        if os.path.basename(cmd[0]) == "espeak":
+            proc.communicate.return_value = ("", "")
+            proc.returncode = 1
+        else:
+            proc.wait.return_value = 0
+            proc.returncode = 0
+        return proc
+
+    statuses: list[str] = []
+    utt = tts.Utterance(SendCancellation(), on_status=statuses.append)
+    with patch("sys.platform", "linux"), \
+         patch("plugin.audio.tts_service.shutil.which", side_effect=lambda exe: f"/usr/bin/{exe}" if exe in ("espeak", "spd-say") else None), \
+         patch("plugin.audio.tts_service._popen_for_speech", side_effect=_fake_popen):
+        tts._speak_system("Hello", speed=1.0, utt=utt)
+
+    assert [os.path.basename(cmd[0]) for cmd in calls] == ["espeak", "spd-say"]
+    assert calls[1][-1] == "Hello"
+    assert statuses == []
+
+
+def test_kokoro_fails_on_first_sentence_stops_retrying_and_tells_once() -> None:
+    statuses: list[str] = []
+    utt1 = tts._begin_utterance(on_status=statuses.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None) as kokoro, \
+             patch.object(tts, "_speak_system") as system:
+            tts._run_sentence_pipeline(["One.", "Two.", "Three."], "kokoro", "af_sky", 1.0, statuses.append, utt1)
+        assert kokoro.call_count == 1
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two.", "Three."]
+        assert statuses == ["Kokoro didn't work; using OS speech"]
+    finally:
+        tts.stop_speech()
+
+    # The next reply gets a fresh Utterance and tries Kokoro again.
+    statuses2: list[str] = []
+    utt2 = tts._begin_utterance(on_status=statuses2.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None) as kokoro2, \
+             patch.object(tts, "_speak_system") as system2:
+            tts._run_sentence_pipeline(["Again."], "kokoro", "af_sky", 1.0, statuses2.append, utt2)
+        assert kokoro2.call_count == 1
+        assert [c.args[0] for c in system2.call_args_list] == ["Again."]
+        assert statuses2 == ["Kokoro didn't work; using OS speech"]
+    finally:
+        tts.stop_speech()
+
+
+def test_kokoro_fails_with_failed_downloads_skips_engine_message() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    utt.note_download_failed("kokoro")
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None) as kokoro, \
+             patch.object(tts, "_speak_system") as system:
+            tts._run_sentence_pipeline(["One.", "Two.", "Three."], "kokoro", "af_sky", 1.0, statuses.append, utt)
+        assert kokoro.call_count == 1
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two.", "Three."]
+        assert statuses == []
+    finally:
+        tts.stop_speech()
+
+
+def test_piper_download_replaced_by_lessac_reports_engine_failure_when_synth_fails(tmp_path: Any) -> None:
+    lessac_model = tmp_path / "en_US-lessac-medium.onnx"
+    lessac_model.write_bytes(b"onnx")
+
+    def _fake_pair_ready(model_s: str, _json_s: str) -> bool:
+        return os.path.basename(model_s) == "en_US-lessac-medium.onnx"
+
+    def _fake_download_piper(voice_id: str, *_args: Any, utt: Any = None, **_kwargs: Any) -> tuple[str | None, bool]:
+        if utt is not None:
+            utt.note_download_failed(voice_id)
+        return None, False
+
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch("plugin.audio.tts_models._piper_pair_ready", side_effect=_fake_pair_ready), \
+             patch("plugin.audio.tts_models._download_piper_voice", side_effect=_fake_download_piper), \
+             patch(
+                 "plugin.audio.tts_models.resolve_piper_voice_paths",
+                 side_effect=lambda v: (tmp_path / f"{v}.onnx", tmp_path / f"{v}.onnx.json"),
+             ), \
+             patch.object(tts, "_run_synth_to_temp", return_value=(None, "")), \
+             patch.object(tts, "_speak_system") as system:
+            tts._run_sentence_pipeline(["One.", "Two."], "piper", "en_US-amy-medium", 1.0, statuses.append, utt)
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two."]
+        assert statuses == [
+            "Couldn't download Amy; using Lessac",
+            "Piper didn't work; using OS speech",
+        ]
+    finally:
+        tts.stop_speech()
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_msg"),
+    [
+        ("no_venv", "Kokoro didn't work; using OS speech"),
+        ("engine_failed", "Kokoro didn't work; using OS speech"),
+        ("no_player", "No audio player could play the voice; using OS speech"),
+    ],
+)
+def test_speak_local_reports_failure_and_falls_back_to_system(
+    tmp_path: Any,
+    case: str,
+    expected_msg: str,
+) -> None:
+    wav = tmp_path / "clip.wav"
+    wav.write_bytes(b"RIFFdata")
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    py_exe = None if case == "no_venv" else "/venv/bin/python"
+    audio_file = str(wav) if case == "no_player" else None
+    try:
+        with patch.object(tts, "configured_venv_python", return_value=py_exe), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", return_value=audio_file), \
+             patch.object(tts, "_play_audio_file", return_value=False), \
+             patch.object(tts, "_speak_system") as system:
+            tts._speak_local("kokoro", "Hello.", voice="af_sky", speed=1.0, on_status=statuses.append, utt=utt)
+        system.assert_called_once()
+        assert system.call_args.args[0] == "Hello."
+        assert statuses == [expected_msg]
+    finally:
+        tts.stop_speech()
+
+
+def test_tell_once_suppresses_ordinary_after_final() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        utt.tell_once("No audio player could play the voice; using OS speech")
+        utt.tell_once("Couldn't read this aloud: no working speech program. See Settings → Speech.", final=True)
+        utt.tell_once("Kokoro didn't work; using OS speech")
+        assert statuses == [
+            "No audio player could play the voice; using OS speech",
+            "Couldn't read this aloud: no working speech program. See Settings → Speech.",
+        ]
+    finally:
+        tts.stop_speech()
+
+
+def test_speak_system_stop_during_espeak_and_say_gives_no_message() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        mock_proc = MagicMock()
+
+        def _cancel_communicate(input: str | None = None):
+            del input
+            utt.scope.cancel()
+            mock_proc.returncode = -9
+            return "", ""
+
+        mock_proc.communicate.side_effect = _cancel_communicate
+        with patch("sys.platform", "linux"), \
+             patch("plugin.audio.tts_service.shutil.which", side_effect=lambda exe: f"/usr/bin/{exe}" if exe in ("espeak", "spd-say") else None), \
+             patch.object(tts, "_popen_for_speech", return_value=mock_proc) as mock_popen:
+            tts._speak_system("Hello", speed=1.0, utt=utt)
+        mock_popen.assert_called_once()
+        assert statuses == []
+    finally:
+        tts.stop_speech()
+
+    statuses_mac: list[str] = []
+    utt_mac = tts._begin_utterance(on_status=statuses_mac.append)
+    try:
+        mock_say = MagicMock()
+
+        def _cancel_wait() -> int:
+            utt_mac.scope.cancel()
+            return -9
+
+        mock_say.wait.side_effect = _cancel_wait
+        with patch("sys.platform", "darwin"), \
+             patch.object(tts, "_popen_for_speech", return_value=mock_say) as mock_popen:
+            tts._speak_system("Hello", speed=1.0, utt=utt_mac)
+        mock_popen.assert_called_once()
+        assert statuses_mac == []
+    finally:
+        tts.stop_speech()
+
+
+def test_no_player_for_synthesized_clip_tells_once(tmp_path: Any) -> None:
+    wav1 = tmp_path / "one.wav"
+    wav2 = tmp_path / "two.wav"
+    wav1.write_bytes(b"RIFFdata")
+    wav2.write_bytes(b"RIFFdata")
+    wavs = iter([str(wav1), str(wav2)])
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_piper_audio_file", side_effect=lambda *_a, **_k: next(wavs)), \
+             patch.object(tts, "_play_audio_file", return_value=False), \
+             patch.object(tts, "_speak_system") as system:
+            tts._run_sentence_pipeline(["One.", "Two."], "piper", "en_US-lessac-medium", 1.0, statuses.append, utt)
+        assert [c.args[0] for c in system.call_args_list] == ["One.", "Two."]
+        assert statuses == ["No audio player could play the voice; using OS speech"]
+    finally:
+        tts.stop_speech()
