@@ -6,14 +6,13 @@ from __future__ import annotations
 import threading
 from unittest.mock import patch
 
+from plugin.calc.python.spill import SpillRecord
 from plugin.calc.python.workbook_state import Debounce, WorkbookState
 from tests.calc.python.calc_workbook_test_access import ensure_workbook_state
 
 
 def test_may_have_spill_when_registry_not_loaded() -> None:
     """Until the spill registry is loaded, a scalar settle still has to look for an old spill."""
-    from plugin.calc.python.spill import SpillRecord
-
     state = WorkbookState(key="uid-may-have-spill")
     assert state.may_have_spill("code") is True
     state.loaded = True

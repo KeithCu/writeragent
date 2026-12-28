@@ -19,7 +19,7 @@ from plugin.tests.testing_utils import with_native_doc
 from tests.harness.uno_profile_config import repo_venv_in_profile
 
 _SPILL_CODE = "result = [[data, data*10]]"
-_CORNER_CODE = 'result = [[""h"", 0.0 if data.values[0][0] is None else float(data.values[0][0]) * 10]]'
+_CORNER_CODE = 'result = [[""h"", (0.0 if data.values[0][0] is None else float(data.values[0][0])) * 10 + 1]]'
 _PLOT_CODE = "plt.figure(); plt.plot([float(data)])"
 
 
@@ -184,7 +184,7 @@ def test_same_corner_different_data_uno(ctx, doc):
         sheet.getCellByPosition(2, 1).setFormula(f'=PY("{_CORNER_CODE}";A2)')
         sheet.getCellByPosition(2, 2).setFormula(f'=PY("{_CORNER_CODE}";A3)')
         sheet.getCellByPosition(2, 3).setFormula(f'=PY("{_CORNER_CODE}";A1:B1)')
-        expected = ((0, 100.0), (1, 200.0), (2, 0.0), (3, 100.0))
+        expected = ((0, 101.0), (1, 201.0), (2, 1.0), (3, 101.0))
         for row, second in expected:
             cell = sheet.getCellByPosition(2, row)
             _poll_formula(cell, lambda c: c.getString() == "h")

@@ -10,29 +10,23 @@ from typing import Any
 
 import pytest
 
-from plugin.calc.python.deferred_results import DeferredResult, _arg_digest, _settle, results_for_cells
+from plugin.calc.python.deferred_results import (
+    DeferredResult,
+    _PRECISION_AS_SHOWN,
+    _UNREADABLE_ARGUMENT,
+    _arg_digest,
+    _settle,
+    results_for_cells,
+)
 from plugin.calc.python.formula_locator_cache import FormulaOrigin
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
 
 
-def _show(cell: Any, value: Any) -> None:
-    cell.show_result(value)
-    if isinstance(value, str):
-        cell._string = value
-        cell._value = 0.0
-    elif value is None:
-        cell._string = ""
-        cell._value = 0.0
-    else:
-        cell._value = float(value)
-        cell._string = ""
-
-
 def _origin(sheet: Any, row: int, col: int, formula: str, shown: Any) -> FormulaOrigin:
     cell = sheet.getCellByPosition(col, row)
     cell.setFormula(formula)
-    _show(cell, shown)
+    cell.show_result(shown)
     return FormulaOrigin(sheet, cell, sheet.getName(), row, col)
 
 
@@ -179,9 +173,7 @@ def test_precision_as_shown_clears_several_cells() -> None:
 
 def test_withheld_plot_note_is_written_after_clear(monkeypatch: pytest.MonkeyPatch) -> None:
     """A plot whose image was withheld keeps a note that names why, written after the old plot is cleared."""
-    from plugin.framework.queue_executor import main
-
-    monkeypatch.setattr(main, "is_current", lambda: True)
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     code = "plot(data)"
     img = [{"png": "x"}]
 
@@ -194,7 +186,7 @@ def test_withheld_plot_note_is_written_after_clear(monkeypatch: pytest.MonkeyPat
             (1, f'=PY("{code}";B1:B3*2)'),
         ):
             sheet.getCellByPosition(2, row).setFormula(formula)
-            _show(sheet.getCellByPosition(2, row), "Image inserted")
+            sheet.getCellByPosition(2, row).show_result("Image inserted")
         r1 = DeferredResult((_arg_digest(((2.0,), (4.0,))),), "Image inserted", [], img)
         r2 = DeferredResult((_arg_digest(((6.0,), (8.0,))),), "Image inserted", [], img)
         paired = list(results_for_cells(doc, [
@@ -226,11 +218,11 @@ def test_withheld_plot_note_is_written_after_clear(monkeypatch: pytest.MonkeyPat
             WorkbookState.forget_key(state.key)
         assert order == [
             ("clear", 0, ""),
-            ("note", 0, reason),
+            ("note", 0, f"plot not placed: {reason}"),
             ("clear", 1, ""),
-            ("note", 1, reason),
+            ("note", 1, f"plot not placed: {reason}"),
         ]
 
-    _run(rounds=False, reason="argument is not a plain cell, range, or name")
+    _run(rounds=False, reason=_UNREADABLE_ARGUMENT)
     WorkbookState.reset_for_tests()
-    _run(rounds=True, reason="Precision as shown")
+    _run(rounds=True, reason=_PRECISION_AS_SHOWN)

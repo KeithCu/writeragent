@@ -41,7 +41,7 @@ _STRING_RE = re.compile(r'"(?:[^"]|"")*"')
 _ABSOLUTE_AREA_RE = re.compile(r"[^;~]+\.\$[A-Z]+\$\d+(:\$[A-Z]+\$\d+)?")
 # Notes on a plot cell whose image was withheld. These stay untranslated.
 _UNREADABLE_ARGUMENT = "argument is not a plain cell, range, or name"
-_PRECISION_AS_SHOWN = "Precision as shown"
+_PRECISION_AS_SHOWN = "Precision as shown is on"
 
 ArgsKey = tuple[bytes, ...]
 
@@ -138,8 +138,9 @@ def results_for_cells(doc: Any, origins: list[FormulaOrigin], results: list[Defe
     The call has the cell's data and returned the value the cell shows, so two cells with random code
     and the same data each keep their own draw when the corner differs. Calls with the same data and
     the same corner share the newest result. Equal calls give equal output, so any of them will do.
-    A cell with an argument that cannot be read is paired by the shown value alone, and only when it
-    is the one cell showing it; otherwise its old output is cleared, never left beside a new value.
+    A cell with an argument that cannot be read is paired by the shown value alone, and only when no
+    cell of this code can be read and it is the one cell showing that value; otherwise its old output
+    is cleared, never left beside a new value.
     An unreadable cell showing a batch's value is cleared whether or not it ran.
     """
     # Precision as shown rounds arguments and results, so neither can be compared.
@@ -196,8 +197,8 @@ def _settle(ctx: Any, doc: Any, state: WorkbookState, code: str) -> None:
                     set_image_cell_annotation(doc, origin, str(failed))
             elif (origin.sheet_name, origin.row, origin.col) in with_images:
                 clear_image_results_on_sheet(doc, origin)
-            # The clear removes the old note, so the withheld reason is written after it, on every settle.
+            # The clear above removes the cell's old note, so a withheld plot's reason is written after it.
             if result.withheld:
-                set_image_cell_annotation(doc, origin, result.withheld)
+                set_image_cell_annotation(doc, origin, f"plot not placed: {result.withheld}")
     except Exception:
         log.exception("Could not write the output of =PY() cells with the same code")

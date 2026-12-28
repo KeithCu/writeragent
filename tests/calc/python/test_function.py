@@ -40,17 +40,6 @@ def _cell(ctx: Any, code: str, doc: Any = None, *, on_main: bool | None = None, 
     )
 
 
-def _show(cell: Any, value: Any) -> None:
-    """Set the stub cell's shown result without clearing its formula."""
-    cell.show_result(value)
-    if isinstance(value, str):
-        cell._string = value
-        cell._value = 0.0
-    else:
-        cell._value = float(value)
-        cell._string = ""
-
-
 from plugin.tests.testing_utils import CalcDocStub
 from tests.calc.python.calc_workbook_test_access import (
     SPILL_REGISTRY,
@@ -414,7 +403,7 @@ def test_spilltest_a1_off_main_paints_full_grid(monkeypatch: pytest.MonkeyPatch)
     )
     formula_cell = sheet.getCellByPosition(0, 0)
     formula_cell.setFormula(f'=PY("{spilltest_code}")')
-    _show(formula_cell, 11)
+    formula_cell.show_result(11)
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -453,7 +442,7 @@ def test_finalize_python_return_spills_off_main_into_caller_doc(
     sheet = doc.getSheets().getByName("Sheet1")
     formula_cell = sheet.getCellByPosition(1, 1)
     formula_cell.setFormula('=PYTHON("off_main_spill")')
-    _show(formula_cell, 11)
+    formula_cell.show_result(11)
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -487,7 +476,7 @@ def test_finalize_python_return_spills_dataframe_payload_off_main(
     sheet = doc.getSheets().getByName("Sheet1")
     formula_cell = sheet.getCellByPosition(0, 0)
     formula_cell.setFormula('=PYTHON("df_spill")')
-    _show(formula_cell, "Region")
+    formula_cell.show_result("Region")
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -1637,7 +1626,7 @@ def test_finalize_python_return_empty_row_does_not_spill(monkeypatch: pytest.Mon
     on_main = {"value": False}
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: on_main["value"])
     _install_immediate_spill_timer(monkeypatch, on_main_after_start=on_main)
-    _show(sheet.getCellByPosition(0, 0), "")
+    sheet.getCellByPosition(0, 0).show_result("")
     val_off = finalize_python_return(_cell(ctx, "empty_row", doc, on_main=False), [[]])
     assert val_off == ""
     assert ("file:///empty-row.ods", "Sheet1", 0, 0) not in SPILL_REGISTRY
@@ -1879,7 +1868,7 @@ def test_finalize_python_return_off_main_clears_stale_spill(monkeypatch: pytest.
     posted: list[Any] = []
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
-    _show(sheet.getCellByPosition(1, 1), 42)
+    sheet.getCellByPosition(1, 1).show_result(42)
     val = finalize_python_return(_cell(ctx, "off_stale", doc), 42)
     assert val == 42.0
     assert len(posted) == 1
@@ -1981,7 +1970,7 @@ def test_finalize_python_return_off_main_array_then_scalar_without_flush(
     finalize_python_return(_cell(ctx, "off_race", doc), [10, 20, 30])
     assert finalize_python_return(_cell(ctx, "off_race", doc), 42) == 42.0
     assert len(posted) == 2
-    _show(formula_cell, 42)
+    formula_cell.show_result(42)
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
@@ -2269,7 +2258,7 @@ def test_execute_python_addin_off_main_non_image_recalc_clears_stale_plot(monkey
     _silence_py_host(monkeypatch)
     monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
 
-    _show(b2, 42)
+    b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
     assert out == 42.0
     assert plot in page.shapes
@@ -2358,7 +2347,7 @@ def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytes
 
     monkeypatch.setattr(_deferred, "locate_formula_origins", _spy_locate)
 
-    _show(_b2, 42)
+    _b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
     assert out == 42.0
     assert len(posted) == 1
@@ -2396,7 +2385,7 @@ def test_off_main_non_image_recalc_removes_stale_image_note_without_plot(
     _silence_py_host(monkeypatch)
     monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
 
-    _show(b2, 42)
+    b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_note", doc=doc)
     assert out == 42.0
     assert notes.items == [note]

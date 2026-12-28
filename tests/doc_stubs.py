@@ -237,8 +237,17 @@ class CalcCellStub:
         self._props: dict[str, Any] = {"NumberFormat": 0}
 
     def show_result(self, value: Any) -> None:
-        """Set the shown formula result that getDataArray returns, without clearing the formula."""
+        """Set the shown formula result that getDataArray, getString and getValue return, without clearing the formula."""
         self._shown_override = value
+        if isinstance(value, str):
+            self._string = value
+            self._value = 0.0
+        elif value is None:
+            self._string = ""
+            self._value = 0.0
+        else:
+            self._value = float(value)
+            self._string = ""
 
     def getString(self):
         return self._string

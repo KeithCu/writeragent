@@ -15,10 +15,11 @@ import pytest
 
 import plugin.calc.python.spill as _spill
 from plugin.calc.python.deferred_results import queue_result
+from plugin.calc.python.formula_locator_cache import FormulaOrigin
 from plugin.calc.python.spill import perform_deferred_spill
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.framework.queue_executor import main
-from plugin.tests.testing_utils import CalcDocStub
+from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub
 from tests.calc.python.calc_workbook_test_access import (
     SPILL_REGISTRY,
     ctx_with_doc as _ctx_with_doc,
@@ -1647,8 +1648,6 @@ def test_cleared_formula_in_filled_column_clears_only_its_spill(monkeypatch: pyt
 
 def test_filled_column_records_follow_a_row_insert(monkeypatch: pytest.MonkeyPatch) -> None:
     """Three same-code records move with their formulas when a row is inserted above the column."""
-    from plugin.tests.testing_utils import CalcSheetStub
-
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     sheet = CalcSheetStub("Sheet1")
     doc = CalcDocStub(sheets=[sheet], url="file:///filled-shift.ods")
@@ -1676,9 +1675,6 @@ def test_filled_column_records_follow_a_row_insert(monkeypatch: pytest.MonkeyPat
 
 def test_adopt_copied_spills_takes_matching_neighbours_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """A copied formula whose neighbours equal another record of the same code gets that record."""
-    from plugin.calc.python.formula_locator_cache import FormulaOrigin
-    from plugin.tests.testing_utils import CalcSheetStub
-
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     sheet1 = CalcSheetStub("Sheet1")
     sheet2 = CalcSheetStub("Sheet2")
