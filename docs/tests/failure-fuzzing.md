@@ -40,7 +40,20 @@ What several MCP agents and a typing user do to each other needs real documents.
 
 ## Running it
 
-Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` includes neither. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech tests, a failed seed prints the command that repeats it. The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` includes neither. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+
+| To run | Command |
+|---|---|
+| Busy server with more seeds | `WRITERAGENT_BUSY_ORDERS=100 python -m pytest --timeout=0 tests/framework/client/test_busy_server_orders.py` |
+| One busy-server seed | `WRITERAGENT_BUSY_SEED=17 python -m pytest tests/framework/client/test_busy_server_orders.py` |
+| Killed Python child with more seeds | `WRITERAGENT_KILLED_CHILD_ORDERS=200 python -m pytest --timeout=0 tests/scripting/test_killed_child_orders.py` |
+| One killed-child seed | `WRITERAGENT_KILLED_CHILD_SEED=17 python -m pytest tests/scripting/test_killed_child_orders.py` |
+| MCP tunnel with more seeds | `WRITERAGENT_TUNNEL_ORDERS=200 python -m pytest --timeout=0 tests/mcp_server/test_tunnel_orders.py` |
+| One tunnel seed | `WRITERAGENT_TUNNEL_SEED=17 python -m pytest tests/mcp_server/test_tunnel_orders.py` |
+| MCP server or client with more seeds | `WRITERAGENT_MCP_ORDERS=200 python -m pytest --timeout=0 tests/mcp_server/test_mcp_server_orders.py` |
+| One MCP seed | `WRITERAGENT_MCP_SEED=17 python -m pytest tests/mcp_server/test_mcp_server_orders.py` |
+| Harper with more seeds | `WRITERAGENT_HARPER_ORDERS=200 python -m pytest --timeout=0 tests/writer/locale/test_harper_orders.py` |
+| One Harper seed | `WRITERAGENT_HARPER_SEED=17 python -m pytest tests/writer/locale/test_harper_orders.py` |
 
 ## What is checked
 
