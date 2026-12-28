@@ -20,7 +20,6 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | [`tests/framework/client/test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) |
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
-
 | Agent backends | the sidebar's Send, Stop, Clear and close, `ACPBackend`, `ACPConnection` with its threads | the outside agent (Hermes, Claude Code and so on), its process and pipes, the permission box | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
 
 One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.

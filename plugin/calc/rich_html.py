@@ -47,7 +47,12 @@ from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, VALUE, PreserveCalcView, merged_areas
-from plugin.calc.manipulator import CellManipulator, check_editable, range_has_locked_cell
+from plugin.calc.manipulator import (
+    CellManipulator,
+    check_editable,
+    format_is_logical,
+    range_has_locked_cell,
+)
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
 
@@ -184,7 +189,7 @@ def _apply_cell_look(temp_doc: Any, look: dict[str, Any], other_cells_look: dict
                 portion.setPropertyValues(unstyled, tuple(wanted[name] for name in unstyled))
 
 
-def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) -> None:
+def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any], doc: Any) -> None:
     """Put the cell's look and attributes back after the paste, keeping what the HTML styled.
 
     Pasting rich text drops the cell's direct attributes and leaves the styling in the
@@ -194,6 +199,8 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
     attributes, so a link gets the look here, except its color and underline.
 
     *kept* holds the cell's direct values of _CELL_PROPS from before the paste.
+    A kept BOOLEAN NumberFormat is not restored over a pasted number or formula:
+    BOOLEAN would show the number as TRUE, and a pasted TRUE sets its own format.
 
     When the HTML styles the whole content, Calc holds that styling on the cell, so it is
     the cell's look from then on.
@@ -203,8 +210,14 @@ def _restore_cell_look(cell: Any, look: dict[str, Any], kept: dict[str, Any]) ->
     # (sc/source/core/data/patattr.cxx) then clears the pasted value.
     # Only direct values are written, so a cell style's attributes do not become direct.
     pasted = direct_para_values(cell, _CELL_PROPS)
+    pasted_type = cell.getType()
+    formats = doc.getNumberFormats()
     for name, value in kept.items():
         if name not in pasted:
+            # BOOLEAN shows every non-zero number as TRUE; a pasted TRUE sets
+            # its own LOGICAL format, so the kept key is not put back.
+            if name == "NumberFormat" and pasted_type in (VALUE, FORMULA) and format_is_logical(formats, int(value)):
+                continue
             cell.setPropertyValue(name, value)
     # A number has no text runs: the paste put its styling on the cell itself.
     if cell.getType() not in (TEXT, EMPTY):
@@ -498,7 +511,7 @@ def _write_paragraph_into_cell(
     # After the link look: a cell holding only a link would otherwise take the
     # link's color and underline as its own. This also puts whole-text bold,
     # color or size back when Calc stored that styling on the cell.
-    _restore_cell_look(cell, wanted, {})
+    _restore_cell_look(cell, wanted, {}, doc)
 
 
 def _release_clipboard_if_holds(uno_ctx: Any, transferable: Any) -> None:
@@ -681,7 +694,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                     )
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report which other cells got text.
-                _restore_cell_look(cell, look, kept)
+                _restore_cell_look(cell, look, kept, doc)
                 if merged:
                     step = "restore merged ranges"
                     _restore_merged_ranges(sheet, merged)
