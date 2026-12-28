@@ -10,25 +10,29 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 
 | Area | Real | Pretend | Test file |
 |---|---|---|---|
-| Python child | the worker manager, the pipes, the child process | nothing; the test kills the child | `tests/scripting/test_killed_child_orders.py` |
-| Harper | `HarperRuntime`, its pipes, restarts | a small harper-ls | `tests/writer/locale/test_harper_orders.py` |
-| MCP server | the HTTP server, the protocol, the document gates, the main-thread queue | two documents and five tools; rude clients on raw sockets | `tests/mcp_server/test_mcp_server_orders.py` |
-| MCP client | the connection, sessions, circuit breaker | a server that drops, hangs, restarts and forgets | `tests/mcp_client/test_mcp_client_orders.py` |
-| Reading aloud | `tts_service`, the Kokoro worker, the endpoint code | one pretend engine behind Kokoro, Piper, the endpoint, the players and the system voices | `tests/audio/test_read_aloud_orders.py` |
-| Speech input | the recorder process, the Whisper script, the voice downloads | a microphone, faster-whisper, a download server | `tests/audio/test_speech_input_orders.py` |
-| Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | `tests/framework/client/test_busy_server_orders.py` |
-| Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | `tests/chatbot/test_chat_failure_orders.py` |
-| Sub-agents | `run_smol_side_turn` in every sidebar mode | the model and three tools | `tests/chatbot/test_sub_agent_orders.py` |
+| Python child | the worker manager, the pipes, the child process | nothing; the test kills the child | [`tests/scripting/test_killed_child_orders.py`](../../tests/scripting/test_killed_child_orders.py) |
+| Harper | `HarperRuntime`, its pipes, restarts | a small harper-ls | [`tests/writer/locale/test_harper_orders.py`](../../tests/writer/locale/test_harper_orders.py) |
+| MCP server | the HTTP server, the protocol, the document gates, the main-thread queue | two documents and five tools; rude clients on raw sockets | [`tests/mcp_server/test_mcp_server_orders.py`](../../tests/mcp_server/test_mcp_server_orders.py) |
+| MCP client | the connection, sessions, circuit breaker | a server that drops, hangs, restarts and forgets | [`tests/mcp_client/test_mcp_client_orders.py`](../../tests/mcp_client/test_mcp_client_orders.py) |
+| Reading aloud | `tts_service`, the Kokoro worker, the endpoint code | one pretend engine behind Kokoro, Piper, the players and the system voices, and a small endpoint server | [`tests/audio/test_read_aloud_orders.py`](../../tests/audio/test_read_aloud_orders.py) |
+| Speech input | the recorder process, the Whisper script, the voice downloads | a microphone, faster-whisper, a download server | [`tests/audio/test_speech_input_orders.py`](../../tests/audio/test_speech_input_orders.py) |
+| Model requests | `LlmClient`, retries, pacing, sockets | a busy server that drops connections | [`tests/framework/client/test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) |
+| Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
+| Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
 
 A tenth part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
 ## How it works
 
-**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat part runs on the scheduler with pretend time, so a seed brings the same order back exactly. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
+**A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat part runs on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
 
 **Limits are made short.** A wait of 30 seconds becomes 1 or 2, so an order takes seconds.
 
-**One pretend speech engine.** Kokoro, Piper and faster-whisper are Python packages, so a venv with a few pretend modules is enough to run our real worker scripts. The players and system voices are small programs on the `PATH`. They all ask one module what to do for the sentence at hand: work, be slow, hang, raise, crash, exit, print junk, or write nothing, an empty file or half a file. The "sound" is a text file with the names of the sentences, so the log of the players shows what was heard, in which order, and when it stopped.
+**One pretend speech engine.** Kokoro, Piper and faster-whisper are Python packages, so a venv with a few pretend modules is enough to run our real worker scripts. The players and system voices are small programs on the `PATH`. They all ask one module what to do in this run: work, be slow, hang, raise, crash, exit, print junk, or write nothing, an empty file or half a file. The endpoint is a small server with faults of its own, such as 401, 429 or a cut reply. The "sound" is a text file with the names of the sentences, so the log of the players shows what was heard, in which order, and when it stopped. See [speech engine orders](speech-engine-orders.md).
+
+## Running it
+
+A failure prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; see [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 ## What is checked
 
@@ -40,7 +44,7 @@ A tenth part, the MCP port taken by another program while the server starts, sto
 - **Nothing is left over**: no process, temp file, lock or request.
 - **The user is told** when something was left out or replaced.
 
-`planted(...)` puts mistakes into the code to see that the checks notice them. That paid off here. The first version of the Python child test missed a planted mistake completely: a new child takes two seconds to start, and nearly every kill hit that start, where nothing can go wrong. Now the killer waits until a script has begun.
+`planted(...)` puts mistakes into the code to see that the checks notice them. That paid off here. The first version of the Python child test missed a planted mistake completely: a new child takes two seconds to start, and nearly every kill hit that start, where nothing can go wrong. Now the killer mostly waits until a script has begun.
 
 ## What was run
 
@@ -67,20 +71,25 @@ The Python child, the MCP server, the retries, the recorder and the port handlin
 - A download that broke off counted as whole, so a picture lost its lower part.
 - A history that couldn't be written broke the chat in the middle of a turn.
 
+All four are fixed.
+
 Most false alarms came from the pretend side: a Stop that wasn't wired up as the app does it, a reply marked as replaced when none followed, a model that streamed text and then reported none.
 
 ## What isn't covered
 
-- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The process tests are skipped there.
+- **Windows and macOS.** Their voices, players and way of killing processes are only covered by unit tests. The speech tests run on Linux only. The Python child and Harper tests also run on macOS, but not on Windows.
 - **The phonemizer install.** Kokoro installs Misaki with pip for some languages. A pip that hangs or fails wasn't tried.
 - **The engines themselves**, and how they sound.
+- **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **The tunnel** of the MCP server.
 - **Failures in a real LibreOffice.** Only the Harper case was tried there.
 
 ## Ideas for later
 
+### Open
+
 - `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
-- `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off with only a log line. Try again a little later, or show it in the sidebar.
+- `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off, and the user learns it only from the sidebar menu. Try again a little later, or show a message.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
-- `[eng S few]` Embeddings and vision children, with the same kills as the Python child.
+- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. Vision runs in the ordinary Python child, so it only needs a job in those orders.
