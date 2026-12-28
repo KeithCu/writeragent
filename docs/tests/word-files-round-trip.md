@@ -17,7 +17,7 @@ An assistant that reads a Word file and sends the same words back should leave t
 3. `apply_content` writes that same HTML back: the whole document first, then up to eight paragraphs one at a time. They are the first of each kind, by place (body or table cell), style, list, alignment, mix of formatting, and tabs.
 4. A second snapshot is compared with the first. `visible` keeps only what a reader can see, so a changed style name or a font for a script the text doesn't use is reported apart from a lost bold. `test_word_files_uno.py` leaves out links from colors to the document's theme.
 
-`test_word_files_uno.py` also writes back each header and footer, and up to 60 table cells of a file with their own text, with the tools for those. Page numbers count as equal there, because they follow the page that was laid out last.
+`test_word_files_uno.py` also writes back each header and footer, and up to 60 table cells of a file with their own text, with the tools for those. Cells are written 15 at a time, and one by one when a batch is not `same`. `table_set_cell` leaves a cell alone when it already holds the text, so the cell lines check the read and that early return. Page numbers count as equal there, because they follow the page that was laid out last.
 
 ### The APIs it exercises
 
@@ -100,7 +100,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 |---|---|
 | `same` | Nothing changed. |
 | `hidden` | Something changed, but nothing a reader can see. |
-| `refused` | The tool turned the write down with a planned code, and nothing changed. |
+| `refused` | The tool turned the write down with a planned code, and nothing changed. A header or footer which reads as empty but holds a field, watermark, frame or shape is also counted here, and is not written, because writing the empty read back would remove those objects. |
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 
