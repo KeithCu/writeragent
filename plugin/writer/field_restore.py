@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
+import datetime
 from html import unescape as html_unescape
 import logging
 import re
@@ -166,7 +167,14 @@ def _field_token(
                         # fixed date with the current day (SwDateTimeField constructor,
                         # sw/source/core/fields/flddat.cxx:57-61).
                         dt_raw = f"{dt_raw}T00:00:00"
+                    valid_dt = False
                     if UNO_DATETIME_RE.fullmatch(dt_raw):
+                        try:
+                            datetime.datetime.fromisoformat(dt_raw)
+                            valid_dt = True
+                        except ValueError:
+                            pass
+                    if valid_dt:
                         props.append(f"{prop.token_key}={dt_raw}")
                     elif dt_raw:
                         log.warning("Invalid field datetime attribute %r, dropping", raw)

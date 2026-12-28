@@ -395,7 +395,7 @@ def attach_write_report(
         diags.append({
             "code": "FIELD_DATETIME_INVALID",
             "message": (
-                f"The content was written, but fixed date/time value(s) {values} could not be parsed, "
+                f"The content was written, but fixed date/time value(s) {values} are not valid, "
                 "so LibreOffice filled in the current date/time. "
                 "Use YYYY-MM-DDTHH:MM:SS (or YYYY-MM-DD for a date field)."
             ),
