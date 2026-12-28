@@ -43,11 +43,9 @@ def _stub_sort_sheet(
     *,
     has_header: bool,
     formulas: tuple[tuple[str, ...], ...] | None = None,
-    after_formulas: tuple[tuple[str, ...], ...] | None = None,
     merged: tuple[int, int, int, int] | None = None,
 ) -> MagicMock:
     """Give a mocked sort range a sheet whose formula and merge reads stay cheap."""
-    addr.Sheet = getattr(addr, "Sheet", 0)
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     mock_range.getSpreadsheet.return_value = sheet
@@ -63,12 +61,7 @@ def _stub_sort_sheet(
         EndRow=int(addr.EndRow),
         Sheet=int(addr.Sheet),
     )
-    reads = [formulas if formulas is not None else empty]
-    if after_formulas is not None:
-        reads.append(after_formulas)
-        formula_range.getFormulaArray.side_effect = reads
-    else:
-        formula_range.getFormulaArray.return_value = reads[0]
+    formula_range.getFormulaArray.return_value = formulas if formulas is not None else empty
     sheet.getCellRangeByPosition.return_value = formula_range
 
     def _cursor_for(_target: Any) -> MagicMock:
@@ -85,7 +78,6 @@ def _stub_sort_sheet(
         return cursor
 
     sheet.createCursorByRange.side_effect = _cursor_for
-    sheet.getCellByPosition.return_value = MagicMock()
     return sheet
 
 
@@ -749,7 +741,6 @@ def _sort_plan_mocks(
     *,
     end_row: int,
     formulas: tuple[tuple[str, ...], ...],
-    after_formulas: tuple[tuple[str, ...], ...] | None = None,
     key_before: tuple[tuple[Any, ...], ...] = (("b",), ("a",)),
     key_after: tuple[tuple[Any, ...], ...] = (("a",), ("b",)),
     merged: tuple[int, int, int, int] | None = None,
@@ -765,7 +756,6 @@ def _sort_plan_mocks(
         mock_addr,
         has_header=True,
         formulas=formulas,
-        after_formulas=after_formulas,
         merged=merged,
     )
     mock_key_range = MagicMock()
@@ -867,6 +857,41 @@ def test_sort_cross_row_formula_cells_rule():
     assert sort_cross_row_formula_cells(
         balance_before, balance_after, _plain_refs, left=0, top=1, right=2, bottom=3
     ) == [(2, 1), (2, 2)]
+
+    # Second and third data rows swap. Cumulative and remaining SUM areas are
+    # anchored at the first or last data row, so the settled-prefix lookup
+    # must still name only those two swapped rows.
+    cumulative_before = (
+        ("r0", "10", "=SUM(B$2:B2)"),
+        ("r1", "20", "=SUM(B$2:B3)"),
+        ("r2", "30", "=SUM(B$2:B4)"),
+        ("r3", "40", "=SUM(B$2:B5)"),
+    )
+    cumulative_after = (
+        ("r0", "10", "=SUM(B$2:B2)"),
+        ("r2", "30", "=SUM(B$2:B3)"),
+        ("r1", "20", "=SUM(B$2:B4)"),
+        ("r3", "40", "=SUM(B$2:B5)"),
+    )
+    assert sort_cross_row_formula_cells(
+        cumulative_before, cumulative_after, _plain_refs, left=0, top=1, right=2, bottom=4
+    ) == [(2, 2), (2, 3)]
+
+    remaining_before = (
+        ("r0", "10", "=SUM(B2:B$5)"),
+        ("r1", "20", "=SUM(B3:B$5)"),
+        ("r2", "30", "=SUM(B4:B$5)"),
+        ("r3", "40", "=SUM(B5:B$5)"),
+    )
+    remaining_after = (
+        ("r0", "10", "=SUM(B2:B$5)"),
+        ("r2", "30", "=SUM(B3:B$5)"),
+        ("r1", "20", "=SUM(B4:B$5)"),
+        ("r3", "40", "=SUM(B5:B$5)"),
+    )
+    assert sort_cross_row_formula_cells(
+        remaining_before, remaining_after, _plain_refs, left=0, top=1, right=2, bottom=4
+    ) == [(2, 2), (2, 3)]
 
 
 def test_sort_range_merged_cells_names_first_merge():

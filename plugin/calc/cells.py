@@ -39,7 +39,7 @@ from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, check_editable, filtered_copy_note, parse_then_by
+from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, SortOutcome, check_editable, filtered_copy_note, parse_then_by
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -123,7 +123,7 @@ def _mutate_ranges(
     doc: Any,
     ranges: list[Any],
     undo_title: str,
-    apply_one: Callable[[Any], Any],
+    apply_one: Callable[[Any], str | dict[str, Any] | SortOutcome],
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,

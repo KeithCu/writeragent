@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from itertools import chain
+from itertools import accumulate, chain
 import logging
 import math
 import re
@@ -778,14 +778,14 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
     )
 
 
-def _formula_text_for_refs(text: Any) -> str | None:
+def _formula_text_for_refs(text: str) -> str | None:
     """Return formula text to parse, or None when *text* is not a formula.
 
-    ``getFormulaArray`` wraps array formulas as ``{=...}``
+    ``getFormulaArray`` returns only strings
+    (``ScCellRangeObj::getFormulaArray``, ``sc/source/ui/unoobj/cellsuno.cxx``)
+    and wraps array formulas as ``{=...}``
     (``ScFormulaCell::GetFormula``, ``sc/source/core/data/formulacell.cxx``).
     """
-    if not isinstance(text, str):
-        return None
     if text.startswith("="):
         return text
     if text.startswith("{=") and text.endswith("}"):
@@ -793,14 +793,14 @@ def _formula_text_for_refs(text: Any) -> str | None:
     return None
 
 
-def _formula_row_stamp(row: Sequence[Any]) -> tuple[Any, ...]:
+def _formula_row_stamp(row: Sequence[str]) -> tuple[Any, ...]:
     """Non-formula cells of one ``getFormulaArray`` row; formula text changes when the row moves."""
     return tuple(None if _formula_text_for_refs(text) is not None else text for text in row)
 
 
 def _sorted_row_origins(
-    before: Sequence[Sequence[Any]],
-    after: Sequence[Sequence[Any]],
+    before: Sequence[Sequence[str]],
+    after: Sequence[Sequence[str]],
 ) -> list[int]:
     """Before-row offset for each after-row, matching equal non-formula stamps in order.
 
@@ -817,6 +817,7 @@ def _area_keeps_original_rows(
     old: CellRect,
     new: CellRect,
     origin: Sequence[int],
+    settled: Sequence[bool],
     left: int,
     top: int,
     right: int,
@@ -848,6 +849,15 @@ def _area_keeps_original_rows(
         )
     if new.bottom - new.top != old.bottom - old.top:
         return False
+    # If one end of a same-row area that meets the data rows is settled, the
+    # area holds the same original rows exactly when the other end is settled
+    # too. A cumulative or remaining SUM anchored at the first or last data
+    # row is then a lookup instead of a walk of every row in the area.
+    if same_rows and new.bottom >= top and new.top <= bottom:
+        start = settled[max(new.top, top) - top]
+        end = settled[min(new.bottom, bottom) - top + 1]
+        if start or end:
+            return start and end
     for sheet_row in range(new.top, new.bottom + 1):
         orig = origin[sheet_row - top] + top if top <= sheet_row <= bottom else sheet_row
         if orig < old.top or orig > old.bottom:
@@ -856,8 +866,8 @@ def _area_keeps_original_rows(
 
 
 def sort_cross_row_formula_cells(
-    before: Sequence[Sequence[Any]],
-    after: Sequence[Sequence[Any]],
+    before: Sequence[Sequence[str]],
+    after: Sequence[Sequence[str]],
     refs: Callable[[str], Sequence[CellRect]],
     *,
     left: int,
@@ -874,6 +884,9 @@ def sort_cross_row_formula_cells(
     because a RANK column repeats the same range on every row.
     """
     origin = _sorted_row_origins(before, after)
+    # settled[p] is true when the first p data rows after the sort are the same
+    # rows as the first p before it.
+    settled = [True] + [highest == i for i, highest in enumerate(accumulate(origin, max))]
     cache: dict[tuple[CellRect, CellRect], bool] = {}
     found: list[tuple[int, int]] = []
     for r_off, row in enumerate(after):
@@ -883,9 +896,9 @@ def sort_cross_row_formula_cells(
             if after_body is None:
                 continue
             before_body = _formula_text_for_refs(before_row[c_off])
-            if before_body is None:
-                found.append((left + c_off, top + r_off))
-                continue
+            # Equal stamps hold None only on formula cells, so a formula is
+            # always paired with a formula. The assert narrows the type.
+            assert before_body is not None
             old_areas = refs(before_body)
             new_areas = refs(after_body)
             if len(old_areas) != len(new_areas):
@@ -897,7 +910,7 @@ def sort_cross_row_formula_cells(
                 kept = cache.get(key)
                 if kept is None:
                     kept = _area_keeps_original_rows(
-                        old_area, new_area, origin, left, top, right, bottom
+                        old_area, new_area, origin, settled, left, top, right, bottom
                     )
                     cache[key] = kept
                 if not kept:
@@ -2079,7 +2092,7 @@ class CellManipulator:
 
         # Formulas are recorded before the sort: afterwards a total can become
         # #REF! and references() would no longer see the original area.
-        before_formulas: Sequence[Sequence[Any]] = ()
+        before_formulas: Sequence[Sequence[str]] = ()
         has_formulas = False
         if data_rows >= 2:
             before_formulas = sheet.getCellRangeByPosition(sc, data_top, ec, er).getFormulaArray()
@@ -2123,7 +2136,7 @@ class CellManipulator:
             merged = next(merged_areas(sheet, sc, merge_top, ec, er), None)
             if merged is not None:
                 merged_a1 = format_range(*merged)
-                log.info("Range %s: sort skipped; merged cells in %s.", range_str.upper(), merged_a1)
+                log.info("Range %s: no rows moved; range has merged cells in %s.", range_str.upper(), merged_a1)
                 return SortOutcome(
                     sort_merged_message(range_str, qualify_a1(str(sheet.getName()), merged_a1)),
                     [],
@@ -2146,7 +2159,6 @@ class CellManipulator:
         )
         if not now:
             return SortOutcome(message, [])
-        now.sort(key=lambda t: (t[1], t[0]))
         sheet_name = str(sheet.getName())
         sample = [qualify_a1(sheet_name, format_address(c, r)) for c, r in now[:_MAX_REPORTED_CELLS]]
         warning = Diagnostic(
