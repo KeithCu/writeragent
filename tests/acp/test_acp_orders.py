@@ -60,13 +60,13 @@ def test_away_orders() -> None:
 
 def test_same_seed_gives_identical_trace() -> None:
     seen: set[tuple[tuple[float, str, str], ...]] = set()
-    for seed in (0, 1, 7):
+    for scenario, seed in (("calm", 0), ("calm", 1), ("calm", 7), ("faults", 3)):
         r1 = OrderRun(seed=seed)
         r2 = OrderRun(seed=seed)
-        t1 = run_acp_order(r1, "calm")
-        t2 = run_acp_order(r2, "calm")
-        assert t1 == t2, f"seed {seed} traces differ"
-        assert r1.events == r2.events, f"seed {seed} event logs differ"
+        t1 = run_acp_order(r1, scenario)
+        t2 = run_acp_order(r2, scenario)
+        assert t1 == t2, f"{scenario} seed {seed} traces differ"
+        assert r1.events == r2.events, f"{scenario} seed {seed} event logs differ"
         assert t1
         assert r1.events
         seen.add(tuple(t1))
@@ -76,31 +76,31 @@ def test_same_seed_gives_identical_trace() -> None:
 def test_planted_cancel_wire_skips_session_cancel() -> None:
     with planted(ACPBackend, "_cancel_wire", 'conn.send_notification("session/cancel", {"sessionId": session_id})', "pass"):
         with pytest.raises(OrderFailure, match="session/cancel"):
-            _run_scenario("faults", (0, 53))
+            _run_scenario("faults", (5, 8))
 
 
 def test_planted_submit_approval_always_allows() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, True)"):
-        with pytest.raises(OrderFailure, match="permission"):
-            _run_scenario("calm", (18, 20))
+        with pytest.raises(OrderFailure, match="allowed without a Yes"):
+            _run_scenario("calm", (1, 4))
 
 
 def test_planted_cancel_pending_permissions_sends_nothing() -> None:
     with planted(ACPBackend, "_cancel_pending_permissions", "conn.send_response(request_id, result=cancelled_permission())", "pass"):
-        with pytest.raises(OrderFailure, match="permission"):
-            _run_scenario("faults", (23, 27))
+        with pytest.raises(OrderFailure, match="got 0 answers"):
+            _run_scenario("faults", (1, 2))
 
 
 def test_planted_cancel_grace_skips_kill() -> None:
     with planted(ACPBackend, "_arm_cancel_grace", "self._kill_turn_if_still_inflight(token, conn)", "pass"):
-        with pytest.raises(OrderFailure):
-            _run_scenario("faults", (0, 53))
+        with pytest.raises(OrderFailure, match="got a prompt while another one ran"):
+            _run_scenario("faults", (40, 53))
 
 
 def test_planted_ensure_connection_keeps_dead_agent() -> None:
     with planted(ACPBackend, "_ensure_connection", "if existing is not None and existing.is_healthy and self._ready:", "if existing is not None and self._ready:"):
-        with pytest.raises(OrderFailure):
-            _run_scenario("calm", (4, 6))
+        with pytest.raises(OrderFailure, match="missing its answer"):
+            _run_scenario("calm", (4, 5))
 
 
 def test_planted_ensure_session_ignores_address() -> None:
@@ -111,13 +111,13 @@ def test_planted_ensure_session_ignores_address() -> None:
         "self._session_id and self._session_mcp_url == effective_mcp",
     ):
         with pytest.raises(OrderFailure, match="address"):
-            _run_scenario("calm", (26, 27))
+            _run_scenario("calm", (0, 5))
 
 
 def test_planted_retained_backend_skips_shutdown() -> None:
     with planted(SendHandlersMixin, "_retained_agent_backend", 'best_effort(held.shutdown, "ACP shutdown on backend switch")', "pass"):
-        with pytest.raises(OrderFailure):
-            _run_scenario("calm", (0, 11))
+        with pytest.raises(OrderFailure, match="live agents"):
+            _run_scenario("calm", (0, 18))
 
 
 def test_planted_reader_keeps_long_line_tail() -> None:
@@ -128,7 +128,7 @@ def test_planted_reader_keeps_long_line_tail() -> None:
         "                    continue",
     ):
         with pytest.raises(OrderFailure, match="too long"):
-            _run_scenario("faults", (3, 12))
+            _run_scenario("faults", (6, 12))
 
 
 def test_planted_dispatch_skips_unknown_request_answer() -> None:
@@ -138,5 +138,61 @@ def test_planted_dispatch_skips_unknown_request_answer() -> None:
         'conn.send_response(msg_id, error={"code": -32601, "message": f"Method not found: {method}"})',
         "pass",
     ):
-        with pytest.raises(OrderFailure):
-            _run_scenario("faults", (12, 27))
+        with pytest.raises(OrderFailure, match="got 0 answers"):
+            _run_scenario("faults", (2, 7))
+
+
+def test_planted_refusal_shown_as_success() -> None:
+    with planted(
+        ACPBackend,
+        "_finish_prompt_result",
+        'queue.put((StreamQueueKind.ERROR, format_error_payload(RuntimeError(f"{self.display_name} refused the prompt."))))',
+        "queue.put((StreamQueueKind.STREAM_DONE, None))",
+    ):
+        with pytest.raises(OrderFailure, match="shows no error"):
+            _run_scenario("faults", (2, 20))
+
+
+def test_planted_chunks_stored_twice() -> None:
+    with planted(
+        ACPBackend,
+        "_handle_acp_update",
+        '_queue_text_blocks(update.get("content"), queue, StreamQueueKind.CHUNK)',
+        '_queue_text_blocks(update.get("content"), queue, StreamQueueKind.CHUNK); _queue_text_blocks(update.get("content"), queue, StreamQueueKind.CHUNK)',
+    ):
+        with pytest.raises(OrderFailure, match="stored piece"):
+            _run_scenario("faults", (0, 3))
+
+
+def test_planted_result_text_dropped() -> None:
+    with planted(ACPBackend, "_finish_prompt_result", 'self._handle_acp_update({"content": content_blocks}, queue)', "pass"):
+        with pytest.raises(OrderFailure, match="missing piece"):
+            _run_scenario("faults", (5, 16))
+
+
+def test_planted_yes_becomes_reject() -> None:
+    with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, False)"):
+        with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
+            _run_scenario("calm", (4, 12))
+
+
+def test_planted_model_never_sent() -> None:
+    with planted(
+        ACPBackend,
+        "_select_session_model",
+        '        self._request(\n            conn,\n            method,\n            {"sessionId": session_id, **params},\n            _SESSION_NEW_TIMEOUT_SEC,\n        )',
+        "        pass",
+    ):
+        with pytest.raises(OrderFailure, match="used model"):
+            _run_scenario("calm", (0, 1))
+
+
+def test_planted_silence_counted_during_box() -> None:
+    with planted(
+        ACPConnection,
+        "_wait_idle",
+        "                if not self.waiting_for_user():\n                    return False",
+        "                if True:\n                    return False",
+    ):
+        with pytest.raises(OrderFailure, match="silence limit ended a turn"):
+            _run_scenario("away", (2, 87))
