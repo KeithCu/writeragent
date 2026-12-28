@@ -62,9 +62,9 @@ def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None
     run = dest_text.createTextCursorByRange(start)
     run.gotoRange(cursor.getEnd(), True)
     # One call per range instead of one per property: a table read copies a run per cell.
-    wanted = portion.getPropertyValues(COPIED_CHAR_PROPERTIES)
-    current = run.getPropertyValues(COPIED_CHAR_PROPERTIES)
-    for name, value, have in zip(COPIED_CHAR_PROPERTIES, wanted, current):
+    wanted = portion.getPropertyValues(_COPIED_CHAR_PROPERTIES)
+    current = run.getPropertyValues(_COPIED_CHAR_PROPERTIES)
+    for name, value, have in zip(_COPIED_CHAR_PROPERTIES, wanted, current):
         if value != have:
             best_effort(lambda: run.setPropertyValue(name, value), "copy_text_run: refused property")
     cursor.gotoRange(run.getEnd(), False)
@@ -115,7 +115,7 @@ def _copy_math_or_text(
 # empty marks). Painting them from the Text run copies None. Recreating live
 # ruby on the temp doc would still glue in XHTML (no text:ruby rule). Range
 # export instead rewrites HTML from source spans (inject_ruby_into_html).
-COPIED_CHAR_PROPERTIES = (
+_COPIED_CHAR_PROPERTIES = (
     "CharStyleName", "CharFontName", "CharHeight", "CharWeight", "CharPosture",
     "CharUnderline", "CharStrikeout", "CharColor", "CharBackColor", "CharHighlight",
     "CharCaseMap", "CharEscapement", "CharEscapementHeight", "CharHidden", "CharKerning",
@@ -147,7 +147,7 @@ _PARA_LEVEL_CHAR_PROPERTIES: tuple[str, ...] = (
     "CharBackColor", "CharHighlight", "CharUnderline", "CharKerning",
 )
 _RUN_ONLY_CHAR_PROPERTIES: tuple[str, ...] = tuple(
-    n for n in COPIED_CHAR_PROPERTIES if n not in _PARA_LEVEL_CHAR_PROPERTIES
+    n for n in _COPIED_CHAR_PROPERTIES if n not in _PARA_LEVEL_CHAR_PROPERTIES
 )
 
 
@@ -574,7 +574,7 @@ def paint_direct_formatting(
             run.goRight(lo - trim_start, False)
             run.goRight(hi - lo, True)
             if base_range is not None:
-                _copy_properties(portion, run, COPIED_CHAR_PROPERTIES, run)
+                _copy_properties(portion, run, _COPIED_CHAR_PROPERTIES, run)
             else:
                 _copy_properties(portion, run, _RUN_ONLY_CHAR_PROPERTIES, style)
                 _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, char_base)

@@ -68,7 +68,7 @@ from .search_normalize import is_word_char
 from .table_nesting import raise_if_range_hosts_nested_table
 
 # Look copied onto text appended at a paragraph end. Range reads keep
-# COPIED_CHAR_PROPERTIES; this list is only for that append. Underline colour
+# _COPIED_CHAR_PROPERTIES; this list is only for that append. Underline colour
 # and theme colour share a LibreOffice attribute with CharUnderline and
 # CharColor (sw/source/core/unocore/unomap1.cxx:185-202), so those names follow
 # the base property.
@@ -92,6 +92,7 @@ _APPENDED_LOOK_PROPERTIES = (
     "CharStrikeout",
     "CharColor",
     "CharComplexColor",
+    "CharColorTintOrShade",
     "CharBackColor",
     "CharHighlight",
     "CharCaseMap",
@@ -103,9 +104,6 @@ _APPENDED_LOOK_PROPERTIES = (
     "CharContoured",
     "CharRelief",
     "CharScaleWidth",
-    "HyperLinkURL",
-    "HyperLinkName",
-    "HyperLinkTarget",
 )
 
 log = logging.getLogger("writeragent.writer")

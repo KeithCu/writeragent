@@ -359,6 +359,18 @@ def test_cell_paragraph_write_texts_keeps_line_breaks_inside_paragraphs():
     assert _cell_paragraph_write_texts(
         ["One\ntwo", "mid", "last"], "One\nmid B\nlast"
     ) == ["One", "mid B", "last"]
+    assert _cell_paragraph_write_texts(
+        ["Cover Page\nfor the NDA", ""], "Cover Page\nfor the NDA v2"
+    ) == ["Cover Page\nfor the NDA v2"]
+    assert _cell_paragraph_write_texts(
+        ["Cover Page\nfor the NDA", ""], "Cover Page\nfor the NDA v2\n"
+    ) == ["Cover Page\nfor the NDA v2", ""]
+    assert _cell_paragraph_write_texts(
+        ["Name:\nTitle:", "Date:\n"], "Name: Ann\nTitle:\nDate:"
+    ) == ["Name: Ann\nTitle:", "Date:"]
+    assert _cell_paragraph_write_texts(
+        ["One\ntwo", "", "three"], "One\n\nthree"
+    ) == ["One", "", "three"]
 
 
 def test_set_table_cell_host_rewrites_existing_paragraphs():

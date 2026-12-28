@@ -527,20 +527,24 @@ def _cell_paragraph_write_texts(
     break as ``\\n``, the same character a paragraph break uses in *new_text*.
     A paragraph whose lines are unchanged keeps them. Any other paragraph takes
     its current line count, but leaves enough lines for the paragraphs after it.
-    Leftover lines become extra paragraphs. When *attach_following_blank_lines*
-    is true, blank lines immediately after a paragraph's share stay with that
-    paragraph so a host cell does not grow empty paragraphs that a later read
-    would drop.
+    Trailing blank lines the new text leaves out are not held back. Leftover
+    lines become extra paragraphs. When *attach_following_blank_lines* is true,
+    blank lines immediately after a paragraph's share stay with that paragraph
+    so a host cell does not grow empty paragraphs that a later read would drop.
     """
     chunks: list[str] = []
     rest = new_text.split("\n")
     counts = [text.count("\n") + 1 for text in texts]
+    old = "\n".join(texts)
+    # Agents often leave out a cell's trailing blank lines. Keeping lines back for them would
+    # push a paragraph's last line into the next paragraph.
+    dropped = max(0, (len(old) - len(old.rstrip("\n"))) - (len(new_text) - len(new_text.rstrip("\n"))))
     for i, text in enumerate(texts):
         if not rest:
             break
         count = counts[i]
         if rest[:count] != text.split("\n"):
-            count = max(1, min(count, len(rest) - sum(counts[i + 1 :])))
+            count = max(1, min(count, len(rest) - max(0, sum(counts[i + 1 :]) - dropped)))
         if attach_following_blank_lines:
             while count < len(rest) and not rest[count]:
                 count += 1

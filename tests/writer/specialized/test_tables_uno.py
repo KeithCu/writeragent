@@ -6100,7 +6100,7 @@ def test_table_set_cell_keeps_paragraph_line_breaks_uno(ctx, doc):
     doc.getText().setString("")
     doc.setPropertyValue("RecordChanges", False)
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    table = insert_named_table(doc, "LineBreaks", 1, 5)
+    table = insert_named_table(doc, "LineBreaks", 1, 6)
     cases = (
         ("A1", "Cover Page/for the NDA", "Cover Page\nfor the NDA v2", ["Cover Page\nfor the NDA v2"]),
         (
@@ -6112,6 +6112,12 @@ def test_table_set_cell_keeps_paragraph_line_breaks_uno(ctx, doc):
         ("C1", "One/two", "One\ntwo\nthree", ["One\ntwo", "three"]),
         ("D1", "One/two | three", "One", ["One"]),
         ("E1", "One | two", "One\ntwo B", ["One", "two B"]),
+        (
+            "F1",
+            "Cover Page/for the NDA | ",
+            "Cover Page\nfor the NDA v2",
+            ["Cover Page\nfor the NDA v2"],
+        ),
     )
     um = doc.getUndoManager()
     for cell_name, before, new_text, after in cases:
@@ -6193,6 +6199,38 @@ def test_table_set_cell_append_keeps_red_underline_uno(ctx):
                 portion.getPropertyValue("CharUnderlineColor"),
             )
             assert portion.getPropertyValue("CharUnderlineHasColor") is True
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+def test_table_set_cell_append_keeps_theme_tint_uno(ctx):
+    """Appending after tinted theme-coloured text keeps that tint on the new text."""
+    mark = '<w:color w:val="4472C4" w:themeColor="accent1"/>'
+    tinted = '<w:color w:val="8EAADB" w:themeColor="accent1" w:themeTint="99"/>'
+    wdoc = load_word_docx(
+        ctx,
+        [["<w:pPr><w:rPr>%s</w:rPr></w:pPr>" % mark + word_run("Plain words", tinted)]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        cell = wdoc.getTextTables().getByIndex(0).getCellByName("A1")
+        plain = [p for p in _cell_text_portions(cell) if p.getString() == "Plain words"]
+        assert plain, list(p.getString() for p in _cell_text_portions(cell))
+        wanted = int(plain[0].getPropertyValue("CharColorTintOrShade"))
+        assert wanted == 4000, wanted
+        res = TableSetCell().execute(
+            tool_ctx, name=wdoc.getTextTables().getByIndex(0).getName(), cell="A1", text="Plain words added"
+        )
+        assert res["status"] == "ok", res
+        added = [p for p in _cell_text_portions(cell) if "added" in p.getString()]
+        assert added, list(p.getString() for p in _cell_text_portions(cell))
+        for portion in added:
+            assert int(portion.getPropertyValue("CharColorTintOrShade")) == wanted, (
+                portion.getString(),
+                portion.getPropertyValue("CharColorTintOrShade"),
+            )
     finally:
         TestingFactory.close_doc(wdoc)
 
