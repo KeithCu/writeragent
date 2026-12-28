@@ -51,6 +51,8 @@ A plain unit test ([`test_guard.py`](../../tests/edit_checks/test_guard.py)) fai
 | The same change [in two ways](#two-ways-to-make-the-same-change) | `--two-ways` |
 | What the snapshots don't notice | not `run.py` but `python -m tests.edit_checks.blind_spots` |
 
+`--files` on a Calc workbook creates comment captions before the first snapshot, so a comment's text is not empty until the first save. `.ods` files with conditional-format styles named `ConditionalStyle_N` stay `.ods` when the save format is already known.
+
 Useful with all of them: `--workers 4`, `--known` (leave out known failures), `--timeout SEC` for one chain, and `--out FILE`, then `--summary FILE`. `--seed N` gives other targets, except with `--two-ways`, which draws nothing. A failure prints the shortest command that replays it.
 
 The checks run inside LibreOffice, which is [many times faster](document-fuzzing-speed.md) than over its connection. A crash or a hang costs that one chain, and the next runs in a new LibreOffice. `--urp` goes over the connection instead, for bugs that only happen there; add it to a replay command when the failing run used it.
@@ -142,7 +144,7 @@ The five checks see whether an edit broke something, not whether the result is w
 
 1. Write an `Action` in the module of its area (below). Take the target from the snapshot, with the generator it is given.
 2. Say in `allowed` what may change, as narrowly as you can, and in `landed` how to see it.
-3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md).
+3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md). `--app calc-random --each` does not treat a passing random draw as `XPASS`, because that draw may miss a known Undo bug.
 4. A new check needs a planted fault that it catches, in the app's `*_faults.py`.
 
 When a failure is LibreOffice's doing, allow exactly that in the comparison, and write the reason and the place in its source in a comment there. Those comments are the list of what each check allows: [`writer.py`](../../tests/edit_checks/writer.py), [`calc.py`](../../tests/edit_checks/calc.py) and [`impress.py`](../../tests/edit_checks/impress.py).

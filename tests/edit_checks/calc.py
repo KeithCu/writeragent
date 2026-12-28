@@ -79,16 +79,25 @@ _LOOK_BATCH = (
 )
 _RUN_PROPS = ("CharWeight", "CharPosture", "CharColor", "CharHeight", "CharFontName", "CharUnderline", "CharStrikeout")
 # Sheet-qualified or bare A1 refs, including a whole A1:B2 range as one token.
-# Look-behind keeps a name such as Assumptions2 or Größe2 from matching the address inside it.
+# Look-behind keeps a name such as Assumptions2 or Größe2 from matching the address inside it,
+# and keeps Q1 inside a quoted sheet name such as 'Q1 data' from matching as a cell.
 _SHEET_PREFIX_RE = r"\$?(?:'(?:[^']|'')+'|[^\W\d]\w*)\s*[.!]"
 _A1_REF_RE = r"\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}"
+_COL_ONLY_RE = r"\$?[A-Za-z]{1,3}"
+_ROW_ONLY_RE = r"\$?[1-9][0-9]{0,6}"
+_AXIS_REF_RE = rf"(?:{_COL_ONLY_RE}:{_COL_ONLY_RE}|{_ROW_ONLY_RE}:{_ROW_ONLY_RE})"
 _FORMULA_REF_RE = re.compile(
-    rf"(?<![\w.])(?P<ref>(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE}(?::(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE})?)"
-    r"(?![A-Za-z0-9_(])"
+    rf"(?<![\w.'])(?P<ref>(?:{_SHEET_PREFIX_RE})?(?:{_AXIS_REF_RE}|{_A1_REF_RE}(?::(?:{_SHEET_PREFIX_RE})?{_A1_REF_RE})?))"
+    r"(?![A-Za-z0-9_$(])"
 )
 _ONE_REF_RE = re.compile(
     rf"^(?P<prefix>{_SHEET_PREFIX_RE})?"
     r"(?P<acol>\$?)(?P<col>[A-Za-z]{1,3})(?P<arow>\$?)(?P<row>[1-9][0-9]{0,6})$"
+)
+_AXIS_REF_PARSE_RE = re.compile(
+    rf"^(?P<prefix>{_SHEET_PREFIX_RE})?"
+    r"(?:(?P<acol>\$?)(?P<col>[A-Za-z]{1,3}):(?P<acol2>\$?)(?P<col2>[A-Za-z]{1,3})"
+    r"|(?P<arow>\$?)(?P<row>[1-9][0-9]{0,6}):(?P<arow2>\$?)(?P<row2>[1-9][0-9]{0,6}))$"
 )
 # Look-behind stops a match inside a longer name; look-ahead skips dotted function names such as ERROR.TYPE(.
 _SHEET_DOT_RE = re.compile(
@@ -779,6 +788,7 @@ def _sheet_snapshot(doc: Any, sheet: Any, format_cache: dict[int, str], *, mater
         "hidden_rows": hidden_rows,
         "filtered_rows": filtered_rows,
         "hidden_cols": hidden_cols,
+        "default_look": default_look,
         "validation": validation,
         "print_areas": [_addr_tuple(addr, doc) for addr in sheet.getPrintAreas()],
         "conditional": _conditional_entries(doc, sheet),
@@ -817,6 +827,10 @@ def _stale_result_changed(before: tuple[str, Any, int, str], after: tuple[str, A
     # Equal error codes leave both values as floats or both as None.
     if before_value != after_value:
         return abs(before_value - after_value) >= 1e-9
+    # A General formula cell can pick up a neighbour's number format, which changes
+    # the shown text while the numeric result stays the same.
+    if isinstance(before_value, (int, float)) and isinstance(after_value, (int, float)):
+        return False
     return before_shown != after_shown
 
 
@@ -914,6 +928,35 @@ def _lost_row_ref(prefix: str | None, acol: str, col: str, arow: str) -> str:
     return f"{prefix or ''}{acol}{col}{arow}#REF!"
 
 
+def _off_sheet(col: int, row: int) -> bool:
+    return col < 0 or row < 0 or col > MAX_COL or row > MAX_ROW
+
+
+def _broken_mapped_ref(prefix: str | None, acol: str, col: str, arow: str, row: str, mapped_col: int, mapped_row: int) -> str:
+    """LibreOffice stores a reference pushed off the sheet as ``B#REF!`` or ``#REF!2``."""
+    if mapped_col < 0 or mapped_col > MAX_COL:
+        return _lost_col_ref(prefix, acol, arow, row)
+    return _lost_row_ref(prefix, acol, col, arow)
+
+
+def _format_axis_ref(
+    prefix: str | None,
+    *,
+    col: int | None = None,
+    acol: str = "",
+    col2: int | None = None,
+    acol2: str = "",
+    row: int | None = None,
+    arow: str = "",
+    row2: int | None = None,
+    arow2: str = "",
+) -> str:
+    if col is not None and col2 is not None:
+        return f"{prefix or ''}{acol}{index_to_column(col)}:{acol2}{index_to_column(col2)}"
+    assert row is not None and row2 is not None
+    return f"{prefix or ''}{arow}{row + 1}:{arow2}{row2 + 1}"
+
+
 def _map_range_ends(
     start: tuple[int, int],
     end: tuple[int, int],
@@ -998,6 +1041,45 @@ def _rewrite_formula(
 ) -> str:
     def repl(match: re.Match[str]) -> str:
         token = match.group("ref")
+        axis = _AXIS_REF_PARSE_RE.match(token)
+        if axis is not None:
+            prefix = axis.group("prefix")
+            target = _prefix_sheet(prefix) if prefix else formula_sheet
+            if not relative_to_origin and target != edited:
+                return token
+            if axis.group("col") is not None:
+                start_col = column_to_index(axis.group("col"))
+                end_col = column_to_index(axis.group("col2"))
+                mapped_start = mapper(start_col, 0)
+                mapped_end = mapper(end_col, 0)
+                if mapped_start is None or mapped_end is None:
+                    return f"{prefix or ''}#REF!:#REF!"
+                new_start, new_end = mapped_start[0], mapped_end[0]
+                if relative_to_origin and axis.group("acol") == "$":
+                    new_start = start_col
+                if relative_to_origin and axis.group("acol2") == "$":
+                    new_end = end_col
+                if new_start < 0 or new_end < 0 or new_start > MAX_COL or new_end > MAX_COL:
+                    return f"{prefix or ''}#REF!:#REF!"
+                return _format_axis_ref(
+                    prefix, col=new_start, acol=axis.group("acol"), col2=new_end, acol2=axis.group("acol2")
+                )
+            start_row = int(axis.group("row")) - 1
+            end_row = int(axis.group("row2")) - 1
+            mapped_start = mapper(0, start_row)
+            mapped_end = mapper(0, end_row)
+            if mapped_start is None or mapped_end is None:
+                return f"{prefix or ''}#REF!:#REF!"
+            new_start, new_end = mapped_start[1], mapped_end[1]
+            if (relative_to_origin or keep_absolute_rows) and axis.group("arow") == "$":
+                new_start = start_row
+            if (relative_to_origin or keep_absolute_rows) and axis.group("arow2") == "$":
+                new_end = end_row
+            if new_start < 0 or new_end < 0 or new_start > MAX_ROW or new_end > MAX_ROW:
+                return f"{prefix or ''}#REF!:#REF!"
+            return _format_axis_ref(
+                prefix, row=new_start, arow=axis.group("arow"), row2=new_end, arow2=axis.group("arow2")
+            )
         if ":" not in token:
             cell = _parse_one_ref(token)
             prefix = cell.group("prefix")
@@ -1015,9 +1097,17 @@ def _rewrite_formula(
                 mapped_col = column_to_index(cell.group("col"))
             if (relative_to_origin or keep_absolute_rows) and cell.group("arow") == "$":
                 mapped_row = int(cell.group("row")) - 1
-            return _format_ref(
-                prefix, cell.group("acol"), mapped_col, cell.group("arow"), mapped_row, loose=relative_to_origin
-            )
+            if (relative_to_origin or keep_absolute_rows) and _off_sheet(mapped_col, mapped_row):
+                return _broken_mapped_ref(
+                    prefix,
+                    cell.group("acol"),
+                    cell.group("col"),
+                    cell.group("arow"),
+                    cell.group("row"),
+                    mapped_col,
+                    mapped_row,
+                )
+            return _format_ref(prefix, cell.group("acol"), mapped_col, cell.group("arow"), mapped_row)
         left_text, right_text = token.split(":", 1)
         left = _parse_one_ref(left_text)
         right = _parse_one_ref(right_text)
@@ -1057,10 +1147,21 @@ def _rewrite_formula(
                 start_row = int(left.group("row")) - 1
             if right.group("arow") == "$":
                 end_row = int(right.group("row")) - 1
-        return (
-            f"{_format_ref(prefix, left.group('acol'), start_col, left.group('arow'), start_row, loose=relative_to_origin)}"
-            f":{_format_ref(right_prefix, right.group('acol'), end_col, right.group('arow'), end_row, loose=relative_to_origin)}"
+        start_text = (
+            _broken_mapped_ref(
+                prefix, left.group("acol"), left.group("col"), left.group("arow"), left.group("row"), start_col, start_row
+            )
+            if (relative_to_origin or keep_absolute_rows) and _off_sheet(start_col, start_row)
+            else _format_ref(prefix, left.group("acol"), start_col, left.group("arow"), start_row)
         )
+        end_text = (
+            _broken_mapped_ref(
+                right_prefix, right.group("acol"), right.group("col"), right.group("arow"), right.group("row"), end_col, end_row
+            )
+            if (relative_to_origin or keep_absolute_rows) and _off_sheet(end_col, end_row)
+            else _format_ref(right_prefix, right.group("acol"), end_col, right.group("arow"), end_row)
+        )
+        return f"{start_text}:{end_text}"
 
     return _sub_outside_strings(_FORMULA_REF_RE, repl, formula)
 
@@ -1131,6 +1232,31 @@ def apply_row_delete(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
     return _apply_structure(snap, sheet, mapper, row_delete=at)
 
 
+def delete_adds_ref_error(view: CalcSnap, sheet: str, index: int, *, axis: str) -> bool:
+    """True when deleting 0-based *index* on *axis* (``row`` or ``col``) introduces a new ``#REF!``."""
+    after = apply_row_delete(view, sheet, index) if axis == "row" else _apply_col_delete(view, sheet, index)
+    for sheet_name, body in after["by_sheet"].items():
+        orig_cells = view["by_sheet"][sheet_name]["cells"]
+        for addr, cell in body["cells"].items():
+            if cell["type"] != "FORMULA" or "#REF!" not in str(cell["formula"]):
+                continue
+            if sheet_name == sheet:
+                col, row = parse_address(addr)
+                if axis == "row":
+                    orig_addr = format_address(col, row if row < index else row + 1)
+                else:
+                    orig_addr = format_address(col if col < index else col + 1, row)
+            else:
+                orig_addr = addr
+            if "#REF!" not in str(orig_cells.get(orig_addr, {}).get("formula", "")):
+                return True
+    orig_names = {(n["scope"], n["name"]): str(n["content"]) for n in view["names"]}
+    for item in after["names"]:
+        if "#REF!" in str(item["content"]) and "#REF!" not in orig_names.get((item["scope"], item["name"]), ""):
+            return True
+    return False
+
+
 def _apply_col_insert(snap: CalcSnap, sheet: str, at: int) -> CalcSnap:
     def mapper(col: int, row: int) -> tuple[int, int]:
         return (col + 1 if col >= at else col, row)
@@ -1182,6 +1308,7 @@ def _apply_structure(
         for item in body["comments"]
         if (mapped := mapper(*parse_address(item["cell"]))) is not None
     ]
+    body["comments"].sort(key=lambda item: item["cell"])
     body["validation"] = [
         {
             **_rewrite_validation_item(
@@ -1192,6 +1319,53 @@ def _apply_structure(
         for item in body["validation"]
         if (mapped := mapper(*parse_address(item["cell"]))) is not None
     ]
+    # Inserted cells take the look of the row above or the column to the left
+    # (sc/source/core/data/attarray.cxx:2214 ScAttrArray::InsertRow;
+    # sc/source/core/data/table2.cxx:331-341 ScTable::InsertCol). Row 1 and
+    # column A keep the default look (attarray.cxx:2258-2261, table2.cxx:331).
+    # A dropdown on the neighbour is copied as well.
+    default_look = body.get("default_look")
+    if (row_insert is not None and row_insert > 0) or (col_insert is not None and col_insert > 0):
+        src_row = row_insert - 1 if row_insert is not None else None
+        src_col = col_insert - 1 if col_insert is not None else None
+        for addr, cell in list(new_cells.items()):
+            col, row = parse_address(addr)
+            if src_row is not None and row != src_row:
+                continue
+            if src_col is not None and col != src_col:
+                continue
+            dest_col = col if row_insert is not None else col_insert
+            dest_row = row_insert if row_insert is not None else row
+            assert dest_col is not None and dest_row is not None
+            dest = format_address(dest_col, dest_row)
+            if dest in new_cells:
+                continue
+            if default_look is not None and cell["look"] == default_look:
+                continue
+            new_cells[dest] = {
+                "formula": "",
+                "data": "",
+                "type": "EMPTY",
+                "error": 0,
+                "shown": "",
+                "array": None,
+                "look": copy.deepcopy(cell["look"]),
+            }
+        copied_validation = []
+        taken = {item["cell"] for item in body["validation"]}
+        for item in body["validation"]:
+            col, row = parse_address(item["cell"])
+            if src_row is not None and row == src_row:
+                dest = format_address(col, row_insert) if row_insert is not None else item["cell"]
+            elif src_col is not None and col == src_col:
+                dest = format_address(col_insert, row) if col_insert is not None else item["cell"]
+            else:
+                continue
+            if dest not in taken:
+                copied_validation.append({**item, "cell": dest})
+                taken.add(dest)
+        body["validation"].extend(copied_validation)
+    body["validation"].sort(key=lambda item: item["cell"])
     body["merges"] = [label for item in body["merges"] if (label := _shift_addr_label(item, mapper))]
 
     def moved_rule(rule: dict[str, Any]) -> dict[str, Any]:
@@ -1237,13 +1411,19 @@ def _apply_structure(
             if (shifted := _shift_index(idx, row_delete)) is not None
         ]
     if col_insert is not None:
+        selected_hidden = col_insert in body["hidden_cols"]
+        selected_width = dict(body["col_widths"]).get(col_insert)
         body["hidden_cols"] = [idx + 1 if idx >= col_insert else idx for idx in body["hidden_cols"]]
-        # ScTable::InsertCol (sc/source/core/data/table2.cxx) copies the width of col_insert - 1 (or col 0).
-        src_col = max(0, col_insert - 1)
-        inherited_width = dict(body["col_widths"]).get(src_col)
+        if selected_hidden:
+            body["hidden_cols"].append(col_insert)
+            body["hidden_cols"].sort()
+        # InsertCol gives the new columns the width of the columns selected for insert
+        # (sc/source/core/data/table2.cxx:285-288). The snapshot records a width only
+        # when it differs from the default or the column is hidden.
         body["col_widths"] = [((idx + 1 if idx >= col_insert else idx), width) for idx, width in body["col_widths"]]
-        if inherited_width is not None:
-            body["col_widths"].append((col_insert, inherited_width))
+        default_width = body.get("default_width")
+        if selected_width is not None and (selected_hidden or selected_width != default_width):
+            body["col_widths"].append((col_insert, selected_width))
             body["col_widths"].sort()
     if col_delete is not None:
         body["hidden_cols"] = [
@@ -1411,6 +1591,13 @@ def _rename_sheet_in_snap(snap: CalcSnap, old: str, new: str) -> CalcSnap:
 def _deleted_ref(formula: str, formula_sheet: str, deleted: str) -> str:
     def repl(match: re.Match[str]) -> str:
         token = match.group("ref")
+        axis = _AXIS_REF_PARSE_RE.match(token)
+        if axis is not None:
+            prefix = axis.group("prefix")
+            target = _prefix_sheet(prefix) if prefix else formula_sheet
+            if target != deleted:
+                return token
+            return f"{prefix or ''}#REF!:#REF!"
         if ":" not in token:
             cell = _parse_one_ref(token)
             prefix = cell.group("prefix")
@@ -1706,6 +1893,7 @@ def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
             if allowed.formula_results and cell["type"] == "FORMULA":
                 cell["data"] = "<result>"
                 cell["shown"] = "<result>"
+                cell["error"] = "<result>"
             if allow_content and allow_look:
                 drop.append(addr)
                 continue
@@ -1732,11 +1920,67 @@ def _mask_snapshot(snap: CalcSnap, allowed: Allowed) -> CalcSnap:
     return masked
 
 
+def _blank_cell(look: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "formula": "",
+        "data": "",
+        "type": "EMPTY",
+        "error": 0,
+        "shown": "",
+        "array": None,
+        "look": copy.deepcopy(look),
+    }
+
+
+def _fill_allowed_absences(before: CalcSnap, after: CalcSnap, allowed: Allowed) -> None:
+    """Compare a missing allowed cell with an empty default-look cell on the other side.
+
+    Writing beside the used area adds a cell that was absent; clearing a plain
+    cell removes it. Masking content or look still leaves the entry, so the
+    missing side has to hold a blank cell.
+    """
+    addresses = allowed.cells | allowed.content | allowed.look
+    for sheet_name, addr in addresses:
+        before_sheet = before.get("by_sheet", {}).get(sheet_name)
+        after_sheet = after.get("by_sheet", {}).get(sheet_name)
+        if not isinstance(before_sheet, dict) or not isinstance(after_sheet, dict):
+            continue
+        before_cell = before_sheet["cells"].get(addr)
+        after_cell = after_sheet["cells"].get(addr)
+        look_allowed = (sheet_name, addr) in allowed.look or (sheet_name, addr) in allowed.cells
+        if before_cell is None and after_cell is not None:
+            look = (before_sheet.get("default_look") or after_cell["look"]) if look_allowed else after_cell["look"]
+            before_sheet["cells"][addr] = _blank_cell(look)
+        elif after_cell is None and before_cell is not None:
+            look = (after_sheet.get("default_look") or before_cell["look"]) if look_allowed else before_cell["look"]
+            after_sheet["cells"][addr] = _blank_cell(look)
+
+
+def _ignore_general_formula_formats(before: CalcSnap, after: CalcSnap) -> None:
+    """A General formula cell can take a neighbour's number format; ignore that change."""
+    for sheet_name, before_sheet in before.get("by_sheet", {}).items():
+        after_sheet = after.get("by_sheet", {}).get(sheet_name)
+        if not isinstance(after_sheet, dict):
+            continue
+        for addr, before_cell in before_sheet.get("cells", {}).items():
+            after_cell = after_sheet.get("cells", {}).get(addr)
+            if after_cell is None or before_cell.get("type") != "FORMULA":
+                continue
+            if before_cell.get("look", {}).get("number_format") != "General":
+                continue
+            after_cell["look"] = {**after_cell["look"], "number_format": "General"}
+
+
 def calc_differences(before: CalcSnap, after: CalcSnap, allowed: Allowed | None = None) -> list[str]:
     """Return differences between *before* and *after* outside *allowed*."""
     rule = NO_CHANGE if allowed is None else allowed
     expected = _expected_before(before, rule)
-    diffs = roundtrip_differences(_mask_snapshot(expected, rule), _mask_snapshot(after, rule))
+    after_cmp = copy.deepcopy(after)
+    expected_cmp = copy.deepcopy(expected)
+    _fill_allowed_absences(expected_cmp, after_cmp, rule)
+    if rule.formula_results:
+        _ignore_general_formula_formats(expected_cmp, after_cmp)
+    diffs = roundtrip_differences(_mask_snapshot(expected_cmp, rule), _mask_snapshot(after_cmp, rule))
     if rule.sheet_copied is not None:
         _src, dst = rule.sheet_copied
         if dst not in after["by_sheet"]:
@@ -1871,6 +2115,16 @@ def _learn_export_maps(open_snap: CalcSnap, saved_snap: CalcSnap) -> tuple[dict[
         saved_sheet = saved_snap.get("by_sheet", {}).get(sheet_name)
         if not isinstance(saved_sheet, dict):
             continue
+        open_default = open_sheet.get("default_look")
+        saved_default = saved_sheet.get("default_look")
+        if isinstance(open_default, dict) and isinstance(saved_default, dict):
+            for field, open_val in open_default.items():
+                saved_val = saved_default.get(field)
+                key = (field, open_val)
+                if key in look_maps and look_maps[key] != saved_val:
+                    look_conflict.add(key)
+                else:
+                    look_maps[key] = saved_val
         for addr, open_cell in open_sheet.get("cells", {}).items():
             saved_cell = saved_sheet.get("cells", {}).get(addr)
             if saved_cell is None:
@@ -1928,6 +2182,12 @@ def _learn_export_maps(open_snap: CalcSnap, saved_snap: CalcSnap) -> tuple[dict[
 def _align_open_to_saved(snap: CalcSnap, look_maps: dict[tuple[str, Any], Any], op_maps: dict[Any, Any], dollar_formulas: bool) -> CalcSnap:
     aligned = copy.deepcopy(snap)
     for sheet in aligned.get("by_sheet", {}).values():
+        default_look = sheet.get("default_look")
+        if isinstance(default_look, dict):
+            for field, value in list(default_look.items()):
+                mapped = look_maps.get((field, value))
+                if mapped is not None:
+                    default_look[field] = mapped
         for cell in sheet.get("cells", {}).values():
             look = cell["look"]
             for field, value in list(look.items()):
@@ -1936,6 +2196,18 @@ def _align_open_to_saved(snap: CalcSnap, look_maps: dict[tuple[str, Any], Any], 
                     look[field] = mapped
             if dollar_formulas:
                 cell["formula"] = _dollar_sheet_refs(str(cell["formula"]))
+            runs = cell.get("runs")
+            if runs:
+                mapped_runs = []
+                for run in runs:
+                    parts = list(run)
+                    # runs are (text, weight, posture, link, CharColor, CharHeight, CharFontName, ...)
+                    if len(parts) > 6:
+                        mapped_font = look_maps.get(("CharFontName", parts[6]))
+                        if mapped_font is not None:
+                            parts[6] = mapped_font
+                    mapped_runs.append(tuple(parts))
+                cell["runs"] = mapped_runs
         for item in sheet.get("validation", []):
             mapped = op_maps.get(item["operator"])
             if mapped is not None:
@@ -1981,13 +2253,25 @@ def _align_chart_names(snap: CalcSnap, mapping: dict[tuple[str, str], str]) -> C
     return aligned
 
 
+_NAME_ERROR = 525  # #NAME?; .xlsx reload reports a broken #ref! token this way
+
+
 def _normalize_broken_refs(snap: CalcSnap) -> CalcSnap:
-    """LibreOffice rewrites a #REF! formula on save; the cell is broken on both sides."""
+    """LibreOffice rewrites a #REF! formula on save; the cell is broken on both sides.
+
+    ``.xlsx`` reload stores ``#REF!`` as ``#ref!``, which Calc reports as #NAME?.
+    A formula that only reads such a cell also comes back as #NAME?.
+    """
     out = copy.deepcopy(snap)
     for sheet in out.get("by_sheet", {}).values():
         for cell in sheet.get("cells", {}).values():
-            if cell["type"] == "FORMULA" and "#REF!" in re.sub(r'"[^"]*"', "", cell["formula"]).upper():
+            if cell["type"] != "FORMULA":
+                continue
+            formula = re.sub(r'"[^"]*"', "", str(cell["formula"]))
+            broken = "#REF!" in formula.upper()
+            if broken:
                 cell["formula"] = "=#REF!"
+            if broken or cell.get("error") in (_REF_ERROR, _NAME_ERROR):
                 cell["error"] = _REF_ERROR
                 cell["shown"] = "#REF!"
     return out
@@ -2121,8 +2405,15 @@ def _normalize_xlsx_snap(snap: CalcSnap, *, is_open: bool) -> None:
         if covered:
             cells = sheet.get("cells", {})
             for addr in covered:
-                if cells.get(addr, {}).get("type") == "EMPTY":
+                cell = cells.get(addr)
+                if cell is None:
+                    continue
+                if cell.get("type") == "EMPTY":
                     del cells[addr]
+                    continue
+                # A covered filled cell takes the merge's top-left look and shown text on .xlsx reload.
+                cell["look"] = {}
+                cell["shown"] = ""
         for cell in sheet.get("cells", {}).values():
             # Cells from one format group share a look dict in the snapshot; copy before mutating.
             look = dict(cell["look"])
@@ -2289,6 +2580,29 @@ def _is_xlsx_save(saved_0: CalcSnap, saved_1: CalcSnap) -> bool:
     return False
 
 
+def _round_xlsx_floats(snap: CalcSnap) -> None:
+    """``.xlsx`` stores about 15 significant digits, so last-bit time values must compare equal."""
+    for sheet in snap.get("by_sheet", {}).values():
+        for cell in sheet.get("cells", {}).values():
+            data = cell.get("data")
+            if isinstance(data, float) and math.isfinite(data):
+                cell["data"] = float(f"{data:.15g}")
+
+
+def _normalize_ods_filters(snap: CalcSnap) -> None:
+    """``.ods`` reload can also store a numeric filter criterion as text."""
+    for sheet in snap.get("by_sheet", {}).values():
+        filt = sheet.get("filter")
+        if isinstance(filt, dict) and isinstance(filt.get("fields"), list):
+            _normalize_xlsx_filter_fields(filt["fields"])
+        for pivot in sheet.get("pivots", ()):
+            if isinstance(pivot.get("filter"), list):
+                _normalize_xlsx_filter_fields(pivot["filter"])
+    for db in snap.get("databases", ()):
+        if isinstance(db.get("fields"), list):
+            _normalize_xlsx_filter_fields(db["fields"])
+
+
 def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, final_saved: CalcSnap, _fmt: str = "") -> list[str]:
     """Compare the saved-file delta against the open-document delta, using the unedited saved copy as the baseline."""
     diffs: list[str] = []
@@ -2296,7 +2610,7 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
     open_1 = _normalize_broken_refs(history[-1])
     saved_0 = _normalize_broken_refs(initial_saved)
     saved_1 = _normalize_broken_refs(final_saved)
-    is_xlsx = _is_xlsx_save(saved_0, saved_1)
+    is_xlsx = _fmt == ".xlsx" if _fmt else _is_xlsx_save(saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap.pop("format", None)
         snap.pop("file_problems", None)
@@ -2326,7 +2640,11 @@ def calc_save_differences(history: list[CalcSnap], initial_saved: CalcSnap, fina
         # pivot fields, rounds column widths by <=2, and shifts cell-anchored chart/shape anchors.
         for snap, is_open in ((open_0, True), (open_1, True), (saved_0, False), (saved_1, False)):
             _normalize_xlsx_snap(snap, is_open=is_open)
+            _round_xlsx_floats(snap)
         _normalize_xlsx_pair(open_0, open_1, saved_0, saved_1)
+    else:
+        for snap in (open_0, open_1, saved_0, saved_1):
+            _normalize_ods_filters(snap)
     _strip_edited_pivot_fields(open_0, open_1, saved_0, saved_1)
     for snap in (open_0, open_1, saved_0, saved_1):
         snap["sheet_order"] = [item["name"] for item in snap["sheets"]]
@@ -2535,7 +2853,7 @@ def build_basic_document(ctx: Any, doc: Any) -> None:
 
 
 def qualify(sheet: str, addr: str) -> str:
-    return f"{sheet}.{addr}"
+    return f"{quote_sheet_name(sheet)}.{addr}"
 
 
 def _sheet_names(view: CalcSnap) -> set[str]:
@@ -3321,6 +3639,7 @@ def sample_calc_snapshot() -> CalcSnap:
             "hidden_rows": [],
             "filtered_rows": [],
             "hidden_cols": [],
+            "default_look": look(),
             "validation": [],
             "print_areas": [],
             "conditional": [],

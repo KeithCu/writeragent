@@ -363,13 +363,9 @@ def check_edits(
                 undo_broken = True
             if problems:
                 failures.append(Failure("refused", action.name, "\n".join(problems)))
-            allowed_skip = (
-                not problems
-                and not call.expect_refused
-                and result.get("code") in call.ok_refusal_codes
-            )
-            if allowed_skip:
-                if skipped is not None:
+            accepted_code = not call.expect_refused and result.get("code") in call.ok_refusal_codes
+            if accepted_code:
+                if not problems and skipped is not None:
                     skipped.append(action.name)
             elif not call.expect_refused:
                 msg = result.get("message") or result.get("error")

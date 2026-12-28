@@ -6,24 +6,30 @@
 
 from __future__ import annotations
 
-import random
 from typing import Any
 
 from plugin.testing_runner import native_test
-from tests.edit_checks.calc import CALC_APP, Allowed, calc_snapshot
-from tests.edit_checks.calc_random import CALC_RANDOM_ACTIONS
+from tests.edit_checks.calc import CALC_APP, calc_snapshot
+from tests.edit_checks.calc_random import CALC_RANDOM_ACTIONS, REPLACE, SHEET_COPY
 from tests.edit_checks.calc_workbooks import open_workbook
-from tests.edit_checks.core import Action, Call, PlantedFault, check_edits, run_with_fault
+from tests.edit_checks.core import Action, PlantedFault, check_edits, edit_rng, run_with_fault
 
+_BY_NAME = {action.name: action for action in CALC_RANDOM_ACTIONS}
+# Three edits that can run on every everyday workbook and are not known Undo failures.
+_CHAIN_EDITS: dict[str, tuple[str, str, str]] = {
+    "budget": ("random_write_value", "random_sheet_rename", "random_name"),
+    "ledger": ("random_write_value", "random_sheet_rename", "random_name"),
+    "mixed": ("random_write_value", "random_sheet_rename", "random_name"),
+}
 _CHAIN_SEED = 11
-_CHAIN_LEN = 3
 
 
 def _chain(ctx: Any, workbook: str) -> None:
-    rng = random.Random(_CHAIN_SEED)
-    actions = [rng.choice(CALC_RANDOM_ACTIONS) for _ in range(_CHAIN_LEN)]
+    actions = [_BY_NAME[name] for name in _CHAIN_EDITS[workbook]]
+    skipped: list[str] = []
     with open_workbook(ctx, workbook) as (doc, _reset):
-        failures = check_edits(ctx, doc, CALC_APP, actions, seed=_CHAIN_SEED)
+        failures = check_edits(ctx, doc, CALC_APP, actions, seed=_CHAIN_SEED, skipped=skipped)
+    assert skipped == [], skipped
     assert failures == [], failures
 
 
@@ -42,37 +48,12 @@ def test_mixed_random_chain_of_three_uno(ctx: Any) -> None:
     _chain(ctx, "mixed")
 
 
-def _copy_budget(view: Any, _rng: Any) -> Call[Any, Any] | None:
-    if "Budget" not in view["by_sheet"] or any(item["name"] == "BudgetCopy" for item in view["sheets"]):
-        return None
-
-    def landed(_before: Any, after: Any) -> bool:
-        return "BudgetCopy" in {item["name"] for item in after["sheets"]}
-
-    return Call(
-        args={"source": "Budget", "new_name": "BudgetCopy"},
-        allowed=Allowed(sheet_copied=("Budget", "BudgetCopy")),
-        landed=landed,
-    )
-
-
-def _replace_food(view: Any, _rng: Any) -> Call[Any, Any] | None:
-    cell = view["by_sheet"].get("Budget", {}).get("cells", {}).get("A4")
-    if cell is None or cell.get("shown") != "Food":
-        return None
-
-    def landed(_before: Any, after: Any) -> bool:
-        return after["by_sheet"]["Budget"]["cells"].get("A4", {}).get("shown") == "FoodX"
-
-    return Call(
-        args={"search": "Food", "replace": "FoodX", "sheet": "Budget"},
-        allowed=Allowed(content=frozenset({("Budget", "A4")}), formula_results=True),
-        landed=landed,
-    )
-
-
-COPY_BUDGET = Action("copy_budget_sheet", "sheet_copy", "sheets", _copy_budget)
-REPLACE_FOOD = Action("replace_food", "replace_cells", "cells", _replace_food)
+def _seed_for(action: Action[Any, Any], view: Any, wanted: dict[str, Any]) -> int:
+    for seed in range(400):
+        call = action.make(view, edit_rng(seed, action.name))
+        if call is not None and all(call.args.get(key) == value for key, value in wanted.items()):
+            return seed
+    raise AssertionError(f"no seed made {action.name} with {wanted}")
 
 
 def _fault_copied_formulas_keep_old_sheet(doc: Any) -> None:
@@ -91,29 +72,37 @@ def _fault_replace_changes_formula(doc: Any) -> None:
 
 @native_test
 def test_copied_sheet_formulas_still_reading_old_sheet_are_caught_uno(ctx: Any) -> None:
-    fault = PlantedFault(
-        name="copied sheet formulas still read the old sheet",
-        caught_by=frozenset({"neighbours", "landed"}),
-        action=COPY_BUDGET,
-        apply=_fault_copied_formulas_keep_old_sheet,
-    )
     with open_workbook(ctx, "budget") as (doc, _reset):
-        failures = run_with_fault(ctx, doc, CALC_APP, fault, seed=3)
+        view = calc_snapshot(doc)
+        seed = _seed_for(SHEET_COPY, view, {"source": "Budget", "new_name": "BudgetCopy"})
+        fault = PlantedFault(
+            name="copied sheet formulas still read the old sheet",
+            caught_by=frozenset({"neighbours"}),
+            action=SHEET_COPY,
+            apply=_fault_copied_formulas_keep_old_sheet,
+        )
+        clean = check_edits(ctx, doc, CALC_APP, [SHEET_COPY], seed=seed)
+        assert clean == [], clean
+        failures = run_with_fault(ctx, doc, CALC_APP, fault, seed=seed)
     caught = {item.check for item in failures}
     assert caught & fault.caught_by, failures
+    assert any("BudgetCopy" in item.details for item in failures), failures
 
 
 @native_test
 def test_replace_that_changes_a_formula_is_caught_uno(ctx: Any) -> None:
-    fault = PlantedFault(
-        name="replace changes a formula",
-        caught_by=frozenset({"neighbours"}),
-        action=REPLACE_FOOD,
-        apply=_fault_replace_changes_formula,
-    )
     with open_workbook(ctx, "budget") as (doc, _reset):
-        before = calc_snapshot(doc)
-        assert before["by_sheet"]["Budget"]["cells"]["A4"]["shown"] == "Food"
-        failures = run_with_fault(ctx, doc, CALC_APP, fault, seed=3)
+        view = calc_snapshot(doc)
+        seed = _seed_for(REPLACE, view, {"search": "Books", "sheet": "Budget"})
+        clean = check_edits(ctx, doc, CALC_APP, [REPLACE], seed=seed)
+        assert clean == [], clean
+        fault = PlantedFault(
+            name="replace changes a formula",
+            caught_by=frozenset({"neighbours"}),
+            action=REPLACE,
+            apply=_fault_replace_changes_formula,
+        )
+        failures = run_with_fault(ctx, doc, CALC_APP, fault, seed=seed)
     caught = {item.check for item in failures}
     assert caught & fault.caught_by, failures
+    assert any("Budget.cells.F3" in item.details for item in failures), failures

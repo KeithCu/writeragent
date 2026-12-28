@@ -79,6 +79,18 @@ All 42 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only s
 | `pivot_refresh` | `undo` | LibreOffice / upstream | `ScDBDocFunc::RefreshPivotTables` (`sc/source/ui/docshell/dbdocfun.cxx:1962`) is intentionally not undoable in Calc because it mutates the pivot cache. |
 | `sheet_delete` | `undo` | LibreOffice / upstream | `ScDocument::DeleteTab` removes pivot tables (`sc/source/core/data/document.cxx:688`), and `ScUndoDeleteTab::Undo` (`sc/source/ui/undo/undotab.cxx:384-455`) never restores `ScDPCollection`. |
 
+## `calc_random.py` — `CALC_RANDOM_KNOWN_FAILURES` (7 entries)
+
+| Action | Check | Category | One-line reason |
+| --- | --- | --- | --- |
+| `random_replace` | `undo` | LibreOffice / upstream | Undo of Replace All can leave formula results stale (board issue 57). |
+| `random_insert` | `undo` | LibreOffice / upstream | Undo of an inserted row or column can drop number formats (board issue 88). |
+| `random_delete` | `undo` | LibreOffice / upstream | Undo of a deleted row or column can drop number formats (board issue 88). |
+| `random_copy_block` | `undo` | LibreOffice / upstream | Undo of a copied block leaves dependent sums stale (follow-up 7784). |
+| `random_write_formula` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+| `random_fill` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+| `random_style` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+
 ## `impress_actions.py` (0 static, 4 version-gated for LO `< 26.8`)
 
 `IMPRESS_KNOWN_FAILURES` and `DRAW_KNOWN_FAILURES` are both empty. `impress_known_failures_for_version` adds 4 entries on LibreOffice `< 26.8`:

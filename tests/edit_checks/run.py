@@ -53,6 +53,7 @@ from plugin.framework.errors import is_disposal  # noqa: E402
 from plugin.framework.uno_context import create_property_value, get_desktop  # noqa: E402
 from plugin.tests.testing_utils import TestingFactory  # noqa: E402
 from scripts import lo_paths, uno_parallel  # noqa: E402
+from tests.edit_checks.calc import calc_snapshot  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.calc_random import CALC_RANDOM_TARGET, set_active_workbook  # noqa: E402
 from tests.edit_checks.calc_workbooks import DEFAULT_WORKBOOK, WORKBOOK_NAMES  # noqa: E402
@@ -100,6 +101,18 @@ TARGETS: dict[str, AppTarget[Any, Any]] = {
     target.name: target
     for target in (WRITER_TARGET, CALC_TARGET, CALC_RANDOM_TARGET, IMPRESS_TARGET, DRAW_TARGET, *OBJECT_TARGETS.values())
 }
+def known_table_for_each(
+    app_name: str,
+    known: Mapping[tuple[str, CheckName], str],
+    observed: Sequence[Failure],
+) -> Mapping[tuple[str, CheckName], str]:
+    """For calc-random ``--each``, keep only known keys that this draw actually hit."""
+    if app_name != "calc-random":
+        return known
+    observed_keys = {(fail.action, fail.check) for fail in observed}
+    return {key: why for key, why in known.items() if key in observed_keys}
+
+
 DEFAULT_APP = "writer"
 _DEFAULT_CATALOG: Sequence[Action[Any, Any]] = TARGETS[DEFAULT_APP].actions
 _DEFAULT_BY_NAME: dict[str, Action[Any, Any]] = {act.name: act for act in _DEFAULT_CATALOG}
@@ -1521,12 +1534,19 @@ class _NoopWatchdog:
         return False
 
 
-def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
-    """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
+def _open_office_file(
+    ctx: Any,
+    path: Path,
+    *,
+    hidden: bool,
+    service: str,
+    wrong_type: str,
+) -> tuple[Any | None, str]:
+    """Open *path* without macros or link updates, returning ``(doc, unusable_reason)``."""
     desktop = get_desktop(ctx)
     prompts = AbortPrompts()
     props = (
-        create_property_value("Hidden", True),
+        create_property_value("Hidden", hidden),
         create_property_value("MacroExecutionMode", 0),
         create_property_value("UpdateDocMode", 0),
         create_property_value("InteractionHandler", prompts),
@@ -1551,20 +1571,30 @@ def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
             return None, "cannot open (interactive prompt aborted)"
         return None, "cannot open (LibreOffice returned no document)"
 
-    if not doc.supportsService("com.sun.star.text.TextDocument"):
+    if not doc.supportsService(service):
         filt = next((str(p.Value) for p in doc.getArgs() if p.Name == "FilterName"), "")
         TestingFactory.close_doc(doc)
         detail = f" (filter: {filt})" if filt else ""
-        return None, f"not a Writer document{detail}"
+        return None, f"{wrong_type}{detail}"
+
+    if doc.isReadonly():
+        TestingFactory.close_doc(doc)
+        return None, "document opened read-only"
+    return doc, ""
+
+
+def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
+    """Open *path* hidden in Writer without interactive prompts, returning ``(doc, unusable_reason)``."""
+    doc, reason = _open_office_file(
+        ctx, path, hidden=True, service="com.sun.star.text.TextDocument", wrong_type="not a Writer document"
+    )
+    if doc is None:
+        return None, reason
 
     filt = next((str(p.Value) for p in doc.getArgs() if p.Name == "FilterName"), "")
     if path.suffix.lower() in WRITER_FILE_SUFFIXES and filt in _PLAIN_TEXT_FILTERS:
         TestingFactory.close_doc(doc)
         return None, f"not a valid {path.suffix.lower()} document (opened as {filt})"
-
-    if doc.isReadonly():
-        TestingFactory.close_doc(doc)
-        return None, "document opened read-only"
 
     doc.setPropertyValue("RecordChanges", False)
     doc.getUndoManager().clear()
@@ -1573,47 +1603,20 @@ def _open_writer_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
 
 def _open_calc_file(ctx: Any, path: Path) -> tuple[Any | None, str]:
     """Open *path* as a visible Calc workbook without macros or link updates."""
-    desktop = get_desktop(ctx)
-    prompts = AbortPrompts()
-    props = (
-        # Visible: Calc undo for sheet insert/move and filter returns at once with no view
-        # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
-        # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
-        create_property_value("Hidden", False),
-        create_property_value("MacroExecutionMode", 0),
-        create_property_value("UpdateDocMode", 0),
-        create_property_value("InteractionHandler", prompts),
+    # Visible: Calc undo for sheet insert/move and filter returns at once with no view
+    # (sc/source/ui/undo/undotab.cxx:161-165 ScUndoInsertTab::Undo, 596-600 ScUndoMoveTab::DoChange;
+    # sc/source/ui/undo/undodat.cxx:965-969 ScUndoQuery::Undo).
+    doc, reason = _open_office_file(
+        ctx,
+        path,
+        hidden=False,
+        service="com.sun.star.sheet.SpreadsheetDocument",
+        wrong_type="not a Calc document",
     )
-    open_exc: Exception | None = None
-    doc: Any = None
-    try:
-        doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(str(path)), "_blank", 0, props)
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        open_exc = exc
-
     if doc is None:
-        if prompts.aborted and isinstance(prompts.request, PasswordRequest):
-            return None, "password-protected"
-        if open_exc is not None:
-            return None, f"cannot open ({type(open_exc).__name__}: {open_exc})"
-        if prompts.aborted and prompts.request is not None:
-            return None, f"cannot open (damaged or unsupported: {type(prompts.request).__name__})"
-        if prompts.aborted:
-            return None, "cannot open (interactive prompt aborted)"
-        return None, "cannot open (LibreOffice returned no document)"
-
-    if not doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
-        filt = next((str(p.Value) for p in doc.getArgs() if p.Name == "FilterName"), "")
-        TestingFactory.close_doc(doc)
-        detail = f" (filter: {filt})" if filt else ""
-        return None, f"not a Calc document{detail}"
-
-    if doc.isReadonly():
-        TestingFactory.close_doc(doc)
-        return None, "document opened read-only"
-
+        return None, reason
+    # A comment's text reads as empty until its caption exists; the first save creates it.
+    calc_snapshot(doc, materialize_comments=True)
     doc.getUndoManager().clear()
     return doc, ""
 
@@ -2024,12 +2027,12 @@ def run_files_in_session(
     restart_office: Callable[[], Any] | None = None,
     is_office_dead: Callable[[], bool] | None = None,
     arm_watchdog: Callable[[str, float], Any] | None = None,
-        open_file: Callable[[Any, Path], tuple[Any | None, str]] | None = None,
-        close_doc: Callable[[Any], None] | None = None,
-        new_session: Callable[[Any], Any] | None = None,
-        inproc: bool = False,
-        app: str = "writer",
-    ) -> tuple[list[SequenceRecord], Any]:
+    open_file: Callable[[Any, Path], tuple[Any | None, str]] | None = None,
+    close_doc: Callable[[Any], None] | None = None,
+    new_session: Callable[[Any], Any] | None = None,
+    inproc: bool = False,
+    app: str = "writer",
+) -> tuple[list[SequenceRecord], Any]:
     """Run *sequences* on copies of *files* using *ctx*, reusing each open document across clean Undo cycles.
 
     *chain_seeds* gives one seed per sequence and turns on the ``--chains`` rules: a failing chain
@@ -3679,7 +3682,7 @@ def main(argv: list[str] | None = None) -> int:
             for fail in rec.failures
         ]
         lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
-        known_table = target.known_for_version(lo_ver)
+        known_table = known_table_for_each(app_name, target.known_for_version(lo_ver), observed)
         classify_problems = classify_known_failures(ran_names, observed, known_table)
         known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
         if classify_problems:

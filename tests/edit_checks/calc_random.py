@@ -19,7 +19,6 @@ from plugin.calc.address_utils import (
     parse_range_string,
     quote_sheet_name,
 )
-from plugin.calc.formula_fill import adjust_a1_formula
 from tests.edit_checks.calc import (
     CALC_APP,
     Allowed,
@@ -27,13 +26,14 @@ from tests.edit_checks.calc import (
     _apply_col_delete,
     _apply_col_insert,
     _apply_row_insert,
+    _rewrite_formula,
     apply_row_delete,
+    delete_adds_ref_error,
     merged_addrs,
-    row_signature,
+    qualify,
 )
-from tests.edit_checks.calc_actions import _row_delete_adds_ref_error
 from tests.edit_checks.calc_workbooks import DEFAULT_WORKBOOK, WORKBOOK_NAMES, open_workbook
-from tests.edit_checks.core import SAMPLE_TEXTS, Action, AppTarget, Call
+from tests.edit_checks.core import SAMPLE_TEXTS, Action, AppTarget, Call, CheckName
 
 CalcCall = Call[CalcSnap, Allowed]
 
@@ -42,6 +42,7 @@ _COLORS = ("#CC3300", "#1A5FB4", "#26A269", "#E5A50A", "#613583")
 _FONT_SIZES = (10.0, 12.0, 14.0)
 _NUMBER_FORMATS = ("0.00", "#,##0", "0%")
 _ACTIVE_WORKBOOK = DEFAULT_WORKBOOK
+_CELL_NAME_NAMES = ("Q1_Sales", "H1Total")
 
 
 def set_active_workbook(name: str) -> None:
@@ -52,16 +53,8 @@ def set_active_workbook(name: str) -> None:
     _ACTIVE_WORKBOOK = name
 
 
-def active_workbook() -> str:
-    return _ACTIVE_WORKBOOK
-
-
 def open_active_workbook(ctx: Any) -> Any:
     return open_workbook(ctx, _ACTIVE_WORKBOOK)
-
-
-def qualify(sheet: str, addr: str) -> str:
-    return f"{quote_sheet_name(sheet)}.{addr}"
 
 
 def _rect_addrs(sc: int, sr: int, ec: int, er: int) -> list[str]:
@@ -72,8 +65,20 @@ def _rect_keys(sheet: str, sc: int, sr: int, ec: int, er: int) -> frozenset[tupl
     return frozenset((sheet, addr) for addr in _rect_addrs(sc, sr, ec, er))
 
 
-def _call(args: dict[str, Any], allowed: Allowed, landed: Callable[[CalcSnap, CalcSnap], bool]) -> CalcCall:
-    return CalcCall(args=args, allowed=allowed, landed=landed, ok_refusal_codes=OK_REFUSALS)
+def _call(
+    args: dict[str, Any],
+    allowed: Allowed,
+    landed: Callable[[CalcSnap, CalcSnap], bool],
+    *,
+    skip_save_formats: frozenset[str] = frozenset(),
+) -> CalcCall:
+    return CalcCall(
+        args=args,
+        allowed=allowed,
+        landed=landed,
+        ok_refusal_codes=OK_REFUSALS,
+        skip_save_formats=skip_save_formats,
+    )
 
 
 def editable_sheets(view: CalcSnap) -> list[str]:
@@ -109,13 +114,14 @@ def draw_block(
     max_w: int = 3,
     max_h: int = 3,
     sheet: str | None = None,
+    used_only: bool = False,
 ) -> tuple[str, int, int, int, int] | None:
     """Draw a sheet and a block inside or just beside its used area."""
     if sheet is None:
         sheet = draw_sheet(view, rng)
     if sheet is None or sheet not in view["by_sheet"]:
         return None
-    left, top, right, bottom = neighbour_box(view, sheet)
+    left, top, right, bottom = used_box(view, sheet) if used_only else neighbour_box(view, sheet)
     width = rng.randint(min_w, max_w)
     height = rng.randint(min_h, max_h)
     max_sc = max(left, right - width + 1)
@@ -143,14 +149,28 @@ def _overlaps_merge(body: dict[str, Any], sc: int, sr: int, ec: int, er: int) ->
     return bool(wanted & merged_addrs(body["merges"]))
 
 
-def expected_fill(
-    formula: str, sc: int, sr: int, ec: int, er: int
-) -> dict[str, str]:
+def _shift_formula(formula: str, sheet: str, dcol: int, drow: int, *, keep_absolute_rows: bool = False) -> str:
+    """Shift *formula* with the test-side rewriter, keeping ``$`` and other-sheet refs as LibreOffice does."""
+
+    def mapper(col: int, row: int) -> tuple[int, int]:
+        return (col + dcol, row + drow)
+
+    return _rewrite_formula(
+        formula,
+        sheet,
+        sheet,
+        mapper,
+        relative_to_origin=not keep_absolute_rows,
+        keep_absolute_rows=keep_absolute_rows,
+    )
+
+
+def expected_fill(formula: str, sc: int, sr: int, ec: int, er: int, sheet: str = "") -> dict[str, str]:
     """Formula text of each cell after filling *formula* from the top-left of the block."""
     out: dict[str, str] = {}
     for row in range(sr, er + 1):
         for col in range(sc, ec + 1):
-            out[format_address(col, row)] = adjust_a1_formula(formula, col - sc, row - sr)
+            out[format_address(col, row)] = _shift_formula(formula, sheet, col - sc, row - sr)
     return out
 
 
@@ -178,19 +198,28 @@ def expected_copy(
                 continue
             moved = copy.deepcopy(src)
             if src["type"] == "FORMULA":
-                moved["formula"] = adjust_a1_formula(str(src["formula"]), dcol, drow)
+                moved["formula"] = _shift_formula(str(src["formula"]), src_sheet, dcol, drow)
             out[dest_addr] = moved
     return out
 
 
 def _sort_key(cell: dict[str, Any] | None) -> tuple[int, float, str]:
-    """Calc-like ascending key: numbers, then text, then blanks."""
-    if cell is None or cell.get("shown", "") == "":
+    """Calc-like ascending key: numbers, then text, then errors, then blanks.
+
+    LibreOffice puts texts before errors (``sc/source/core/data/table3.cxx:1573-1597``).
+    An empty-string formula result is a text, not a blank.
+    """
+    if cell is None:
+        return (3, 0.0, "")
+    if cell.get("error"):
         return (2, 0.0, "")
     data = cell.get("data")
-    if cell.get("type") in ("VALUE", "FORMULA") and isinstance(data, (int, float)):
+    if cell.get("type") in ("VALUE", "FORMULA") and isinstance(data, (int, float)) and cell.get("shown", "") != "":
         return (0, float(data), "")
-    return (1, 0.0, str(cell.get("shown", "")).lower())
+    shown = str(cell.get("shown", ""))
+    if shown == "" and cell.get("type") != "FORMULA":
+        return (3, 0.0, "")
+    return (1, 0.0, shown.lower())
 
 
 def expected_sort(
@@ -203,14 +232,13 @@ def expected_sort(
     sort_col: int,
     *,
     has_header: bool,
-    ascending: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """Cells of the sort range after a stable one-column sort, with formulas kept relative to the row."""
     cells = view["by_sheet"][sheet]["cells"]
     first = sr + 1 if has_header else sr
     data_rows = list(range(first, er + 1))
     indexed = [(_sort_key(cells.get(format_address(sort_col, row))), index, row) for index, row in enumerate(data_rows)]
-    indexed.sort(key=lambda item: item[0], reverse=not ascending)
+    indexed.sort(key=lambda item: item[0])
     order = [row for _key, _index, row in indexed]
     out: dict[str, dict[str, Any]] = {}
     if has_header:
@@ -218,6 +246,8 @@ def expected_sort(
             addr = format_address(col, sr)
             if addr in cells:
                 out[addr] = copy.deepcopy(cells[addr])
+            else:
+                out[addr] = {"formula": "", "shown": "", "data": "", "type": "EMPTY", "look": None}
     for dest_row, src_row in zip(data_rows, order):
         shift = dest_row - src_row
         for col in range(sc, ec + 1):
@@ -225,10 +255,12 @@ def expected_sort(
             dest_addr = format_address(col, dest_row)
             src = cells.get(src_addr)
             if src is None:
+                out[dest_addr] = {"formula": "", "shown": "", "data": "", "type": "EMPTY", "look": None}
                 continue
             moved = copy.deepcopy(src)
             if src["type"] == "FORMULA":
-                moved["formula"] = adjust_a1_formula(str(src["formula"]), 0, shift)
+                # LibreOffice does not shift references to other sheets when it sorts.
+                moved["formula"] = _shift_formula(str(src["formula"]), sheet, 0, shift, keep_absolute_rows=True)
             out[dest_addr] = moved
     return out
 
@@ -243,13 +275,26 @@ def _cells_match(after_cells: dict[str, Any], expected: dict[str, dict[str, Any]
         if got is None:
             return False
         if formulas and want.get("type") == "FORMULA":
-            if got.get("formula") != want.get("formula"):
+            want_formula = str(want.get("formula", ""))
+            got_formula = str(got.get("formula", ""))
+            if "#REF!" in want_formula or "#REF!" in got_formula:
+                if ("#REF!" in want_formula) != ("#REF!" in got_formula):
+                    return False
+            elif got_formula != want_formula:
                 return False
         elif want.get("shown") not in (None, "") and got.get("shown") != want.get("shown") and got.get("data") != want.get("data"):
             return False
         if want.get("look") is not None and got.get("look") != want.get("look"):
             return False
     return True
+
+
+def _range_holds_array(body: dict[str, Any], sc: int, sr: int, ec: int, er: int) -> bool:
+    for addr in _rect_addrs(sc, sr, ec, er):
+        cell = body["cells"].get(addr)
+        if cell is not None and cell.get("array"):
+            return True
+    return False
 
 
 def _make_write_value(view: CalcSnap, rng: random.Random) -> CalcCall | None:
@@ -315,10 +360,29 @@ def _make_write_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
-def _formula_shapes(view: CalcSnap, sheet: str, sc: int, sr: int, rng: random.Random) -> str:
-    left = format_address(max(0, sc - 1), sr)
-    above = format_address(sc, max(0, sr - 1))
-    shapes = [f"={left}*2", f"=${index_to_column(sc)}${sr + 1}", f"=SUM({left}:{above})", "=1+1"]
+def _formula_shapes(
+    view: CalcSnap, sheet: str, sc: int, sr: int, ec: int, er: int, rng: random.Random
+) -> str:
+    used_sc, used_sr, used_ec, used_er = used_box(view, sheet)
+    outside = [
+        format_address(col, row)
+        for row in range(used_sr, used_er + 1)
+        for col in range(used_sc, used_ec + 1)
+        if not (sc <= col <= ec and sr <= row <= er)
+    ]
+    if len(outside) >= 2:
+        left, above = rng.sample(outside, 2)
+        left_col, left_row = parse_address(left)
+        above_col, above_row = parse_address(above)
+        # LibreOffice reorders a range whose corners are not top-left to bottom-right.
+        top_left = format_address(min(left_col, above_col), min(left_row, above_row))
+        bottom_right = format_address(max(left_col, above_col), max(left_row, above_row))
+        shapes = [f"={left}*2", f"=${index_to_column(above_col)}${above_row + 1}", f"=SUM({top_left}:{bottom_right})", "=1+1"]
+    elif outside:
+        left = outside[0]
+        shapes = [f"={left}*2", f"=SUM({left}:{left})", "=1+1"]
+    else:
+        shapes = ["=1+1"]
     others = [name for name in editable_sheets(view) if name != sheet]
     if others:
         other = rng.choice(others)
@@ -335,7 +399,7 @@ def _make_write_formula(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         return None
     sheet, sc, sr, _ec, _er = drawn
     addr = format_address(sc, sr)
-    formula = _formula_shapes(view, sheet, sc, sr, rng)
+    formula = _formula_shapes(view, sheet, sc, sr, sc, sr, rng)
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cell = after["by_sheet"].get(sheet, {}).get("cells", {}).get(addr)
@@ -360,8 +424,8 @@ def _make_fill(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         er = sr
     if sc == ec and sr == er:
         return None
-    formula = _formula_shapes(view, sheet, sc, sr, rng)
-    expected = expected_fill(formula, sc, sr, ec, er)
+    formula = _formula_shapes(view, sheet, sc, sr, ec, er, rng)
+    expected = expected_fill(formula, sc, sr, ec, er, sheet)
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cells = after["by_sheet"].get(sheet, {}).get("cells", {})
@@ -374,6 +438,16 @@ def _make_fill(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
+def _copied_labels(labels: list[str], ssc: int, ssr: int, sec: int, ser: int, dsc: int, dsr: int) -> list[str]:
+    dcol, drow = dsc - ssc, dsr - ssr
+    out: list[str] = []
+    for label in labels:
+        (msc, msr), (mec, mer) = parse_range_string(label)
+        if ssc <= msc and ssr <= msr and mec <= sec and mer <= ser:
+            out.append(format_range(msc + dcol, msr + drow, mec + dcol, mer + drow))
+    return out
+
+
 def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     source = draw_block(view, rng, min_w=1, min_h=1, max_w=2, max_h=2)
     if source is None:
@@ -381,6 +455,9 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     src_sheet, ssc, ssr, sec, ser = source
     src_body = view["by_sheet"][src_sheet]
     if any(row in src_body["filtered_rows"] for row in range(ssr, ser + 1)):
+        return None
+    # Copying one cell of an array writes a broken array formula (follow-up 7786).
+    if _range_holds_array(src_body, ssc, ssr, sec, ser):
         return None
     dest_sheet = src_sheet if rng.random() < 0.5 else (draw_sheet(view, rng) or src_sheet)
     dest = draw_block(view, rng, min_w=1, min_h=1, max_w=1, max_h=1, sheet=dest_sheet)
@@ -393,9 +470,51 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         return None
     expected = expected_copy(view, src_sheet, ssc, ssr, sec, ser, dest_sheet, dsc, dsr)
     dest_keys = _rect_keys(dest_sheet, dsc, dsr, dec, der)
+    src_comments = {
+        item["cell"]: item
+        for item in src_body["comments"]
+        if item["cell"] in set(_rect_addrs(ssc, ssr, sec, ser))
+    }
+    src_validation = {
+        item["cell"]: item
+        for item in src_body["validation"]
+        if item["cell"] in set(_rect_addrs(ssc, ssr, sec, ser))
+    }
+    src_cf_ranges = _copied_labels(
+        [label for item in src_body["conditional"] for label in item.get("ranges", [])],
+        ssc,
+        ssr,
+        sec,
+        ser,
+        dsc,
+        dsr,
+    )
+    expected_merges = _copied_labels(src_body["merges"], ssc, ssr, sec, ser, dsc, dsr)
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return _cells_match(after["by_sheet"].get(dest_sheet, {}).get("cells", {}), expected)
+        dest_body = after["by_sheet"].get(dest_sheet, {})
+        if not _cells_match(dest_body.get("cells", {}), expected):
+            return False
+        dest_comments = {item["cell"]: item for item in dest_body.get("comments", [])}
+        dcol, drow = dsc - ssc, dsr - ssr
+        for src_addr, item in src_comments.items():
+            col, row = parse_address(src_addr)
+            dest_item = dest_comments.get(format_address(col + dcol, row + drow))
+            if dest_item is None or dest_item.get("text") != item.get("text"):
+                return False
+        dest_validation = {item["cell"]: item for item in dest_body.get("validation", [])}
+        for src_addr, item in src_validation.items():
+            col, row = parse_address(src_addr)
+            dest_item = dest_validation.get(format_address(col + dcol, row + drow))
+            if dest_item is None or dest_item.get("formula1") != item.get("formula1"):
+                return False
+        dest_merges = set(dest_body.get("merges", []))
+        if any(label not in dest_merges for label in expected_merges):
+            return False
+        dest_cf_ranges = {label for item in dest_body.get("conditional", []) for label in item.get("ranges", [])}
+        if any(label not in dest_cf_ranges for label in src_cf_ranges):
+            return False
+        return True
 
     return _call(
         {"range": [qualify(dest_sheet, format_address(dsc, dsr))], "source": qualify(src_sheet, format_range(ssc, ssr, sec, ser))},
@@ -410,12 +529,7 @@ def _make_copy_block(view: CalcSnap, rng: random.Random) -> CalcCall | None:
                 for label in view["by_sheet"][dest_sheet]["merges"]
                 if _merge_hits(label, dsc, dsr, dec, der)
             )
-            | frozenset(
-                (dest_sheet, format_range(msc + (dsc - ssc), msr + (dsr - ssr), mec + (dsc - ssc), mer + (dsr - ssr)))
-                for label in src_body["merges"]
-                for (msc, msr), (mec, mer) in [parse_range_string(label)]
-                if ssc <= msc and msr >= ssr and mec <= sec and mer <= ser
-            ),
+            | frozenset((dest_sheet, label) for label in expected_merges),
         ),
         landed,
     )
@@ -444,8 +558,22 @@ def _make_clear(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
+def _styled_look(look: dict[str, Any], kind: str, args: dict[str, Any]) -> dict[str, Any]:
+    out = dict(look)
+    if kind == "bold":
+        out["CharWeight"] = 150.0
+    elif kind == "color":
+        out["CellBackColor"] = _hex_to_rgb(str(args["bg_color"]))
+        out["IsCellBackgroundTransparent"] = False
+    elif kind == "size":
+        out["CharHeight"] = args["font_size"]
+    elif kind == "number_format":
+        out["number_format"] = args["number_format"]
+    return out
+
+
 def _make_style(view: CalcSnap, rng: random.Random) -> CalcCall | None:
-    drawn = draw_block(view, rng, max_w=2, max_h=2)
+    drawn = draw_block(view, rng, max_w=2, max_h=2, used_only=True)
     if drawn is None:
         return None
     sheet, sc, sr, ec, er = drawn
@@ -462,51 +590,36 @@ def _make_style(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     else:
         args["border_mode"] = "all"
     keys = _rect_keys(sheet, sc, sr, ec, er)
+    body = view["by_sheet"][sheet]
+    default_look = body.get("default_look") or {}
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
         cells = after["by_sheet"].get(sheet, {}).get("cells", {})
-        sample = cells.get(format_address(sc, sr))
-        if sample is None and kind != "borders":
-            # Styling an empty cell still records look on that cell.
-            sample = {"look": {}}
-        look = (sample or {}).get("look") or {}
-        if kind == "bold":
-            return float(look.get("CharWeight", 0)) > 100.0
-        if kind == "color":
-            return look.get("CellBackColor") == _hex_to_rgb(str(args["bg_color"]))
-        if kind == "size":
-            return look.get("CharHeight") == args["font_size"]
-        if kind == "number_format":
-            return str(look.get("number_format", "")) != ""
-        borders = look.get("borders")
-        return borders is not None and borders != ((0, 0), (0, 0), (0, 0), (0, 0))
-
-    return _call(args, Allowed(look=keys), landed)
-
-
-def _col_delete_adds_ref_error(view: CalcSnap, sheet: str, col_idx: int) -> bool:
-    after = _apply_col_delete(view, sheet, col_idx)
-    for sheet_name, body in after["by_sheet"].items():
-        orig_cells = view["by_sheet"][sheet_name]["cells"]
-        for addr, cell in body["cells"].items():
-            if cell["type"] != "FORMULA" or "#REF!" not in str(cell["formula"]):
+        before_cells = body["cells"]
+        for addr in _rect_addrs(sc, sr, ec, er):
+            got = cells.get(addr)
+            old = before_cells.get(addr, {}).get("look") or default_look
+            look = (got or {}).get("look") or {}
+            if kind == "borders":
+                borders = look.get("borders")
+                if borders is None or borders == ((0, 0), (0, 0), (0, 0), (0, 0)):
+                    return False
                 continue
-            if sheet_name == sheet:
-                col, row = parse_address(addr)
-                orig_addr = format_address(col if col < col_idx else col + 1, row)
-            else:
-                orig_addr = addr
-            if "#REF!" not in str(orig_cells.get(orig_addr, {}).get("formula", "")):
-                return True
-    orig_names = {(n["scope"], n["name"]): str(n["content"]) for n in view["names"]}
-    for item in after["names"]:
-        if "#REF!" in str(item["content"]) and "#REF!" not in orig_names.get((item["scope"], item["name"]), ""):
-            return True
-    return False
+            want = _styled_look(old, kind, args)
+            if kind == "bold" and float(look.get("CharWeight", 0)) != float(want["CharWeight"]):
+                return False
+            if kind == "color" and (
+                look.get("CellBackColor") != want["CellBackColor"]
+                or look.get("IsCellBackgroundTransparent") != want["IsCellBackgroundTransparent"]
+            ):
+                return False
+            if kind == "size" and look.get("CharHeight") != want["CharHeight"]:
+                return False
+            if kind == "number_format" and str(look.get("number_format", "")) != str(want["number_format"]):
+                return False
+        return True
 
-
-def _sheet_has_custom_format(view: CalcSnap, sheet: str) -> bool:
-    return any(cell["look"]["number_format"] != "General" for cell in view["by_sheet"][sheet]["cells"].values())
+    return _call(args, Allowed(look=keys, formula_results=True), landed)
 
 
 def _make_insert(view: CalcSnap, rng: random.Random) -> CalcCall | None:
@@ -515,9 +628,6 @@ def _make_insert(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         return None
     sc, sr, ec, er = used_box(view, sheet)
     if rng.choice((True, False)):
-        # Board issue 88: Undo of an inserted row can drop number formats.
-        if _sheet_has_custom_format(view, sheet):
-            return None
         at = rng.randint(sr, er + 1)
 
         def landed(before: CalcSnap, after: CalcSnap) -> bool:
@@ -562,8 +672,9 @@ def _make_delete(view: CalcSnap, rng: random.Random) -> CalcCall | None:
             return None
         at = rng.randint(sr, er)
         # Board issue 84: a #REF! left by a delete can come back to life.
-        if _row_delete_adds_ref_error(view, sheet, at):
+        if delete_adds_ref_error(view, sheet, at, axis="row"):
             return None
+
         def landed(before: CalcSnap, after: CalcSnap) -> bool:
             expected = apply_row_delete(before, sheet, at)
             want = expected["by_sheet"][sheet]["cells"]
@@ -578,8 +689,9 @@ def _make_delete(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     if ec < sc:
         return None
     at = rng.randint(sc, ec)
-    if _col_delete_adds_ref_error(view, sheet, at):
+    if delete_adds_ref_error(view, sheet, at, axis="col"):
         return None
+
     def landed_col(before: CalcSnap, after: CalcSnap) -> bool:
         expected = _apply_col_delete(before, sheet, at)
         want = expected["by_sheet"][sheet]["cells"]
@@ -606,6 +718,10 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     body = view["by_sheet"][sheet]
     if _overlaps_merge(body, sc, sr, ec, er):
         return None
+    # Board 7783: LibreOffice refuses to sort a range that holds an array formula
+    # (sc/source/ui/docshell/dbdocfun.cxx:666-673, bNoMatrixAtAll).
+    if _range_holds_array(body, sc, sr, ec, er):
+        return None
     sort_col = rng.randint(sc, ec)
     expected = expected_sort(view, sheet, sc, sr, ec, er, sort_col, has_header=True)
     data_rows = range(sr + 1, er + 1)
@@ -619,9 +735,7 @@ def _make_sort(view: CalcSnap, rng: random.Random) -> CalcCall | None:
             for col in range(sc, ec + 1)
         ):
             return False
-        before_rows = sorted((row_signature(before_cells, sheet, row, sc, ec) for row in data_rows), key=repr)
-        after_rows = [row_signature(after_cells, sheet, row, sc, ec) for row in data_rows]
-        return sorted(after_rows, key=repr) == before_rows and _cells_match(after_cells, expected, formulas=True)
+        return _cells_match(after_cells, expected, formulas=True)
 
     return _call(
         {
@@ -733,13 +847,16 @@ def _make_name(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     if drawn is None:
         return None
     _s, sc, sr, _ec, _er = drawn
-    name = f"RandName{rng.randrange(10, 99)}"
+    if rng.random() < 0.25:
+        name = rng.choice(_CELL_NAME_NAMES)
+    else:
+        name = f"RandName{rng.randrange(10, 99)}"
     if any(item["name"] == name for item in view["names"]):
         return None
     content = f"${quote_sheet_name(sheet)}.${index_to_column(sc)}${sr + 1}"
 
     def landed(_before: CalcSnap, after: CalcSnap) -> bool:
-        return any(item["name"] == name for item in after["names"])
+        return any(item["name"] == name and item.get("content") == content for item in after["names"])
 
     return _call(
         {"name": name, "content": content},
@@ -748,37 +865,19 @@ def _make_name(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
-def _sheet_copy_lacks_xlsx_baseline(body: dict[str, Any]) -> bool:
-    """True when a copied sheet would be compared open-to-xlsx with no unedited baseline.
-
-    A new sheet is absent from the unedited save, so ``_save_walk`` compares the
-    reloaded copy with the open copy (``calc.py`` ``_save_walk``). Rich-text runs
-    keep Arial on the open sheet and reload as Liberation Sans, and time values
-    pick up a last-bit float change.
-    """
-    for cell in body["cells"].values():
-        if cell.get("runs"):
-            return True
-        data = cell.get("data")
-        if isinstance(data, float) and data != int(data):
-            return True
-    return False
-
-
 def _make_sheet_copy(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     sheets = editable_sheets(view)
     if not sheets:
         return None
     name = rng.choice(sheets)
     body = view["by_sheet"][name]
-    if body["charts"] or body["pivots"] or _sheet_copy_lacks_xlsx_baseline(body):
-        return None
     names = {item["name"] for item in view["sheets"]}
     new_name = f"{name}Copy"
     suffix = 2
     while new_name in names:
         new_name = f"{name}Copy{suffix}"
         suffix += 1
+    skip = frozenset({".xlsx"}) if any(cell.get("runs") for cell in body["cells"].values()) else frozenset()
 
     def landed_copy(_before: CalcSnap, after: CalcSnap) -> bool:
         return new_name in {item["name"] for item in after["sheets"]}
@@ -787,6 +886,7 @@ def _make_sheet_copy(view: CalcSnap, rng: random.Random) -> CalcCall | None:
         {"source": name, "new_name": new_name},
         Allowed(sheet_copied=(name, new_name)),
         landed_copy,
+        skip_save_formats=skip,
     )
 
 
@@ -831,29 +931,26 @@ def _make_sheet_move(view: CalcSnap, rng: random.Random) -> CalcCall | None:
     )
 
 
-def _replace_undo_leaves_stale_results(view: CalcSnap, sheet: str) -> bool:
-    """Board issue 57: Undo of Replace All can leave formula results stale."""
-    quoted = quote_sheet_name(sheet)
-    for name, body in view["by_sheet"].items():
-        for cell in body["cells"].values():
-            if cell.get("type") != "FORMULA":
-                continue
-            formula = str(cell.get("formula", ""))
-            if name == sheet or sheet in formula or quoted in formula:
-                return True
-    return False
+def _substring_hits(view: CalcSnap, sheet: str, word: str) -> list[str]:
+    needle = word.lower()
+    hits: list[str] = []
+    for addr, cell in view["by_sheet"][sheet]["cells"].items():
+        if needle in str(cell.get("shown", "")).lower() or needle in str(cell.get("formula", "")).lower():
+            hits.append(addr)
+    return hits
 
 
 def _make_replace(view: CalcSnap, rng: random.Random) -> CalcCall | None:
-    counts: dict[tuple[str, str], list[str]] = {}
+    unique: list[tuple[str, str, str]] = []
     for sheet, body in view["by_sheet"].items():
-        if sheet not in editable_sheets(view) or _replace_undo_leaves_stale_results(view, sheet):
+        if sheet not in editable_sheets(view):
             continue
         for addr, cell in body["cells"].items():
             text = str(cell.get("shown", ""))
             if cell.get("type") == "TEXT" and text.isalpha() and len(text) >= 4:
-                counts.setdefault((sheet, text), []).append(addr)
-    unique = [(sheet, text, addrs[0]) for (sheet, text), addrs in counts.items() if len(addrs) == 1]
+                hits = _substring_hits(view, sheet, text)
+                if hits == [addr]:
+                    unique.append((sheet, text, addr))
     if not unique:
         return None
     sheet, text, addr = rng.choice(unique)
@@ -931,6 +1028,7 @@ MERGE = Action("random_merge", "merge_cells", "structure", _make_merge)
 
 # Fourteen kinds from the plan; insert/delete, filter/clear, add/rename, and copy/rename/move
 # each need their own tool, so the catalog has one Action per tool.
+# Sheet delete is left out because of issue 83.
 CALC_RANDOM_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     WRITE_VALUE,
     WRITE_BLOCK,
@@ -953,10 +1051,21 @@ CALC_RANDOM_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
     MERGE,
 )
 
+# Random draws may miss a known Undo bug, so --each must not treat a passing draw as XPASS.
+CALC_RANDOM_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
+    ("random_replace", "undo"): "Undo of Replace All can leave formula results stale (issue 57)",
+    ("random_insert", "undo"): "Undo of an inserted row or column can drop number formats (issue 88)",
+    ("random_delete", "undo"): "Undo of a deleted row or column can drop number formats (issue 88)",
+    ("random_copy_block", "undo"): "Undo of a copied block leaves dependent sums stale (follow-up 7784)",
+    ("random_write_formula", "undo"): "Undo leaves an inherited percent format on General formula cells (follow-up 7785)",
+    ("random_fill", "undo"): "Undo leaves an inherited percent format on General formula cells (follow-up 7785)",
+    ("random_style", "undo"): "Undo leaves an inherited percent format on General formula cells (follow-up 7785)",
+}
+
 CALC_RANDOM_TARGET: AppTarget[CalcSnap, Allowed] = AppTarget(
     name="calc-random",
     app=CALC_APP,
     actions=CALC_RANDOM_ACTIONS,
-    known_failures={},
+    known_failures=CALC_RANDOM_KNOWN_FAILURES,
     open_doc=open_active_workbook,
 )

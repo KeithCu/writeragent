@@ -39,6 +39,7 @@ from tests.edit_checks.run import (
     discover_files,
     filter_known_failures,
     format_record_line,
+    known_table_for_each,
     format_summary,
     group_failures,
     group_file_failures,
@@ -502,6 +503,14 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
     assert rc == 0
     assert seen_plans[0]["app"] == "calc"
     assert records[0].app == "calc"
+
+
+def test_calc_random_each_does_not_xpass_a_known_failure_the_draw_missed() -> None:
+    known = {("random_insert", "undo"): "board 88"}
+    assert known_table_for_each("calc-random", known, []) == {}
+    observed = [Failure("undo", "random_insert", "formats")]
+    assert known_table_for_each("calc-random", known, observed) == known
+    assert known_table_for_each("calc", known, []) == known
 
 
 def test_step_undo_failure_without_chain_is_not_dropped_as_known() -> None:

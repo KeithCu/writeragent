@@ -101,6 +101,7 @@ def build_budget(ctx: Any, doc: Any) -> None:
     budget.getCellRangeByName("A1:H1").merge(True)
     _fmt(doc, budget.getCellRangeByName("B3:F11"), "#,##0")
     _fmt(doc, budget.getCellRangeByName("G3:G11"), "0.0%")
+    _fmt(doc, budget.getCellRangeByName("H3:H10"), "#,##0")
     _fmt(doc, rates.getCellRangeByName("B2:B4"), "0%")
     budget.getCellRangeByName("A11:H11").CellBackColor = 0xDDEEFF
     _tool(

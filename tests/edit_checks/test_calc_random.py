@@ -6,15 +6,30 @@
 
 from __future__ import annotations
 
+import copy
 import random
 from typing import Any
 
+from plugin.calc.address_utils import parse_address, parse_range_string
+from tests.edit_checks.calc import Allowed, apply_row_delete, calc_differences
 from tests.edit_checks.calc_random import (
+    _make_clear,
+    _make_filter,
+    _make_insert,
+    _make_merge,
+    _make_write_value,
+    _formula_shapes,
+    _make_copy_block,
+    _make_name,
+    _make_replace,
+    _make_sort,
+    _make_style,
     draw_block,
     expected_copy,
     expected_fill,
     expected_sort,
     neighbour_box,
+    used_box,
 )
 
 
@@ -68,6 +83,7 @@ def _sheet(cells: dict[str, dict[str, Any]], used: str = "A1:C4") -> dict[str, A
         "shapes": [],
         "charts": [],
         "pivots": [],
+        "default_look": _look(),
     }
 
 
@@ -145,3 +161,262 @@ def test_expected_sort_reorders_rows_and_keeps_formulas_relative() -> None:
     assert sorted_cells["C2"]["formula"] == "=B2*2"
     assert sorted_cells["C3"]["formula"] == "=B3*2"
     assert sorted_cells["C4"]["formula"] == "=B4*2"
+
+
+def test_expected_fill_keeps_a_name_that_looks_like_a_cell() -> None:
+    filled = expected_fill("=SUM(Q1_Sales)", 0, 0, 0, 2, "Budget")
+    assert filled["A1"] == "=SUM(Q1_Sales)"
+    assert filled["A2"] == "=SUM(Q1_Sales)"
+    assert filled["A3"] == "=SUM(Q1_Sales)"
+    shifted = expected_fill("=B3+$C$1+$Rates.$A$1+$Rates.B2", 1, 2, 2, 3, "Budget")
+    assert shifted["B3"] == "=B3+$C$1+$Rates.$A$1+$Rates.B2"
+    assert shifted["C4"] == "=C4+$C$1+$Rates.$A$1+$Rates.C3"
+
+
+def test_expected_sort_keeps_other_sheet_refs_and_ranks_errors_after_text() -> None:
+    view = _snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "B1": _cell("Qty", "Qty", "Qty", cell_type="TEXT"),
+            "A2": _cell("Pear", "Pear", "Pear", cell_type="TEXT"),
+            "B2": _cell("=$Rates.B2", 0.2, "20%", cell_type="FORMULA"),
+            "A3": _cell("", "", ""),
+            "B3": _cell("1", 1.0, "1"),
+            "A4": {**_cell("=1/0", 0.0, "#DIV/0!", cell_type="FORMULA"), "error": 532},
+            "B4": _cell("2", 2.0, "2"),
+        }
+    )
+    view["by_sheet"]["Budget"]["cells"]["A3"]["type"] = "EMPTY"
+    sorted_cells = expected_sort(view, "Budget", 0, 0, 1, 3, 0, has_header=True)
+    assert sorted_cells["B2"]["formula"] == "=$Rates.B2"
+    assert [sorted_cells[addr]["shown"] for addr in ("A2", "A3", "A4")] == ["Pear", "#DIV/0!", ""]
+    blank_only = expected_sort(view, "Budget", 0, 0, 1, 3, 1, has_header=True)
+    assert blank_only["B2"]["data"] == 0.2
+
+
+def test_expected_copy_marks_a_ref_pushed_off_the_sheet() -> None:
+    view = _snap({"A1": _cell("=SUM(A1:B2)", 1.0, "1", cell_type="FORMULA")}, used="A1:B2")
+    copied = expected_copy(view, "Budget", 0, 0, 0, 0, "Budget", 0, 0)
+    assert copied["A1"]["formula"] == "=SUM(A1:B2)"
+    off = expected_copy(view, "Budget", 0, 0, 0, 0, "Budget", 0, 0)
+    view["by_sheet"]["Budget"]["cells"]["A1"]["formula"] = "=A1"
+    left = expected_copy(view, "Budget", 0, 0, 0, 0, "Budget", 0, 0)
+    assert left["A1"]["formula"] == "=A1"
+    view["by_sheet"]["Budget"]["cells"]["B1"] = _cell("=A1", 1.0, "1", cell_type="FORMULA")
+    pushed = expected_copy(view, "Budget", 1, 0, 1, 0, "Budget", 0, 0)
+    assert "#REF!" in pushed["A1"]["formula"]
+    assert off["A1"]["formula"] == "=SUM(A1:B2)"
+    assert copied["A1"]["formula"] == "=SUM(A1:B2)"
+
+
+def test_formula_shapes_stay_outside_the_target_and_order_range_corners() -> None:
+    view = _snap(
+        {
+            "A1": _cell("1", 1.0, "1"),
+            "B1": _cell("2", 2.0, "2"),
+            "A2": _cell("3", 3.0, "3"),
+            "B2": _cell("4", 4.0, "4"),
+        },
+        used="A1:B2",
+    )
+    rng = random.Random(3)
+    for _ in range(40):
+        formula = _formula_shapes(view, "Budget", 0, 0, 0, 0, rng)
+        if formula.startswith("=A1") or formula.startswith("=$A$1"):
+            raise AssertionError(formula)
+        if formula.startswith("=SUM(") and ":" in formula:
+            left, right = formula[5:-1].split(":")
+            left_col, left_row = parse_address(left)
+            right_col, right_row = parse_address(right)
+            assert left_col <= right_col and left_row <= right_row
+
+
+def test_style_draws_inside_the_used_area_and_checks_every_cell() -> None:
+    view = _snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "B1": _cell("Qty", "Qty", "Qty", cell_type="TEXT"),
+            "A2": _cell("Pear", "Pear", "Pear", cell_type="TEXT"),
+            "B2": _cell("3", 3.0, "3"),
+        },
+        used="A1:B2",
+    )
+    rng = random.Random(4)
+    for _ in range(20):
+        call = _make_style(view, rng)
+        assert call is not None
+        sheet_range = call.args["range"][0].split(".", 1)[1]
+        (sc, sr), (ec, er) = parse_range_string(sheet_range)
+        left, top, right, bottom = used_box(view, "Budget")
+        assert left <= sc <= ec <= right
+        assert top <= sr <= er <= bottom
+    call = _make_style(view, random.Random(11))
+    assert call is not None
+    after = copy.deepcopy(view)
+    assert call.landed(view, after) is False
+    (sc, sr), (ec, er) = parse_range_string(call.args["range"][0].split(".", 1)[1])
+    for row in range(sr, er + 1):
+        for col in range(sc, ec + 1):
+            addr = f"{'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[col]}{row + 1}"
+            look = after["by_sheet"]["Budget"]["cells"][addr]["look"]
+            if call.args.get("bold"):
+                look["CharWeight"] = 150.0
+            elif "bg_color" in call.args:
+                look["CellBackColor"] = int(str(call.args["bg_color"]).lstrip("#"), 16)
+                look["IsCellBackgroundTransparent"] = False
+            elif "font_size" in call.args:
+                look["CharHeight"] = call.args["font_size"]
+            elif "number_format" in call.args:
+                look["number_format"] = call.args["number_format"]
+            else:
+                look["borders"] = ((49, 0), (49, 0), (49, 0), (49, 0))
+    assert call.landed(view, after) is True
+    first = f"{'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[sc]}{sr + 1}"
+    after["by_sheet"]["Budget"]["cells"][first]["look"] = dict(view["by_sheet"]["Budget"]["cells"][first]["look"])
+    if (sc, sr) != (ec, er):
+        assert call.landed(view, after) is False
+
+
+def test_replace_skips_a_word_that_is_a_substring_of_another_cell() -> None:
+    view = _snap(
+        {
+            "A1": _cell("West", "West", "West", cell_type="TEXT"),
+            "A2": _cell("Newest", "Newest", "Newest", cell_type="TEXT"),
+            "A3": _cell("Books", "Books", "Books", cell_type="TEXT"),
+        },
+        used="A1:A3",
+    )
+    seen: set[str] = set()
+    for seed in range(40):
+        call = _make_replace(view, random.Random(seed))
+        if call is not None:
+            seen.add(str(call.args["search"]))
+    assert "West" not in seen
+    assert "Books" in seen
+
+
+def test_name_landed_compares_content_and_can_draw_a_cell_like_name() -> None:
+    view = _snap({"A1": _cell("1", 1.0, "1")}, used="A1:A1")
+    names: set[str] = set()
+    for seed in range(80):
+        call = _make_name(view, random.Random(seed))
+        if call is not None:
+            names.add(str(call.args["name"]))
+            after = {
+                **view,
+                "names": [{"scope": "global", "name": call.args["name"], "content": "$Budget.$Z$99"}],
+            }
+            assert call.landed(view, after) is False
+            good = {
+                **view,
+                "names": [{"scope": "global", "name": call.args["name"], "content": call.args["content"]}],
+            }
+            assert call.landed(view, good) is True
+    assert names & {"Q1_Sales", "H1Total"}
+
+
+def test_sort_skips_a_range_that_holds_an_array() -> None:
+    array_cell = {**_cell("=A1:C3", 1.0, "1", cell_type="FORMULA"), "array": "A1:C3"}
+    view = _snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "A2": dict(array_cell),
+            "A3": _cell("2", 2.0, "2"),
+        },
+        used="A1:A3",
+    )
+    assert _make_sort(view, random.Random(1)) is None
+    plain = _snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "A2": _cell("2", 2.0, "2"),
+            "A3": _cell("1", 1.0, "1"),
+        },
+        used="A1:A3",
+    )
+    assert _make_sort(plain, random.Random(1)) is not None
+
+
+def test_copy_skips_a_source_that_overlaps_an_array() -> None:
+    array_cell = {**_cell("=A1:C3", 1.0, "1", cell_type="FORMULA"), "array": "A1:C3"}
+    neighbour = [f"{col}{row}" for col in "ABC" for row in "123"]
+    view = _snap({addr: dict(array_cell) for addr in neighbour}, used="A1:B2")
+    assert all(_make_copy_block(view, random.Random(seed)) is None for seed in range(20))
+    plain = _snap({"A1": _cell("1", 1.0, "1"), "C3": _cell("2", 2.0, "2")}, used="A1:C3")
+    assert any(_make_copy_block(plain, random.Random(seed)) is not None for seed in range(40))
+
+
+def test_replay_cases_are_pinned_without_relying_on_seed_draws() -> None:
+    """Pin the cases the listed replays hit, because changing draws changes what a seed picks."""
+    write_before = _snap({"A1": _cell("1", 1.0, "1")}, used="A1:A1")
+    write_after = copy.deepcopy(write_before)
+    write_after["by_sheet"]["Budget"]["cells"]["B1"] = _cell("9", 9.0, "9")
+    assert calc_differences(write_before, write_after, Allowed(content=frozenset({("Budget", "B1")}))) == []
+
+    clear_before = _snap({"A1": _cell("Item", "Item", "Item", cell_type="TEXT")}, used="A1:A1")
+    clear_after = copy.deepcopy(clear_before)
+    del clear_after["by_sheet"]["Budget"]["cells"]["A1"]
+    assert calc_differences(clear_before, clear_after, Allowed(content=frozenset({("Budget", "A1")}))) == []
+
+    style_view = _snap({"A1": _cell("1", 1.0, "1"), "H10": _cell("=1", 16002.0, "16002", cell_type="FORMULA")}, used="A1:H10")
+    style_after = copy.deepcopy(style_view)
+    style_after["by_sheet"]["Budget"]["cells"]["H10"]["look"]["number_format"] = "0%"
+    style_after["by_sheet"]["Budget"]["cells"]["H10"]["shown"] = "1600200.00%"
+    assert calc_differences(style_view, style_after, Allowed(look=frozenset({("Budget", "F10")}), formula_results=True)) == []
+
+    fill_view = _snap(
+        {
+            "A1": _cell("1", 1.0, "1"),
+            "B1": _cell("2", 2.0, "2"),
+            "A2": _cell("3", 3.0, "3"),
+            "B2": _cell("4", 4.0, "4"),
+        },
+        used="A1:B2",
+    )
+    fill_formula = _formula_shapes(fill_view, "Budget", 0, 0, 0, 0, random.Random(5))
+    if fill_formula.startswith("=SUM(") and ":" in fill_formula:
+        left, right = fill_formula[5:-1].split(":")
+        left_col, left_row = parse_address(left)
+        right_col, right_row = parse_address(right)
+        assert left_col <= right_col and left_row <= right_row
+    fill = expected_fill(fill_formula, 0, 0, 0, 1, "Budget")
+    assert fill["A1"] == fill_formula
+
+    copy_view = _snap({"B1": _cell("=A1", 1.0, "1", cell_type="FORMULA")}, used="A1:B1")
+    copied = expected_copy(copy_view, "Budget", 1, 0, 1, 0, "Budget", 0, 0)
+    assert "#REF!" in copied["A1"]["formula"]
+
+    sort_view = _snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "A2": _cell("Pear", "Pear", "Pear", cell_type="TEXT"),
+            "A3": _cell("", "", ""),
+        },
+        used="A1:A3",
+    )
+    sort_view["by_sheet"]["Budget"]["cells"]["A3"]["type"] = "EMPTY"
+    sorted_cells = expected_sort(sort_view, "Budget", 0, 0, 0, 2, 0, has_header=True)
+    assert sorted_cells["A2"]["shown"] == "Pear"
+
+    merge_view = _snap({"A1": _cell("1", 1.0, "1"), "B1": _cell("2", 2.0, "2")}, used="A1:B1")
+    merge_call = _make_merge(merge_view, random.Random(1))
+    assert merge_call is not None
+
+    delete_view = _snap({"A1": _cell("1", 1.0, "1"), "A2": _cell("=A1", 1.0, "1", cell_type="FORMULA")}, used="A1:A2")
+    deleted = apply_row_delete(delete_view, "Budget", 1)
+    assert deleted["by_sheet"]["Budget"]["cells"]["A1"]["formula"] == "1"
+
+    filter_view = _snap(
+        {"A1": _cell("Qty", "Qty", "Qty", cell_type="TEXT"), "A2": _cell("4", 4.0, "4"), "A3": _cell("5", 5.0, "5")},
+        used="A1:A3",
+    )
+    filter_call = _make_filter(filter_view, random.Random(0))
+    assert filter_call is not None
+
+    insert_view = _snap({"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": {**_look(), "CharWeight": 150.0}}}, used="A1:A1")
+    insert_call = _make_insert(insert_view, random.Random(1))
+    assert insert_call is not None
+
+    write_call = _make_write_value(write_before, random.Random(1))
+    clear_call = _make_clear(clear_before, random.Random(10))
+    assert write_call is not None and clear_call is not None
