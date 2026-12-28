@@ -3811,3 +3811,50 @@ def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> No
         _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
 
     assert restored == ["/summarize"]
+
+
+def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:
+    from plugin.chatbot import panel, panel_voice
+    from plugin.framework.doc_type import DocumentType
+
+    listener = _make_send_listener()
+    listener.cached_doc_type = "writer"
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.query_control = _AskBox("/explain")
+    listener.audio_wav_path = "take.wav"
+    listener.queue_executor.is_marshal_ready = lambda: True
+
+    held: dict[str, Any] = {}
+
+    def _start_stt(_wav: str, _model: str, on_done: Any) -> bool:
+        held["on_done"] = on_done
+        return True
+
+    listener._voice.start_stt_worker = _start_stt  # type: ignore[method-assign]
+    sel = {"text": "SELECTED AT SEND"}
+    sent: list[tuple[str, str | None]] = []
+
+    def _capture(_host: Any, prompt: str, _model: Any, _label: str, line: str | None) -> None:
+        sent.append((prompt, line))
+
+    elig = panel_voice._SttEligibility(True, False, "whisper", "m")
+    with (
+        patch.object(panel_voice, "_check_stt_eligibility", return_value=elig),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model"),
+        patch("plugin.chatbot.slash_commands.get_document_type", return_value=DocumentType.WRITER),
+        patch("plugin.chatbot.slash_commands._writer_selection_text", side_effect=lambda _m: sel["text"]),
+        patch("plugin.chatbot.slash_commands._writer_has_selection", side_effect=lambda _m: bool(sel["text"])),
+        patch.object(listener, "slash_document_model", return_value=MagicMock(), create=True),
+        patch.object(panel, "_continue_do_send", side_effect=_capture),
+    ):
+        listener._do_send()
+        assert "on_done" in held
+        sel["text"] = "CLICKED DURING STT"
+        held["on_done"](None, "SPOKEN", None)
+
+    assert len(sent) == 1
+    prompt, transcript_line = sent[0]
+    assert "SELECTED AT SEND" in prompt
+    assert "CLICKED DURING STT" not in prompt
+    assert prompt.endswith("SPOKEN")
+    assert transcript_line == "/explain\nSPOKEN"

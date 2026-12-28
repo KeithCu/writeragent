@@ -1479,17 +1479,21 @@ class SendButtonListener(BaseActionListener):
 
             sync_sidebar_text_model(self.model_selector)
 
+            slash_prompt: str | None = None
+            if slash_cmd is not None and planned is SlashRun.ANSWER:
+                # Read the selection at Send: the user can click elsewhere during transcription.
+                slash_prompt = build_slash_answer_query(slash_cmd, slash_arg, model)
+                if slash_answer_is_local_only(slash_cmd, model):
+                    turn = running_turn(self)
+                    if turn is not None:
+                        turn.slash_sidebar_only = True
+
             def _continue(typed: str) -> None:
                 # typed is the Ask text plus any transcript; every restore site puts it back as is.
                 prompt, transcript_line = typed, None
-                if slash_cmd is not None and planned is SlashRun.ANSWER:
+                if slash_prompt is not None:
                     transcript_line = typed
-                    spoken = typed.removeprefix(peek_text).strip()
-                    prompt = join_voice_text(build_slash_answer_query(slash_cmd, slash_arg, model), spoken)
-                    if slash_answer_is_local_only(slash_cmd, model):
-                        turn = running_turn(self)
-                        if turn is not None:
-                            turn.slash_sidebar_only = True
+                    prompt = join_voice_text(slash_prompt, typed.removeprefix(peek_text).strip())
                 _continue_do_send(self, prompt, model, doc_type_label, transcript_line)
 
             if self._voice.try_start_async_stt(query_text, on_resolved=_continue):

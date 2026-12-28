@@ -883,7 +883,7 @@ def resolve_column_spacing(cols: Any, column_count: int, spacing_mm: float | Non
     """Return the column gap in mm to apply, or None when *cols* is already at *column_count* and *spacing_mm* was omitted.
 
     ``apply_column_layout`` calls ``setColumnCount``, which resets widths to equal
-    (``SvxXTextColumns::setColumnCount`` in ``svx/source/unodraw/unoshap2.cxx``)
+    (``SvxXTextColumns::setColumnCount`` in ``svx/source/unodraw/SvxXTextColumns.cxx``)
     and writes one gap into every gap.
     """
     if spacing_mm is None and column_count == cols.getColumnCount():
@@ -900,6 +900,27 @@ def column_spacing_mm(cols: Any) -> float:
         return (col_list[0].RightMargin + col_list[1].LeftMargin) / 100
     auto = uno_read(lambda: cols.getPropertyValue("AutomaticDistance"), 0)
     return (auto or 0) / 100
+
+
+def _column_layout_matches(text_columns: Any, column_count: int, spacing_hmm: int) -> bool:
+    """True when *text_columns* already matches the equal-width layout ``apply_column_layout`` writes."""
+    current_count = text_columns.getColumnCount()
+    if current_count == 0:
+        # SwFormatCol::PutValue stores 0 columns for a single-column style (sw/source/core/layout/atrfrm.cxx:1250).
+        return column_count == 1
+    if current_count != column_count:
+        return False
+    cols = text_columns.getColumns()
+    widths = [col.Width for col in cols]
+    # SvxXTextColumns::setColumnCount adds the remainder to the last column (svx/source/unodraw/SvxXTextColumns.cxx).
+    if max(widths) - min(widths) > column_count - 1:
+        return False
+    half_spacing = spacing_hmm // 2
+    return all(
+        _page_prop_equals(col.LeftMargin, 0 if i == 0 else half_spacing, True)
+        and _page_prop_equals(col.RightMargin, 0 if i == column_count - 1 else half_spacing, True)
+        for i, col in enumerate(cols)
+    )
 
 
 def apply_column_layout(text_columns: Any, column_count: int, spacing_hmm: int) -> None:
@@ -1797,9 +1818,18 @@ class PageSetColumns(ToolWriterPageBase):
                 "column_count": column_count,
                 "spacing_mm": column_spacing_mm(text_columns),
             }
+        spacing_hmm = _mm_to_hmm(effective_spacing_mm)
+        # Any page-style write empties the undo stack, so skip it when nothing would change.
+        if _column_layout_matches(text_columns, column_count, spacing_hmm):
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "column_count": column_count,
+                "spacing_mm": effective_spacing_mm,
+            }
 
         undo_before = undo_titles(ctx.doc)
-        apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
+        apply_column_layout(text_columns, column_count, spacing_hmm)
         style.setPropertyValue("TextColumns", text_columns)
 
         result: dict[str, Any] = {
