@@ -1360,9 +1360,11 @@ def test_script_vision_and_tabular_egress_refuse_locked_cells_uno(ctx, doc):
         assert all(cell == "" for row in sheet.getCellRangeByName("A1:C2").getDataArray() for cell in row), name
 
 
-def _logical_key(doc) -> int:
-    locale = doc.getPropertyValue("CharLocale")
-    return int(doc.getNumberFormats().getStandardFormat(LOGICAL, locale))
+def _logical_key(doc, cell) -> int:
+    """LOGICAL format of *cell*'s own format language, matching write_range."""
+    formats = doc.getNumberFormats()
+    locale = formats.getByKey(int(cell.getPropertyValue("NumberFormat"))).getPropertyValue("Locale")
+    return int(formats.getStandardFormat(LOGICAL, locale))
 
 
 @native_test
@@ -1412,7 +1414,7 @@ def test_write_range_boolean_block_undo_uno(ctx, doc):
     assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": "=1=1"})["status"] == "ok"
     b2 = sheet.getCellByPosition(1, 1)
     b2.setValue(1)
-    b2.setPropertyValue("NumberFormat", _logical_key(doc))
+    b2.setPropertyValue("NumberFormat", _logical_key(doc, b2))
     assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
     assert b2.getString() == "TRUE"
 
