@@ -643,6 +643,8 @@ def property_kind(check: str, details: str) -> str:
             return "landed_error"
         if line.startswith("tool returned status"):
             return "bad_status"
+    if line.startswith("stale result"):
+        return "stale_result"
     if check == "undo":
         if line.startswith("undo list is empty"):
             return "undo_empty"
@@ -725,7 +727,7 @@ def property_kinds(check: str, details: str) -> tuple[str, ...]:
     """Return distinct property kinds for *details* (all lines for diff checks, first line otherwise)."""
     if check not in _MULTI_LINE_CHECKS:
         return (property_kind(check, details),)
-    lines = [ln.strip() for ln in details.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in details.splitlines() if ln.strip() and not ln.strip().startswith("undoing step ")]
     if not lines:
         return (check,)
     return tuple(dict.fromkeys(property_kind(check, ln) for ln in lines))

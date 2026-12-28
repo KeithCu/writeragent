@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.edit_checks.calc import CALC_APP, stale_formula_results
 from tests.edit_checks.core import Action, App, Call, Failure, PlantedFault, check_edits, classify_known_failures, run_with_fault
 
 
@@ -836,6 +837,34 @@ def test_check_edits_takes_no_saved_base_after_an_unexpected_success() -> None:
     assert [(f.check, f.action) for f in failures] == [("landed", "should_refuse"), ("neighbours", "should_refuse")]
 
 
+def test_check_edits_undo_each_step_catches_a_middle_undo_an_older_one_repairs() -> None:
+    """A wrong middle Undo that a later Undo hides from the end comparison is caught step by step."""
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        # Undo of the second edit restores the wrong middle state; undoing the first edit repairs it.
+        if args["index"] == 1:
+            prior = ["A", "WRONG", "c"]
+        d.um.push("edit", prior)
+        return {"status": "ok"}
+
+    chain = [_edit_line_action(0, "A"), _edit_line_action(1, "B"), _edit_line_action(2, "C")]
+    with patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec):
+        hidden = check_edits(None, _FakeDoc(["a", "b", "c"]), _make_fake_app(), chain, check_save=False)
+        caught = check_edits(
+            None,
+            _FakeDoc(["a", "b", "c"]),
+            replace(_make_fake_app(), undo_each_step=True),
+            chain,
+            check_save=False,
+        )
+    assert hidden == []
+    assert [(f.check, f.action) for f in caught] == [("undo", "set_1_B")]
+    assert "undoing step 2 of 3" in caught[0].details
+    assert caught[0].chain is False
+
+
 def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> None:
     def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
         # The step restores other text than the edit replaced, like a broken Undo.
@@ -853,3 +882,93 @@ def test_check_edits_skips_the_final_undo_where_libreoffice_cannot_undo() -> Non
         assert [f.check for f in failures] == expected
         assert end == [doc.lines]
         assert asked == [["a", "b"]], "asked once, of the unedited document"
+
+
+def test_check_edits_live_check_runs_before_snapshot() -> None:
+    """A live-check problem is recorded before snapshot recalculates, after the edit and after Undo."""
+    pending = {"stale": False}
+
+    def snap(doc: _FakeDoc) -> list[str]:
+        pending["stale"] = False
+        return list(doc.lines)
+
+    def live(_doc: _FakeDoc) -> list[str]:
+        return ["stale"] if pending["stale"] else []
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, _name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        prior = list(d.lines)
+        d.lines[args["index"]] = args["value"]
+        d.um.push("edit", prior)
+        pending["stale"] = True
+        return {"status": "ok"}
+
+    orig_undo = _FakeUndoManager.undo
+
+    def undo_and_mark(self: _FakeUndoManager) -> None:
+        orig_undo(self)
+        pending["stale"] = True
+
+    app = replace(_make_fake_app(), snapshot=snap, live_check=live, undo_each_step=True)
+    with (
+        patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec),
+        patch.object(_FakeUndoManager, "undo", undo_and_mark),
+    ):
+        failures = check_edits(None, _FakeDoc(["a", "b"]), app, [_edit_line_action(0, "A")], check_save=False)
+    assert [(f.check, f.action, f.details, f.chain) for f in failures] == [
+        ("neighbours", "set_0_A", "stale", False),
+        ("undo", "set_0_A", "stale", False),
+    ]
+    assert CALC_APP.live_check is stale_formula_results
+
+
+def test_check_edits_undo_redo_keeps_the_edit_name_on_a_broken_closing_undo() -> None:
+    """After undo and redo, a broken closing Undo is named after the edit, not document_redo."""
+    redo: list[list[str]] = []
+    undos = {"n": 0}
+
+    def fake_exec(d: _FakeDoc, _ctx: Any, name: str, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if name == "document_undo":
+            redo.append(list(d.lines))
+            d.um.undo()
+        elif name == "document_redo":
+            d.um.push("edit", d.lines)
+            d.lines = redo.pop()
+        else:
+            d.um.push("edit", d.lines)
+            d.lines[args["index"]] = args["value"]
+        return {"status": "ok"}
+
+    orig_undo = _FakeUndoManager.undo
+
+    def undo_maybe_broken(self: _FakeUndoManager) -> None:
+        undos["n"] += 1
+        if undos["n"] == 2:
+            # The history undo is the first; the closing Undo restores the wrong state.
+            self._stack.pop()
+            self._doc.lines = ["BROKEN", "b"]
+            return
+        orig_undo(self)
+
+    def history(name: str, steps: int) -> Action[list[str], int]:
+        return Action(
+            name=name,
+            tool=name,
+            area="history",
+            make=lambda _v, _r: Call(args={}, allowed=2, landed=lambda _b, _a: True, history_steps=steps),
+        )
+
+    app = replace(_make_fake_app(), undo_each_step=True)
+    with (
+        patch("tests.edit_checks.core.TestingFactory.execute_tool", side_effect=fake_exec),
+        patch.object(_FakeUndoManager, "undo", undo_maybe_broken),
+    ):
+        failures = check_edits(
+            None,
+            _FakeDoc(["a", "b"]),
+            app,
+            [_edit_line_action(0, "A"), history("document_undo", -1), history("document_redo", 1)],
+            check_save=False,
+        )
+    undo_fails = [f for f in failures if f.check == "undo"]
+    assert undo_fails
+    assert undo_fails[-1].action == "set_0_A"
