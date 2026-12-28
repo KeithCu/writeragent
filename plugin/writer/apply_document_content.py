@@ -1081,16 +1081,22 @@ class ApplyDocumentContent(ToolBase):
 
         return reports_holder[0] if reports_holder else []
 
-    def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
-        shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
-        matches = shape_text_search.matching_draw_shapes(
-            doc, params.pattern,
-            use_regex=params.regex, case_sensitive=shape_cs)
+    def _editable_shape_matches(self, doc: Any, params: EditParams) -> list[tuple[Any, int]]:
         # Only a replace edits shape text here. Review mode cannot track a shape edit, and
         # before/after would overwrite the match instead of inserting beside it, so both get the
         # delegation response naming the matching shape. A failed shape replace is rolled back
         # and gets the same response.
-        if matches and params.position == "replace" and not params.track_reviewable:
+        if params.position != "replace" or params.track_reviewable:
+            return []
+        shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
+        return shape_text_search.matching_draw_shapes(
+            doc, params.pattern, use_regex=params.regex, case_sensitive=shape_cs
+        )
+
+    def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
+        shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
+        matches = self._editable_shape_matches(doc, params)
+        if matches:
             if params.all_matches:
                 targets = [(shape, 0) for shape, _count in matches]
             else:
@@ -1572,6 +1578,18 @@ class ApplyDocumentContent(ToolBase):
             )
             oor.update(mode.result_fields())
             return oor
+        if occurrence is not None and not ranges:
+            shape_matches = self._editable_shape_matches(ctx.doc, params)
+            shape_match_count = sum(count for _shape, count in shape_matches)
+            if shape_match_count and occurrence >= shape_match_count:
+                oor = self._occurrence_oor(
+                    occurrence, shape_match_count,
+                    replaceable_count=0,
+                    replaceable=replaceable,
+                    not_replaceable=not_replaceable,
+                )
+                oor.update(mode.result_fields())
+                return oor
         result: dict[str, object] = {
             "status": "ok",
             "dry_run": True,

@@ -598,3 +598,25 @@ def test_set_watermark_warns_when_undo_is_cleared() -> None:
     res_err = PageSetWatermark().execute(tool_ctx_err, text="DRAFT")
     assert res_err["status"] == "error", res_err
     assert res_err.get("warning") == tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+
+
+@pytest.mark.parametrize("raw_text", ["A\r\nB", "A\rB"])
+def test_set_normalizes_crlf_and_cr_in_watermark_text(raw_text: str) -> None:
+    look = {
+        "CharFontName": "Liberation Sans",
+        "CharFontNameAsian": "Liberation Sans",
+        "CharFontNameComplex": "Liberation Sans",
+        "FillColor": 0xC0C0C0,
+        "FillTransparence": 50,
+        "Transformation": "m1",
+    }
+    active = _FakeShape("PowerPlusWaterMarkObject", text="A\nB", props=look)
+    stale = _FakeShape("PowerPlusWaterMarkObject", text="OLD", inactive=True, props=look)
+    tool_ctx, helper, _, _, _ = _make_env(shapes=[active, stale])
+
+    res = PageSetWatermark().execute(tool_ctx, text=raw_text)
+
+    assert res["status"] == "ok", res
+    assert res["watermark"]["text"] == "A\nB"
+    assert helper.calls[0][1]["Text"] == "A\nB"
+    assert stale.getString() == "A\nB"
