@@ -48,7 +48,7 @@ from plugin.framework.ipc import (
     write_packed_frame_with_timeout,
 )
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
-from plugin.framework.queue_executor import MainThread, main, pump_main_thread_work_queue
+from plugin.framework.queue_executor import MainThread, main, pump_tagged_work_queue
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
 from plugin.framework.uno_context import product_display_name
@@ -110,8 +110,13 @@ _WEBVIEW_PROBE_CODE_MONACO = _WEBVIEW_PROBE_CODE.replace("    import webview\n",
 
 EDITOR_BACKENDS = ("codemirror", "monaco")
 
-# Idle budget for handle_waiting_messages: only time spent with nothing queued counts.
+# Tag for editor reader marshalled work so handle_waiting_messages drains only
+# editor save/close/picker/stop/disconnect items and leaves unrelated work queued.
+_EDITOR_WORK_TAG = "editor_host"
+
+# Idle budget and total wall-clock ceiling for handle_waiting_messages.
 _FLUSH_IDLE_SEC = 1.0
+_FLUSH_WALL_SEC = 5.0
 
 
 def selected_editor_backend() -> str:
@@ -639,9 +644,12 @@ class PersistentEditor:
         save, close, and picker work, so a later dirty or closed can still be
         unread when the menu command runs. ``flush`` is answered by the child's
         pipe reader, so ``flushed`` arrives after those earlier frames. The wait
-        drains the MainThread work queue so those marshalled jobs can finish;
-        only idle time with nothing queued counts toward ``_FLUSH_IDLE_SEC``.
-        A missing window or a silent child leaves the open path as it was.
+        drains only editor-tagged MainThread work so those marshalled jobs can
+        finish while unrelated work (such as chat tool calls) stays queued in
+        FIFO order until the menu command returns. Idle time with no editor work
+        queued counts toward ``_FLUSH_IDLE_SEC``; total elapsed time is capped at
+        ``_FLUSH_WALL_SEC``. A missing window or a silent child leaves the open
+        path as it was.
         """
         if not self.is_running or self.focused() is None:
             return
@@ -654,12 +662,20 @@ class PersistentEditor:
         except Exception:
             log.exception("Editor flush could not be sent")
             return
+        wall_deadline = time.monotonic() + _FLUSH_WALL_SEC
         idle = 0.0
         while not done.is_set() and idle < _FLUSH_IDLE_SEC:
-            if self.executor.pending_work_count():
-                pump_main_thread_work_queue(executor=self.executor)
-            elif not done.wait(0.02):
-                idle += 0.02
+            remaining_wall = wall_deadline - time.monotonic()
+            if remaining_wall <= 0:
+                log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", _FLUSH_WALL_SEC)
+                break
+            if pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
+                continue
+            wait_sec = min(0.02, _FLUSH_IDLE_SEC - idle, remaining_wall)
+            t0 = time.monotonic()
+            if done.wait(wait_sec):
+                break
+            idle += max(wait_sec, time.monotonic() - t0)
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -754,7 +770,7 @@ class PersistentEditor:
     def _run_on_main(self, fn: Callable[[], None], label: str) -> Exception | None:
         """Queue *fn* on the UI thread. Return the marshal failure, else None."""
         try:
-            self.executor.call(fn, timeout=self._marshal_timeout(), bound_scope=None)
+            self.executor.call(fn, timeout=self._marshal_timeout(), bound_scope=None, work_tag=_EDITOR_WORK_TAG)
         except Exception as exc:
             log.exception("%s timed out" if isinstance(exc, TimeoutError) else "%s marshal failed", label)
             return exc

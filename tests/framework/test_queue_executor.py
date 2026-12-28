@@ -1469,11 +1469,11 @@ def test_execute_post_and_set_context_proceed_when_pending_flush_fails():
     calls_exec = {"n": 0}
     enqueued_items_exec = []
 
-    def flaky_exec(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True):  # type: ignore[no-untyped-def]
+    def flaky_exec(fn, args, kwargs, blocking=True, *, bound_scope=None, poke=True, work_tag=None):  # type: ignore[no-untyped-def]
         calls_exec["n"] += 1
         if calls_exec["n"] == 1:
             raise RuntimeError("enqueue failed")
-        item = real_enqueue_exec(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke)
+        item = real_enqueue_exec(fn, args, kwargs, blocking=blocking, bound_scope=bound_scope, poke=poke, work_tag=work_tag)
         enqueued_items_exec.append(item)
         return item
 
@@ -2111,3 +2111,59 @@ def test_open_send_does_not_claim_later_main_thread_posts() -> None:
         assert ran == ["other document"]
     finally:
         session.__exit__(None, None, None)
+
+
+def test_pump_tagged_work_queue_selective_fifo_and_no_repoke() -> None:
+    """Tagged pumping runs only matching items in FIFO order and leaves unrelated work untouched."""
+    from plugin.framework.queue_executor import MainThread, pump_tagged_work_queue
+
+    ex = MainThread()
+    ran: list[str] = []
+    ex._enqueue_work(lambda: ran.append("chat_1"), (), {}, blocking=False, poke=False)
+    ex._enqueue_work(lambda: ran.append("ed_1"), (), {}, blocking=False, poke=False, work_tag="editor")
+    ex._enqueue_work(lambda: ran.append("other_1"), (), {}, blocking=False, poke=False, work_tag="other")
+    ex._enqueue_work(lambda: ran.append("ed_2"), (), {}, blocking=False, poke=False, work_tag="editor")
+    ex._enqueue_work(lambda: ran.append("chat_2"), (), {}, blocking=False, poke=False)
+
+    with patch.object(ex, "_poke_main_thread") as mock_poke:
+        drained = pump_tagged_work_queue("editor", max_items=10, executor=ex)
+        assert drained == 2
+        assert ran == ["ed_1", "ed_2"]
+        assert pump_tagged_work_queue("editor", max_items=10, executor=ex) == 0
+        mock_poke.assert_not_called()
+
+    assert ex.pending_work_count() == 3
+    for _idx in range(3):
+        ex.process_queue()
+    assert ran == ["ed_1", "ed_2", "chat_1", "other_1", "chat_2"]
+
+
+def test_pump_tagged_work_queue_skips_off_main_and_cancelled_items() -> None:
+    """Tagged pumping is a no-op off-main and skips cancelled tagged items without dropping others."""
+    from plugin.framework.queue_executor import MainThread, pump_tagged_work_queue
+
+    ex = MainThread()
+    ran: list[str] = []
+    cancelled_item = ex._enqueue_work(lambda: ran.append("cancelled"), (), {}, blocking=False, poke=False, work_tag="editor")
+    cancelled_item.cancelled = True
+    ex._enqueue_work(lambda: ran.append("chat_1"), (), {}, blocking=False, poke=False)
+    ex._enqueue_work(lambda: ran.append("ed_live"), (), {}, blocking=False, poke=False, work_tag="editor")
+
+    worker_result: list[int] = []
+
+    def _worker() -> None:
+        worker_result.append(pump_tagged_work_queue("editor", max_items=10, executor=ex))
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert worker_result == [0]
+    assert ran == []
+    assert ex.pending_work_count() == 3
+
+    assert pump_tagged_work_queue("editor", max_items=10, executor=ex) == 2
+    assert ran == ["ed_live"]
+    assert ex.pending_work_count() == 1
+    ex.process_queue()
+    assert ran == ["ed_live", "chat_1"]
