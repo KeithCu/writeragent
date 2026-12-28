@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from plugin.chatbot import compaction, tool_loop
+from plugin.chatbot import compaction
 from tests.harness.chat_sim import run_chat_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, OrderRun, planted, run_orders
 
@@ -63,13 +63,13 @@ def test_planted_omit_ack_always_true() -> None:
         "omit_ack = True",
     ):
         with pytest.raises(OrderFailure, match="two user messages in a row"):
-            _run_scenario("auto", 15)
+            _run_scenario("auto", 60)
 
 
 def test_planted_summarized_part_ends_one_message_early() -> None:
     old = "slice_to_summarize = messages[prev_kept:new_cut]"
     new = "slice_to_summarize = messages[prev_kept:new_cut - 1]"
-    with planted(compaction, "compact_session", old, new), planted(tool_loop, "compact_session", old, new):
+    with planted(compaction, "compact_session", old, new):
         with pytest.raises(OrderFailure, match="lost stored word"):
             _run_scenario("auto", 80)
 
@@ -81,8 +81,8 @@ def test_planted_every_row_is_a_legal_cut() -> None:
         "if _is_legal_cut_row(messages[i])",
         "if True",
     ):
-        with pytest.raises(OrderFailure):
-            _run_scenario("auto", 120)
+        with pytest.raises(OrderFailure, match="two user messages in a row"):
+            _run_scenario("auto", 400)
 
 
 def test_planted_summarize_only_first_part() -> None:
@@ -94,3 +94,19 @@ def test_planted_summarize_only_first_part() -> None:
     ):
         with pytest.raises(OrderFailure, match="lost stored word"):
             _run_scenario("auto", 100)
+
+
+def test_planted_ok_compact_still_over_window() -> None:
+    with planted(
+        compaction,
+        "compact_session",
+        "if after > window - reserve:",
+        "if False:",
+    ), planted(
+        compaction,
+        "_summarize_bounded",
+        '    return running, "ok"',
+        '    return running + " pad" * 5000, "ok"',
+    ):
+        with pytest.raises(OrderFailure, match="request after compact ok"):
+            _run_scenario("auto", 5)
