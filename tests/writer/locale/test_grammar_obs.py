@@ -1093,7 +1093,7 @@ def test_status_bar_harper_start_failure_shows_reason_then_ends(monkeypatch: pyt
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
         ),
     ):
-        sink._paint("failed", reason, False, "Harper")
+        sink._paint("start_failed", reason, False)
         started = mock_indicator.start.call_args.args[0]
         assert "Starting" not in started
         assert reason in started
@@ -1102,3 +1102,69 @@ def test_status_bar_harper_start_failure_shows_reason_then_ends(monkeypatch: pyt
         handle.join(timeout=2.0)
         mock_indicator.end.assert_called()
         assert sink._indicator is None
+
+
+def test_status_bar_overlapping_start_failures_end_indicator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A nested second start-failure paint must still end the line after the pause."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    sink = go.StatusBarGrammarStatus()
+    go.set_grammar_status(sink)
+    factory = _FakeIndicatorFactory()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.side_effect = factory.create
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+    factory.nested.append(lambda: sink._paint("start_failed", reason, False))
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("start_failed", reason, False)
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+
+    assert factory.shown() is None
+    assert sink._indicator is None
+
+
+def test_status_bar_start_failure_moves_to_current_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start failure ends a progress line on the window behind and paints the current one."""
+    monkeypatch.setattr(go, "_HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+    sink = go.StatusBarGrammarStatus()
+    go.set_grammar_status(sink)
+    factory_a = _FakeIndicatorFactory()
+    factory_b = _FakeIndicatorFactory()
+    frame_a = MagicMock()
+    frame_b = MagicMock()
+    frame_a.createStatusIndicator.side_effect = factory_a.create
+    frame_b.createStatusIndicator.side_effect = factory_b.create
+    current = {"frame": frame_a}
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+
+    with (
+        patch.object(go, "get_ctx", return_value=MagicMock()),
+        patch.object(go, "resolve_status_bar_frame", side_effect=lambda _ctx: current["frame"]),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+    ):
+        sink._paint("request", "Downloading", False)
+        current["frame"] = frame_b
+        sink._paint("start_failed", reason, False)
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+
+    assert factory_a.shown() is None
+    assert factory_a.indicators
+    assert factory_b.indicators
+    assert reason in factory_b.indicators[0].last_text
+    assert factory_b.shown() is None

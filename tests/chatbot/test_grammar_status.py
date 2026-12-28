@@ -101,7 +101,7 @@ def test_format_grammar_status_done_matches_complete_line() -> None:
         ),
         (
             {
-                "phase": "failed",
+                "phase": "start_failed",
                 "preview": "Harper",
                 "length": 6,
                 "result": "couldn't download the grammar checker (no connection). It tries again while you write.",

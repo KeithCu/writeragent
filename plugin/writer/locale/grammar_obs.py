@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, cast
 
 from plugin.framework.event_bus import get_event_bus
@@ -63,7 +64,7 @@ def slice_preview_debug(text: str, max_len: int = 72) -> str:
     return "".join(chars)
 
 
-_TERMINAL_STATUS_PHASES = ("done", "ready", "failed")
+_TERMINAL_STATUS_PHASES = ("done", "ready", "failed", "start_failed")
 # Terminal phases that end the status-bar indicator; a grammar-check "failed" stays until the next update.
 # A Harper start failure paints, then ends after this pause so the page number and word count return.
 _ENDING_STATUS_PHASES = ("done", "ready")
@@ -206,9 +207,9 @@ class GrammarStatus:
             self._pending_done = None
         self._deliver("failed", text, result=result)
 
-    def cancel_pending_status(self) -> None:
-        """Stop a timed status-bar dismiss, if this sink scheduled one."""
-        return
+    def start_failed(self, result: str) -> None:
+        """Harper could not fetch or start harper-ls: show *result* as a terminal status."""
+        self._deliver("start_failed", "Harper", result=result)
 
     def relay_status_update(
         self,
@@ -329,7 +330,6 @@ class StatusBarGrammarStatus(GrammarStatus):
     _label: str
     _opens_pending: int
     _status_token: int
-    _dismiss_cancel: threading.Event | None
     _dismiss_handle: Any
 
     def __init__(self, label: str = "LibreHarper") -> None:
@@ -338,7 +338,6 @@ class StatusBarGrammarStatus(GrammarStatus):
         self._label = label
         self._opens_pending = 0
         self._status_token = 0
-        self._dismiss_cancel = None
         self._dismiss_handle = None
 
     def is_active(self) -> bool:
@@ -352,40 +351,23 @@ class StatusBarGrammarStatus(GrammarStatus):
         with self._lock:
             self._opens_pending -= 1
 
-    def _paint_opening(self, phase: str, result: str, routine: bool, text: str = "") -> None:
+    def _paint_opening(self, phase: str, result: str, routine: bool) -> None:
         try:
-            self._paint(phase, result, routine, text)
+            self._paint(phase, result, routine)
         finally:
             self._opening_settled()
 
-    def cancel_pending_status(self) -> None:
-        """Wake a waiting Harper-failure dismiss so the dedicated thread can exit."""
-        cancel = self._dismiss_cancel
-        handle = self._dismiss_handle
-        self._dismiss_cancel = None
-        self._dismiss_handle = None
-        if cancel is not None:
-            cancel.set()
-        # Join off the wait: the dismiss thread only posts to main, so this cannot
-        # wait on the UI thread. A 1 s cap keeps a stuck post from freezing paint.
-        if handle is not None:
-            handle.join(timeout=1.0)
-
     def _schedule_harper_failure_dismiss(self, token: int) -> None:
         """End the Harper start-failure line after a short pause so the normal bar returns."""
-        self.cancel_pending_status()
-        cancel = threading.Event()
-        self._dismiss_cancel = cancel
 
         def _wait() -> None:
-            if cancel.wait(_HARPER_START_FAILURE_VISIBLE_SEC):
-                return
+            time.sleep(_HARPER_START_FAILURE_VISIBLE_SEC)
             try:
                 main.post(self._dismiss_harper_failure, token, bound_scope=None)
             except Exception:
                 log.debug("[grammar] Harper failure status dismiss skipped", exc_info=True)
 
-        # Dedicated: the wait is joined from cancel_pending_status, and a pool slot must stay free.
+        # Dedicated: tests join _dismiss_handle, and a pool slot must stay free.
         self._dismiss_handle = run_in_background(_wait, name="harper-start-failure-status", dedicated=True)
 
     def _dismiss_harper_failure(self, token: int) -> None:
@@ -421,7 +403,7 @@ class StatusBarGrammarStatus(GrammarStatus):
                     self._opens_pending += 1
             try:
                 # bound_scope=None: a chat Stop must not drop a queued paint, or the count never settles.
-                main.post(self._paint_opening if opens else self._paint, phase, result, routine, text, bound_scope=None)
+                main.post(self._paint_opening if opens else self._paint, phase, result, routine, bound_scope=None)
             except Exception:
                 if opens:
                     self._opening_settled()
@@ -442,17 +424,15 @@ class StatusBarGrammarStatus(GrammarStatus):
         except Exception as e:
             log.debug("[grammar] status bar emit failed: %s", e, exc_info=True)
 
-    def _paint(self, phase: str, result: str, routine: bool, text: str = "") -> None:
+    def _paint(self, phase: str, result: str, routine: bool) -> None:
         """Update the LibreOffice window status bar using XStatusIndicator."""
-        self.cancel_pending_status()
         self._status_token += 1
         token = self._status_token
         prefix = self._label
-        harper_start_failure = phase == "failed" and text == "Harper"
         if phase == "done":
             detail = _("Grammar check complete")
-        elif harper_start_failure:
-            detail = result or _("couldn't start the grammar checker. It tries again while you write.")
+        elif phase == "start_failed":
+            detail = result
         elif phase == "failed":
             detail = _("Failed ({result})").format(result=result) if result else _("Grammar check failed")
         else:
@@ -466,7 +446,7 @@ class StatusBarGrammarStatus(GrammarStatus):
         # the current indicator and never starts a second one that nothing ends.
         try:
             # Grammar was turned off while this check was in flight: no later cycle would end the line, so end silently.
-            if phase == "failed" and not grammar_settings.is_grammar_enabled():
+            if phase in ("failed", "start_failed") and not grammar_settings.is_grammar_enabled():
                 routine = True
             if routine or phase in _ENDING_STATUS_PHASES:
                 indicator = self._indicator
@@ -477,6 +457,15 @@ class StatusBarGrammarStatus(GrammarStatus):
                         indicator.setValue(100)
                     indicator.end()
                 return
+            if phase == "start_failed":
+                # A progress line may still be open on the window the user left.
+                # end() reschedules, so a nested paint can own the line after this.
+                old = self._indicator
+                self._indicator = None
+                if old is not None:
+                    old.end()
+                if token != self._status_token:
+                    return
             frame = resolve_status_bar_frame(get_ctx())
             if frame is None:
                 return
@@ -489,13 +478,15 @@ class StatusBarGrammarStatus(GrammarStatus):
                 indicator.start(msg, 100)
             else:
                 indicator.setText(msg)
-                indicator.setValue(100 if phase == "failed" else 50)
-            if harper_start_failure:
+                indicator.setValue(100 if phase in ("failed", "start_failed") else 50)
+            if phase == "start_failed":
                 # Cycle: harper.py imports get_grammar_status from this module.
-                from plugin.writer.locale.harper import note_harper_start_failure_shown
+                from plugin.writer.locale.harper import runtime
 
-                note_harper_start_failure_shown()
-                self._schedule_harper_failure_dismiss(token)
+                runtime.note_start_failure_shown()
+                # A nested paint during start/setText already owns the line and its dismiss.
+                if token == self._status_token:
+                    self._schedule_harper_failure_dismiss(token)
         except Exception as e:
             log.debug("[grammar] _paint failed: %s", e)
             self._indicator = None
@@ -518,7 +509,7 @@ def _should_paint_writeragent_status_bar(
     ``bus_has_subscribers`` can change before delivery; an extra or missed bar
     paint is benign.
     """
-    if phase == "failed":
+    if phase in ("failed", "start_failed"):
         return True
     if not bus_has_subscribers:
         return True
@@ -584,9 +575,6 @@ class WriterAgentGrammarStatus(GrammarStatus):
                 routine=routine,
             )
 
-    def cancel_pending_status(self) -> None:
-        self._status_bar.cancel_pending_status()
-
 
 _STATUS_SINK: GrammarStatus | None = None
 # The proofreader, the grammar workers, and the Harper thread can all make the first call.
@@ -609,7 +597,4 @@ def set_grammar_status(sink: GrammarStatus | None) -> None:
     Tests install a recording sink here instead of patching ``_STATUS_SINK``.
     """
     global _STATUS_SINK
-    previous = _STATUS_SINK
     _STATUS_SINK = sink
-    if previous is not None:
-        previous.cancel_pending_status()

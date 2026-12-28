@@ -1187,6 +1187,60 @@ def test_try_harper_fast_path_emits_starting_when_ensure(
         pr.doProofreading("doc", "Hello.", mock_locale_fixture, 0, len("Hello."), ())
     mock_queue_fixture.enqueue.assert_not_called()
 
+
+def test_try_harper_fast_path_keeps_start_failure_on_next_sentence() -> None:
+    """A later sentence during the retry pause must not replace the start-failure line with queued."""
+    from plugin.chatbot.grammar_status import format_grammar_status
+    from plugin.framework.event_bus import get_event_bus
+    from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.grammar_obs import WriterAgentGrammarStatus, set_grammar_status
+    from plugin.writer.locale.harper import HarperRuntimeState, shutdown_harper_runtime
+    import plugin.writer.locale.harper as harper_module
+
+    shutdown_harper_runtime()
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+    harper_module.runtime.state = HarperRuntimeState.FAILED
+    harper_module.runtime.start_failure_message = reason
+    harper_module.runtime.start_failure_shown = False
+    lines: list[str] = []
+
+    def _on_status(**data: Any) -> None:
+        lines.append(format_grammar_status(data))
+
+    bus = get_event_bus()
+    bus.subscribe("grammar:status", _on_status)
+    sink = WriterAgentGrammarStatus()
+    set_grammar_status(sink)
+    ctx = MagicMock()
+    try:
+        with (
+            patch("plugin.framework.logging.init_logging"),
+            patch("plugin.writer.locale.grammar_persistence.grammar_registry.register_live_proofreader"),
+        ):
+            pr = WriterAgentAiGrammarProofreader(ctx)
+        pr._profile = GrammarProfile("harper", "harper", False)
+        with (
+            patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+            patch("plugin.writer.locale.harper.harper_try_lint", return_value=None),
+            patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+            patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+            patch(
+                "plugin.framework.queue_executor.main.post",
+                side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+            ),
+            patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=True),
+        ):
+            pr._try_harper_fast_path("doc", "en-US", [(0, 12, "Hello world.")], [], checker_identity="harper")
+            assert any(reason in line for line in lines)
+            lines.clear()
+            pr._try_harper_fast_path("doc", "en-US", [(0, 21, "Second sentence here.")], [], checker_identity="harper")
+            assert lines == []
+    finally:
+        bus.unsubscribe("grammar:status", _on_status)
+        set_grammar_status(None)
+        shutdown_harper_runtime()
+
+
 @pytest.mark.parametrize(
     ("method_name", "use_locale", "on_main_target", "msg_prefix"),
     [

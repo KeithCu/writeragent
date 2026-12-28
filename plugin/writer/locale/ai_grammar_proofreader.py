@@ -643,7 +643,7 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
         harper = _harper_module()
         harper_try_lint = harper.harper_try_lint
         cfg_dir = user_config_dir() or ""
-        if uncached_spans[0][2]:
+        if uncached_spans[0][2] and not harper.runtime.start_failed():
             get_grammar_status().start(uncached_spans[0][2], result="Harper", routine=True)
         issue_count = 0
         ignore_set = IgnoreSet.for_document(a_doc_id)
@@ -652,10 +652,10 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
             res = harper_try_lint(sent_text, cfg_dir, bcp47=loc_key, ctx=self.ctx)
             if res is None:
                 grammar_obs("do_proofreading_harper_ensure", doc_id=a_doc_id, grammar_bcp47=loc_key)
-                # None also means the last start failed and the 30 s pause is running;
+                # None also means the last start failed and the retry pause is running;
                 # that is not a start, so show the failure once instead of "Starting Harper…".
-                if harper.harper_start_failed():
-                    harper.show_harper_start_failure_once()
+                if harper.runtime.start_failed():
+                    harper.runtime.show_start_failure_once()
                     return
                 get_grammar_status().request(sent_text, result=_("Starting Harper…"))
                 return

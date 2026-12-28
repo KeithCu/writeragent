@@ -71,9 +71,8 @@ def format_grammar_status(data: dict[str, Any]) -> str:
         if elapsed is not None:
             suffix = f"{suffix}, {elapsed}ms"
         return f"{prefix} done '{preview}' len {length}: {suffix}"
+    if phase == "start_failed":
+        return f"{prefix} {result}"
     if phase == "failed":
-        # Harper start failures already carry a full user-facing sentence.
-        if preview_raw.strip() == "Harper" and result:
-            return f"{prefix} {result}"
         return f"{prefix} failed '{preview}' len {length}: {result}"
     return f"{prefix} {phase or 'update'} '{preview}' len {length}"

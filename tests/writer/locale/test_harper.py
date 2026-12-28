@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import json
 import os
 import queue
+import ssl
 import subprocess
 import threading
 import time
@@ -1136,8 +1137,7 @@ def test_ensure_missing_binary_still_fails_and_cools_down(ensure_jobs: list[str]
         harper_module.runtime.ensure_body("/tmp/cfg", "en-US")
     assert harper_module.runtime.state is HarperRuntimeState.FAILED
     assert harper_module.runtime.clients == {}
-    mock_status.failed.assert_called_once()
-    assert mock_status.failed.call_args[0][0] == "Harper"
+    mock_status.start_failed.assert_called_once()
     assert harper_try_lint("Hello.", "/tmp/cfg", bcp47="en-US", ctx=object()) is None
     assert ensure_jobs == []
 
@@ -2046,6 +2046,112 @@ def test_ensure_failure_while_resolving_sets_failed_and_cooldown_allows_restart(
     with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
         assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is True
         mock_bg.assert_called_once()
+
+
+def test_ensure_async_grows_pause_after_second_start_failure() -> None:
+    """After a second failed start, ensure waits 60 s: refuse at 31 s, accept at 61 s."""
+
+    def _fail(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("harper-ls missing")
+
+    with patch.object(harper_module, "get_harper_binary", side_effect=_fail):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+
+    assert harper_module.runtime.start_failures == 2
+    harper_module.runtime.failed_at -= 31.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is False
+        mock_bg.assert_not_called()
+
+    harper_module.runtime.failed_at -= 30.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is True
+        mock_bg.assert_called_once()
+
+
+def _wrap_harper_failure(msg: str, cause: BaseException) -> RuntimeError:
+    try:
+        raise RuntimeError(msg) from cause
+    except RuntimeError as exc:
+        return exc
+
+
+def _api_harper_failure(cause: BaseException) -> RuntimeError:
+    return _wrap_harper_failure(f"Harper releases API request failed: {cause}", cause)
+
+
+@pytest.mark.parametrize(
+    ("download", "exc", "expected"),
+    [
+        (
+            True,
+            _wrap_harper_failure(
+                "Harper releases API request failed: <urlopen error CERTIFICATE_VERIFY_FAILED>",
+                urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper asset harper-ls-x86_64-unknown-linux-gnu.tar.gz not found in latest release v2"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper release asset is missing a sha256 digest"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: [Errno 13] Permission denied: '/home/u/Downloads/LOPortable/user/harper/harper-ls'",
+                PermissionError(13, "Permission denied"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: Harper LSP operation timed out",
+                TimeoutError("Harper LSP operation timed out"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "rate limit exceeded", {}, None)),
+            "couldn't download the grammar checker (GitHub request limit). It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 500, "Server Error", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required"))),
+            "couldn't download the grammar checker (proxy). It tries again while you write.",
+        ),
+        (
+            True,
+            _wrap_harper_failure(
+                "Failed to auto-download Harper binary: [Errno 28] No space left on device",
+                OSError(28, "No space left on device"),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+    ],
+)
+def test_harper_start_failure_message_uses_stage_and_chain(
+    download: bool, exc: BaseException, expected: str
+) -> None:
+    assert harper_module.harper_start_failure_message(exc, download=download) == expected
 
 
 def test_harper_initialize_spawns_through_managed_subprocess() -> None:
