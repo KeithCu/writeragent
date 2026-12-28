@@ -45,11 +45,11 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 
 ### Many sheets at once
 
-The storm asks a different question: does the service cope when far more cells wait than it can run? It sends what Collabora sends. Each document has up to 8 cells under way, or one when its cells share a session, with a new connection per cell and no second try. Most cells only sleep, so the length of the queue doesn't depend on the machine.
+The storm asks a different question: does the service cope when far more cells wait than it can run? It sends what Collabora will send once its open changes are merged ([What Collabora sends](../../compute_service/README.md#what-collabora-sends)). Each document has up to 8 cells under way, or one when its cells share a session, with a new connection per cell and no second try. Most cells only sleep, so the length of the queue doesn't depend on the machine.
 
 - **Every value is right**, also in documents whose cells add to a shared running total.
 - **`/health` answers within 2 seconds**, the limit of the image's own health check.
-- **An overloaded service fails cells only for now.** Collabora keeps an HTTP 200 as the cell's result, errors included, so a cell that ran out of time because of the queue must get another status. The next cell has to work.
+- **An overloaded service fails cells only for now.** Collabora keeps an HTTP 200 as the cell's result, errors included, so an isolated cell that ran out of time because of the queue must get another status. The next cell has to work.
 
 ## Running it
 
@@ -101,7 +101,7 @@ Everything else that failed in those runs was a false alarm, mostly from the cli
 
 ### Recalculation storms
 
-On December 28, 2026, with throwaway scripts around the same client, on 4 cores with 2 workers:
+On December 28, 2026, with throwaway scripts that are not in the repository, on 4 cores with 2 workers unless noted:
 
 | Run | Size |
 |---|---|
@@ -119,9 +119,9 @@ None of the more than 60,000 cells got a wrong value, and the service was back t
 - **Dropped connections**, once about 60 documents recalculated at the same moment.
 - **Workers replaced too often.** A new worker needs seconds to load its libraries, and in a storm of quick cells that took most of the time.
 
-What a storm still does, by design:
+What a storm still does:
 
-- **The time limit includes the wait.** Cells fail once documents × 8 × seconds per cell ÷ workers passes 60. With 2 workers that is 8 documents of 2 second cells. Collabora shows `#VALUE!` until the next recalculation. More workers move the limit.
+- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. That formula gives roughly the typical wait; some cells run out of time earlier because waiting cells are not served in the order they came. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
 - **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
 - **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
@@ -132,7 +132,7 @@ What a storm still does, by design:
 - **Cells that read a cell below them.** The clients only read upward.
 - **Two known limits of the service.** Only the first caller after a loss is told that a workbook's names are gone. If a direct `/v1/execute` on the same session gets there first, the recalculation doesn't start over. And a recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
-- **Days of uptime.** The longest run against the real server was 20 minutes.
+- **Days of uptime:** memory. The longest run against the real server was 20 minutes.
 
 ## Ideas for later
 
@@ -145,13 +145,15 @@ What a storm still does, by design:
 - `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
 - `[eng S few]` Let each reply say which set of names it ran in. Then a sheet would notice every loss itself, and the event pairs left out today could run.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
+- `[eng M few]` A run of many hours that watches memory.
 - `[eng S few]` Run the recalculation storm in the nightly workflow.
 - `[eng M few]` Run a storm through Collabora Online with the Docker image, and see what the sheets show during and after it.
 - `[eng S many]` Load the libraries when a worker starts. Now the first cell does it, and waits 3 to 4 seconds.
 - `[eng M many]` Take turns between documents, so that a small sheet doesn't wait behind big ones. Isolated cells carry no document id today, so Collabora would have to send one.
-- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. Then an overloaded sheet would fill in without another recalculation.
+- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. 503 is safe to repeat, 504 only for isolated cells, and both only after a delay. Then an overloaded sheet would fill in without another recalculation.
 - `[eng M few]` Find out what limits quick cells to about 750 a second.
 - `[eng M few]` Keep a busy worker's shared sessions from taking every permit while another worker is idle. It matters once Collabora sends shared sessions.
+- `[eng S many]` Serve waiting cells in the order they came. Now some are overtaken again and again and run out of time.
 
 ## Extending it
 
