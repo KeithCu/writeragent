@@ -231,10 +231,15 @@ class McpModule(ModuleBase):
             if ok or port_changed:
                 return
         elif not enabled:
+            had_failure = self._last_start_failure is not None
+            # Clearing the stored failure lets a later sidebar stay Ready. An open
+            # sidebar already showing that failure needs http:server_stopped to
+            # replace the line, because _stop_server is skipped when nothing is bound.
+            self._last_start_failure = None
             if bound:
                 self._stop_server()
-            # A later sidebar would still show the old bind failure after MCP is off.
-            self._last_start_failure = None
+            elif had_failure:
+                self._services.events.emit("http:server_stopped", reason="shutdown")
 
         # Tunnel-only toggles (or bulk save) while the server is already up.
         self._sync_tunnel()
@@ -304,7 +309,9 @@ class McpModule(ModuleBase):
                 self._last_start_failure = None
 
         if start_failed:
-            # Outside _srv_lock, same as http:server_started.
+            # EventBus runs subscribers on this thread. A subscriber that starts
+            # or stops the server would deadlock on _srv_lock, so this emit stays
+            # outside the lock.
             services.events.emit("http:server_failed")
             return False
 

@@ -324,34 +324,40 @@ def test_subscribe_with_running_mcp_server_shows_nothing(monkeypatch):
     assert panel.status_control.text == "Ready"
 
 
-def test_subscribe_after_mcp_switched_off_shows_nothing(monkeypatch):
+def test_mcp_switched_off_after_failure_updates_open_and_new_sidebars(monkeypatch):
     import plugin.mcp_server as mcp_mod
+    from plugin.framework.event_bus import EventBus
 
-    panel = DummyEventsPanel()
-    controller = PanelEventsController(panel)
-    panel._events = controller
-    bus = MagicMock()
-    tools = MagicMock()
-    tools.services = SimpleNamespace(events=bus)
+    bus = EventBus()
+    tools = SimpleNamespace(services=SimpleNamespace(events=bus))
     mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
     mod.name = "mcp"
-    mod.server = None
-    mod.tunnel = None
-    mod._services = MagicMock()
+    mod._services = tools.services
+    mod._registry = mcp_mod.HttpRouteRegistry()
     mod._last_start_failure = ("localhost", 18765, OSError(98, "Address already in use"))
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     monkeypatch.setattr(mcp_mod, "get_config", lambda k: False if k == "mcp.mcp_enabled" else None)
-    monkeypatch.setattr(mcp_mod, "reload_cors_policy_from_config", lambda *_a, **_k: None)
-    monkeypatch.setattr(mod, "_mcp_routes_registered", lambda: False)
-    monkeypatch.setattr(mod, "_sync_tunnel", lambda: None)
-    mod._on_config_changed(key="mcp.mcp_enabled", value=False)
+    monkeypatch.setattr(mcp_mod, "reload_cors_policy_from_config", lambda: None)
+
+    def subscribed():
+        panel = DummyEventsPanel()
+        panel._events = PanelEventsController(panel)
+        panel._events.subscribe_mcp_events()
+        return panel
+
     with (
         patch("plugin.app.get_tools", return_value=tools),
         patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
     ):
-        controller.subscribe_mcp_events()
-    assert panel._set_status_calls == []
-    assert panel.status_control.text == "Ready"
+        open_panel = subscribed()
+        assert "18765" in open_panel.status_control.text
+        mod._on_config_changed(key="mcp.mcp_enabled")
+        assert open_panel.status_control.text == "MCP server stopped"
+        assert subscribed()._set_status_calls == []
+        # Nothing is stored any more, so another save with MCP off must stay silent.
+        open_panel._set_status_calls.clear()
+        mod._on_config_changed(key="mcp.mcp_enabled")
+        assert open_panel._set_status_calls == []
 
 
 def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):

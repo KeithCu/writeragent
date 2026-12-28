@@ -206,7 +206,8 @@ class PanelEventsController:
         self._post_server_status(_("MCP server stopped"))
 
     def _on_http_server_failed(self, **kwargs: Any) -> None:
-        # Lazy: plugin.mcp_server owns HTTP start state; the sidebar only needs the status line.
+        # Weight: a top-level import would pull the HTTP server and tunnel modules
+        # into the panel import.
         from plugin.mcp_server import mcp_start_failure
 
         text = mcp_start_failure()
