@@ -391,10 +391,13 @@ def _apply_link_look(cell: Any, portions: list[Any]) -> None:
     A field inserted through ``XText`` keeps the cell's character color and has
     no underline. The field object has no ``CharColor``; the look is set on the
     cell portion, in one ``setPropertyValues`` call because a field does not
-    read back what it holds.
+    read back what it holds. The field also takes the link's subscript or
+    superscript; without that write it would keep the escapement of the text
+    it replaced.
     """
+    names = tuple(sorted(_LOOK_PROPS + _ESC))
     link_looks = [
-        tuple(portion.getPropertyValues(_LOOK_PROPS))
+        tuple(portion.getPropertyValues(names))
         for portion in portions
         if portion.getPropertyValue("HyperLinkURL")
     ]
@@ -407,7 +410,7 @@ def _apply_link_look(cell: Any, portions: list[Any]) -> None:
         if portion.getPropertyValue("TextPortionType") == "TextField"
     ]
     for field, values in zip(fields, link_looks):
-        field.setPropertyValues(_LOOK_PROPS, values)
+        field.setPropertyValues(names, values)
 
 
 def _write_paragraph_into_cell(

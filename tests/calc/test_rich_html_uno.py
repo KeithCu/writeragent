@@ -988,6 +988,30 @@ def test_insert_cell_html_keeps_uniform_bold_and_escapement_uno(ctx, doc):
     assert leak.getString() == "aa bb cc"
     assert all(p.getPropertyValue("CharEscapement") == 0 for p in _cell_portions(leak))
 
+    over = sheet.getCellByPosition(0, 49)
+    over.setString("old2")
+    cursor = over.getText().createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    cursor.setPropertyValue("CharEscapement", 33)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A50", "html": "<a href='http://x.y/'>link</a>"})
+    assert res.get("status") == "ok", res
+    over_fields = [p for p in _cell_portions(over) if p.getPropertyValue("TextPortionType") == "TextField"]
+    assert over_fields, _cell_portions(over)
+    assert over_fields[0].getPropertyValue("CharEscapement") == 0
+
+    linked_sub = sheet.getCellByPosition(0, 50)
+    res = _execute_calc_tool(
+        doc, ctx, "insert_html", {"cell": "A51", "html": "H<sub><a href='http://x.y/'>2</a></sub>O"}
+    )
+    assert res.get("status") == "ok", res
+    linked_runs = _cell_portions(linked_sub)
+    linked_fields = [p for p in linked_runs if p.getPropertyValue("TextPortionType") == "TextField"]
+    assert linked_fields, linked_runs
+    assert linked_fields[0].getPropertyValue("CharEscapement") != 0
+    by_text = {p.getString(): p.getPropertyValue("CharEscapement") for p in linked_runs}
+    assert by_text["H"] == 0 and by_text["O"] == 0, linked_runs
+
     # Mixed text that starts with a number takes the XText branch and keeps the date format.
     dated = sheet.getCellByPosition(0, 44)
     dated.FormulaLocal = "2024-03-04"
