@@ -960,16 +960,15 @@ class WordTotalsZeroGuard:
     def warnings(self, *, refresh: bool = True) -> list[str]:
         """Return warnings for snapshotted fields whose display became ``0``.
 
-        When *refresh* is True and ``FieldAutoUpdate`` is on, refreshes fields first so
-        totals that LibreOffice's idle job would zero are reported immediately.
+        When *refresh* is True, lays out the document and refreshes fields when
+        ``FieldAutoUpdate`` is on, then always compares every snapshotted display so a
+        table-local recalculation (such as ``SwXCell::setFormula``) is still reported
+        even when ``FieldAutoUpdate`` is off.
         """
         if not self._fields:
             return []
         if refresh:
-            if not _field_auto_update(self._doc):
-                return []
-            flush_writer_layout(self._doc)
-            _run_refresh(self._doc)
+            _recalculate_after_band_change(self._doc)
         result: list[str] = []
         for field, old_display in self._fields:
             zero_warning = _word_total_zero_warning(field, old_display)
@@ -997,10 +996,6 @@ class BandDeleteFormulaState:
     has_referring: bool
     native_rewrote: bool
     deleted: bool = False
-
-
-def _field_auto_update(doc: Any) -> bool:
-    return bool(doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate)
 
 
 def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
@@ -1034,14 +1029,13 @@ def _recalculate_after_band_change(doc: Any) -> None:
     calls ``getTextFields().refresh()`` with Track Changes off only when the
     document setting ``FieldAutoUpdate`` is enabled. The refresh recalculates every
     field in the document, and LibreOffice reads Word amounts such as
-    ``USD 1,200.00`` as 0, so it runs only after a real delete, or after a
-    refused delete when a native formula was rewritten and put back (because
-    that ``setFormula`` already marked fields dirty in
-    ``SwTableBoxFormat::SwClientNotify``, ``sw/source/core/table/swtable.cxx``),
-    and never when automatic updates are off.
+    ``USD 1,200.00`` as 0, so it runs only after table-structure edits that mark
+    fields dirty (including a refused band delete after a native ``setFormula``
+    rewrite in ``SwTableBoxFormat::SwClientNotify``,
+    ``sw/source/core/table/swtable.cxx``), and never when automatic updates are off.
     """
     flush_writer_layout(doc)
-    if _field_auto_update(doc):
+    if doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate:
         _run_refresh(doc)
 
 
@@ -1152,7 +1146,10 @@ def prepare_formulas_for_band_delete(
                 # UpdateTableFields on its own table (SwXCell::setFormula,
                 # sw/source/core/unocore/unotbl.cxx -> SwTableBoxFormula::Calc ->
                 # BoxNmToPtr, sw/source/core/attr/cellatr.cxx) without refreshing
-                # fields in other tables.
+                # fields in other tables. UpdateTableFields on that table also
+                # recalculates any Word TableFormula field in that same table,
+                # which can turn a currency amount there into 0 even when
+                # FieldAutoUpdate is off.
                 native_rewrites.append((table_name, cell_name, formula))
                 native_originals.append((table_name, cell_name, formula))
             continue

@@ -704,7 +704,8 @@ def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> Non
     assert len(warns) == 2
     assert all("Doomed" not in w and "Empty" not in w for w in warns)
 
-    # Band-cell exclusion skips Edited.B2.
+    # Band-cell exclusion skips Edited.B2; with FieldAutoUpdate off, refresh does not run,
+    # but a field already zeroed (e.g. by setFormula's table-local UpdateTableFields) is still reported.
     survivor2 = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
     in_band2 = _FakeWordFormulaField("Edited", "B2", "sum (<B1:B1>)", "$100.00", zero_on_refresh=True)
     doc_off, fields_off, _u2 = _make_band_delete_doc({}, [in_band2, survivor2], field_auto_update=False)
@@ -712,3 +713,9 @@ def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> Non
     assert guard_off.warnings() == []
     fields_off.refresh.assert_not_called()
     assert survivor2.getPresentation(False) == "$1,500.50"
+
+    survivor2.on_refresh()  # Simulate table-local recalculation while FieldAutoUpdate is off.
+    warns_off = guard_off.warnings()
+    fields_off.refresh.assert_not_called()
+    assert len(warns_off) == 1
+    assert "B4" in warns_off[0] and "Totals" in warns_off[0] and "$1,500.50" in warns_off[0] and "now 0" in warns_off[0]

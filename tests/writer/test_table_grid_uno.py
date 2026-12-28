@@ -413,7 +413,13 @@ def test_table_delete_updates_other_table_totals_on_main_thread_uno(ctx, doc):
     res_ren, formula_ren, val_ren = run_on_vcl_main(ctx, _del_after_rename)
     assert res_ren["status"] == "ok", res_ren
     assert (formula_ren, val_ren) == ("sum <SrcRen.B2:B3>", "40"), (formula_ren, val_ren)
-    run_on_vcl_main(ctx, lambda: um.undo())
+
+    def _undo_after_rename() -> tuple[str, str]:
+        um.undo()
+        return other_ren.getCellByName("A1").getFormula(), other_ren.getCellByName("A1").getString()
+
+    after_undo_ren = run_on_vcl_main(ctx, _undo_after_rename)
+    assert after_undo_ren == ("sum <SrcRen.B2:B4>", "60"), after_undo_ren
 
     # With FieldAutoUpdate off, rewriting Other's formula before middle-row delete keeps unrelated Word totals intact.
     doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
@@ -550,6 +556,46 @@ def test_band_delete_warns_when_unrelated_currency_total_becomes_zero_uno(ctx, d
     assert res_off["status"] == "ok", res_off
     assert cur_off == "$1,500.50", cur_off
     assert "warnings" not in res_off, res_off
+
+    # 4. With FieldAutoUpdate off, a refused delete still names a Word currency total zeroed
+    # by setFormula's table-local UpdateTableFields in the same table as a native cross-table sum.
+    doc.getText().setString("Lead\n")
+    doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = False
+    src_mix = insert_named_table(
+        doc,
+        "SrcMixed",
+        5,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "10", "A3": "b", "B3": "20", "A4": "c", "B4": "30", "A5": "Total"},
+    )
+    src_mix.getCellByName("A2").setPropertyValue("IsProtected", True)
+    cur_mix = src_mix.createCursorByCellName("A2")
+    cur_mix.gotoCellByName("A3", True)
+    assert cur_mix.mergeRange()
+    mixed = insert_named_table(
+        doc,
+        "Mixed",
+        4,
+        2,
+        {"A1": "Item", "B1": "Cost", "A2": "a", "B2": "USD 1,200.00", "A3": "b", "B3": "USD 300.50", "A4": ""},
+    )
+    mixed.getCellByName("A4").setFormula("sum <SrcMixed.B2:B4>")
+    _insert_table_formula_field(doc, mixed, "B4", "sum (<B2:B3>)", "$1,500.50")
+
+    def _del_mixed_refused():
+        assert mixed.getCellByName("B4").getString() == "$1,500.50"
+        out = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="SrcMixed", index=2)
+        return out, mixed.getCellByName("B4").getString()
+
+    res_mix, mix_after = run_on_vcl_main(ctx, _del_mixed_refused)
+    assert res_mix["status"] == "error" and res_mix["code"] == "TABLE_BAND_NOT_DELETED", res_mix
+    assert mix_after == "0", mix_after
+    assert (
+        "B4" in res_mix["message"]
+        and "Mixed" in res_mix["message"]
+        and "$1,500.50" in res_mix["message"]
+        and "now 0" in res_mix["message"]
+    ), res_mix
 
 
 @native_test
