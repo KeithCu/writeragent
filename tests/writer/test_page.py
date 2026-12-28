@@ -6,6 +6,7 @@ import pytest
 
 from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _ as tr
+from plugin.framework.tool import prepare_tool_call
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import write_report
 
@@ -20,6 +21,7 @@ from plugin.writer.page import (
     _disable_blocked_by_content,
     _region_graphics_report,
     _region_holds_content,
+    default_page_style_name,
     flag_page_style_undo_cleared,
     mirrored_region_message,
     region_mirrors_shared,
@@ -1922,3 +1924,105 @@ def test_page_set_style_properties_refuses_header_footer_props_when_off() -> Non
     res_first_ok = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
     assert res_first_ok["status"] == "ok"
     assert res_first_ok["updated"] == ["first_is_shared"]
+
+
+def _page_style_choice_doc(*, first_page_style: str, in_use: dict[str, bool]):
+    styles = {}
+    for name, used in in_use.items():
+        style = MagicMock()
+        style.isInUse.return_value = used
+        styles[name] = style
+    family = MagicMock()
+    family.hasByName.side_effect = lambda name: name in styles
+    family.getByName.side_effect = lambda name: styles[name]
+    family.getElementNames.return_value = tuple(styles)
+    families = MagicMock()
+    families.getByName.return_value = family
+    doc = MagicMock()
+    doc.getStyleFamilies.return_value = families
+    para = MagicMock()
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    para.getPropertyValue.side_effect = lambda prop: first_page_style if prop == "PageStyleName" else None
+    text = MagicMock()
+    text.createEnumeration.side_effect = lambda: _enum_of([para])
+    doc.getText.return_value = text
+    return doc, styles
+
+
+def test_default_page_style_name_keeps_standard_when_a_page_uses_it():
+    """Standard stays the omitted-style target while a page uses it, even if the first page does not."""
+    doc, _styles = _page_style_choice_doc(
+        first_page_style="First Page",
+        in_use={"Standard": True, "First Page": True},
+    )
+    assert default_page_style_name(doc) == "Standard"
+
+
+def test_default_page_style_name_uses_first_page_when_standard_is_unused():
+    """When no page uses Standard, the omitted-style target is the first page's style."""
+    doc, _styles = _page_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    assert default_page_style_name(doc) == "Converted1"
+
+
+def test_header_footer_named_unused_style_notes_that_nothing_shows():
+    """A named page style that no page uses is still read, and the result says nothing shows."""
+    text_obj = MagicMock()
+    text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
+    doc, styles = _page_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    style = styles["Standard"]
+    style.getPropertyValue.side_effect = lambda n: True if n.endswith("IsOn") else (500 if "Height" in n else text_obj)
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+    prep = prepare_tool_call(
+        PageGetHeaderFooterText(),
+        ctx,
+        "page_get_header_footer_text",
+        {"region": "footer", "style": "Standard", "include_images": False},
+    )
+    assert prep.error is None, prep.error
+    with patch("plugin.writer.page.xtext_to_content", return_value="<p>Hidden</p>"):
+        res = PageGetHeaderFooterText().execute(ctx, **prep.kwargs)
+    assert res["status"] == "ok", res
+    assert res["style_name"] == "Standard"
+    assert "note" in res
+    assert "Converted1" in res["note"]
+    assert "nothing shows" in res["note"]
+
+
+def test_header_footer_omitted_style_uses_first_page_when_standard_unused():
+    """Omitting style after schema fill reads the first page when Standard lays out no page."""
+    first_text = MagicMock()
+    first_text.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
+    standard_text = MagicMock()
+    standard_text.createEnumeration.side_effect = lambda: _enum_of([_paragraph([_portion("Text")])])
+    doc, styles = _page_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+
+    def props_for(text_obj):
+        return lambda n: True if n.endswith("IsOn") else (500 if "Height" in n else text_obj)
+
+    styles["Converted1"].getPropertyValue.side_effect = props_for(first_text)
+    styles["Standard"].getPropertyValue.side_effect = props_for(standard_text)
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+    prep = prepare_tool_call(
+        PageGetHeaderFooterText(),
+        ctx,
+        "page_get_header_footer_text",
+        {"region": "footer", "include_images": False},
+    )
+    assert prep.error is None, prep.error
+    with patch("plugin.writer.page.xtext_to_content", side_effect=lambda text, *_a, **_k: (
+        "<p>Shown</p>" if text is first_text else "<p>Hidden</p>"
+    )):
+        res = PageGetHeaderFooterText().execute(ctx, **prep.kwargs)
+    assert res["status"] == "ok", res
+    assert res["style_name"] == "Converted1"
+    assert res["content"] == "<p>Shown</p>"
+    assert "note" not in res
