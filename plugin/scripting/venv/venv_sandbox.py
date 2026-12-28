@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import types
+import warnings
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -1022,6 +1023,87 @@ def _ensure_mpl_agg() -> None:
             _MPL_AGG_FAILED = True
 
 
+# Isolated cells share one worker process. pandas options and matplotlib
+# rcParams live on those modules, so a later isolated cell would otherwise
+# inherit them until the worker recycled. Shared sessions keep the settings.
+_ISOLATED_LIBRARY_SNAPSHOT: tuple[dict[str, Any] | None, Any | None] | None = None
+
+
+def _snapshot_pandas_options(pd_mod: Any) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+
+    def walk(node: Any, prefix: str) -> None:
+        for name in dir(node):
+            if name.startswith("_"):
+                continue
+            child = getattr(node, name)
+            key = f"{prefix}.{name}" if prefix else name
+            # Nested option groups are DictWrapper; leaves are the option values.
+            if type(child).__name__ == "DictWrapper":
+                walk(child, key)
+            else:
+                found[key] = child
+
+    walk(pd_mod.options, "")
+    return found
+
+
+def _begin_isolated_library_guard() -> None:
+    """Remember pandas options and matplotlib rcParams already loaded in this process."""
+    global _ISOLATED_LIBRARY_SNAPSHOT
+    pandas_options = None
+    pd_mod = sys.modules.get("pandas")
+    if pd_mod is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pandas_options = _snapshot_pandas_options(pd_mod)
+    mpl_params = None
+    mpl_mod = sys.modules.get("matplotlib")
+    if mpl_mod is not None:
+        mpl_params = mpl_mod.rcParams.copy()
+    _ISOLATED_LIBRARY_SNAPSHOT = (pandas_options, mpl_params)
+
+
+def _restore_isolated_library_settings() -> None:
+    """Put pandas options and matplotlib rcParams back after an isolated cell.
+
+    A library that was not imported when the cell started is reset to its
+    defaults if the cell imported it. Nothing is imported just to reset.
+    """
+    global _MPL_AGG_SET
+    snapshot = _ISOLATED_LIBRARY_SNAPSHOT
+    if snapshot is None:
+        return
+    pandas_options, mpl_params = snapshot
+    pd_mod = sys.modules.get("pandas")
+    if pd_mod is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if pandas_options is None:
+                pd_mod.reset_option("all")
+            else:
+                for key, value in pandas_options.items():
+                    if pd_mod.get_option(key) != value:
+                        pd_mod.set_option(key, value)
+    mpl_mod = sys.modules.get("matplotlib")
+    if mpl_mod is not None:
+        if mpl_params is None:
+            mpl_mod.rcdefaults()
+            # rcdefaults can drop the Agg backend the worker needs for figures.
+            _MPL_AGG_SET = False
+            _ensure_mpl_agg()
+        else:
+            current = mpl_mod.rcParams
+            for key, value in mpl_params.items():
+                if current[key] != value:
+                    current[key] = value
+
+
+def _clear_isolated_library_guard() -> None:
+    global _ISOLATED_LIBRARY_SNAPSHOT
+    _ISOLATED_LIBRARY_SNAPSHOT = None
+
+
 def _sync_custom_tools(executor: SandboxExecutor) -> None:
     """Copy user callables from state into custom_tools for named-library eval.
 
@@ -1296,6 +1378,9 @@ def _clean_up_failed_cell(executor: SandboxExecutor, prior_result: Any, deadline
             _close_open_figures()
     except BaseException:
         log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
+    # A timeout on the fallback thread can still change pandas options or
+    # rcParams after the request returned; drain runs this cleanup again.
+    _restore_isolated_library_settings()
 
 
 def _fail_cell(
@@ -1555,6 +1640,9 @@ def _run_request(
     # the init script and the timeout fallback's copy_context(), so both see the same settings.
     settings = DocSettings.from_wire(req.calc_settings)
     settings_token = set_doc_settings(settings)
+    # Drain of a previous isolated timeout restores from this snapshot; the next
+    # request must not reuse it, or a shared cell's cleanup would undo that cell.
+    _clear_isolated_library_guard()
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
@@ -1607,6 +1695,9 @@ def _run_request(
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
+        if not req.session_id:
+            # Bind may import pandas or matplotlib; snapshot the settings the cell starts with.
+            _begin_isolated_library_guard()
         spent = _arm_alarm(executor, deadline, req.timeout_sec)
         if spent is not None:
             if req.session_id:
@@ -1626,4 +1717,9 @@ def _run_request(
             raw["namespace_created"] = created
         return raw
     finally:
+        if not req.session_id:
+            _restore_isolated_library_settings()
+            # A fallback-thread timeout still owns the snapshot until drain restores again.
+            if not RUNNER.still_running():
+                _clear_isolated_library_guard()
         reset_doc_settings(settings_token)

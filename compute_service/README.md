@@ -109,7 +109,7 @@ Always unauthenticated even when Bearer authentication is configured for executi
 
 Evaluates sandboxed Python code and emits kit-safe dumb JSON (`allow_nan=False`, `NaN`/`Inf` → `null`, lone surrogates → U+FFFD).
 
-- **Sticky routing via URL query parameter**: Stateful (shared) execution is selected by a non-empty `session_id` query parameter (`POST /v1/execute?session_id={id}`). Omitted `session_id` is one-shot isolated. Leftover `mode` in JSON or multipart `meta` is ignored (kits may still send `mode: "isolated"`). Query-only `session_id` lets Layer 7 routers, ingress proxies, and load balancers route stickily without buffering and parsing JSON request bodies:
+- **Sticky routing via URL query parameter**: Stateful (shared) execution is selected by a non-empty `session_id` query parameter (`POST /v1/execute?session_id={id}`). Omitted `session_id` is one-shot isolated. After each isolated cell the worker restores pandas options and matplotlib `rcParams` when those libraries are already imported, so one cell's `pd.set_option` or `plt.rcParams[...] = ...` does not reach the next isolated cell. Shared sessions keep those settings. Leftover `mode` in JSON or multipart `meta` is ignored (kits may still send `mode: "isolated"`). Query-only `session_id` lets Layer 7 routers, ingress proxies, and load balancers route stickily without buffering and parsing JSON request bodies:
   - **HAProxy**: `balance url_param session_id`
   - **NGINX**: `hash $arg_session_id consistent;`
   - **Envoy**: `hash_policy: [query_parameter: { name: "session_id" }]`

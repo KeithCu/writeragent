@@ -2721,3 +2721,91 @@ def test_file_grant_follows_a_copied_context_into_a_thread(tmp_path: pathlib.Pat
     res = sandbox_run(code, sandbox_policy={"files": True})
     assert res["status"] == "ok", res
     assert res["result"] == "data"
+
+
+def test_isolated_cells_do_not_share_pandas_options_or_matplotlib_rcparams(
+    fresh_sandbox_sessions,
+) -> None:
+    """A later isolated cell must not inherit pandas options or rcParams from an earlier one."""
+    pytest.importorskip("pandas")
+    pytest.importorskip("matplotlib")
+
+    default_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert default_rows["status"] == "ok", default_rows
+    changed_rows = sandbox_run("pd.set_option('display.max_rows', 7)\nresult = pd.get_option('display.max_rows')")
+    assert changed_rows["status"] == "ok", changed_rows
+    assert changed_rows["result"] == 7
+    next_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert next_rows["status"] == "ok", next_rows
+    assert next_rows["result"] == default_rows["result"]
+
+    default_font = sandbox_run("result = float(plt.rcParams['font.size'])")
+    assert default_font["status"] == "ok", default_font
+    changed_font = sandbox_run("plt.rcParams['font.size'] = 33\nresult = float(plt.rcParams['font.size'])")
+    assert changed_font["status"] == "ok", changed_font
+    assert changed_font["result"] == 33.0
+    next_font = sandbox_run("result = float(plt.rcParams['font.size'])")
+    assert next_font["status"] == "ok", next_font
+    assert next_font["result"] == default_font["result"]
+
+
+def test_failed_isolated_cell_restores_pandas_options(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("pandas")
+    default_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert default_rows["status"] == "ok", default_rows
+    failed = sandbox_run("pd.set_option('display.max_rows', 7)\nraise ValueError('boom')")
+    assert failed["status"] == "error", failed
+    next_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert next_rows["status"] == "ok", next_rows
+    assert next_rows["result"] == default_rows["result"]
+
+
+def test_shared_session_keeps_pandas_options_and_matplotlib_rcparams(fresh_sandbox_sessions) -> None:
+    pd = pytest.importorskip("pandas")
+    mpl = pytest.importorskip("matplotlib")
+    saved_rows = pd.get_option("display.max_rows")
+    saved_font = mpl.rcParams["font.size"]
+    sid = "calc:shared-library-settings"
+    try:
+        sandbox_run("pd.set_option('display.max_rows', 9)\nplt.rcParams['font.size'] = 21", session_id=sid)
+        kept = sandbox_run(
+            "result = (pd.get_option('display.max_rows'), float(plt.rcParams['font.size']))",
+            session_id=sid,
+        )
+        assert kept["status"] == "ok", kept
+        assert kept["result"] == [9, 21.0]
+    finally:
+        pd.set_option("display.max_rows", saved_rows)
+        mpl.rcParams["font.size"] = saved_font
+
+
+def test_isolated_init_pandas_options_survive_the_next_cell(fresh_sandbox_sessions) -> None:
+    """Init settings are the isolated baseline; a cell that changes them must not leak."""
+    pytest.importorskip("pandas")
+    init_sid = "isolated:library-options:init"
+    init_code = "pd.set_option('display.max_rows', 5)"
+    kwargs = {
+        "session_id": None,
+        "init_script": init_code,
+        "init_session_id": init_sid,
+        "init_script_hash": "library-options",
+    }
+    first = sandbox_run("result = pd.get_option('display.max_rows')", **kwargs)
+    assert first["status"] == "ok", first
+    assert first["result"] == 5
+    sandbox_run("pd.set_option('display.max_rows', 11)", **kwargs)
+    second = sandbox_run("result = pd.get_option('display.max_rows')", **kwargs)
+    assert second["status"] == "ok", second
+    assert second["result"] == 5
+
+
+def test_isolated_restore_does_not_import_pandas_or_matplotlib(fresh_sandbox_sessions) -> None:
+    pandas_loaded = "pandas" in sys.modules
+    matplotlib_loaded = "matplotlib" in sys.modules
+    out = sandbox_run("result = 1")
+    assert out["status"] == "ok", out
+    assert out["result"] == 1
+    if not pandas_loaded:
+        assert "pandas" not in sys.modules
+    if not matplotlib_loaded:
+        assert "matplotlib" not in sys.modules
