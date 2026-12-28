@@ -1430,10 +1430,30 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
     _ready_runtime(mock_client)
     assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) is None
     _ready_runtime(mock_client)
-    assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) == {"errors": []}
+    assert harper_try_lint(bad, "/tmp", bcp47="en-US", ctx=object()) == {"errors": [], "gave_up": True}
     _ready_runtime(mock_client)
     assert harper_try_lint(other, "/tmp", bcp47="en-US", ctx=object()) is None
     assert len(ensure_jobs) == 4
+
+
+def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
+    mock_client = MagicMock()
+    mock_client.is_alive.return_value = True
+    mock_client.lint.side_effect = [
+        RuntimeError("harper crashed"),
+        RuntimeError("harper crashed"),
+        [],
+        RuntimeError("harper crashed"),
+    ]
+    sentence = "Flaky sentence."
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    _ready_runtime(mock_client)
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) == {"errors": []}
+    assert harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()) is None
+    assert len(ensure_jobs) == 3
 
 
 def test_harper_lock_timeout_does_not_count_as_failed_lint(ensure_jobs: list[str]) -> None:
@@ -1483,8 +1503,10 @@ def test_lint_code_action_timeout_raises() -> None:
     """Timeout during codeAction must fail the lint instead of storing empty suggestions."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
-    with patch.object(client, "_write", lambda _payload: None), pytest.raises(TimeoutError):
-        client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.05)
+    sent: list[str] = []
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
+        client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
+    assert "textDocument/codeAction" in sent
     assert client.proc is None
 
 

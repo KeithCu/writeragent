@@ -842,15 +842,16 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         # Do not restart harper-ls (Popen) on the linguistic thread: the
         # background ensure below restarts it. Leave the state IDLE; FAILED
         # would start the 30 s cooldown and that ensure call would no-op.
-        # After _MAX_LINT_FAILURES on the same text, return empty errors so
-        # the caller caches the sentence and moves on to sentences behind it.
+        # After _MAX_LINT_FAILURES consecutive failures on the same text, return
+        # a give-up marker so the caller caches it in memory only (not saved
+        # with the document) and moves on to sentences behind it.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
         runtime.mark_idle()
         harper_ensure_ready_async(user_config_dir, bcp47)
         runtime.failed_lints[text] += 1
         if runtime.failed_lints[text] >= _MAX_LINT_FAILURES:
             log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
-            return {"errors": []}
+            return {"errors": [], "gave_up": True}
         return None
 
     if res is None:
@@ -858,6 +859,7 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         if none_reason != "dead_client":
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
         return None
+    runtime.failed_lints.pop(text, None)
     return res
 
 
