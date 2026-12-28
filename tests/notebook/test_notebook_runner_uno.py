@@ -1174,6 +1174,11 @@ def test_rerun_keeps_notes_typed_after_output(ctx, doc):
         assert body.count("Note under first.") == 1, f"third run lost first-cell note: {paras!r}"
         assert body.count("WA_NB_CELL_ONE") == 1, f"third run stacked first output: {paras!r}"
         assert body.count("WA_NB_CELL_TWO") == 1, f"third run stacked second output: {paras!r}"
+        one_at = body.find("WA_NB_CELL_ONE")
+        note_one_at = body.find("Note under first.")
+        two_at = body.find("WA_NB_CELL_TWO")
+        note_two_at = body.find("My conclusion.")
+        assert 0 <= one_at < note_one_at < two_at < note_two_at, f"note/output order wrong: {paras!r}"
         empties_after_third = _empty_paragraph_count(doc)
         assert empties_after_third == empties_after_second, (
             f"empty paragraphs accumulated: second={empties_after_second} third={empties_after_third} paras={paras!r}"

@@ -224,8 +224,8 @@ def _style_is_heading12(para_style: str) -> bool:
 
 
 def _style_is_preformatted(para_style: str) -> bool:
-    # The fallback style is stdout, not a cell boundary; otherwise
-    # clear_cell_output stops early and re-runs stack duplicate stdout.
+    # STYLE_NOTEBOOK_OUT is the output style. Preformatted Text also counts:
+    # documents imported earlier use it, and it is the fallback.
     compact = _style_compact(para_style)
     return compact in ("preformattedtext", "preformatted") or compact == _style_compact(STYLE_NOTEBOOK_OUT)
 
@@ -551,7 +551,7 @@ def _split_if_stdout_mashed_onto_chrome(doc: Any, text: Any, cursor: Any, displa
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
     enter_paragraph_after_break(cursor)
 
-    # Leftover inherits Preformatted from fill, so _is_next_cell_boundary
+    # Leftover inherits the output style from fill, so _is_next_cell_boundary
     # would skip (stdout style). Restore markdown/gutter from the text.
     if IN_PROMPT_RE.match(leftover_text):
         _apply_para_style(cursor, notebook_in)
@@ -714,7 +714,7 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
                 # rather than inserting another break (field | blank | stdout).
                 target = nxt
     elif not _paragraph_string(cursor).strip() and not _style_is_heading12(_para_style_name(cursor)):
-        # Leftover empty gap (Text Body) or empty Preformatted: fill in place.
+        # Leftover empty gap (Text Body) or empty output style: fill in place.
         # Never write into a ▶+field paragraph (this cell or the next).
         if _paragraph_has_frame(cursor):
             cursor.gotoEndOfParagraph(False)

@@ -305,17 +305,20 @@ def _ensure_notebook_import_styles(doc: Any) -> str | None:
 def output_para_style(doc: Any) -> str | None:
     """Style name for cell stdout: WriterAgent Notebook Output.
 
-    The notebook style follows Text Body, so Enter at the end of an output
-    paragraph starts a normal paragraph. ``_is_next_cell_boundary`` already
-    treats non-empty Text Body as the next cell, so a re-run keeps that note.
-    Preformatted Text follows itself, and a document may use it for other
-    text, so this path does not change that built-in style. If the notebook
-    style cannot be created, fall back to Preformatted Text: stdout left as
-    Text Body is a cell boundary, and a re-run would stack the old stdout.
+    The notebook style is parented on Preformatted Text when that style
+    resolves, else on Text Body, so output keeps the size and spacing of
+    Preformatted Text. It follows Text Body, so Enter at the end of an
+    output paragraph starts a normal paragraph. ``_is_next_cell_boundary``
+    already treats non-empty Text Body as the next cell, so a re-run keeps
+    that note. Preformatted Text follows itself, and a document may use it
+    for other text, so this path does not change that built-in style. If
+    the notebook style cannot be created, fall back to Preformatted Text:
+    stdout left as Text Body is a cell boundary, and a re-run would stack
+    the old stdout.
     """
     para_styles = _get_para_styles(doc)
     if para_styles is None:
-        return resolve_para_style(doc, _STYLE_OUTPUT)
+        return None
     parent_body = resolve_para_style(doc, _STYLE_BODY) or _STYLE_BODY
     no_lang = _no_spellcheck_locale()
     # FontPitch.FIXED (1): stay monospace if Liberation Mono is not installed.
@@ -323,25 +326,15 @@ def output_para_style(doc: Any) -> str | None:
         doc,
         para_styles,
         STYLE_NOTEBOOK_OUT,
-        parent_style=parent_body,
+        parent_style=resolve_para_style(doc, _STYLE_OUTPUT) or parent_body,
         property_updates={
+            "FollowStyle": parent_body,
             "CharFontName": CODE_FONT_NAME,
             "CharFontPitch": 1,
             **_locale_props(no_lang),
         },
     )
-    resolved = resolve_para_style(doc, STYLE_NOTEBOOK_OUT)
-    if resolved:
-        follow = resolve_para_style(doc, _STYLE_BODY)
-        if follow:
-            # Keep FollowStyle on Text Body even when the style already exists,
-            # or Enter after output stays in the output style and a re-run deletes the note.
-            def _set_follow() -> None:
-                para_styles.getByName(resolved).setPropertyValue("FollowStyle", follow)
-
-            best_effort(_set_follow, "notebook import could not set output FollowStyle")
-        return resolved
-    return resolve_para_style(doc, _STYLE_OUTPUT)
+    return resolve_para_style(doc, STYLE_NOTEBOOK_OUT) or resolve_para_style(doc, _STYLE_OUTPUT)
 
 
 # ---------------------------------------------------------------------------
@@ -1646,7 +1639,9 @@ def _import_cells(
                         _append_paragraph_break_at_end(doc)
                         # PARAGRAPH_BREAK at the end of an output paragraph
                         # applies FollowStyle (Text Body). Restyle so the image
-                        # paragraph stays output and a re-run still clears it.
+                        # paragraph stays output: text typed beside the picture
+                        # in Text Body would make the paragraph a cell boundary
+                        # and leave the old picture in place.
                         if output_style:
                             cursor = _cursor_at_end(doc.getText())
                             best_effort(

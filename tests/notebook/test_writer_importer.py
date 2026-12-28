@@ -681,20 +681,20 @@ def test_output_para_style_uses_own_style_when_preformatted_exists():
     doc.createInstance.return_value = created
 
     assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
+    created.setParentStyle.assert_called_with("Preformatted Text")
     styles[_STYLE_NOTEBOOK_OUT].setPropertyValue.assert_any_call("FollowStyle", "Text Body")
     assert all(call.args[0] != "FollowStyle" for call in styles["Preformatted Text"].setPropertyValue.call_args_list)
 
 
-def test_output_para_style_creates_fallback_when_preformatted_missing():
-    """Text Body stdout is a cell boundary; the notebook output style is not."""
+def test_output_para_style_parents_on_text_body_when_preformatted_missing():
+    """Without Preformatted Text, the notebook output style parents on Text Body."""
     doc = MagicMock()
     names = ["Text Body"]
-    out_style = MagicMock()
+    created = MagicMock()
 
     para_styles = MagicMock()
     para_styles.hasByName.side_effect = lambda name: name in names
     para_styles.getElementNames.side_effect = lambda: list(names)
-    para_styles.getByName.side_effect = lambda name: out_style if name == _STYLE_NOTEBOOK_OUT else MagicMock()
 
     def _insert(name, _style):
         names.append(name)
@@ -703,12 +703,13 @@ def test_output_para_style_creates_fallback_when_preformatted_missing():
     families = MagicMock()
     families.getByName.return_value = para_styles
     doc.getStyleFamilies.return_value = families
-    doc.createInstance.return_value = MagicMock()
+    doc.createInstance.return_value = created
 
     assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
     assert names[-1] == _STYLE_NOTEBOOK_OUT
     doc.createInstance.assert_called_once()
-    out_style.setPropertyValue.assert_any_call("FollowStyle", "Text Body")
+    created.setParentStyle.assert_called_with("Text Body")
+    created.setPropertyValue.assert_any_call("FollowStyle", "Text Body")
     # Second call finds the style that was just inserted.
     assert output_para_style(doc) == _STYLE_NOTEBOOK_OUT
     doc.createInstance.assert_called_once()
