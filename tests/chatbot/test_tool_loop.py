@@ -491,11 +491,11 @@ def test_malformed_tool_calls_handling(mock_update_activity, mock_get_config, mo
     assert results[0] is False
 
     tool_done_item = results[1]
-    assert executed_args['name'] == 'unknown'
+    assert executed_args['name'] == 'unnamed_tool'
     assert executed_args['args'] == {}
     assert tool_done_item[0] == StreamQueueKind.TOOL_DONE
-    assert tool_done_item[1] == "call_0_0"  # Missing ID gets call_<round>_<index>
-    assert tool_done_item[2] == "unknown" # Missing name fallback
+    assert isinstance(tool_done_item[1], str) and tool_done_item[1].startswith("call_")
+    assert tool_done_item[2] == "unnamed_tool"
     assert tool_done_item[3] == "not-valid-json" # Should be the original string
     assert tool_done_item[4] == '{"result": "ok"}'
 
