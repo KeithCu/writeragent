@@ -32,6 +32,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     writer_services_tool_context,
 )
+from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes
 
@@ -1550,6 +1551,109 @@ def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc)
     while enum_has_more(penum):
         kinds.append(penum.nextElement().getPropertyValue("TextPortionType"))
     assert "ContentControl" in kinds, kinds
+
+
+def _header_paragraph_and_table(header):
+    """First live paragraph string and the first table in *header*."""
+    para_text = None
+    table = None
+    enum = header.createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            table = el
+        elif para_text is None:
+            para_text = el.getString()
+    return para_text, table
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_table_cell_text_uno(ctx, doc):
+    """A header table cell is searched with the region's paragraphs; replace stays in the cell."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Draft")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("Logo")
+    cell = tbl.getCellByName("B1")
+    cell.setString("Draft")
+    look = cell.createTextCursor()
+    look.gotoStart(False)
+    look.gotoEnd(True)
+    look.setPropertyValue("CharWeight", BOLD)
+
+    tool = PageReplaceHeaderFooterText()
+    tctx = writer_services_tool_context(doc, ctx)
+    missing = tool.execute(
+        tctx, style=style_name, region="header", old_content="Nope", content="Final", all_matches=False
+    )
+    assert missing["status"] == "error", missing
+    assert missing["message"] == "'Nope' was not found in the header of page style '%s'." % style_name
+
+    second = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content="Draft",
+        content="Final",
+        occurrence=1,
+        all_matches=False,
+    )
+    assert second["status"] == "ok" and second["replaced_count"] == 1, second
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
+    assert table.getCellByName("A1").getString() == "Logo"
+    assert table.getCellByName("B1").getString() == "Final"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft" and table.getCellByName("B1").getString() == "Draft"
+
+    both = tool.execute(
+        tctx, style=style_name, region="header", old_content="Draft", content="Final", all_matches=True
+    )
+    assert both["status"] == "ok" and both["replaced_count"] == 2, both
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Final", para_text
+    assert table.getCellByName("B1").getString() == "Final"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
+    assert table.getCellByName("B1").getString() == "Draft"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    table.getCellByName("B1").setPropertyValue("IsProtected", True)
+    locked = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content="Draft",
+        content="Final",
+        occurrence=1,
+        all_matches=False,
+    )
+    assert locked["status"] == "error" and locked.get("code") == "CELLS_PROTECTED", locked
+    assert table.getCellByName("B1").getString() == "Draft"
+    para_text, _table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
 
 
 @native_test

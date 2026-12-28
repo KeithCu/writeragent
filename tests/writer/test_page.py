@@ -704,6 +704,8 @@ def _text_portion(text, start=0):
 def _replace_doc(portions, shapes=(), hay=""):
     """Page style whose footer enumerates *portions*. Cursors walk *hay*."""
     text_obj = MagicMock()
+    for portion in portions:
+        portion.getText.return_value = text_obj
     text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph(portions)])
     text_obj.createTextCursorByRange.side_effect = lambda rng: _ReplaceCursor(hay, rng if isinstance(rng, int) else 0)
     doc, _style = _page_style_doc(text_obj, shapes=shapes)
@@ -1590,14 +1592,23 @@ def test_replace_header_footer_skips_struck_portions():
     hits2, _ = _find_region_matches(doc2, t2, "Annex", True)
     assert [(h[0], h[1]) for h in hits2] == [(p2a_first, 0), (p2b_last, 1)]
 
-    # Case 3: a TextTable before the paragraph is skipped without createEnumeration().
-    tbl = _cursor_para([], is_table=True)
+    # Case 3: a table cell is searched in reading order after the paragraph before it.
     p3_text = _cursor_portion("Text", "Annex")
     p3 = _cursor_para([p3_text])
+    cell_text = _cursor_portion("Text", "Annex")
+    cell_para = _cursor_para([cell_text])
+    cell = MagicMock()
+    cell.createEnumeration.side_effect = lambda: _enum_of([cell_para])
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    tbl.getCellNames.return_value = ("A1", "B1")
+    empty_cell = MagicMock()
+    empty_cell.createEnumeration.side_effect = lambda: _enum_of([_cursor_para([_cursor_portion("Text", "Logo")])])
+    tbl.getCellByName.side_effect = lambda name: cell if name == "B1" else empty_cell
     t3 = MagicMock()
-    t3.createEnumeration.return_value = _enum_of([tbl, p3])
+    t3.createEnumeration.side_effect = lambda: _enum_of([p3, tbl])
     hits3, _ = _find_region_matches(doc2, t3, "Annex", True)
-    assert [(h[0], h[1]) for h in hits3] == [(p3_text, 0)]
+    assert [(h[0], h[1]) for h in hits3] == [(p3_text, 0), (cell_text, 0)]
 
 
 def test_scan_region_content_sees_nested_fields_and_redlines_in_content_control():

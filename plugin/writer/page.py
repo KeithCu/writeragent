@@ -38,6 +38,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_elements_limited,
     iter_portions,
+    iter_xtext_paragraphs,
     keep_style_alive,
     record_walk_cap,
     visible_range_text,
@@ -55,7 +56,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import uno_same
 from . import write_report
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write, run_in_review_session
 from .record_changes import is_recording_changes
@@ -64,6 +65,7 @@ from .surgical_replace import record_preserve_replace
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import raise_if_pending_changes_untracked
+from .table_protection import edit_lock
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
@@ -1439,20 +1441,22 @@ def _find_region_matches(
     """Return ``(portion, offset_in_portion)`` hits and any walk-cap notes.
 
     The offset counts inside the Text portion holding the match's first character. A match may
-    span portions (mixed bold). It does not span a paragraph break, and skips tables and struck text.
+    span portions (mixed bold). It does not span a paragraph break, and skips struck text.
+    ``iter_xtext_paragraphs`` walks table cells in reading order, including nested tables, so
+    ``occurrence`` and ``all_matches`` count those matches with the region's own paragraphs.
     """
     hits: list[tuple[Any, int]] = []
     notes: list[str] = []
-    enum = uno_read(text_obj.createEnumeration, None)
-    if enum is None:
-        return hits, notes
     state = TrackedDeletions(doc).state_at(text_obj)
     seen = 0
-    for para in iter_elements_limited(enum, _SCAN_PARA_LIMIT):
+    for para, para_state in iter_xtext_paragraphs(text_obj, state):
+        if seen >= _SCAN_PARA_LIMIT:
+            msg = walk_cap_warning("paragraphs", seen, _SCAN_PARA_LIMIT)
+            log.warning("%s", msg)
+            notes.append(msg)
+            break
         seen += 1
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        runs = _paragraph_runs(para, state)
+        runs = _paragraph_runs(para, para_state)
         if runs is None:
             continue
         hay = "".join(text for _p, text in runs)
@@ -1463,7 +1467,6 @@ def _find_region_matches(
                     hits.append((portion, rem))
                     break
                 rem -= len(text)
-    record_walk_cap(enum, seen, _SCAN_PARA_LIMIT, "paragraphs", notes)
     return hits, notes
 
 
@@ -1512,7 +1515,10 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
         if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) != AT_CHARACTER:
             continue
         for cursor in cursors:
-            if _anchor_point_in_match(text_obj, anchor, cursor):
+            # A cell match lives on the cell's XText. SwXText::ComparePositions
+            # (sw/source/core/unocore/unotext.cxx) throws when a range is not in this text.
+            match_text = uno_read(cursor.getText, None)
+            if match_text is not None and _anchor_point_in_match(match_text, anchor, cursor):
                 return shape_name(shape)
     return None
 
@@ -1699,7 +1705,14 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         cursors: list[Any] = []
         for portion, offset in chosen:
-            cursor = _cursor_for_match(text_obj, portion, offset, len(old_content))
+            # Header cursors cannot enter a cell (go_right in text_helpers.py stops at a table),
+            # so the match is selected on the portion's own XText.
+            match_text = uno_read(portion.getText, None)
+            if match_text is None:
+                return self._tool_error(
+                    "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
+                )
+            cursor = _cursor_for_match(match_text, portion, offset, len(old_content))
             if cursor is None:
                 return self._tool_error(
                     "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
@@ -1712,6 +1725,10 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                     "The match for '%s' did not line up with the text (a field or control may sit inside it). "
                     "Nothing was changed." % old_content
                 )
+            if not uno_same(match_text, text_obj) and (
+                lock := edit_lock(doc, cursor, replacing=True)
+            ) is not None:
+                return self._tool_error(lock.message, code=lock.code)
             cursors.append(cursor)
 
         blocked = _character_anchor_in_matches(doc, text_obj, cursors)
