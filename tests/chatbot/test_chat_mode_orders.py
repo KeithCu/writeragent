@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from plugin.chatbot.panel_voice import PanelVoiceController
-from plugin.framework import async_drain_guard, vcl_pumping
+from plugin.framework import async_drain_guard, async_stream, vcl_pumping
 from tests.harness.chat_sim import run_chat_order
 from tests.harness.order_runs import CHAT_ORDERS_ENV, CHAT_SEED_ENV, OrderFailure, planted, run_orders
 
@@ -128,3 +128,19 @@ def test_planted_vcl_pump_without_send_scope() -> None:
     ):
         with pytest.raises(OrderFailure, match="still busy after"):
             _run_scenario("repaint_two", 400)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "seeds", "failure"),
+    [("image_and_chat", (88, 240), "neither an answer nor a chosen tool failure"), ("selection_and_chat", (117, 237), "errored unexpectedly")],
+)
+def test_planted_late_drain_owner_release(scenario: str, seeds: tuple[int, ...], failure: str) -> None:
+    # The other chat's send has closed but still owns the pump, so the refusal is a fault.
+    with planted(
+        async_stream._EventDrain,
+        "_finish",
+        "release_drain_owner()",
+        "main.post(release_drain_owner, bound_scope=None)",
+    ):
+        with pytest.raises(OrderFailure, match=failure):
+            _run_scenario(scenario, seeds)

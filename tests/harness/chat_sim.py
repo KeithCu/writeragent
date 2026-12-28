@@ -336,6 +336,7 @@ class SendRecord:
         self.is_slash_local = is_slash_local
         self.compacted = False
         self.is_peer = is_peer
+        self.other_chat_busy = False
 
 
 class SelectionTaskRecord:
@@ -357,7 +358,7 @@ class SelectionRunRecord:
         self.tasks = tasks
         self.finish_count = 0
         self.stopped_seq: int | None = None
-        self.drain_owner_at_start: str | None = None
+        self.other_chat_busy = False
 
 
 class Chat:
@@ -983,6 +984,11 @@ def _start_send_record(
     return send
 
 
+def _other_chat_busy(chat: Chat) -> bool:
+    """True when another chat is mid-send, so it may own the UI pump and refuse this chat's drain."""
+    return any(not other.idle() for other in chat.world.chats.values() if other is not chat)
+
+
 def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = "chat", rich_text: bool = False) -> Chat:
     chat = Chat(world, letter, mode=mode)
     listener = SendButtonListener(ctx, chat.frame, chat.send_btn, chat.stop_btn, chat.query, chat.response, None, chat.model_selector, chat.status, chat.session, clear_control=chat.clear_btn)
@@ -1003,6 +1009,17 @@ def _build_chat(world: ChatWorld, letter: str, ctx: FakeContext, *, mode: str = 
         orig_peer(query_text)
 
     listener._do_send_extracted_peer = _tracked_peer  # type: ignore[method-assign]
+
+    orig_do_send = listener._do_send
+
+    def _tracked_do_send() -> None:
+        # The drain attempt runs inside _do_send, a VCL event after the click, so
+        # only a chat busy at this point can be the owner that refuses it.
+        assert chat.current_send is not None
+        chat.current_send.other_chat_busy = _other_chat_busy(chat)
+        orig_do_send()
+
+    listener._do_send = _tracked_do_send  # type: ignore[method-assign]
 
     orig_close = listener._close_turn_ui
 
@@ -1168,7 +1185,7 @@ def _start_selection(chat: Chat, sel_run: SelectionRunRecord, ctx: FakeContext) 
         sel_run.finish_count += 1
         end_selection_cancel(arm)
 
-    sel_run.drain_owner_at_start = async_drain_guard.get_drain_owner()
+    sel_run.other_chat_busy = _other_chat_busy(chat)
     try:
         stream_completion_tasks(ctx, client, tasks, prepare_task, on_finished, cancel=arm.scope)
     except BaseException:
@@ -1388,17 +1405,6 @@ def _count_piece(haystack: str, piece: str) -> int:
         pos = found + len(token)
 
 
-def _overlaps_other_chat(world: ChatWorld, send: SendRecord) -> bool:
-    assert send.ended_at is not None
-    return any(
-        other.chat is not send.chat
-        and other.ended_at is not None
-        and other.started_at <= send.ended_at
-        and send.started_at <= other.ended_at
-        for other in world.sends
-    )
-
-
 def check_world(world: ChatWorld) -> None:
     """Run the quiet-state checks. Failures include clicks, requests, edits, and rows."""
 
@@ -1587,7 +1593,7 @@ def check_world(world: ChatWorld) -> None:
                 else:
                     # run_async_worker_with_drain (plugin/framework/async_stream.py)
                     # refuses a nested drain while another chat already owns the UI pump.
-                    refused = "Nested stream drain while" in answer_text and _overlaps_other_chat(world, send)
+                    refused = "Nested stream drain while" in answer_text and send.other_chat_busy
                     if not refused:
                         fail(f"{chat.mode} send {send.send_id} produced neither an answer nor a chosen tool failure (got {answer_text!r})")
 
@@ -1627,10 +1633,10 @@ def check_world(world: ChatWorld) -> None:
                 # Only task 0 can hit that; later tasks wait for drain idle in
                 # run_next_task inside stream_completion_tasks (plugin/chatbot/selection.py)
                 # and must never error.
-                if task_idx != 0 or sel.drain_owner_at_start is None or "Nested stream drain while" not in task.error_text:
+                if task_idx != 0 or not sel.other_chat_busy or "Nested stream drain while" not in task.error_text:
                     fail(
                         f"Edit Selection {sel.run_id} task {task.prompt!r} errored unexpectedly "
-                        f"(idx={task_idx}, drain_owner={sel.drain_owner_at_start!r}, error={task.error_text!r})"
+                        f"(idx={task_idx}, other_chat_busy={sel.other_chat_busy}, error={task.error_text!r})"
                     )
                 continue
             sent = "".join(piece for piece, _seq in task.sent)
