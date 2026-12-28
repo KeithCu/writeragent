@@ -833,12 +833,6 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
     )
 
 
-def _rects_overlap(
-    a_sc: int, a_sr: int, a_ec: int, a_er: int, b_sc: int, b_sr: int, b_ec: int, b_er: int
-) -> bool:
-    return not (a_ec < b_sc or b_ec < a_sc or a_er < b_sr or b_er < a_sr)
-
-
 def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, CellRect]]:
     """Return ``(name, output rectangle)`` for each pivot on *sheet*.
 
@@ -866,7 +860,12 @@ def _pivot_overlapping_range(
 ) -> tuple[str, str] | None:
     """Return ``(name, A1 block)`` of the first pivot whose output overlaps the rectangle."""
     for name, rect in _sheet_pivot_outputs(sheet):
-        if _rects_overlap(start_col, start_row, end_col, end_row, rect.left, rect.top, rect.right, rect.bottom):
+        if not (
+            end_col < rect.left
+            or rect.right < start_col
+            or end_row < rect.top
+            or rect.bottom < start_row
+        ):
             return name, format_range(rect.left, rect.top, rect.right, rect.bottom)
     return None
 
@@ -910,15 +909,14 @@ def _pivot_structure_message(
     sheet_name: str,
     pivot_name: str,
     pivot_rect: CellRect,
-    structure_type: str,
 ) -> str:
     action = "insert" if insert else "delete"
     first, end = (
-        (pivot_rect.top, pivot_rect.bottom) if structure_type == "rows" else (pivot_rect.left, pivot_rect.right)
+        (pivot_rect.top, pivot_rect.bottom) if kind == "row" else (pivot_rect.left, pivot_rect.right)
     )
     pivot_range = format_range(pivot_rect.left, pivot_rect.top, pivot_rect.right, pivot_rect.bottom)
     if insert:
-        if structure_type == "rows":
+        if kind == "row":
             place = (
                 f"Insert rows above row {first + 1}, or starting at row {end + 3}, "
                 "or delete the pivot table first with pivot_table_delete."
@@ -928,7 +926,7 @@ def _pivot_structure_message(
                 f"Insert columns left of column {index_to_column(first)}, or starting at "
                 f"column {index_to_column(end + 2)}, or delete the pivot table first with pivot_table_delete."
             )
-    elif structure_type == "rows":
+    elif kind == "row":
         # A pivot that starts on row 1 has no row above it to delete.
         if first == 0:
             place = (
@@ -3796,7 +3794,6 @@ class CellManipulator:
                         sheet_name=name,
                         pivot_name=pivot_name,
                         pivot_rect=pivot_rect,
-                        structure_type=structure_type,
                     ),
                     code="PIVOT_TABLE",
                 ) from exc
