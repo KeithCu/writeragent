@@ -105,13 +105,17 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     from types import SimpleNamespace
 
     class _FakePara:
-        def __init__(self, style: str, direct: dict[str, Any] | None = None):
+        def __init__(self, style: str, direct: dict[str, Any] | None = None, text: str = ""):
             self.style = style
             self.direct: dict[str, Any] = dict(direct or {})
             self.written: dict[str, Any] = {}
+            self.text = text
 
         def supportsService(self, svc: str) -> bool:
             return svc == "com.sun.star.text.Paragraph"
+
+        def getString(self) -> str:
+            return self.text
 
         def getPropertyStates(self, names):
             return tuple(
@@ -136,7 +140,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 self.written[name] = value
 
     hosts = (
-        host_para_props.HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
+        host_para_props.HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}, "One"),
         host_para_props.HostPara(
             "Text body",
             {
@@ -145,15 +149,16 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
                 "ParaRightMargin": 800,
                 "ParaBottomMargin": 600,
             },
+            "Two",
         ),
-        host_para_props.HostPara("Text body", {"ParaWidows": 4}),
+        host_para_props.HostPara("Text body", {"ParaWidows": 4}, "Three"),
     )
 
     # 1. Equal counts: one-to-one mapping, explicit data-lo-para wins, non-stamped direct
     # value from content is kept, stamped value is overwritten, style-changed slot is skipped.
-    p0 = _FakePara("Text body")
-    p1 = _FakePara("Text body", {"ParaLeftMargin": 2000, "ParaRightMargin": 300, "ParaBottomMargin": 100})
-    p2 = _FakePara("Heading 1")
+    p0 = _FakePara("Text body", text="One")
+    p1 = _FakePara("Text body", {"ParaLeftMargin": 2000, "ParaRightMargin": 300, "ParaBottomMargin": 100}, "Two")
+    p2 = _FakePara("Heading 1", text="Three")
     html = (
         '<p data-lo-style="Textbody">One</p>'
         '<p data-lo-style="Textbody" data-lo-para="margin-left:2cm">Two</p>'
@@ -218,14 +223,18 @@ def test_restore_host_para_props_clears_stamped_values():
             return prop in self._names
 
     class _FakePara:
-        def __init__(self, style: str, direct: dict[str, Any] | None = None):
+        def __init__(self, style: str, direct: dict[str, Any] | None = None, text: str = ""):
             self.style = style
             self.direct: dict[str, Any] = dict(direct or {})
             self.written: dict[str, Any] = {}
             self.reset: list[str] = []
+            self.text = text
 
         def supportsService(self, svc: str) -> bool:
             return svc == "com.sun.star.text.Paragraph"
+
+        def getString(self) -> str:
+            return self.text
 
         def getPropertySetInfo(self) -> _Info:
             return _Info(set(self.direct) | {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"})
@@ -478,3 +487,124 @@ def test_imported_para_props_excludes_break_and_page_desc():
         "WritingMode": 1,
     }
     assert imported_para_props(None) == {}
+
+
+def test_restore_host_para_props_pairs_surviving_lines_when_count_changes():
+    """When counts differ, surviving lines keep their host props and a new line gets none."""
+    from types import SimpleNamespace
+
+    class _FakePara:
+        def __init__(self, style: str, text: str, direct: dict[str, Any] | None = None):
+            self.style = style
+            self.text = text
+            self.direct: dict[str, Any] = dict(direct or {})
+            self.written: dict[str, Any] = {}
+
+        def supportsService(self, svc: str) -> bool:
+            return svc == "com.sun.star.text.Paragraph"
+
+        def getString(self) -> str:
+            return self.text
+
+        def getPropertyStates(self, names):
+            return tuple(
+                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
+                for n in names
+            )
+
+        def getPropertyValues(self, names):
+            return tuple(self.direct[n] for n in names)
+
+        def getPropertyValue(self, name: str):
+            if name == "ParaStyleName":
+                return self.style
+            if name == "FillStyle":
+                return SimpleNamespace(value="NONE")
+            return self.direct.get(name)
+
+        def setPropertyValues(self, names: Sequence[str], values: Sequence[Any]) -> None:
+            for name, value in zip(names, values):
+                self.direct[name] = value
+                self.written[name] = value
+
+    hosts = (
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 400}, "Contract 12\tPage 1"),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 800}, "Confidential"),
+    )
+
+    # Add a line at the end: the page-number line still matches when the new field reads as 0.
+    end0 = _FakePara("Footer", "Contract 12\tPage 0")
+    end1 = _FakePara("Footer", "Confidential")
+    end2 = _FakePara("Footer", "Added")
+    _run_restore(
+        [end0, end1, end2],
+        hosts,
+        "<p>Contract 12\tPage 0</p><p>Confidential</p><p>Added</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert end0.written == {"ParaLeftMargin": 400}
+    assert end1.written == {"ParaLeftMargin": 800}
+    assert end2.written == {}
+
+    # Add a line at the start: the first old line still finds its partner.
+    start0 = _FakePara("Footer", "Added")
+    start1 = _FakePara("Footer", "Contract 12\tPage 0")
+    start2 = _FakePara("Footer", "Confidential")
+    _run_restore(
+        [start0, start1, start2],
+        hosts,
+        "<p>Added</p><p>Contract 12\tPage 0</p><p>Confidential</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert start0.written == {}
+    assert start1.written == {"ParaLeftMargin": 400}
+    assert start2.written == {"ParaLeftMargin": 800}
+
+    # Remove a line: the remaining line keeps its own props.
+    kept = _FakePara("Footer", "Confidential")
+    _run_restore(
+        [kept],
+        hosts,
+        "<p>Confidential</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert kept.written == {"ParaLeftMargin": 800}
+
+    # One line with a page number, then a second line added.
+    one = (host_para_props.HostPara("Footer", {"ParaLeftMargin": 400}, "Contract 12\tPage 1"),)
+    first = _FakePara("Footer", "Contract 12\tPage ")
+    second = _FakePara("Footer", "Added")
+    _run_restore(
+        [first, second],
+        one,
+        "<p>Contract 12\tPage </p><p>Added</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert first.written == {"ParaLeftMargin": 400}
+    assert second.written == {}
+
+    # Empty paragraphs pair only between matching lines, not with the inserted line.
+    empty_hosts = (
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 400}, "Keep"),
+        host_para_props.HostPara("Footer", {"ParaWidows": 3}, ""),
+        host_para_props.HostPara("Footer", {"ParaLeftMargin": 800}, "Tail"),
+    )
+    e0 = _FakePara("Footer", "Added")
+    e1 = _FakePara("Footer", "Keep")
+    e2 = _FakePara("Footer", "")
+    e3 = _FakePara("Footer", "Tail")
+    _run_restore(
+        [e0, e1, e2, e3],
+        empty_hosts,
+        "<p>Added</p><p>Keep</p><p></p><p>Tail</p>",
+        stamped={},
+        first_host_kept=False,
+    )
+    assert e0.written == {}
+    assert e1.written == {"ParaLeftMargin": 400}
+    assert e2.written == {"ParaWidows": 3}
+    assert e3.written == {"ParaLeftMargin": 800}

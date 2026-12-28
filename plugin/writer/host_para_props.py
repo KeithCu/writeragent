@@ -19,6 +19,7 @@ StarWriter import engine in ``html_import``. This module does not import
 
 from __future__ import annotations
 
+import difflib
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from plugin.doc.compound_undo import ControllerLock
@@ -185,10 +186,11 @@ def reset_para_props_preserving_siblings(
 
 
 class HostPara(NamedTuple):
-    """Paragraph style and direct paragraph properties of one paragraph a block write replaces."""
+    """Paragraph style, direct paragraph properties, and text of one paragraph a block write replaces."""
 
     style: str
     props: dict[str, Any]
+    text: str = ""
 
 
 def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
@@ -201,7 +203,7 @@ def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
 
 
 def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | None, ...]:
-    """Style and direct paragraph properties for each element in *elements*; None for a table."""
+    """Style, direct paragraph properties, and text for each element in *elements*; None for a table."""
     hosts: list[HostPara | None] = []
     names: tuple[str, ...] = ()
     for el in elements:
@@ -210,7 +212,9 @@ def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | N
             continue
         if not names:
             names = supported_para_names(el, HOST_PARA_PROPERTIES)
-        hosts.append(HostPara(el.getPropertyValue("ParaStyleName"), direct_para_values(el, names)))
+        hosts.append(
+            HostPara(el.getPropertyValue("ParaStyleName"), direct_para_values(el, names), el.getString())
+        )
     return tuple(hosts)
 
 
@@ -249,8 +253,9 @@ def restore_host_para_props(
     takes ``hosts[0]`` and every later element is unmapped: no old paragraph's properties
     come back to it, and any *stamped* values it did not ask for are cleared so it shows its
     paragraph style's own values. When *first_host_kept* is false (such as ``full_document``
-    or header/footer rewrites, which clear the region first), a count mismatch changes
-    nothing.
+    or header/footer rewrites, which clear the region first) and the counts differ, old and
+    new paragraphs are paired by text so a surviving line keeps its direct layout. A new
+    line with no old partner stays unmapped.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -282,7 +287,7 @@ def restore_host_para_props(
         unmapped = HostPara("", {})
         pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
     else:
-        return
+        pairs = _pair_hosts_when_count_differs(elems, hosts)
     block_records = html_import_styles.extract_block_lo_styles(content).records
     # Read before the block below turns recording off.
     recording = record_changes.is_recording_changes(model)
@@ -361,6 +366,68 @@ def restore_host_para_props(
                 else:
                     writes[name] = value
             set_para_props(para, writes)
+
+
+def _match_para_text(text: str) -> str:
+    """Text used to pair paragraphs when counts differ.
+
+    Digits are dropped so a page-number field that reads as ``1`` on the snapshot
+    still matches the same line when the imported field reads as ``0`` or empty.
+    A line that is only a page number keeps a ``#`` key so it can still pair.
+    """
+    compact = " ".join("".join(ch for ch in text if not ch.isdigit()).split())
+    if compact:
+        return compact
+    if any(ch.isdigit() for ch in text):
+        return "#"
+    return ""
+
+
+def _pair_hosts_when_count_differs(
+    elems: Sequence[Any],
+    hosts: Sequence[HostPara | None],
+) -> list[tuple[Any, HostPara | None]]:
+    """Pair imported elements with old hosts by paragraph text when the counts differ.
+
+    Non-empty lines match through ``difflib``. A same-length ``replace`` still pairs a
+    line whose wording changed. Empty paragraphs pair only in the gaps between those
+    matched lines, because every empty paragraph has the same text. An inserted line
+    stays unmapped.
+    """
+    old_keys = [_match_para_text("" if host is None else host.text) for host in hosts]
+    new_keys = [
+        _match_para_text(el.getString()) if supports_service(el, "com.sun.star.text.Paragraph") else ""
+        for el in elems
+    ]
+    pairs: list[tuple[Any, HostPara | None]] = [(el, None) for el in elems]
+    anchors: list[tuple[int, int]] = []
+    for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes():
+        # "replace" with as many lines on both sides: a changed word.
+        if op == "equal" or (op == "replace" and a2 - a1 == b2 - b1):
+            for k in range(a2 - a1):
+                old_key = old_keys[a1 + k]
+                new_key = new_keys[b1 + k]
+                if not old_key or not new_key:
+                    continue
+                pairs[b1 + k] = (elems[b1 + k], hosts[a1 + k])
+                anchors.append((a1 + k, b1 + k))
+    # Empty paragraphs share one key, so pair them only between lines that already matched.
+    if anchors:
+        bounds = [(-1, -1), *anchors, (len(hosts), len(elems))]
+        for (old_lo, new_lo), (old_hi, new_hi) in zip(bounds, bounds[1:]):
+            old_empty = [
+                idx
+                for idx in range(old_lo + 1, old_hi)
+                if hosts[idx] is not None and not old_keys[idx]
+            ]
+            new_empty = [
+                idx
+                for idx in range(new_lo + 1, new_hi)
+                if supports_service(elems[idx], "com.sun.star.text.Paragraph") and not new_keys[idx]
+            ]
+            for old_idx, new_idx in zip(old_empty, new_empty):
+                pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    return pairs
 
 
 def _style_values(model: Any, style_name: str, names: tuple[str, ...]) -> dict[str, Any]:
