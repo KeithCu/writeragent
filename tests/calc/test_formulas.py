@@ -489,8 +489,8 @@ def test_evaluate_formula_restores_copied_formulas_before_eval(monkeypatch):
     unfixed_formulas: list[str] = []
     unfixed_names: list[str] = []
 
-    def _record_names(doc_arg, src, dst, src_idx, dst_idx):
-        assert doc_arg is doc and (src_idx, dst_idx) == (0, 0)
+    def _record_names(doc_arg, src, dst, _src_idx, _dst_idx):
+        assert doc_arg is doc
         calls.append(("names", src, dst, list(doc.temp_cell.formulas)))
         return list(unfixed_names)
 

@@ -23,8 +23,9 @@ Provides built-in Calc function discovery and arbitrary formula pre-evaluation t
 copied sheet-local named ranges and formula references shifted by the copy,
 writes the formula at a bare cell coordinate on the copy (a sheet prefix is not
 followed, and a defined name is rejected), reads the result (temporarily
-enabling AutoCalc if off so the cell is calculated without recalculating dirty
-formulas on live sheets), and removes the copy in a ``finally``. An empty
+enabling AutoCalc if off so the cell is calculated; only the live cells this
+formula reads and ``==`` forced formulas are recalculated, while other dirty
+live formulas stay as they are), and removes the copy in a ``finally``. An empty
 scratch sheet would evaluate ``=A1+B1`` to 0.
 """
 
@@ -227,7 +228,8 @@ class EvaluateFormula(ToolCalcErrorBase):
                 dst_idx = int(sheet.getRangeAddress().Sheet)
                 # ScDocument::CopyTab (sc/source/core/data/documen2.cxx:932-937) shifts relative
                 # cross-sheet references by the copy distance, so without restoring sheet-local
-                # named ranges and formulas first the result can differ from the live sheet.
+                # named ranges and formulas first an unrestored =Src.A1 reads the next sheet along
+                # and the result differs from the live sheet.
                 unfixed = restore_copied_named_ranges(doc, active_sheet, sheet, active_idx, dst_idx)
                 unfixed.extend(restore_copied_formulas(active_sheet, sheet))
                 result = self._evaluate_on_copy(doc, sheet, col, row, formula_string, cell_address)
@@ -271,9 +273,11 @@ class EvaluateFormula(ToolCalcErrorBase):
             return self._tool_error(f"Invalid cell context address '{cell_address}': {e}", code="INVALID_PARAM")
 
         # With AutoCalc off, setFormula leaves the cell uncalculated (value 0, Error 0).
-        # Turning it on only while writing and reading this cell avoids doc.calculate(),
-        # which would also recalculate dirty formulas on live sheets; ScDocument::SetAutoCalc
-        # (sc/source/core/data/documen7.cxx:602-613) runs CalcFormulaTree(true) only for forced formulas.
+        # Turning it on only while writing and reading this cell avoids doc.calculate();
+        # only the live cells this formula reads (ScFormulaCell::NeedsInterpret,
+        # sc/inc/formulacell.hxx:440-452) and == forced formulas (ScDocument::SetAutoCalc,
+        # sc/source/core/data/documen7.cxx:602-613; sc/source/core/tool/compiler.cxx:5150-5151)
+        # are recalculated, while other dirty live formulas stay as they are.
         was_auto_calc = bool(doc.isAutomaticCalculationEnabled())
         if not was_auto_calc:
             doc.enableAutomaticCalculation(True)

@@ -343,17 +343,27 @@ def test_evaluate_formula(ctx, doc):
     if hasattr(doc, "isModified"):
         assert doc.isModified() == was_modified, f"isModified changed from {was_modified} to {doc.isModified()}"
 
-    # With AutoCalc off, evaluate_formula still calculates the copy without recalculating
-    # dirty live cells or changing isAutomaticCalculationEnabled / isModified.
+    # With AutoCalc off, evaluate_formula still calculates the copy; only the live cells
+    # the formula reads (and == forced formulas) recalculate, while other dirty live cells
+    # and isAutomaticCalculationEnabled / isModified stay unchanged.
     active_sheet.getCellByPosition(0, 0).setValue(10.0)
     active_sheet.getCellByPosition(1, 0).setValue(20.0)
     active_sheet.getCellByPosition(2, 0).setFormula("=A1+B1")
+    src_sheet = sheets.getByName("Src")
+    src_sheet.getCellByPosition(0, 0).setValue(1.0)
+    src_sheet.getCellByPosition(2, 0).setFormula("=A1*10")  # C1
+    src_sheet.getCellByPosition(3, 0).setFormula("=A1*7")   # D1
     doc.calculate()
     assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+    assert src_sheet.getCellByPosition(2, 0).getValue() == 10.0
+    assert src_sheet.getCellByPosition(3, 0).getValue() == 7.0
     doc.enableAutomaticCalculation(False)
     try:
         active_sheet.getCellByPosition(0, 0).setValue(100.0)
+        src_sheet.getCellByPosition(0, 0).setValue(5.0)
         assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+        assert src_sheet.getCellByPosition(2, 0).getValue() == 10.0
+        assert src_sheet.getCellByPosition(3, 0).getValue() == 7.0
         doc.setModified(False)
         res_ac_sum = eval_tool.execute(tctx, formula="=A1+B1", cell="E1")
         assert res_ac_sum.get("status") == "ok", f"evaluate_formula AutoCalc off failed: {res_ac_sum}"
@@ -361,8 +371,12 @@ def test_evaluate_formula(ctx, doc):
         res_ac_err = eval_tool.execute(tctx, formula="=1/0", cell="E1")
         assert res_ac_err.get("status") == "error" and res_ac_err.get("code") == "CALC_ERROR"
         assert res_ac_err.get("error_code") == 532
+        res_ac_other = eval_tool.execute(tctx, formula="=Src.C1", cell="E1")
+        assert res_ac_other.get("status") == "ok", f"evaluate_formula other-sheet AutoCalc off failed: {res_ac_other}"
+        assert res_ac_other.get("result") == 50.0, f"Expected 50.0, got {res_ac_other.get('result')}"
         assert doc.isAutomaticCalculationEnabled() is False
         assert doc.isModified() is False
         assert active_sheet.getCellByPosition(2, 0).getValue() == 30.0
+        assert src_sheet.getCellByPosition(3, 0).getValue() == 7.0
     finally:
         doc.enableAutomaticCalculation(True)
