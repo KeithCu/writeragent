@@ -3813,6 +3813,15 @@ CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = (
 def reset_basic_calc(ctx: Any, doc: Any) -> None:
     """Reset *doc* to an empty Calc workbook and rebuild the basic three-sheet fixture."""
     reset_native_doc(doc, "calc", ctx)
+    # clearContents only touches the used area (ScCellRangesBase::clearContents,
+    # sc/source/ui/unoobj/cellsuno.cxx:1682-1693), so a rule on a cell outside that
+    # area stays on the reused sheet until XConditionalFormats.removeByID
+    # (sc/source/ui/unoobj/condformatuno.cxx:363-367).
+    sheets = doc.getSheets()
+    for idx in range(sheets.getCount()):
+        formats = sheets.getByIndex(idx).ConditionalFormats
+        for fmt_id in [int(fmt.getPropertyValue("ID")) for fmt in formats.getConditionalFormats()]:
+            formats.removeByID(fmt_id)
     build_basic_document(ctx, doc)
 
 

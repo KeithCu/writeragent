@@ -157,7 +157,7 @@ What a storm still does:
 
 ## Extending it
 
-**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event and is not in one of the `NON_EVENT_*` sets (those cover fields and methods only; a new cell operation always needs an event). Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
+**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event and is not in one of the `NON_EVENT_*` sets (those cover fields and methods only; a new cell operation always needs an event). Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `test_chain_goes_quiet_before_pool_execute_after_session_loss` fails if the `(empties_session, pool_execute)` exclusion is removed. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
 
 **A planted mistake.** Wrap a run in `planted(owner, "method", "old line", "broken line")` and expect an `OrderFailure` that matches the check it should trip. The old text must occur exactly once in the method. Pass `respect_env=False` to `run_orders`, so that `WRITERAGENT_COMPUTE_SEED` doesn't break the test.
 
@@ -201,7 +201,7 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, `planted`, `record_started_pids`, and `kill_live_pids` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report (including the seed when pytest times out), `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
 | [`acp_sim.py`](../../tests/harness/acp_sim.py) | the pretend ACP agent CLI and its pipes, and the checks after each ACP order run |
 | [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |

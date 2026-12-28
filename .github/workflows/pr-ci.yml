@@ -170,7 +170,14 @@ jobs:
         if: ${{ inputs.test_mock_sidebar != true }}
         timeout-minutes: 20
         # TYPECHECK_FULL=1 is required: make typecheck ignores CI=true, so PR CI must ask for the full run.
-        run: TYPECHECK_FULL=1 make typecheck
+        run: |
+          TYPECHECK_FULL=1 make typecheck
+          if [ -x .venv/bin/python ]; then
+            PY=.venv/bin/python
+          else
+            PY=.venv/Scripts/python.exe
+          fi
+          "$PY" scripts/generate_open_index.py --check
 
       - name: Run unit tests (Pytest)
         if: ${{ inputs.test_mock_sidebar != true }}

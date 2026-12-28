@@ -196,7 +196,11 @@ def run_orders(
         run = OrderRun(seed=seed)
         try:
             scenario(run)
-        except Exception as exc:
+        except BaseException as exc:
+            # pytest-timeout ends the test with pytest.fail, which raises Failed.
+            # Failed is a BaseException, so Exception alone would drop the seed.
+            if not isinstance(exc, Exception) and type(exc).__name__ != "Failed":
+                raise
             msg = (
                 f"Order failed on seed={seed}\n"
                 f"Failed check: {type(exc).__name__}: {exc}\n"
