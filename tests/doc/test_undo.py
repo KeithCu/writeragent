@@ -297,6 +297,24 @@ def test_undo_without_undo_manager_reports_error():
     assert res["code"] == "TOOL_EXECUTION_ERROR"
 
 
+def test_calc_undo_keeps_user_is_typing_code():
+    from plugin.doc.undo import Undo
+    from plugin.framework.errors import CalcError
+    from plugin.tests.testing_utils import mark_calc
+
+    um = MagicMock()
+    um.isUndoPossible.return_value = True
+    doc = mark_calc(MagicMock())
+    doc.getUndoManager.return_value = um
+    ctx = MagicMock()
+    ctx.doc = doc
+    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment.", code="USER_IS_TYPING")
+    with patch("plugin.calc.calc_utils.refuse_while_user_types", side_effect=err), pytest.raises(CalcError) as raised:
+        Undo().execute(ctx)
+    assert raised.value.code == "USER_IS_TYPING"
+    um.undo.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("tool_name", "count_key", "method_name"),
     [
@@ -394,3 +412,50 @@ def test_undo_skips_slide_sorter_guard_for_non_impress():
     ):
         assert Undo().execute(ctx, steps=1)["undone"] == 1
     show_first.assert_not_called()
+
+
+def test_calc_undo_restores_the_prior_selection():
+    from plugin.doc.undo import Undo
+    from plugin.tests.testing_utils import mark_calc
+
+    saved = object()
+    sheet = object()
+    controller = MagicMock()
+    controller.getActiveSheet.return_value = sheet
+    controller.getSelection.return_value = saved
+    um = MagicMock()
+    um.isUndoPossible.return_value = True
+    um.isRedoPossible.return_value = False
+    um.getCurrentUndoActionTitle.return_value = "Typing: x"
+    doc = mark_calc(MagicMock())
+    doc.getUndoManager.return_value = um
+    doc.getCurrentController.return_value = controller
+    ctx = MagicMock()
+    ctx.doc = doc
+    with patch("plugin.calc.calc_utils.refuse_while_user_types"):
+        res = Undo().execute(ctx)
+    assert res["status"] == "ok" and res["undone"] == 1
+    controller.select.assert_called_with(saved)
+
+
+def test_writer_undo_restores_the_prior_selection():
+    from plugin.doc.undo import Undo
+    from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
+
+    saved = MagicMock()
+    saved.supportsService.return_value = False
+    controller = MagicMock()
+    controller.getSelection.return_value = saved
+    um = MagicMock()
+    um.isUndoPossible.return_value = True
+    um.isRedoPossible.return_value = False
+    um.getCurrentUndoActionTitle.return_value = "Typing: x"
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == TEXT_DOCUMENT_SERVICE
+    doc.getUndoManager.return_value = um
+    doc.getCurrentController.return_value = controller
+    ctx = MagicMock()
+    ctx.doc = doc
+    res = Undo().execute(ctx)
+    assert res["status"] == "ok" and res["undone"] == 1
+    controller.select.assert_called_with(saved)
