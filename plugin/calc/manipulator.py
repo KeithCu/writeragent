@@ -1190,7 +1190,7 @@ def check_editable(doc: Any, *, cell_range: Any = None, allow_unlocked: bool = T
         target_sheet = cell_range.getSpreadsheet()
         if target_sheet.isProtected() and (not allow_unlocked or range_has_locked_cell(cell_range)):
             name = target_sheet.getName()
-            detail = " and the target range has locked cells" if allow_unlocked else ""
+            detail = f" and the target range {cell_range.AbsoluteName} has locked cells" if allow_unlocked else ""
             raise CalcError(
                 f"Sheet '{name}' is protected{detail}. "
                 "Ask the user before unprotecting it with sheet_protect.",
