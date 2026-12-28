@@ -32,9 +32,9 @@ marked one by one fails in PR CI until it is listed there.
 nightly `roundtrip-full` job runs. Run one matrix op directly with
 `WRITERAGENT_ROUNDTRIP_FULL=1 uno-probe.sh test_roundtrip_uno.py::<test>`. `PYTEST_TIER=all|nightly`
 overrides only pytest, and `WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests.
-Because `make test` calls `test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh` and `make test-uno-full`
-runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest` uses both unless
-`PYTEST_TIER` is set.
+Because `make test` calls `test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh`
+and `make test-uno-full` runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest`
+uses both unless `PYTEST_TIER` is set.
 Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.
 
 **The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on

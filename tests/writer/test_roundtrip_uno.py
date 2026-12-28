@@ -1580,8 +1580,12 @@ SESSION_REJECT_XFAILS: dict[tuple[str, RecordOp], Xfail] = {
     key: mark for key, mark in REJECT_XFAILS.items() if mark not in _ODT_ONLY_REJECTS
 }
 SESSION_REJECT_XFAILS[("word_content_controls_docx", "record_paragraph")] = _REJECT_PARA_STYLE
+# The baseline is a reloaded ODT, and LibreOffice does not save the chapter numbering of the
+# "Clause" style to ODT (bSuppressListStyle, xmloff/source/style/styleexp.cxx), so the baseline has
+# no clause numbers. The diff therefore lists the numbers the live document keeps. The lost number
+# (body[11], "2.3") is empty on both sides and does not appear in it.
 SESSION_REJECT_XFAILS[("corpus_contract_docx", "record_paragraph")] = Xfail(
-    "after an ODT save, live Reject All of recorded paragraph writes on the redlined contract drops clause heading numbers",
+    "after an ODT save, live Reject All of a recorded rewrite of clause 2.3 on the redlined contract drops its number",
     "ListLabelString",
 )
 

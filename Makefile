@@ -795,7 +795,7 @@ test-roundtrip:
 # Other UNO suites using @roundtrip (test_roundtrip_uno.py runs separately in test-roundtrip so its
 # unrecorded matrix duration does not skew packing). --tier all also covers @roundtrip tests marked nightly=True.
 # Explicit --workers 3 because the timeouts in .github/workflows/nightly-uno.yml assume 3 workers.
-ROUNDTRIP_SUITES = $(shell git grep -lw '^@roundtrip' -- 'tests/**/test_*_uno.py' ':!tests/writer/test_roundtrip_uno.py')
+ROUNDTRIP_SUITES = $(shell git grep --untracked -lw '^@roundtrip' -- 'tests/**/test_*_uno.py' ':!tests/writer/test_roundtrip_uno.py')
 test-roundtrip-suites: proxy-stubs _check-lo-python
 	$(if $(strip $(ROUNDTRIP_SUITES)),WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --tier all --workers 3 $(ROUNDTRIP_SUITES),$(error No @roundtrip test files found))
 
