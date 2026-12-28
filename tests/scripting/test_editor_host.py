@@ -143,9 +143,9 @@ def test_editor_save_exception_sends_error_frame():
     assert sent and sent[0]["type"] == "error"
     assert "document disposed" in sent[0]["message"]
     assert "RuntimeError" in sent[0]["traceback"]
-    assert state.pending_load is pending_load
-    assert state.pending_on_save is pending_on_save
-    assert state.pending_on_closed is pending_on_closed
+    assert state.pending_load is None
+    assert state.pending_on_save is None
+    assert state.pending_on_closed is None
 
 
 def test_editor_save_error_send_failure_stays_in_dispatch():
@@ -345,13 +345,16 @@ def test_launch_monaco_editor_spawns_when_not_running():
                 with patch.object(launch_mod, "run_in_background") as mock_bg:
                     with patch.object(pe, "wait_for_ready", return_value=True):
                         with patch.object(pe, "start", side_effect=lambda p: setattr(pe, "_proc", p)) as mock_start:
-                            load_message = {"type": "load", "mode": "run_script", "run_script_doc": mock_doc, "script_name": "demo"}
-                            ok = launch_mod.launch_monaco_editor(
-                                ctx,
-                                exe="/venv/bin/python",
-                                load_message=load_message,
-                                on_save=MagicMock(),
-                            )
+                            with patch.object(launch_mod, "get_user_scripts", return_value={"demo": "print(1)"}):
+                                with patch.object(launch_mod, "build_xdl_script_picker_state", return_value={}):
+                                    with patch.object(launch_mod, "resolve_run_script_selection", return_value=("demo", "print(1)")):
+                                        load_message = {"type": "load", "mode": "run_script", "run_script_doc": mock_doc, "script_name": "demo"}
+                                        ok = launch_mod.launch_monaco_editor(
+                                            ctx,
+                                            exe="/venv/bin/python",
+                                            load_message=load_message,
+                                            on_save=MagicMock(),
+                                        )
 
         assert ok is True
         mock_bg.assert_called_once_with(launch_mod.warm_venv_worker, name="warm-venv-worker", dedicated=False)
@@ -360,6 +363,7 @@ def test_launch_monaco_editor_spawns_when_not_running():
         sent = pe.send.call_args[0][0]
         assert sent["type"] == "load"
         assert sent["mode"] == "run_script"
+        assert sent["code"] == "print(1)"
         assert sent["session_id"]
         assert sent["target"]["script_name"] == "demo"
         assert "run_script_doc" not in sent
@@ -1408,6 +1412,170 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     editor._dispatch_incoming({"type": "save", "session_id": "sid3", "code": "x = 3"})
     assert sent[0]["type"] == "error"
     assert "load_follows" not in sent[0]
+    assert state3.pending_load is None
+
+    # A raising non-run save callback also clears pending_load so a later save does not jump.
+    sent.clear()
+    activated.clear()
+    calls = {"n": 0}
+
+    def _raise_then_ok(*_a):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("save boom")
+        return {"type": "saved", "ok": True}
+
+    state4 = launch_mod.EditorSessionState(
+        "sid4",
+        "calc_cell",
+        {"cell_address": "A4"},
+        on_save=_raise_then_ok,
+    )
+    state4.pending_load = {"type": "load", "mode": "calc_cell", "code": "next4"}
+    state4.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    editor.register_session(state4)
+    editor._dispatch_incoming({"type": "save", "session_id": "sid4", "code": "x = 4", "action": "save"})
+    assert sent[0]["type"] == "error"
+    assert state4.pending_load is None
+    editor._dispatch_incoming({"type": "save", "session_id": "sid4", "code": "x = 5", "action": "save"})
+    assert sent[1]["type"] == "saved"
+    assert "load_follows" not in sent[1]
+    assert activated == []
+
+
+@pytest.mark.parametrize("kind", ["save_script", "delete_script"])
+def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
+    editor = PersistentEditor()
+    editor.ctx = MagicMock()
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    state = launch_mod.EditorSessionState("sid1", "run_script", {"script_name": "S1"})
+    editor.register_session(state)
+    sent: list[dict] = []
+    editor.send = lambda message, *, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    # 1. Normal scripts_list reply echoes request as reply_to.
+    monkeypatch.setattr(
+        launch_mod,
+        "handle_editor_script_message",
+        lambda *_a, **kw: kw["send"]({"type": "scripts_list", "sections": [], "status_ok_text": "Ok"}),
+    )
+    editor._dispatch_incoming({"type": kind, "session_id": "sid1", "name": "S1", "request": 4})
+    assert sent[-1]["type"] == "scripts_list"
+    assert sent[-1]["reply_to"] == 4
+
+    # 2. Exception inside picker handler sends error frame with reply_to.
+    monkeypatch.setattr(
+        launch_mod,
+        "handle_editor_script_message",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("picker boom")),
+    )
+    editor._dispatch_incoming({"type": kind, "session_id": "sid1", "name": "S1", "request": 5})
+    assert sent[-1]["type"] == "error"
+    assert sent[-1]["reply_to"] == 5
+
+    # 3. Marshal timeout sends error frame with reply_to.
+    editor.executor.call.side_effect = TimeoutError("timed out")
+    editor._dispatch_incoming({"type": kind, "session_id": "sid1", "name": "S1", "request": 6})
+    assert sent[-1]["type"] == "error"
+    assert sent[-1]["reply_to"] == 6
+
+
+def test_launch_rereads_run_script_after_unsaved_question(monkeypatch):
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    closed: list[str] = []
+    old_state = launch_mod.EditorSessionState(
+        "sid-old",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("old"),
+    )
+    old_state.dirty = True
+    pe.register_session(old_state)
+    sent: list[dict] = []
+    pe.send = MagicMock(side_effect=lambda msg, **_kw: (
+        pe._dispatch_incoming({"type": "flushed", "seq": msg.get("seq")})
+        if msg.get("type") == "flush"
+        else sent.append(dict(msg))
+    ))
+    monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {"S1": "new_code"})
+    monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda doc, scripts: {})
+    monkeypatch.setattr(launch_mod, "resolve_run_script_selection", lambda doc, st: ("S1", "new_code"))
+
+    try:
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="discard"):
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={
+                    "type": "load",
+                    "mode": "run_script",
+                    "code": "stale_code",
+                    "selected_script_name": "S1",
+                    "script_name": "S1",
+                    "run_script_doc": object(),
+                },
+                on_save=MagicMock(),
+            )
+        assert ok is True
+        assert closed == ["old"]
+        assert sent[-1]["type"] == "load"
+        assert sent[-1]["code"] == "new_code"
+        assert sent[-1]["selected_script_name"] == "S1"
+    finally:
+        _reset_persistent_editor()
+
+
+def test_launch_reread_failure_leaves_existing_session_open(monkeypatch):
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    closed: list[str] = []
+    old_state = launch_mod.EditorSessionState(
+        "sid-old",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("old"),
+    )
+    old_state.dirty = True
+    pe.register_session(old_state)
+    pe.send = MagicMock(side_effect=_answer_flush(pe))
+    monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {})
+    monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda doc, scripts: {})
+    monkeypatch.setattr(
+        launch_mod,
+        "resolve_run_script_selection",
+        lambda *_a: (_ for _ in ()).throw(RuntimeError("read failed")),
+    )
+
+    try:
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="discard"):
+            with pytest.raises(RuntimeError, match="read failed"):
+                launch_mod.launch_monaco_editor(
+                    MagicMock(),
+                    exe="/venv/bin/python",
+                    load_message={
+                        "type": "load",
+                        "mode": "run_script",
+                        "code": "stale_code",
+                        "run_script_doc": object(),
+                    },
+                    on_save=MagicMock(),
+                )
+        assert closed == []
+        assert pe.focused() is old_state
+        assert pe._proc is proc
+        assert launch_mod._REPLACE_CONFIRMED not in old_state.extra
+    finally:
+        _reset_persistent_editor()
 
 
 @pytest.mark.parametrize("fail_at", ["resolve", "activate"])
