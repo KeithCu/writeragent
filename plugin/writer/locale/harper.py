@@ -202,8 +202,7 @@ class HarperRuntime:
     start_failure_message: str
     start_failure_shown: bool
     start_failures: int
-    missed_lint: bool
-    last_none_at: float
+    last_none_at: float | None
     _miss_lock: threading.Lock
     _proofread_timer: DeadlineThread | None
 
@@ -217,8 +216,9 @@ class HarperRuntime:
         self.start_failure_message = ""
         self.start_failure_shown = False
         self.start_failures = 0
-        self.missed_lint = False
-        self.last_none_at = 0.0
+        self.last_none_at = None
+        # A lint worker can hold lock for up to 15 s; note_missed_lint runs on Writer's
+        # proofreading thread, or on the UI thread for the spelling dialog, so it must not wait.
         self._miss_lock = threading.Lock()
         self._proofread_timer = None
 
@@ -249,8 +249,6 @@ class HarperRuntime:
             self.start_failure_message = ""
             self.start_failure_shown = False
             self.start_failures = 0
-            self.missed_lint = False
-            self.last_none_at = 0.0
         finally:
             self.lock.release()
         for client in clients:
@@ -537,7 +535,6 @@ class HarperRuntime:
     def note_missed_lint(self) -> None:
         """Record a walk that got None and restart the wait before PROOFREAD_AGAIN."""
         with self._miss_lock:
-            self.missed_lint = True
             self.last_none_at = time.monotonic()
             self._arm_proofread_timer_locked(_HARPER_PROOFREAD_AGAIN_DELAY_SEC)
 
@@ -549,54 +546,41 @@ class HarperRuntime:
         old, because Writer is often still finishing that walk.
         """
         with self._miss_lock:
-            missed = self.missed_lint
-            last_none_at = self.last_none_at
-        if not missed:
-            _schedule_proofread_again()
+            missed = self.last_none_at is not None
+        if missed:
+            self._broadcast_missed_proofread_if_ready()
             return
-        remaining = _HARPER_PROOFREAD_AGAIN_DELAY_SEC - (time.monotonic() - last_none_at)
-        if remaining > 0:
-            with self._miss_lock:
-                if self.missed_lint:
-                    self._arm_proofread_timer_locked(remaining)
-            return
-        self._broadcast_missed_proofread_if_ready()
+        _schedule_proofread_again()
 
     def stop_proofread_timer(self) -> None:
-        """Stop the missed-lint wait and join its dedicated thread."""
+        """Stop the missed-lint wait. DeadlineThread.stop drops the callback."""
         with self._miss_lock:
             timer = self._proofread_timer
             self._proofread_timer = None
-            self.missed_lint = False
-            self.last_none_at = 0.0
+            self.last_none_at = None
         if timer is None:
             return
         timer.stop()
-        for thread in threading.enumerate():
-            if thread.name == "harper-proofread-again":
-                thread.join(timeout=1.0)
 
     def _arm_proofread_timer_locked(self, delay: float) -> None:
         timer = self._proofread_timer
         if timer is None:
-            timer = DeadlineThread(self._on_proofread_timer, name="harper-proofread-again")
+            timer = DeadlineThread(self._broadcast_missed_proofread_if_ready, name="harper-proofread-again")
             self._proofread_timer = timer
         timer.arm(delay)
-
-    def _on_proofread_timer(self) -> None:
-        self._broadcast_missed_proofread_if_ready()
 
     def _broadcast_missed_proofread_if_ready(self) -> None:
         if not self.is_ready():
             return
         with self._miss_lock:
-            if not self.missed_lint:
+            last_none_at = self.last_none_at
+            if last_none_at is None:
                 return
-            remaining = _HARPER_PROOFREAD_AGAIN_DELAY_SEC - (time.monotonic() - self.last_none_at)
+            remaining = _HARPER_PROOFREAD_AGAIN_DELAY_SEC - (time.monotonic() - last_none_at)
             if remaining > 0:
                 self._arm_proofread_timer_locked(remaining)
                 return
-            self.missed_lint = False
+            self.last_none_at = None
         _schedule_proofread_again()
 
 
@@ -1036,20 +1020,22 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         # a give-up marker so the caller caches it in memory only (not saved
         # with the document) and moves on to sentences behind it.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
+        runtime.failed_lints[text] += 1
+        gave_up = runtime.failed_lints[text] >= _MAX_LINT_FAILURES
+        if not gave_up:
+            runtime.note_missed_lint()
         runtime.mark_idle()
         harper_ensure_ready_async(user_config_dir, bcp47)
-        runtime.failed_lints[text] += 1
-        if runtime.failed_lints[text] >= _MAX_LINT_FAILURES:
+        if gave_up:
             log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
             return {"errors": [], "gave_up": True}
-        runtime.note_missed_lint()
         return None
 
     if res is None:
+        runtime.note_missed_lint()
         submitted = harper_ensure_ready_async(user_config_dir, bcp47)
         if none_reason != "dead_client":
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
-        runtime.note_missed_lint()
         return None
     runtime.failed_lints.pop(text, None)
     return res
