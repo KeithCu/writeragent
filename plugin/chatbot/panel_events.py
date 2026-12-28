@@ -86,7 +86,8 @@ class PanelEventsController:
             self._panel._subscribe(event_bus, "http:server_started", self._on_http_server_started)
             self._panel._subscribe(event_bus, "http:server_stopped", self._on_http_server_stopped)
             self._panel._subscribe(event_bus, "http:server_failed", self._on_http_server_failed)
-            # The server starts with LibreOffice, usually before a sidebar exists.
+            self._panel._subscribe(event_bus, "mcp:tunnel_failed", self._on_http_server_failed)
+            # The server and tunnel start with LibreOffice, usually before a sidebar exists.
             self._on_http_server_failed()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
 
@@ -208,9 +209,9 @@ class PanelEventsController:
     def _on_http_server_failed(self, **kwargs: Any) -> None:
         # Weight: a top-level import would pull the HTTP server and tunnel modules
         # into the panel import.
-        from plugin.mcp_server import mcp_start_failure
+        from plugin.mcp_server import mcp_trouble
 
-        text = mcp_start_failure()
+        text = mcp_trouble()
         if text:
             self._post_server_status(text)
 

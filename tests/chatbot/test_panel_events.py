@@ -158,6 +158,7 @@ def test_subscribe_mcp_events():
     bus.subscribe.assert_any_call("mcp:request", controller._on_mcp_request, weak=True)
     bus.subscribe.assert_any_call("mcp:result", controller._on_mcp_result, weak=True)
     bus.subscribe.assert_any_call("http:server_failed", controller._on_http_server_failed, weak=True)
+    bus.subscribe.assert_any_call("mcp:tunnel_failed", controller._on_http_server_failed, weak=True)
 
 
 def test_independent_ui_restore_for_clear():
@@ -301,6 +302,7 @@ def _subscribe_with_mcp_module(monkeypatch, last_start_failure):
     tools.services = SimpleNamespace(events=bus)
     mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
     mod._last_start_failure = last_start_failure
+    mod.tunnel = None
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     with (
         patch("plugin.app.get_tools", return_value=tools),
@@ -335,6 +337,7 @@ def test_mcp_switched_off_after_failure_updates_open_and_new_sidebars(monkeypatc
     mod._services = tools.services
     mod._registry = mcp_mod.HttpRouteRegistry()
     mod._last_start_failure = ("localhost", 18765, OSError(98, "Address already in use"))
+    mod.tunnel = None
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     monkeypatch.setattr(mcp_mod, "get_config", lambda k: False if k == "mcp.mcp_enabled" else None)
     monkeypatch.setattr(mcp_mod, "reload_cors_policy_from_config", lambda: None)
@@ -360,6 +363,49 @@ def test_mcp_switched_off_after_failure_updates_open_and_new_sidebars(monkeypatc
         assert open_panel._set_status_calls == []
 
 
+def test_subscribe_after_tunnel_failure_shows_bore_failed(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+    from plugin.mcp_server.tunnel import TunnelManager
+
+    mgr = TunnelManager()
+    with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+        monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+        assert mgr.start(18765, "bore") is False
+
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+    bus = MagicMock()
+    tools = MagicMock()
+    tools.services = SimpleNamespace(events=bus)
+    mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
+    mod._last_start_failure = None
+    mod.tunnel = mgr
+    monkeypatch.setattr(mcp_mod, "_current_module", mod)
+    monkeypatch.setattr(
+        mcp_mod,
+        "get_config",
+        lambda k: {"mcp.tunnel_provider": "bore", "mcp.tunnel_enabled": True}.get(k),
+    )
+    with (
+        patch("plugin.app.get_tools", return_value=tools),
+        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+    ):
+        controller.subscribe_mcp_events()
+    assert panel.status_control.text.startswith("Public tunnel via Bore failed:")
+
+    mgr.stop()
+    later = DummyEventsPanel()
+    later._events = PanelEventsController(later)
+    with (
+        patch("plugin.app.get_tools", return_value=tools),
+        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+    ):
+        later._events.subscribe_mcp_events()
+    assert later._set_status_calls == []
+    assert later.status_control.text == "Ready"
+
+
 def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):
     import plugin.mcp_server as mcp_mod
 
@@ -370,6 +416,7 @@ def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):
     panel.status_control.setText("Sending…")
     mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
     mod._last_start_failure = ("localhost", 18765, OSError(98, "Address already in use"))
+    mod.tunnel = None
     monkeypatch.setattr(mcp_mod, "_current_module", mod)
     with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()):
         controller._on_http_server_failed()
