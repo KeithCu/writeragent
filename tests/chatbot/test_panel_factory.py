@@ -1484,6 +1484,69 @@ def test_setup_sessions_session_url_write_failure_keeps_new_id(tmp_path):
     assert props["WriterAgentSessionID"] == new_id
 
 
+class _DirtyingChatDoc:
+    """Document whose session-property writes mark it modified."""
+
+    def __init__(self, *, url: str = "", modified: bool = False) -> None:
+        self.url = url
+        self._modified = modified
+        self.props: dict[str, str] = {}
+
+    def getURL(self) -> str:
+        return self.url
+
+    def isModified(self) -> bool:
+        return self._modified
+
+    def setModified(self, modified: bool) -> None:
+        self._modified = bool(modified)
+
+
+def _setup_sessions_on_dirtying_doc(doc: _DirtyingChatDoc) -> None:
+    from unittest.mock import MagicMock, patch
+
+    el = _thin_panel_element()
+    el.ctx = object()
+
+    def _get(_model, name, default=None):
+        return doc.props.get(name, default)
+
+    def _set(_model, name, value):
+        doc.props[name] = str(value)
+        doc.setModified(True)
+        return True
+
+    with (
+        patch("plugin.chatbot.panel_factory.get_chat_system_prompt_for_document", return_value="SEEDED"),
+        patch("plugin.chatbot.panel_factory.get_document_property", side_effect=_get),
+        patch("plugin.chatbot.panel_factory.set_document_property", side_effect=_set),
+        patch("plugin.chatbot.chat_session.ChatSession", return_value=MagicMock()),
+    ):
+        el._setup_sessions(doc, "")
+
+
+def test_setup_sessions_leaves_a_clean_document_unmodified() -> None:
+    doc = _DirtyingChatDoc()
+    _setup_sessions_on_dirtying_doc(doc)
+    assert "WriterAgentSessionID" in doc.props
+    assert doc.isModified() is False
+
+
+def test_setup_sessions_stamps_url_without_dirtying_a_clean_saved_document() -> None:
+    doc = _DirtyingChatDoc(url="file:///tmp/saved.odt")
+    doc.props["WriterAgentSessionID"] = "already-saved-id"
+    _setup_sessions_on_dirtying_doc(doc)
+    assert doc.props["WriterAgentSessionURL"] == "file:///tmp/saved.odt"
+    assert doc.isModified() is False
+
+
+def test_setup_sessions_keeps_an_already_modified_document_modified() -> None:
+    doc = _DirtyingChatDoc(modified=True)
+    _setup_sessions_on_dirtying_doc(doc)
+    assert "WriterAgentSessionID" in doc.props
+    assert doc.isModified() is True
+
+
 def test_get_real_interface_second_queued_create_keeps_first_panel():
     from unittest.mock import MagicMock, patch
 
