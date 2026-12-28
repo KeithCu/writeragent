@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1706,6 +1707,55 @@ def test_page_set_columns_noop_when_spacing_omitted_and_count_matches() -> None:
     }
     text_columns.setColumnCount.assert_not_called()
     style.setPropertyValue.assert_not_called()
+
+
+def test_page_set_columns_noop_when_explicit_spacing_matches() -> None:
+    from plugin.writer.page import PageSetColumns
+
+    def _run(count: int, spacing_mm: float, cols: tuple[Any, ...]) -> tuple[dict[str, Any], MagicMock, MagicMock]:
+        doc = MagicMock()
+        style = MagicMock()
+        text_columns = MagicMock()
+        text_columns.getColumnCount.return_value = len(cols)
+        text_columns.getColumns.return_value = cols
+        style.getPropertyValue.return_value = text_columns
+        doc.getStyleFamilies().getByName().getByName.return_value = style
+        res = PageSetColumns().execute(
+            SimpleNamespace(doc=doc), style="Standard", column_count=count, spacing_mm=spacing_mm
+        )
+        return res, text_columns, style
+
+    # 2 equal columns, twip-equivalent gap (251 and 250 hmm both map to 142 twips): skip write.
+    res, tc, style = _run(
+        2, 5.0, (SimpleNamespace(Width=32767, LeftMargin=0, RightMargin=251), SimpleNamespace(Width=32768, LeftMargin=250, RightMargin=0))
+    )
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 2, "spacing_mm": 5.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    # 1 column with zero margins (or LibreOffice's 0-column representation): skip write even when spacing_mm is passed.
+    res, tc, style = _run(1, 0.0, (SimpleNamespace(Width=65535, LeftMargin=0, RightMargin=0),))
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 1, "spacing_mm": 0.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    res, tc, style = _run(1, 0.0, ())
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 1, "spacing_mm": 0.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    # Unequal widths or different gap still write.
+    _, tc_unequal, style_unequal = _run(
+        2, 5.0, (SimpleNamespace(Width=40000, LeftMargin=0, RightMargin=250), SimpleNamespace(Width=25535, LeftMargin=250, RightMargin=0))
+    )
+    tc_unequal.setColumnCount.assert_called_once_with(2)
+    style_unequal.setPropertyValue.assert_called_once()
+
+    _, tc_gap, style_gap = _run(
+        2, 5.0, (SimpleNamespace(Width=32767, LeftMargin=0, RightMargin=350), SimpleNamespace(Width=32768, LeftMargin=350, RightMargin=0))
+    )
+    tc_gap.setColumnCount.assert_called_once_with(2)
+    style_gap.setPropertyValue.assert_called_once()
 
 
 def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:

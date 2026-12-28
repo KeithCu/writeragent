@@ -120,7 +120,7 @@ def test_undo_restores_slide_sorter_page_when_undo_fails():
         au.record_agent_turn_after(doc)
         msg = au.undo_last_agent_edit(doc)
         assert msg == "Could not undo the last agent edit."
-        show_first.assert_called_once_with(doc)
+        show_first.assert_called_once_with(doc, only_on_last=False)
         restore_sorter.assert_called_once_with(doc, prev_page)
         au.clear_agent_undo_record(doc)
 

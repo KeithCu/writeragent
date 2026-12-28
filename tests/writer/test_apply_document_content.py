@@ -895,6 +895,37 @@ def test_shape_edit_occurrence_selects_match_across_shapes_and_checks_bounds():
     assert b2() == "NEW two"
 
 
+def test_dry_run_occurrence_oor_on_shape_only_matches():
+    ctx = _edit_ctx()
+    s1, _ = _fake_writer_shape("Box1", "dup one dup")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 2)]), \
+         patch("plugin.writer.shape_text_search.sweep_draw_shape_preview_matches", return_value=[
+             {"location": "shape 'Box1'", "text": "dup"},
+             {"location": "shape 'Box1'", "text": "dup"},
+         ]), \
+         patch("plugin.writer.shape_text_search.sweep_comment_preview_matches", return_value=[]), \
+         patch("plugin.writer.search_miss.build_search_not_found_response", return_value={"message": "not found"}), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        oor = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=2, dry_run=True
+        )
+        ok_in_range = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=1, dry_run=True
+        )
+        ok_before = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", position="before", occurrence=2, dry_run=True
+        )
+
+    assert oor["status"] == "error"
+    assert oor["code"] == "OCCURRENCE_OUT_OF_RANGE"
+    assert oor["details"]["count"] == 2
+    assert oor["details"]["replaceable_count"] == 0
+    assert ok_in_range["status"] == "ok"
+    assert ok_before["status"] == "ok"
+
+
 def test_shape_edit_occurrence_failure_names_targeted_shape():
     ctx = _edit_ctx()
     s1 = MagicMock()

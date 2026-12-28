@@ -23,7 +23,7 @@ from typing import Any, TypeGuard
 
 from plugin.calc.address_utils import format_address
 from plugin.calc.calc_utils import FORMULA
-from plugin.calc.manipulator import check_editable, not_editable_user_text
+from plugin.calc.manipulator import not_editable_reason
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
 from plugin.calc.python.formula_edit import (
@@ -42,7 +42,7 @@ from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox, msgbox_with_
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc
-from plugin.framework.errors import CalcError, best_effort, uno_read
+from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import guard_uno, main_thread_only
 from plugin.framework.uno_context import get_desktop, get_runtime_uid, product_display_name
@@ -261,17 +261,10 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
         targets = [target for target, needed in ((code_cell, write_code), (cell, new_data_args is not None)) if needed]
     else:
         targets = [cell]
-    try:
-        if targets:
-            for target in targets:
-                check_editable(doc, cell_range=target)
-        else:
-            check_editable(doc)
-    except CalcError as exc:
-        msg = not_editable_user_text(exc)
+    for target in targets or (None,):
+        msg = not_editable_reason(doc, cell_range=target)
         if msg is not None:
             return {"type": "error", "message": msg}
-        raise
     # Follow saves touch code and formula cells plus geometric recalc; compound undo groups one undo step.
     with WriterCompoundUndo(doc, _("WriterAgent: Save Python cell")):
         if is_follow(code_ref, code_cell, cell):

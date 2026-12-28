@@ -78,7 +78,7 @@ So a batch is a queue drained one call at a time. Exactly one tool worker exists
 
 - `tests/chatbot/test_mock_llm_sidebar_uno.py:1678` (`test_e21_mixed_parallel_tools`): one turn with `apply_content` and `comment_add`, one of them failing.
 - `scripts/mock_llm_server.py:1485-1506`: `parallel` and `style_parallel` scenarios return two calls in one completion.
-- Inside sub-agents, smolagents `process_tool_calls` runs several calls from one step serially in request order (`plugin/contrib/smolagents/agents.py:1126-1131`). That comment records why: a thread pool there raced `upsert_memory` and tore `USER.md`. It is the concrete reason to keep everything except web research serial.
+- Inside sub-agents, smolagents `process_tool_calls` runs several calls from one step serially in request order (see the serial-execution comment in `process_tool_calls`, `plugin/contrib/smolagents/agents.py`). That comment records why: a thread pool there raced `upsert_memory` and tore `USER.md`. It is the concrete reason to keep everything except web research serial.
 
 ## 3. Provider differences
 

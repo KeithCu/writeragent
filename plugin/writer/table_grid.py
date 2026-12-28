@@ -903,24 +903,96 @@ def rewrite_formula_for_band_delete(
     return _FORMULA_REF_RE.sub(_replace, formula), broken
 
 
+class WordTotalsZeroGuard:
+    """Snapshot surviving non-zero Word ``TableFormula`` fields and warn on any that become ``0``.
+
+    Table-structure edits (``SwDoc::InsertTable``, ``InsertRow``, ``InsertCol``,
+    ``DeleteRowCol``, ``DelTable``, ``SplitTable``, ``MergeTable`` in
+    ``sw/source/core/docnode/ndtbl.cxx``) and native ``setFormula`` rewrites
+    (``SwTableBoxFormat::SwClientNotify``, ``sw/source/core/table/swtable.cxx``) call
+    ``SetFieldsDirty(true)``. With ``FieldAutoUpdate`` on, LibreOffice's idle job
+    (``DocumentTimerManager::DoIdleJobs``, ``sw/source/core/doc/DocumentTimerManager.cxx``)
+    recalculates every field in the document and can turn currency-prefixed Word
+    ``TableFormula`` totals into ``0``. Capturing surviving fields before a structure
+    edit and refreshing immediately when ``FieldAutoUpdate`` is on lets every
+    table-structure tool report the zeroed totals through one owner.
+    """
+
+    _doc: Any
+    _fields: list[tuple[Any, str]]
+
+    def __init__(self, doc: Any, fields: list[tuple[Any, str]]) -> None:
+        self._doc = doc
+        self._fields = fields
+
+    @classmethod
+    def capture(
+        cls,
+        doc: Any,
+        *,
+        exclude_table: str = "",
+        exclude_cells: set[str] | frozenset[str] | None = None,
+    ) -> WordTotalsZeroGuard:
+        """Snapshot surviving non-zero ``TableFormula`` fields in *doc*.
+
+        When *exclude_table* is set and *exclude_cells* is ``None``, all fields in
+        *exclude_table* are skipped (for whole-table delete). When *exclude_cells* is
+        provided, only those cells of *exclude_table* are skipped (for band delete).
+        """
+        captured: list[tuple[Any, str]] = []
+        for field in _iter_table_formula_fields(doc):
+            host = _word_field_host(field)
+            if host is None:
+                continue
+            table_name, cell_name, _cell = host
+            if exclude_table and table_name == exclude_table:
+                if exclude_cells is None or cell_name in exclude_cells:
+                    continue
+            old_display = str(field.getPresentation(False))
+            if old_display.strip() != "0":
+                captured.append((field, old_display))
+        return cls(doc, captured)
+
+    @property
+    def has_fields(self) -> bool:
+        return bool(self._fields)
+
+    def warnings(self, *, refresh: bool = True) -> list[str]:
+        """Return warnings for snapshotted fields whose display became ``0``.
+
+        When *refresh* is True, lays out the document and refreshes fields when
+        ``FieldAutoUpdate`` is on, then always compares every snapshotted display so a
+        table-local recalculation (such as ``SwXCell::setFormula``) is still reported
+        even when ``FieldAutoUpdate`` is off.
+        """
+        if not self._fields:
+            return []
+        if refresh:
+            _recalculate_after_band_change(self._doc)
+        result: list[str] = []
+        for field, old_display in self._fields:
+            zero_warning = _word_total_zero_warning(field, old_display)
+            if zero_warning is not None:
+                result.append(zero_warning)
+        return result
+
+
 @dataclass
 class BandDeleteFormulaState:
     """Formulas captured around an untracked band delete.
 
-    ``word_fields`` holds Word ``TableFormula`` fields referring to the edited table;
-    ``unrelated_word_fields`` holds surviving non-zero ``TableFormula`` fields in the
-    document that do not refer to it (``SwDoc::DeleteRowCol`` in
-    ``sw/source/core/docnode/ndtbl.cxx`` and ``SwTableBoxFormat::SwClientNotify`` in
-    ``sw/source/core/table/swtable.cxx`` call ``SetFieldsDirty(true)``, so with
-    ``FieldAutoUpdate`` on LibreOffice recalculates them too and can turn currency
-    totals into ``0``). ``has_referring`` gates Undo/Redo formula actions;
-    ``native_rewrote`` records whether ``setFormula`` ran so a refused delete can still
-    warn when rollback dirtied fields; ``deleted`` is set once the band is gone.
+    ``word_broken`` holds referring Word ``TableFormula`` fields whose only cell or
+    range was deleted (for the error warning when LibreOffice does not display ``0``);
+    ``zero_guard`` tracks all surviving non-zero ``TableFormula`` fields in the
+    document (both referring and unrelated) so any turned into ``0`` are warned by one
+    owner. ``has_referring`` gates Undo/Redo formula actions; ``native_rewrote`` records
+    whether ``setFormula`` ran so a refused delete can still warn when rollback dirtied
+    fields; ``deleted`` is set once the band is gone.
     """
 
     native_broken: list[tuple[Any, str]]
-    word_fields: list[tuple[Any, str, bool]]
-    unrelated_word_fields: list[tuple[Any, str]]
+    word_broken: list[tuple[Any, str]]
+    zero_guard: WordTotalsZeroGuard
     has_referring: bool
     native_rewrote: bool
     deleted: bool = False
@@ -957,11 +1029,10 @@ def _recalculate_after_band_change(doc: Any) -> None:
     calls ``getTextFields().refresh()`` with Track Changes off only when the
     document setting ``FieldAutoUpdate`` is enabled. The refresh recalculates every
     field in the document, and LibreOffice reads Word amounts such as
-    ``USD 1,200.00`` as 0, so it runs only after a real delete, or after a
-    refused delete when a native formula was rewritten and put back (because
-    that ``setFormula`` already marked fields dirty in
-    ``SwTableBoxFormat::SwClientNotify``, ``sw/source/core/table/swtable.cxx``),
-    and never when automatic updates are off.
+    ``USD 1,200.00`` as 0, so it runs only after table-structure edits that mark
+    fields dirty (including a refused band delete after a native ``setFormula``
+    rewrite in ``SwTableBoxFormat::SwClientNotify``,
+    ``sw/source/core/table/swtable.cxx``), and never when automatic updates are off.
     """
     flush_writer_layout(doc)
     if doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate:
@@ -1021,18 +1092,24 @@ def prepare_formulas_for_band_delete(
     Runs inside the delete's undo group, in the current cell names. LibreOffice
     then deletes the band and renames the surviving refs. Word totals keep their
     TableFormula field: only ``Content`` changes, on every field in the cell.
+    Native formulas in other tables that refer to *edited_table* are also written
+    back via ``setFormula`` even when their text did not change, so LibreOffice
+    converts them to internal box pointers before ``DeleteRowCol`` runs (which
+    only converts *edited_table*'s own formulas in ``SwTable::UpdateFields``,
+    ``sw/source/core/table/swtable.cxx``) without refreshing other tables' fields.
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
     ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``. Surviving
-    unrelated Word totals are snapshotted in a second pass over the fields so totals turned into
-    ``0`` by field recalculation are named in a warning, without adding an undo
-    action when nothing referred to *edited_table*.
+    Word totals are snapshotted through ``WordTotalsZeroGuard`` so totals turned
+    into ``0`` by field recalculation are named in a warning, without adding an
+    undo action when nothing referred to *edited_table*.
     """
     band = set(band_names)
+    zero_guard = WordTotalsZeroGuard.capture(doc, exclude_table=edited_table, exclude_cells=band)
     native_rewrites: list[tuple[str, str, str]] = []
     word_rewrites: list[tuple[Any, str]] = []
     native_broken: list[tuple[Any, str]] = []
-    word_fields: list[tuple[Any, str, bool]] = []
+    word_broken: list[tuple[Any, str]] = []
     native_originals: list[tuple[str, str, str]] = []
     geom: _TableGeom | None = None
     found = False
@@ -1048,7 +1125,7 @@ def prepare_formulas_for_band_delete(
         )
         if is_broken:
             if word_field:
-                word_fields.append((field, old_display, True))
+                word_broken.append((field, old_display))
                 # Writing the unchanged Content records the original formula in this
                 # undo step. Without that write, Undo cannot restore the formula after
                 # the total cell is retyped or its row is deleted, because a new field
@@ -1058,9 +1135,23 @@ def prepare_formulas_for_band_delete(
                 native_broken.append((cell, table_name))
                 native_originals.append((table_name, cell_name, formula))
             continue
-        if word_field:
-            word_fields.append((field, old_display, False))
         if new_text == formula:
+            if not word_field and table_name != edited_table:
+                # SwDoc::DeleteRowCol (sw/source/core/docnode/ndtbl.cxx) converts only
+                # the edited table's formulas to internal box pointers
+                # (SwTable::UpdateFields(TBL_BOXPTR), sw/source/core/table/swtable.cxx).
+                # A cross-table native formula left in external box-name form (for
+                # instance after any table's setName) would not shrink or shift its
+                # endpoints during the delete. Rewriting it via setFormula calls
+                # UpdateTableFields on its own table (SwXCell::setFormula,
+                # sw/source/core/unocore/unotbl.cxx -> SwTableBoxFormula::Calc ->
+                # BoxNmToPtr, sw/source/core/attr/cellatr.cxx) without refreshing
+                # fields in other tables. UpdateTableFields on that table also
+                # recalculates any Word TableFormula field in that same table,
+                # which can turn a currency amount there into 0 even when
+                # FieldAutoUpdate is off.
+                native_rewrites.append((table_name, cell_name, formula))
+                native_originals.append((table_name, cell_name, formula))
             continue
         if word_field:
             word_rewrites.append((field, new_text))
@@ -1068,26 +1159,12 @@ def prepare_formulas_for_band_delete(
         native_rewrites.append((table_name, cell_name, new_text))
         native_originals.append((table_name, cell_name, formula))
 
-    unrelated_word_fields: list[tuple[Any, str]] = []
-    for field in _iter_table_formula_fields(doc):
-        host = _word_field_host(field)
-        if host is None:
-            continue
-        table_name, cell_name, _cell = host
-        if table_name == edited_table and cell_name in band:
-            continue
-        if _formula_refers_to(str(field.Content), table_name, edited_table):
-            continue
-        old_display = str(field.getPresentation(False))
-        if old_display.strip() != "0":
-            unrelated_word_fields.append((field, old_display))
-
-    if not found and not unrelated_word_fields:
+    if not found and not zero_guard.has_fields:
         return None
     state = BandDeleteFormulaState(
         native_broken,
-        word_fields,
-        unrelated_word_fields,
+        word_broken,
+        zero_guard,
         has_referring=found,
         native_rewrote=bool(native_rewrites),
     )
@@ -1156,12 +1233,9 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
             )
             % (str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
         )
-    for field, old_display, broken in state.word_fields:
-        # A Word SUM whose only cell was deleted shows 0, so that warning is the true one.
-        zero_warning = _word_total_zero_warning(field, old_display)
-        if zero_warning is not None:
-            warnings.append(zero_warning)
-        elif broken:
+    for field, old_display in state.word_broken:
+        # A Word SUM whose only cell was deleted shows 0; zero_guard reports that below.
+        if _word_total_zero_warning(field, old_display) is None:
             loc = _word_field_host(field)
             cell_name = loc[1] if loc is not None else ""
             table_name = loc[0] if loc is not None else ""
@@ -1171,14 +1245,11 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
                 )
                 % (cell_name, table_name, str(field.Content), axis_word)
             )
-    for field, old_display in state.unrelated_word_fields:
-        zero_warning = _word_total_zero_warning(field, old_display)
-        if zero_warning is not None:
-            warnings.append(zero_warning)
+    warnings.extend(state.zero_guard.warnings(refresh=False))
     return warnings
 
 
-def warnings_after_refused_band_delete(doc: Any, state: BandDeleteFormulaState | None) -> list[str]:
+def warnings_after_refused_band_delete(state: BandDeleteFormulaState | None) -> list[str]:
     """Recalculate and warn when a rolled-back native ``setFormula`` rewrite zeroed Word totals.
 
     ``SwTableBoxFormat::SwClientNotify`` (``sw/source/core/table/swtable.cxx``) calls
@@ -1188,20 +1259,7 @@ def warnings_after_refused_band_delete(doc: Any, state: BandDeleteFormulaState |
     """
     if state is None or not state.native_rewrote:
         return []
-    candidates = [
-        (field, old_display)
-        for field, old_display, _broken in state.word_fields
-        if old_display.strip() != "0"
-    ] + list(state.unrelated_word_fields)
-    if not candidates:
-        return []
-    _recalculate_after_band_change(doc)
-    warnings: list[str] = []
-    for field, old_display in candidates:
-        zero_warning = _word_total_zero_warning(field, old_display)
-        if zero_warning is not None:
-            warnings.append(zero_warning)
-    return warnings
+    return state.zero_guard.warnings()
 
 
 def _next_cell_along_axis(cell: str, axis: str, geom: _TableGeom) -> str | None:
