@@ -742,11 +742,9 @@ pytest: proxy-stubs
 	$(PYTEST_UNIT)
 
 # Same unit selection as make pytest. No fail-under gate: the HTML report is for finding gaps.
-# sysmon avoids sys.settrace, which the sandbox blocks on Python 3.12+.
-COVERAGE_CORE ?= $(shell "$(PYTHON)" -c "import sys; print('sysmon' if sys.version_info >= (3, 12) else 'ctrace')")
 coverage: proxy-stubs
 	@echo "=== pytest coverage ==="
-	COVERAGE_CORE="$(COVERAGE_CORE)" $(PYTEST_UNIT) --cov --cov-report=html --cov-report=term-missing:skip-covered
+	$(PYTEST_UNIT) --cov --cov-report=html --cov-report=term-missing:skip-covered
 	@echo "HTML report: htmlcov/index.html"
 
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).

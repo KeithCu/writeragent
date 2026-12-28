@@ -373,11 +373,9 @@ reportMissingTypeArgument = true
 
 [tool.coverage.run]
 source = ["plugin", "compute_service"]
-# xdist workers each write a data file; combine them before the HTML report.
-parallel = true
 # sysmon (Python 3.12+) uses sys.monitoring. The default C tracer calls
 # sys.settrace on new threads, which the sandbox audit hook refuses.
-# make coverage sets COVERAGE_CORE from the interpreter version.
+core = "sysmon"
 omit = [
     "plugin/contrib/calc_formula_parser/*",
     "plugin/contrib/cdp/*",
@@ -399,7 +397,6 @@ omit = [
 
 [tool.coverage.report]
 show_missing = true
-skip_covered = true
 
 [tool.vulture]
 paths = ["plugin", "vulture_whitelist.py"]

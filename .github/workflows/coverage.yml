@@ -2,7 +2,6 @@ name: Pytest Coverage
 
 on:
   schedule:
-    # After nightly-uno (07:00 UTC) so the two jobs do not share a runner window.
     - cron: "0 8 * * *"
   workflow_dispatch:
 
