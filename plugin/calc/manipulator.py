@@ -81,7 +81,7 @@ from plugin.calc.datetime_wire import (
     match_iso_temporal,
     should_preserve_temporal_format,
 )
-from plugin.doc.compound_undo import UndoStepOrRollback, undo_titles
+from plugin.doc.compound_undo import UndoStepOrRollback, is_undo_locked
 from plugin.doc.visual_helpers import clear_complex_color
 from plugin.framework.errors import CalcError, Diagnostic, WriterAgentException, best_effort, is_disposal, suggest_call, uno_read
 from plugin.framework.i18n import _
@@ -1568,7 +1568,7 @@ class _WriteErrors:
             return None
         try:
             _cell_range, addr, sheet = self._manipulator._resolve_range_sheet(self._range_str)
-            self._manipulator._raise_if_intersects_array(
+            self._manipulator.raise_if_intersects_array(
                 sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False
             )
         except CalcError:
@@ -1596,7 +1596,7 @@ def filtered_copy_note(filtered: int, *, cleared_first_row: bool = False) -> str
     return note
 
 
-def _count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
+def count_filtered_rows(source_obj: Any, source_ra: Any) -> int:
     start_row = int(source_ra.StartRow)
     end_row = int(source_ra.EndRow)
     # queryVisibleCells() omits rows hidden by either a filter or manual hide
@@ -1716,7 +1716,7 @@ class CellManipulator:
                     return format_address(c, r), format_range(ec0, er0, ec1, er1)
         return None
 
-    def _raise_if_intersects_array(
+    def raise_if_intersects_array(
         self,
         sheet: Any,
         start_col: int,
@@ -1883,7 +1883,7 @@ class CellManipulator:
         cell_range, addr, sheet = self._resolve_range_sheet(range_str)
         # clearContents on part of an array formula silently does nothing, so
         # refuse with a clear message unless the range covers the whole array.
-        self._raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
+        self.raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True)
         cell_range.clearContents(CELL_CONTENT_FLAGS)
         log.info("Range %s cleared.", range_str.upper())
 
@@ -2280,7 +2280,7 @@ class CellManipulator:
             if in_array[idx]:
                 changed.add((start[0] + idx % num_cols, start[1] + idx // num_cols))
         if changed:
-            self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=changed)
+            self.raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=changed)
 
     def _clear_existing_arrays(
         self,
@@ -2313,7 +2313,7 @@ class CellManipulator:
                 array_coords.add((col, row))
         if array_mask is None:
             return
-        self._raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
+        self.raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
         sheet_index = sheet.getRangeAddress().Sheet
         addrs = tuple(
             uno.createUnoStruct(
@@ -2646,7 +2646,7 @@ class CellManipulator:
             # during planning before any earlier range changes.
             if values is None or values == "" or values == [] or values == "[]" or values == "{}":
                 _cell_range, addr, sheet = self._resolve_range_sheet(range_str)
-                self._raise_if_intersects_array(
+                self.raise_if_intersects_array(
                     sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=True
                 )
                 return WritePlan("clear", range_str)
@@ -3074,7 +3074,7 @@ class CellManipulator:
                 # writes nothing over part of another array and does not raise:
                 # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx) returns false, and
                 # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
-                self._raise_if_intersects_array(sheet, c1, r1, c1, r1)
+                self.raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
         refuse_occupied_cells(
             sheet,
@@ -3146,41 +3146,31 @@ class CellManipulator:
             rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
             cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
 
-            filtered = _count_filtered_rows(source_obj, source_ra)
+            filtered = count_filtered_rows(source_obj, source_ra)
 
             dest_col = int(dest_ra.StartColumn)
             dest_row = int(dest_ra.StartRow)
-            dest_end_col = dest_col + cols - 1
-            dest_end_row = dest_row + rows - 1
-            # LibreOffice replaces an array the destination completely covers, and
-            # refuses a copy that only cuts one (ScTable::HasBlockMatrixFragment,
-            # sc/source/core/data/table2.cxx). Check before copyRange so a refusal
-            # leaves the sheet unchanged.
-            self._raise_if_intersects_array(
-                dest_sheet, dest_col, dest_row, dest_end_col, dest_end_row, allow_contained=True
-            )
-
             dest_cell = make_cell_address(dest_ra.Sheet, dest_col, dest_row)
-            dest_range = dest_sheet.getCellRangeByPosition(dest_col, dest_row, dest_end_col, dest_end_row)
-            dest_before = (dest_range.getFormulaArray(), dest_range.getDataArray())
-            undo_before = undo_titles(self.bridge.doc)
             watch = _UndoAddedWatch()
             undo_mgr = self.bridge.doc.getUndoManager()
+            # Sample before copyRange: ScTableSheetObj::copyRange
+            # (sc/source/ui/unoobj/cellsuno.cxx:6839) leaves the manager unlocked
+            # even when it was locked before the call. A locked manager records
+            # nothing, so the listener can't tell whether the copy happened.
+            undo_was_locked = is_undo_locked(undo_mgr)
             undo_mgr.addUndoManagerListener(watch)
             try:
                 dest_sheet.copyRange(dest_cell, source_ra)
             finally:
                 undo_mgr.removeUndoManagerListener(watch)
 
-            # ScTableSheetObj::copyRange (sc/source/ui/unoobj/cellsuno.cxx:6839) ignores
-            # MoveBlock's bool. A refused copy records no undo action: a source merge
-            # that lands on an already merged destination returns false
-            # (ScDocFunc::MoveBlock, sc/source/ui/docshell/docfunc.cxx:3047-3053).
-            dest_after = (dest_range.getFormulaArray(), dest_range.getDataArray())
-            undo_after = undo_titles(self.bridge.doc)
-            if not watch.added and undo_after == undo_before and dest_after == dest_before:
+            # ScTableSheetObj::copyRange ignores MoveBlock's bool. A refused copy
+            # records no undo action: a source merge that lands on an already
+            # merged destination returns false (ScDocFunc::MoveBlock,
+            # sc/source/ui/docshell/docfunc.cxx:3047-3053).
+            if not watch.added and not undo_was_locked:
                 raise CalcError(
-                    f"Copying {source_str} onto {dest_str} did not change the sheet.",
+                    f"LibreOffice refused to copy {source_str} onto {dest_str}, usually because merged cells in the source would land on merged cells or an array formula. Pick another place or unmerge them.",
                     code="INVALID_PARAM",
                 )
 

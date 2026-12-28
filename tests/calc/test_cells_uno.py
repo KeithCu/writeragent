@@ -2050,3 +2050,47 @@ def test_write_range_copy_covering_whole_array_succeeds_uno(ctx, doc):
     assert res.get("status") == "ok", res
     assert sheet.getCellRangeByName("G2:G9").getDataArray() == tuple((float(r),) for r in range(8))
     assert not str(sheet.getCellRangeByName("G2").getFormula()).startswith("{=")
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_filtered_source_skips_array_below_visible_dest_uno(ctx, doc):
+    """A filtered copy checks only the rows LibreOffice pastes, so an array below that block stays."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setString("n")
+    for row in range(2, 12):
+        sheet.getCellByPosition(0, row - 1).setValue(row)
+    for r in range(4):
+        sheet.getCellByPosition(1, 20 + r).setValue(r + 1)
+    sheet.getCellRangeByName("E10:E13").setArrayFormula("=B21:B24*2")
+    doc.calculateAll()
+    criteria = [
+        {"field": 0, "operator": "EQUAL", "value": "3", "is_numeric": True},
+        {"field": 0, "operator": "EQUAL", "value": "7", "is_numeric": True, "connection": "OR"},
+    ]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:A11"], "criteria": criteria})["status"] == "ok"
+    before_formulas = sheet.getCellRangeByName("E10:E13").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E2"], "source": "A2:A11"})
+    assert res.get("status") == "ok", res
+    assert res.get("rows_copied") == 2, res
+    assert [row[0] for row in sheet.getCellRangeByName("E2:E3").getDataArray()] == [3.0, 7.0]
+    assert sheet.getCellRangeByName("E10:E13").getFormulaArray() == before_formulas
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_formatting_only_with_undo_locked_succeeds_uno(ctx, doc):
+    """With undo locked, a copy that only changes formatting still answers ok."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setValue(5)
+    sheet.getCellRangeByName("A1").CharWeight = 150.0
+    sheet.getCellRangeByName("D1").setValue(5)
+    undo_mgr = doc.getUndoManager()
+    undo_mgr.lock()
+    try:
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A1"})
+        assert res.get("status") == "ok", res
+        assert sheet.getCellRangeByName("D1").CharWeight == 150.0
+    finally:
+        undo_mgr.unlock()
