@@ -29,7 +29,7 @@ from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
     append_guard_paragraph,
     cell_paragraphs,
-    clear_range_keeping_para_objects,
+    clear_whole_text_keeping_shapes,
     drop_guard_paragraph,
     enumerable_range,
     guard_whole_text,
@@ -667,7 +667,7 @@ def _moved_shapes(text_obj: Any, kept: Sequence[tuple[Any, str, int]]) -> list[s
 
 
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, that ``append_guard_paragraph`` or ``guard_whole_text`` added."""
+    """Remove the empty last paragraph, holding *guard*, that ``append_guard_paragraph`` added."""
     with record_changes.record_changes(model, False):
         drop_guard_paragraph(text_obj, guard)
 
@@ -677,7 +677,7 @@ def _clear_region(
 ) -> tuple[Any, Any, str | None, Any | None]:
     """Clear *text_obj* and return ``(import_cursor, leftover_cursor, old_style, guard)``.
 
-    With *keep_shapes* the text is cleared by ``clear_range_keeping_para_objects`` in front of
+    With *keep_shapes* the text is cleared by ``clear_whole_text_keeping_shapes`` in front of
     a guard paragraph from ``append_guard_paragraph``, and *guard* is that cursor, which the
     caller passes to ``_drop_guard_paragraph`` after the import. Floating pictures are disposed
     first when Track Changes is off, because the imported HTML brings them back.
@@ -718,6 +718,7 @@ def _clear_region(
     if keep_shapes and not (recording and table_edge):
         # Shapes are not re-anchored instead: SwXShape::setPropertyValue (TextRange,
         # sw/source/core/unocore/unodraw.cxx) records no undo and Redo would then delete them.
+        # Pictures stay while recording because Writer does not track that delete and Reject All could not undo it.
         if not recording:
             for shape, anchor in region_shapes(model, text_obj)[0]:
                 if (
@@ -728,12 +729,8 @@ def _clear_region(
                     shape.dispose()
         if text_obj.createTextCursorByRange(text_obj.getStart()).goRight(1, False):
             with record_changes.record_changes(model, False):
-                clamped, guard = append_guard_paragraph(text_obj)
-            clear_range_keeping_para_objects(
-                text_obj,
-                text_obj.createTextCursorByRange(clamped),
-                keep_char_frames=True,
-            )
+                guard = append_guard_paragraph(text_obj)[1]
+            clear_whole_text_keeping_shapes(text_obj)
             # While recording, the struck text is still there.
             if not recording and not paragraph_cursor(text_obj, text_obj).isCollapsed():
                 raise ToolExecutionError(

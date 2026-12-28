@@ -1079,7 +1079,7 @@ def guard_whole_text(text_obj: Any, text_range: Any) -> tuple[Any, Any | None]:
 
 
 def drop_guard_paragraph(text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, added by ``guard_whole_text`` or ``append_guard_paragraph``."""
+    """Remove the empty last paragraph, holding *guard*, added by ``append_guard_paragraph``."""
     paras = list(iter_elements(text_obj.createEnumeration()))
     # A Writer text cannot end with a table, so leave the trailing paragraph when one precedes guard.
     if len(paras) >= 2 and supports_service(paras[-2], TEXT_TABLE_SERVICE):
@@ -1113,8 +1113,8 @@ def _paragraph_has_frame_portion(para: Any) -> bool:
     return any(kind == "Frame" for _portion, kind in iter_portions(para.createEnumeration()))
 
 
-def _clear_range_keeping_char_frames(text_obj: Any, doomed: Any) -> None:
-    """Delete *doomed* in steps that keep Frame-portion anchors.
+def clear_whole_text_keeping_shapes(text_obj: Any) -> None:
+    """Delete all of *text_obj* in steps that keep Frame-portion anchors.
 
     LibreOffice keeps a shape when the delete covers one character, one paragraph break, or a
     paragraph's text with no shape anchored inside it, and does not cover the whole text
@@ -1122,9 +1122,11 @@ def _clear_range_keeping_char_frames(text_obj: Any, doomed: Any) -> None:
     ``sw/source/core/undo/undobj.cxx``). Empty paragraphs that have no Frame portion, then
     delete the rest one character or break at a time. A fieldmark's start, separator and end
     characters are only deleted together (``sw::CalcBreaks``,
-    ``sw/source/core/doc/DocumentContentOperationsManager.cxx``).
+    ``sw/source/core/doc/DocumentContentOperationsManager.cxx``). The trailing guard paragraph
+    must already be in place so the last delete does not cover the whole text. Enumerating
+    *text_obj* itself walks paragraphs inside a leading ``TextSection`` as well as those after it.
     """
-    for el in list(iter_elements(enumerable_range(doomed).createEnumeration())):
+    for el in list(iter_elements(text_obj.createEnumeration())):
         if supports_service(el, PARAGRAPH_SERVICE) and not _paragraph_has_frame_portion(el):
             paragraph_cursor(text_obj, el).setString("")
     # Start from the end of the trailing guard and step left. After the empty
@@ -1140,32 +1142,19 @@ def _clear_range_keeping_char_frames(text_obj: Any, doomed: Any) -> None:
         rest.setString("")
 
 
-def clear_range_keeping_para_objects(
-    text_obj: Any, doomed: Any, *, keep_char_frames: bool = False
-) -> None:
-    """Delete *doomed* while keeping anchored objects in its paragraphs.
+def clear_range_keeping_para_objects(text_obj: Any, doomed: Any) -> None:
+    """Delete *doomed* untracked while keeping ``AT_PARAGRAPH`` objects anchored in its paragraphs.
 
-    *keep_char_frames* is for a whole-text clear that must keep ``AT_CHARACTER``
-    Frame portions, as header and footer rewrites do. The trailing guard paragraph
-    must already be in place.
-
-    Deletes follow the document's Track Changes state. A multi-paragraph ``setString("")``
-    satisfies ``IsSelectFrameAnchoredAtPara`` (``sw/source/core/undo/undobj.cxx:1760-1774``)
-    for objects on any interior paragraph or fully covered edge paragraph. Emptying each
-    paragraph's clipped text first and then deleting each paragraph break one step at a time
-    makes ``IsNotBackspaceHeuristic`` false so ``sw_JoinText`` moves surviving ``AT_PARAGRAPH``
-    objects onto the joined paragraph instead of deleting them. With *keep_char_frames*, a
-    paragraph that holds a Frame portion is cleared one character at a time so
-    ``AT_CHARACTER`` anchors stay (``IsDestroyFrameAnchoredAtChar``, ``undobj.cxx``).
-    Callers whose *doomed* covers all of
-    *text_obj* must add a guard paragraph first via ``guard_whole_text`` or
-    ``append_guard_paragraph`` so the final break or lone-paragraph delete does not hit
+    A multi-paragraph ``setString("")`` satisfies ``IsSelectFrameAnchoredAtPara``
+    (``sw/source/core/undo/undobj.cxx:1760-1774``) for objects on any interior paragraph or fully
+    covered edge paragraph. Emptying each paragraph's clipped text first and then deleting each
+    paragraph break one step at a time makes ``IsNotBackspaceHeuristic`` false so ``sw_JoinText``
+    moves surviving ``AT_PARAGRAPH`` objects onto the joined paragraph instead of deleting them.
+    Callers whose *doomed* covers all of *text_obj* must add a guard paragraph first via
+    ``guard_whole_text`` so the final break or lone-paragraph delete does not hit
     ``IsAtStartOfSection2 && IsAtEndOfSection2``. A whole text containing a ``TextSection`` still
     loses its ``AT_PARAGRAPH`` objects.
     """
-    if keep_char_frames:
-        _clear_range_keeping_char_frames(text_obj, doomed)
-        return
     elems = list(iter_elements(enumerable_range(doomed).createEnumeration()))
     if len(elems) < 2 or not any(
         supports_service(el, PARAGRAPH_SERVICE) and anchors_paragraph_objects(el)

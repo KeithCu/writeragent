@@ -1118,11 +1118,13 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     edited_box_html = read["content"].replace("Box text", "Box CHANGED")
     res = apply_tool.execute(tctx, target="search", old_content="Solo", content=edited_box_html)
     assert res.get("status") == "ok", res
+    assert body.getString().count("Solo") == 1, repr(body.getString())
     assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",), doc.getTextFrames().getElementNames()
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
     undo_mgr.undo()
     assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
+    assert body.getString() == "Solo"
 
     # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
     _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
