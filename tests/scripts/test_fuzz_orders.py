@@ -489,10 +489,11 @@ def test_pair_failure_carries_order_run() -> None:
 
 def test_chat_scenarios_come_from_order_test_functions() -> None:
     from tests.harness.chat_sim import SCENARIOS
+    from tests.harness.voice_sim import VOICE_SCENARIOS
 
     names = fuzzer.chat_order_scenarios()
     assert len(names) == len(set(names))
-    assert set(names) == {"main_thread"} | set(SCENARIOS)
+    assert set(names) == {"main_thread"} | set(SCENARIOS) | set(VOICE_SCENARIOS)
 
 
 def test_order_scenarios_from_module_keeps_matching_functions() -> None:

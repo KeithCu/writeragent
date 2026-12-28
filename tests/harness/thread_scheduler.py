@@ -514,6 +514,10 @@ class Scheduler:
         th.thread.start()
         return ThreadHandle(self, th)
 
+    def is_running(self, name: str) -> bool:
+        """Return True while a controlled thread named *name* has not finished."""
+        return any(th.name == name and not th.done for th in self._threads)
+
     def choose(self, n: int, kind: str = "choice") -> int:
         """Return an integer in ``0..n-1`` using the chooser on the controller thread."""
         th = self._current_or_none()
