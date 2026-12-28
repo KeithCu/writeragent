@@ -782,6 +782,9 @@ def _reset_persistent_editor() -> None:
     pe.run_script_doc_url = None
     pe._flush_event = None
     pe._flush_seq = 0
+    # A leftover MagicMock executor makes pending_work_count() stay truthy, so
+    # handle_waiting_messages pumps forever and never counts idle time.
+    pe.executor = launch_mod.main
     # Tests assign pe.send. That instance attribute would shadow the real
     # method for every later test that shares this singleton.
     if "send" in pe.__dict__:
@@ -1075,6 +1078,26 @@ def test_stale_flushed_seq_does_not_end_wait(monkeypatch: pytest.MonkeyPatch) ->
     finally:
         for late in late_threads:
             late.join(5)
+        _reset_persistent_editor()
+
+
+def test_reset_restores_executor_so_flush_wait_can_idle_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mock executor left on the singleton must not keep the flush wait spinning."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    pe.executor = MagicMock()
+    _reset_persistent_editor()
+    assert pe.executor is launch_mod.main
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.register_session(
+        launch_mod.EditorSessionState("sid", "calc_cell", {"cell_address": "A1"}, on_save=MagicMock())
+    )
+    pe.send = lambda message, session=None: None  # type: ignore[method-assign]
+    try:
+        pe.handle_waiting_messages()
+    finally:
         _reset_persistent_editor()
 
 
