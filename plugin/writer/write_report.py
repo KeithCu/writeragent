@@ -154,7 +154,8 @@ class WriteReport:
     order the matches were written (last match first, but touching matches in document
     order). ``removed_shapes`` names the watermarks,
     frames and shapes a blank header or footer write removed, and ``moved_shapes`` those a
-    header or footer write kept but anchored to a different paragraph. ``missing_pictures``
+    header or footer write or a whole-text HTML search replace kept but anchored to a different
+    paragraph. ``missing_pictures``
     holds the addresses of picture files an ``<img>`` pointed at that could not be loaded. all_matches merges one report per match
     with ``extend``.
     """

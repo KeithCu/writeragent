@@ -14,7 +14,7 @@ import uno  # noqa: F401
 from com.sun.star.awt import Size
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
@@ -22,6 +22,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.html_replace import (
     replace_full_document,
     replace_single_range_with_content,
@@ -1068,3 +1069,56 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert res.get("status") == "ok", res
     assert body.getString() == "Intro\nMid1\nMid3\nTail"
     assert _dp_names() == [], _dp_names()
+
+    # 5. Body with AT_PARAGRAPH + AT_CHARACTER frames: HTML read-edit-write keeps both once without crashing.
+    get_tool = GetDocumentContent()
+    _seed(body, ("Alpha one", "Beta two"), "frame", anchor_para=0)
+    char_anchor = body.createTextCursor()
+    char_anchor.gotoStart(False)
+    char_anchor.gotoNextParagraph(False)
+    char_anchor.goRight(4, False)
+    char_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    char_frame.AnchorType = AT_CHARACTER
+    char_frame.Width, char_frame.Height = 3000, 1500
+    body.insertTextContent(char_anchor, char_frame, False)
+    char_frame.setName("CharBox")
+    char_frame.getText().setString("Char text")
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_html = read["content"].replace("Alpha", "Gamma")
+    res = apply_tool.execute(tctx, target="search", old_content="Alpha one\nBeta two", content=edited_html)
+    assert res.get("status") == "ok", res
+    assert body.getString() == "Gamma one\nBeta two", repr(body.getString())
+    assert sorted(doc.getTextFrames().getElementNames()) == ["CharBox", "KeepBox"]
+    assert _dp_names() == ["CharBox", "KeepBox"], _dp_names()
+    undo_mgr.undo()
+    assert body.getString() == "Alpha one\nBeta two"
+    assert _dp_names() == ["CharBox", "KeepBox"], _dp_names()
+
+    # 6. Two-paragraph body with AT_PARAGRAPH frame whose own text changes in HTML leaves one updated frame.
+    _seed(body, ("Alpha one", "Beta two"), "frame", anchor_para=0)
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_box_html = read["content"].replace("Box text", "Box CHANGED")
+    res = apply_tool.execute(tctx, target="search", old_content="Alpha one\nBeta two", content=edited_box_html)
+    assert res.get("status") == "ok", res
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",), doc.getTextFrames().getElementNames()
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
+    undo_mgr.undo()
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
+
+    # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
+    _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
+    sec_cur = body.createTextCursor()
+    sec_cur.gotoStart(False)
+    sec_cur.gotoNextParagraph(False)
+    sec_cur.gotoEndOfParagraph(True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("MidSec")
+    body.insertTextContent(sec_cur, sec, True)
+    res = apply_tool.execute(tctx, target="search", old_content="Aa\nBb\nCc", content="<p>New</p>")
+    assert res.get("status") == "ok", res
+    assert body.getString() == "New", repr(body.getString())
+    undo_mgr.undo()
+    assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]

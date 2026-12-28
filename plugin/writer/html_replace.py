@@ -372,16 +372,8 @@ def replace_single_range_with_content(
                 (shape, name, _anchor_paragraph(text_obj, shape))
                 for shape, name in _uncarried_shapes(model, text_obj)
             ]
-            # keep_placeholder_images already captured carried pictures; on a multi-paragraph
-            # whole-text HTML replace, dispose AT_PARAGRAPH pictures before the stepped clear so
-            # dropping a picture's wrapper deletes it and new <img> data does not leave duplicates.
             if not html_import.within_one_paragraph(text_range):
-                for el in iter_elements(enumerable_range(text_range).createEnumeration()):
-                    if not supports_service(el, "com.sun.star.text.Paragraph"):
-                        continue
-                    for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
-                        if is_graphic(obj):
-                            obj.dispose()
+                _dispose_replaced_at_para_objects(text_range, prepared)
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -556,8 +548,31 @@ def replace_single_range_with_content(
                     ) from e
                 raise
     if kept_shapes:
-        rep.moved_shapes = _moved_shapes(text_obj, kept_shapes)
+        # Filter to still-live shapes before calling _moved_shapes: getAnchor() on a
+        # deleted frame aborts LibreOffice, and on a deleted drawing shape returns None.
+        live = [shape for shape, _anchor in region_shapes(model, text_obj)[0]]
+        surviving = [
+            entry for entry in kept_shapes if any(uno_same(entry[0], other) for other in live)
+        ]
+        rep.moved_shapes = _moved_shapes(text_obj, surviving)
     return rep
+
+
+def _dispose_replaced_at_para_objects(text_range: Any, prepared: str) -> None:
+    """Dispose ``AT_PARAGRAPH`` pictures and rebuilt frames in *text_range* before a stepped clear.
+
+    ``keep_placeholder_images`` has already captured carried pictures and swapped unchanged frames
+    for markers in *prepared*. Disposing ``AT_PARAGRAPH`` pictures and frames whose wrappers remain
+    in *prepared* (rebuilt by the HTML import because their inner text changed) prevents dropped
+    picture wrappers from surviving and edited frames or new ``<img>`` tags from leaving duplicates.
+    """
+    rebuilt = image_placeholders.carried_frame_ids(prepared)
+    for el in iter_elements(enumerable_range(text_range).createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
+            if is_graphic(obj) or image_placeholders.carries_frame_object(rebuilt, shape_name(obj)):
+                obj.dispose()
 
 
 def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
