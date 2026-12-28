@@ -558,11 +558,13 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     merge_view["by_sheet"]["Sales"]["merges"] = ["H6:I6"]
     assert MERGE_CELLS.make(merge_view, random.Random(7)) is None
 
-    # Replace skips a unique text whose row is filtered.
+    # Replace includes a unique text whose row is filtered.
     replace_view = copy.deepcopy(before)
     replace_view["by_sheet"]["Sales"]["cells"]["A1"] = _cell("West", "West", "West", cell_type="TEXT")
     replace_view["by_sheet"]["Sales"]["filtered_rows"] = [0]
-    assert REPLACE_TEXT.make(replace_view, random.Random(0)) is None
+    replace_call = REPLACE_TEXT.make(replace_view, random.Random(0))
+    assert replace_call is not None
+    assert replace_call.allowed.content == {("Sales", "A1")}
 
     # A database range that lies entirely in the deleted column is dropped.
     db = copy.deepcopy(before)

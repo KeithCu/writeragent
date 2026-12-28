@@ -818,7 +818,7 @@ class _CalcProxy:
         return _result(call_host_tool("read_range", range=range_name, format=format))
 
     def replace_cells(self, search: str, replace: str, *, regex: bool = False, case_sensitive: bool = False, sheet: str | None = None, all_sheets: bool = False, include_formulas: bool = False) -> _Item:
-        """Find and replace text or values in a Calc spreadsheet. Formulas are left unchanged unless include_formulas is true. Returns the replacement count, and names formula cells that still hold the search text or that show a new error.
+        """Find and replace text or values in a Calc spreadsheet. Formulas are left unchanged unless include_formulas is true. Returns the replacement count, and names formula cells that still hold the search text. With include_formulas, also names formulas that show a new error.
 
         Args:
             search (required): Text or regex pattern to find.

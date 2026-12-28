@@ -110,6 +110,12 @@ def _wire_replace_sheet(sheet, *, replacements=2, formula_hits=()):
     else:
         formula_cells.getRangeAddresses.return_value = ()
     used.queryContentCells.side_effect = lambda flags: formula_cells if flags == 16 else value_cells
+    found = MagicMock()
+    found.getRangeAddresses.return_value = ()
+    empty_enum = MagicMock()
+    empty_enum.hasMoreElements.return_value = False
+    found.getCells.return_value.createEnumeration.return_value = empty_enum
+    used.queryFormulaCells.return_value = found
     rd = MagicMock()
     sheet.createReplaceDescriptor.return_value = rd
     sheet.createSearchDescriptor.return_value = MagicMock()
@@ -137,7 +143,7 @@ def test_replace_in_spreadsheet_matched_case_sensitive():
         value_cells.replaceAll.assert_called()
         sheet.replaceAll.assert_not_called()
 
-        res_cs = tool.execute_safe(ctx, search="old", replace="new", regex=False, all_sheets=False, case_sensitive=True)
+        res_cs = tool.execute_safe(ctx, search="old", replace="new", regex=False, all_sheets=False, include_formulas=False, case_sensitive=True)
         assert res_cs["status"] == "ok"
         assert res_cs["replacements"] == 2
         assert res_cs["matched_case_sensitive"] is True
@@ -152,7 +158,7 @@ def test_replace_cells_reports_unchanged_formulas():
     doc.isReadonly.return_value = False
     ctx = types.SimpleNamespace(doc=doc)
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(sheet, "Sheet1")]):
-        res = tool.execute_safe(ctx, search="10", replace="11", regex=False, all_sheets=False)
+        res = tool.execute_safe(ctx, search="10", replace="11", regex=False, all_sheets=False, include_formulas=False)
     assert res["status"] == "ok"
     assert res["replacements"] == 2
     assert res["unchanged_formulas"] == 1
@@ -165,10 +171,6 @@ def test_replace_cells_include_formulas_replaces_on_the_sheet():
     tool = calc_tool("replace_cells")
     sheet = MagicMock()
     _rd, value_cells = _wire_replace_sheet(sheet, replacements=3)
-    formula_cells = MagicMock()
-    formula_cells.getRangeAddresses.return_value = ()
-    used = sheet.getCellRangeByName.return_value
-    used.queryContentCells.side_effect = lambda flags: formula_cells if flags == 16 else value_cells
     sheet.replaceAll.return_value = 3
     doc = MagicMock()
     doc.isReadonly.return_value = False
@@ -199,7 +201,7 @@ def test_replace_in_spreadsheet_protected_sheets_and_readonly_doc():
 
     # all_sheets skips protected sheets with a warning when editable sheets exist.
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Open"), (s2, "LockedTab")]):
-        res = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True)
+        res = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True, include_formulas=False)
     assert res["status"] == "ok"
     assert res["replacements"] == 3
     s1_values.replaceAll.assert_called_once()
@@ -211,7 +213,7 @@ def test_replace_in_spreadsheet_protected_sheets_and_readonly_doc():
 
     # Single protected sheet is refused.
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(s2, "LockedTab")]):
-        res_single = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False)
+        res_single = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False, include_formulas=False)
     assert res_single["status"] == "error"
     assert res_single["code"] == "CELLS_PROTECTED"
     assert "LockedTab" in res_single["message"]
@@ -219,7 +221,7 @@ def test_replace_in_spreadsheet_protected_sheets_and_readonly_doc():
 
     # all_sheets refuses when every target sheet is protected.
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(s2, "LockedTab"), (s3, "LockedTwo")]):
-        res_all = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True)
+        res_all = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=True, include_formulas=False)
     assert res_all["status"] == "error"
     assert res_all["code"] == "CELLS_PROTECTED"
     assert "LockedTab" in res_all["message"] and "LockedTwo" in res_all["message"]
@@ -228,7 +230,7 @@ def test_replace_in_spreadsheet_protected_sheets_and_readonly_doc():
     s1_values.replaceAll.reset_mock()
     doc.isReadonly.return_value = True
     with patch("plugin.calc.search.iter_target_sheets", return_value=[(s1, "Open")]):
-        res_ro = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False)
+        res_ro = tool.execute_safe(ctx, search="a", replace="b", regex=False, all_sheets=False, include_formulas=False)
     assert res_ro["status"] == "error"
     assert res_ro["code"] == "READ_ONLY"
     assert "Edit Document" in res_ro["message"]

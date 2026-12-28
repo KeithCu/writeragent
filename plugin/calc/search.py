@@ -10,16 +10,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.base import ToolCalcSearchBase
+from plugin.calc.error_detector import formula_error_cells
 from plugin.calc.manipulator import check_editable
 from plugin.calc.spreadsheet_search import (
     configure_search_descriptor,
-    formula_error_snapshot,
     iter_target_sheets,
     matching_formula_addresses,
-    newly_errored_formula_cells,
     preview_addresses,
     replace_value_cells,
     search_spreadsheet_cells,
+    used_sheet_range,
 )
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
@@ -40,6 +40,15 @@ def _validate_regex(ctx: ToolContext, pattern: str) -> None:
     err = validate_icu_regex(ctx.ctx, pattern)
     if err:
         raise ToolExecutionError(invalid_regex_tool_message(err), code="INVALID_REGEX")
+
+
+def _workbook_formula_errors(doc: Any) -> dict[str, str]:
+    """Sheet-qualified address to error code for formula cells that currently show an error."""
+    errors: dict[str, str] = {}
+    for sheet, _name in iter_target_sheets(doc, all_sheets=True):
+        for item in formula_error_cells(sheet, used_sheet_range(sheet))[0]:
+            errors[item["address"]] = item["error"]["code"]
+    return errors
 
 
 class SearchInSpreadsheet(ToolCalcSearchBase):
@@ -96,7 +105,8 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
     name: str | None = "replace_cells"
     description: str = (
         "Find and replace text or values in a Calc spreadsheet. Formulas are left unchanged unless include_formulas is true. "
-        "Returns the replacement count, and names formula cells that still hold the search text or that show a new error."
+        "Returns the replacement count, and names formula cells that still hold the search text. "
+        "With include_formulas, also names formulas that show a new error."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -129,7 +139,7 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             _validate_regex(ctx, search)
 
         case_sensitive = resolve_case_sensitive(kwargs.get("case_sensitive"))
-        include_formulas = bool(kwargs.get("include_formulas", False))
+        include_formulas = kwargs["include_formulas"]
         check_editable(ctx.doc)
         targets = list(iter_target_sheets(ctx.doc, all_sheets=kwargs["all_sheets"], sheet_name=kwargs.get("sheet")))
         # ScCellRangesBase::replaceAll (sc/source/ui/unoobj/cellsuno.cxx) does nothing on a
@@ -156,10 +166,12 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
                 code="CELLS_PROTECTED",
             )
 
-        all_sheets = bool(kwargs["all_sheets"])
+        all_sheets = kwargs["all_sheets"]
         total = 0
         unchanged_formulas: list[str] = []
-        new_error_cells: list[str] = []
+        before_errors: dict[str, str] = {}
+        if include_formulas:
+            before_errors = _workbook_formula_errors(ctx.doc)
         with UndoStepOrRollback(ctx.doc, _("WriterAgent: Replace cells")):
             for sheet, name in editable:
                 rd = sheet.createReplaceDescriptor()
@@ -167,9 +179,7 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
                 rd.ReplaceString = replace
                 qualify = name if all_sheets else None
                 if include_formulas:
-                    before_errors = formula_error_snapshot(sheet)
                     total += sheet.replaceAll(rd)
-                    new_error_cells.extend(newly_errored_formula_cells(sheet, before_errors, qualify_sheet=qualify))
                 else:
                     unchanged_formulas.extend(
                         matching_formula_addresses(
@@ -177,6 +187,12 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
                         )
                     )
                     total += replace_value_cells(sheet, rd)
+        new_error_cells: list[str] = []
+        if include_formulas:
+            after_errors = _workbook_formula_errors(ctx.doc)
+            new_error_cells = [
+                f"{addr} ({code})" for addr, code in after_errors.items() if addr not in before_errors
+            ]
 
         warnings: list[Diagnostic] = []
         if skipped:
@@ -197,7 +213,7 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
             warnings.append(
                 Diagnostic(
                     code="FORMULAS_NOW_IN_ERROR",
-                    message=f"Replace changed formulas that now show an error: {named}{extra}.",
+                    message=f"These formulas show an error after the replace: {named}{extra}.",
                 )
             )
 

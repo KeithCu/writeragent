@@ -166,8 +166,28 @@ def test_replace_cells_include_formulas_warns_when_a_formula_errors_uno(ctx, doc
     assert sheet.getCellByPosition(1, 10).getError() != 0
     warnings = res.get("warnings") or []
     assert warnings, res
-    assert any("B11" in w.get("message", "") for w in warnings), res
+    assert any("Sheet1.B11" in w.get("message", "") for w in warnings), res
     assert "unchanged_formulas" not in res
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_replace_cells_include_formulas_warns_when_another_sheet_errors_uno(ctx, doc):
+    """include_formulas replace on Data names a formula on Sheet1 that starts showing an error."""
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Data", 1)
+    sheets.getByName("Data").getCellByPosition(0, 1).setValue(10)
+    sheets.getByName("Sheet1").getCellByPosition(0, 0).setFormula("=$Data.A2*2")
+    assert sheets.getByName("Sheet1").getCellByPosition(0, 0).getError() == 0
+
+    res = _execute_calc_tool(
+        doc, ctx, "replace_cells",
+        {"search": "10", "replace": "ten", "include_formulas": True, "sheet": "Data"},
+    )
+    assert res.get("status") == "ok", res
+    assert sheets.getByName("Sheet1").getCellByPosition(0, 0).getError() != 0
+    warnings = res.get("warnings") or []
+    assert any("Sheet1.A1" in w.get("message", "") for w in warnings), res
 
 
 @native_test
@@ -211,3 +231,30 @@ def test_search_and_replace_reach_filtered_rows_uno(ctx, doc):
     assert sheet.getCellByPosition(0, 1).getString() == "Adams"
     assert sheet.getCellByPosition(0, 2).getString() == "Adams"
     assert sheet.getCellByPosition(0, 3).getString() == "Adams"
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_search_cells_blank_regex_finds_filtered_row_uno(ctx, doc):
+    """search_cells with ^$ finds a blank cell whose row a filter hides."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B4").setDataArray((
+        ("Keep", "Qty"),
+        ("yes", ""),
+        ("no", ""),
+        ("yes", 2),
+    ))
+    applied = _execute_calc_tool(doc, ctx, "sheet_apply_filter", {
+        "range": ["A1:B4"],
+        "has_header": True,
+        "criteria": [{"field": 0, "operator": "EQUAL", "value": "yes"}],
+    })
+    assert applied.get("status") == "ok", applied
+    rows = sheet.getRows()
+    assert rows.getByIndex(2).IsVisible is False
+
+    found = _execute_calc_tool(doc, ctx, "search_cells", {"pattern": "^$", "regex": True})
+    assert found.get("status") == "ok", found
+    cells = {m.get("cell") for m in found.get("matches", [])}
+    assert "B2" in cells, found
+    assert "B3" in cells, found

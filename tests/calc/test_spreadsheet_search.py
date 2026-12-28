@@ -199,6 +199,14 @@ def test_configure_search_descriptor_includes_filtered_rows() -> None:
     assert desc.SearchFiltered is True
 
 
+def test_configure_search_descriptor_blank_regex_clears_search_filtered() -> None:
+    # Regex ^$ is Calc's empty-cell search, which skips filtered rows when
+    # SearchFiltered is true (ScTable::SearchRangeForEmptyCell).
+    desc = _FakeSearchDescriptor()
+    configure_search_descriptor(desc, "^$", regex=True)
+    assert desc.SearchFiltered is False
+
+
 def test_search_formula_hit_includes_formula() -> None:
     sheet = _FakeSheet("Sheet1", [_FakeCell(1, 10, "55", formula="=SUM(B3:B10)")])
     doc = _FakeDoc([sheet])

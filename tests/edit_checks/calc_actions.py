@@ -594,12 +594,10 @@ def _make_replace_regex(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
     sales = view["by_sheet"].get("Sales")
     if sales is None:
         return None
-    filtered = set(sales["filtered_rows"])
     matches: list[tuple[str, str]] = []
     for addr, cell in sales["cells"].items():
-        if cell["type"] == "TEXT" and parse_address(addr)[1] not in filtered:
-            if re.search(r"^(Apple|Pear)s$", cell["shown"]):
-                matches.append((addr, re.sub(r"^(Apple|Pear)s$", r"\1_R", cell["shown"])))
+        if cell["type"] == "TEXT" and re.search(r"^(Apple|Pear)s$", cell["shown"]):
+            matches.append((addr, re.sub(r"^(Apple|Pear)s$", r"\1_R", cell["shown"])))
     if not matches:
         return None
 
@@ -618,8 +616,6 @@ def _make_replace_all_sheets(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
     pivot_headers = pivot_header_cells(view)
     by_text: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
-        if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
-            continue
         if text.isalpha() and len(text) >= 4:
             by_text.setdefault(text, []).append((sheet, addr))
     multi = [
