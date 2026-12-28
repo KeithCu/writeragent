@@ -8123,8 +8123,8 @@ def test_search_replace_between_two_colors_is_not_white_uno(ctx: Any, doc: Any) 
 
 @native_test
 @with_native_doc("writer")
-def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, doc: Any) -> None:
-    """Text put between runs underlined in different colours keeps an automatic underline colour."""
+def test_search_replace_keeps_deleted_underline_color_uno(ctx: Any, doc: Any) -> None:
+    """Replacing a word keeps that word's underline colour; tagged old_content follows the neighbours."""
     reset_body(doc, ctx, "The letter makes a point.")
     cur = doc.getText().createTextCursor()
     cur.goRight(len("The letter makes"), True)
@@ -8147,6 +8147,33 @@ def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, 
     word.goRight(len("Rep"), True)
     assert word.getString() == "Rep"
     assert word.getPropertyValue("CharUnderline") == 1
+    assert word.getPropertyValue("CharUnderlineHasColor") is True
+    assert int(word.getPropertyValue("CharUnderlineColor")) == 0xFF0000
+
+    reset_body(doc, ctx, "The letter makes a point.")
+    cur = doc.getText().createTextCursor()
+    cur.goRight(len("The letter makes"), True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0x0000FF)
+    with without_edit_review():
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="<b>makes</b>",
+            content="<b>Rep</b>",
+        )
+    assert res.get("status") == "ok", res
+    [para] = body_paragraphs(doc.getText())
+    word = doc.getText().createTextCursorByRange(para.getStart())
+    word.goRight(len("The letter "), False)
+    word.goRight(len("Rep"), True)
+    assert word.getString() == "Rep"
     assert word.getPropertyValue("CharUnderlineHasColor") is False
 
 

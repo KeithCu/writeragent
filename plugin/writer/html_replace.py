@@ -349,9 +349,14 @@ def replace_single_range_with_content(
     ctx: Any,
     *,
     break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
+    keep_deleted_emphasis: bool = True,
 ) -> write_report.WriteReport:
     """Replace the given text range with rendered *content* (HTML path).
 
+    *keep_deleted_emphasis* is false when the search needle or an anchor had HTML
+    tags. Bold, italic, underline and strikethrough of the deleted text are then
+    left unrestored, so ``<b>two</b>`` replaced with ``<i>two</i>`` stays italic
+    when only part of a paragraph is replaced.
     Returns the WriteReport for this replacement.
     """
     text_obj = text_range.getText()
@@ -410,11 +415,12 @@ def replace_single_range_with_content(
             kept_fields = field_restore.range_fields(model, text_range) if recording else None
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
             struck_bm_names = struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
-            deleted_keep = (
-                html_import.uniform_direct_char_props(cursor)
-                if not recording and html_import.range_covers_whole_paragraphs(cursor)
-                else None
-            )
+            deleted_keep: dict[str, Any] | None
+            deleted_mixed: frozenset[str]
+            if recording:
+                deleted_keep, deleted_mixed = None, frozenset()
+            else:
+                deleted_keep, deleted_mixed = html_import.uniform_direct_char_look(cursor)
             with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 html_block_replace.clear_or_strike(model, cursor, keep_para_objects=guard is not None)
             prepped = html_import.prep_import_html(
@@ -442,7 +448,14 @@ def replace_single_range_with_content(
             # so anchor (parked at the insert point) can end up after it too; both still lie in
             # the host paragraph, which restore_paragraph_format restores.
             start_anchor = insert_start_anchor(text_obj, cursor)
-            with html_import.IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
+            with html_import.IsolateInlineImportCursor(
+                model,
+                text_obj,
+                cursor,
+                deleted_keep=deleted_keep,
+                deleted_mixed=deleted_mixed,
+                keep_deleted_emphasis=keep_deleted_emphasis,
+            ):
                 missing_pictures = html_import.insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
             placed = html_import.finish_html_import(
