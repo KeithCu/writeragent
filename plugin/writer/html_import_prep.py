@@ -393,23 +393,27 @@ def _css_marks(
     # aTextTransformTable (sw/source/filter/html/svxcss1.cxx:118-124) lists uppercase,
     # lowercase and capitalize, not none, so a paragraph set back to normal case would
     # keep the style's capitals unless the token carries n past the import.
-    transforms = _TEXT_TRANSFORM_RE.findall(css)
-    last_transform = transforms[-1].lower() if transforms else ""
-    variants = _FONT_VARIANT_RE.findall(css)
-    last_variant = variants[-1].lower() if variants else ""
-    if last_transform == "none":
-        marks.append("n")
-    elif in_none:
+    case = _case_mark(css)
+    if case == "n" or (case and in_none):
         # An outer n later sets CharCaseMap 0 on the whole paragraph; re-apply a nested case.
-        if last_variant == "small-caps":
-            marks.append("c4")
-        elif last_transform in _CASE_MARK:
-            marks.append(_CASE_MARK[last_transform])
+        marks.append(case)
     return marks
 
 
+def _case_mark(css: str) -> str:
+    """Case token for *css*: ``c4`` small caps, ``n`` normal case, ``c1``–``c3``, or ``\"\"``."""
+    variants = _FONT_VARIANT_RE.findall(css)
+    if variants and variants[-1].lower() == "small-caps":
+        return "c4"
+    transforms = _TEXT_TRANSFORM_RE.findall(css)
+    last_transform = transforms[-1].lower() if transforms else ""
+    if last_transform == "none":
+        return "n"
+    return _CASE_MARK.get(last_transform, "")
+
+
 def dropped_css_token_prefix(nonce: str) -> str:
-    """Return the per-import prefix of the tokens that follow raised/lowered, hidden, or specially underlined text."""
+    """Return the per-import prefix of the tokens that follow raised/lowered, hidden, specially underlined, or case-mapped text."""
     return f"[[WA-ESC:{nonce}:"
 
 
@@ -444,17 +448,10 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         )
 
     def _is_none_case(self) -> bool:
-        for _tag, _name, marks, _start in reversed(self._spans):
-            if any(m.startswith("c") for m in marks):
-                return False
-            if "n" in marks:
-                return True
-        for _tag, marks, _start in reversed(self._blocks):
-            if any(m.startswith("c") for m in marks):
-                return False
-            if "n" in marks:
-                return True
-        return False
+        return (
+            any("n" in marks for _tag, _name, marks, _start in self._spans)
+            or any("n" in marks for _tag, marks, _start in self._blocks)
+        )
 
     def _lookback_before(self, index: int, limit: int = 1000) -> str:
         """Return up to about *limit* chars before ``self._out[index]`` without copying the whole document."""
@@ -476,8 +473,8 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
             return ""
         # Drop our own nested tokens before checking and counting, because finish_html_import deletes
         # them in document order before applying outer lengths. Text that cannot be counted (double
-        # spaces, CR/LF, nested tokens, or non-formatting tags) gets no token, so it stays visible
-        # or keeps a plain underline.
+        # spaces, CR/LF, nested tokens, or non-formatting tags) gets no token, so it stays visible,
+        # keeps a plain underline, or keeps its style's case.
         content = self._token_re.sub("", "".join(self._out[start:]))
         if _UNCOUNTABLE_RE.search(html_mod.unescape(content).replace("\xa0", "_")):
             return ""
@@ -537,12 +534,22 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                 in_none=self._is_none_case(),
             )
             self._spans.append((tag, name, marks, len(self._out) + 1))
-        elif tag == "a" and self._is_underlined() and any(k.lower() == "href" for k, _v in attrs):
+        elif tag == "a":
             css = dict(attrs).get("style") or ""
-            decs = _TEXT_DECORATION_RE.findall(css)
-            # Keep a bare link's own single underline inside a double/bold container.
-            if not decs or "underline" in decs[-1].lower():
-                self._spans.append((tag, "", ["u1"], len(self._out) + 1))
+            link_marks: list[str] = []
+            if self._is_underlined() and any(k.lower() == "href" for k, _v in attrs):
+                decs = _TEXT_DECORATION_RE.findall(css)
+                # Keep a bare link's own single underline inside a double/bold container.
+                if not decs or "underline" in decs[-1].lower():
+                    link_marks.append("u1")
+            if self._is_none_case() and (case := _case_mark(css)):
+                link_marks.append(case)
+            if link_marks:
+                self._spans.append((tag, "", link_marks, len(self._out) + 1))
+        elif tag in ("b", "i", "u", "s", "em", "strong", "font"):
+            css = dict(attrs).get("style") or ""
+            if self._is_none_case() and (case := _case_mark(css)):
+                self._spans.append((tag, "", [case], len(self._out) + 1))
         elif tag in xhtml_post.BLOCK_TAGS:
             css = dict(attrs).get("style") or ""
             marks = _css_marks(
@@ -573,7 +580,7 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
                         break
             self._out.append("</%s>" % tag)
             return
-        if tag in ("span", "a") and self._spans and self._spans[-1][0] == tag:
+        if self._spans and self._spans[-1][0] == tag:
             _stag, name, marks, start = self._spans.pop()
             self._close_span(name, marks, start, "</%s>" % tag)
             return

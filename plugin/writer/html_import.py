@@ -1802,42 +1802,6 @@ def _restore_unstyled_target(model: Any, text_obj: Any, start: Any, end: Any, st
             set_style_keeping_direct(model, cur, style)
 
 
-def _empty_paragraph_numbering_off(cursor: Any) -> bool:
-    """True when *cursor* sits in an empty paragraph whose numbering is turned off directly."""
-    if not (cursor.isCollapsed() and cursor.isStartOfParagraph() and cursor.isEndOfParagraph()):
-        return False
-    para = paragraph_at(cursor.getText(), cursor)
-    # Unit-test mock cursors have no paragraph enumeration.
-    if para is None:
-        return False
-    return (
-        para.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
-        and not para.getPropertyValue("NumberingStyleName")
-    )
-
-
-def _keep_unnumbered_first_paragraph(model: Any, text_obj: Any, start: Any, host_style: str) -> None:
-    """Keep numbering off on the first imported paragraph when the emptied host had it off.
-
-    Parking an empty target in the root style drops a direct empty ``NumberingStyleName``.
-    ``set_style_keeping_direct`` writes that back only when the paragraph already has text,
-    so after the import the first block would take the heading style's number. A list written
-    over that heading keeps its own numbering.
-    """
-    para = paragraph_at(text_obj, start)
-    if para is None or para.getPropertyValue("ParaStyleName") != host_style:
-        return
-    # Style numbering (Heading 2's Numbering 123) is not a list of its own; an imported
-    # <ol>/<ul> sets NumberingStyleName directly on the paragraph.
-    if (
-        para.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
-        and is_list_rule(para.getPropertyValue("NumberingStyleName"))
-    ):
-        return
-    with record_changes.record_changes(model, False):
-        para.setPropertyValue("NumberingStyleName", "")
-
-
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 _LEADING_WRAPPERS = (
     r"(?:\s|<!--(?:(?!-->)[\s\S])*-->"
@@ -2098,8 +2062,6 @@ def import_at_unstyled_target(
     ``insert_html_fragment_at_cursor`` returned.
     """
     split_saved = capture_split_start_attrs(model, cursor)
-    # Read before the park: switching an empty paragraph to the root style drops numbering-off.
-    numbering_off = _empty_paragraph_numbering_off(cursor)
     unstyled = _use_unstyled_target(model, cursor)
     stamp_source, stamped = (
         capture_absorb_style_stamp(model, cursor)
@@ -2144,8 +2106,6 @@ def import_at_unstyled_target(
             imported_end or cursor,
             unstyled[1],
         )
-        if numbering_off:
-            _keep_unnumbered_first_paragraph(model, text_obj, start, unstyled[0])
     if split_saved:
         restore_split_start_attrs(
             model,

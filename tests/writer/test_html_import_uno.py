@@ -9318,6 +9318,15 @@ def test_normal_case_paragraph_in_capitals_style_stays_normal_uno(ctx: Any, doc:
         ("Now", UPPERCASE),
     ], html
 
+    bold_html = (
+        '<p style="text-transform:none">a <b style="text-transform:uppercase">Bold</b> z</p>'
+    )
+    bold_res = ApplyDocumentContent().execute(tctx, target="full_document", content=bold_html)
+    assert bold_res["status"] == "ok", bold_res
+    bold_cases = _run_cases(body_paragraphs(text)[0])
+    assert ("Bold", UPPERCASE) in bold_cases, bold_cases
+    assert all(case != UPPERCASE or run == "Bold" for run, case in bold_cases), bold_cases
+
     page_ctx = writer_services_tool_context(doc, ctx)
     page_style = text.createTextCursor().getPropertyValue("PageStyleName")
     styles.getByName("Header").setPropertyValue("CharCaseMap", UPPERCASE)
@@ -9348,16 +9357,18 @@ def test_normal_case_paragraph_in_capitals_style_stays_normal_uno(ctx: Any, doc:
     )
     assert again["status"] == "ok", again
     header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
-    cases = _run_cases(body_paragraphs(header)[0])
-    assert ("World", SMALLCAPS) in cases, cases
-    assert all(case != UPPERCASE or run == "Now" for run, case in cases), cases
-    assert any(run.strip() == "Hello" and case == 0 for run, case in cases), cases
+    assert _run_cases(body_paragraphs(header)[0]) == [
+        ("Hello ", 0),
+        ("World", SMALLCAPS),
+        (" ", 0),
+        ("Now", UPPERCASE),
+    ]
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_unnumbered_heading_stays_unnumbered_after_rewrite_uno(ctx: Any, doc: Any) -> None:
-    """Rewriting a heading whose numbering is off leaves it unnumbered in the body and in a cell."""
+    """Rewriting a paragraph whose numbering is off leaves it unnumbered; an insert at a blank unnumbered heading still numbers."""
     styles = doc.getStyleFamilies().getByName("ParagraphStyles")
     styles.getByName("Heading 2").setPropertyValue("NumberingStyleName", "Numbering 123")
     styles.getByName("Text body").setPropertyValue("CharFontName", "Arial")
@@ -9365,7 +9376,7 @@ def test_unnumbered_heading_stays_unnumbered_after_rewrite_uno(ctx: Any, doc: An
     text = doc.getText()
     text.setString("First\rPlain\rAfter")
     paras = body_paragraphs(text)
-    for para, label in zip(paras, ("First", "Plain", "After")):
+    for para in paras:
         para.setPropertyValue("ParaStyleName", "Heading 2")
     paras[1].setPropertyValue("NumberingStyleName", "")
     before_after = str(paras[2].getPropertyValue("ListLabelString") or "")
@@ -9403,6 +9414,82 @@ def test_unnumbered_heading_stays_unnumbered_after_rewrite_uno(ctx: Any, doc: An
     item = next(p for p in body_paragraphs(text) if p.getString() == "Item")
     assert numbering_style_name(item.getPropertyValue("NumberingStyleName")), item.getPropertyValue("NumberingStyleName")
     assert str(item.getPropertyValue("ListLabelString") or "")
+
+    styles_fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    if not styles_fam.hasByName("Clause L2"):
+        clause = doc.createInstance("com.sun.star.style.ParagraphStyle")
+        styles_fam.insertByName("Clause L2", clause)
+    styles_fam.getByName("Clause L2").setPropertyValue("NumberingStyleName", "Numbering 123")
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Clause L2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    clause_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    assert clause_after
+    clause_res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<p>Plain</p>", content="<p>Plain edited</p>"
+    )
+    assert clause_res["status"] == "ok", clause_res
+    paras = body_paragraphs(text)
+    assert paras[1].getString() == "Plain edited"
+    assert paras[1].getPropertyValue("ParaStyleName") == "Clause L2"
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == clause_after
+
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    two_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    two_res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="<h2>First</h2><h2>Plain</h2>",
+        content="<h2>First x</h2><h2>Plain x</h2>",
+    )
+    assert two_res["status"] == "ok", two_res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First x", "Plain x", "After"]
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == two_after
+
+    page_ctx = writer_services_tool_context(doc, ctx)
+    page_style = text.createTextCursor().getPropertyValue("PageStyleName")
+    page = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style)
+    page.setPropertyValue("HeaderIsOn", True)
+    header = page.getPropertyValue("HeaderText")
+    header.setString("Plain\rNext")
+    header_paras = body_paragraphs(header)
+    for para in header_paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    header_paras[0].setPropertyValue("NumberingStyleName", "")
+    header_next = str(header_paras[1].getPropertyValue("ListLabelString") or "")
+    assert header_next
+    header_res = PageSetHeaderFooterText().execute(
+        page_ctx,
+        style=page_style,
+        region="header",
+        content="<h2>Plain x</h2><h2>Next x</h2>",
+    )
+    assert header_res["status"] == "ok", header_res
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    header_paras = body_paragraphs(header)
+    assert header_paras[0].getString() == "Plain x"
+    assert header_paras[1].getString() == "Next x"
+    assert str(header_paras[0].getPropertyValue("ListLabelString") or "") == ""
+    assert str(header_paras[1].getPropertyValue("ListLabelString") or "") == header_next
+
+    text.setString("First\rPlain\r")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[2].setPropertyValue("NumberingStyleName", "")
+    end_res = ApplyDocumentContent().execute(tctx, target="end", content="<h2>New sec</h2>")
+    assert end_res["status"] == "ok", end_res
+    new_sec = next(p for p in body_paragraphs(text) if p.getString() == "New sec")
+    assert str(new_sec.getPropertyValue("ListLabelString") or "")
 
     text.setString("")
     table = insert_named_table(doc, "HeadCell", 1, 1, {"A1": ""})

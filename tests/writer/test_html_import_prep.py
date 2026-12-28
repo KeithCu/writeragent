@@ -639,6 +639,29 @@ def test_tag_dropped_css_marks_text_transform_none_and_nested_case():
     # StarWriter already applies uppercase, so a paragraph that is not set back to none needs no token.
     upper = '<p style="text-transform:uppercase">Caps</p>'
     assert tag_dropped_css(upper, "n1") == (upper, False)
+    nested_inner = (
+        '<p style="text-transform:none">a <span style="font-variant:small-caps">Small '
+        '<span style="text-transform:uppercase">up</span></span> b</p>'
+    )
+    assert tag_dropped_css(nested_inner, "n1") == (
+        '<p style="text-transform:none">a <span style="font-variant:small-caps">Small '
+        '<span style="text-transform:uppercase">up</span>[[WA-ESC:n1:c1:2]]</span>'
+        '[[WA-ESC:n1:c4:8]] b[[WA-ESC:n1:n:12]]</p>',
+        True,
+    )
+    # Small caps and text-transform:none are separate properties; small caps must stay.
+    same_tag = '<p>x <span style="font-variant:small-caps; text-transform:none">Small</span> y</p>'
+    assert tag_dropped_css(same_tag, "n1") == (same_tag, False)
+    inline_case = (
+        '<p style="text-transform:none">a <b style="text-transform:uppercase">Bold</b> '
+        '<a href="http://x.y/" style="font-variant:small-caps">link</a> z</p>'
+    )
+    assert tag_dropped_css(inline_case, "n1") == (
+        '<p style="text-transform:none">a <b style="text-transform:uppercase">Bold</b>'
+        '[[WA-ESC:n1:c1:4]] <a href="http://x.y/" style="font-variant:small-caps">link</a>'
+        '[[WA-ESC:n1:c4:4]] z[[WA-ESC:n1:n:13]]</p>',
+        True,
+    )
 
 
 def test_tag_dropped_css_drops_only_white_space_that_import_collapses():
