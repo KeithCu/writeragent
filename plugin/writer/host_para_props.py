@@ -7,7 +7,8 @@
 
 ``range_host_paragraphs`` / ``host_paragraphs_from_elements`` record each old
 paragraph's style, direct paragraph properties, and text (``HostPara``) before the
-write clears it. ``restore_host_para_props`` gives them back to the imported
+write clears it, including a direct empty ``NumberingStyleName`` (numbering
+turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
 direct break or page style on paragraph 2 or later. The direct paragraph
@@ -186,7 +187,12 @@ def reset_para_props_preserving_siblings(
 
 
 class HostPara(NamedTuple):
-    """Paragraph style, direct paragraph properties, and text of one paragraph a block write replaces."""
+    """Paragraph style, direct paragraph properties, and text of one paragraph a block write replaces.
+
+    ``props`` also holds ``NumberingStyleName`` ``""`` when that paragraph had numbering
+    turned off directly. A direct list is not saved: putting it back would overwrite
+    numbering the new content asked for.
+    """
 
     style: str
     props: dict[str, Any]
@@ -203,7 +209,12 @@ def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
 
 
 def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | None, ...]:
-    """Style, direct paragraph properties, and text for each element in *elements*; None for a table."""
+    """Style, direct paragraph properties, and text for each element in *elements*; None for a table.
+
+    A paragraph whose ``NumberingStyleName`` is direct and empty also saves that empty
+    name, so a later restore can keep numbering off. ``NumberingStyleName`` is not in
+    ``HOST_PARA_PROPERTIES``: saving a direct list there would put it back over new text.
+    """
     hosts: list[HostPara | None] = []
     names: tuple[str, ...] = ()
     for el in elements:
@@ -212,8 +223,15 @@ def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | N
             continue
         if not names:
             names = supported_para_names(el, HOST_PARA_PROPERTIES)
+        props = direct_para_values(el, names)
+        # Word numId 0 and a heading whose number was turned off store a direct empty name.
+        if (
+            el.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
+            and not el.getPropertyValue("NumberingStyleName")
+        ):
+            props["NumberingStyleName"] = ""
         hosts.append(
-            HostPara(el.getPropertyValue("ParaStyleName"), direct_para_values(el, names), el.getString())
+            HostPara(el.getPropertyValue("ParaStyleName"), props, el.getString())
         )
     return tuple(hosts)
 
@@ -265,7 +283,9 @@ def restore_host_para_props(
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
     A name set by that block's ``data-lo-para``, non-break inline ``style="..."``, or own
-    alignment wins. A centered formula-only paragraph keeps its ``ParaAdjust``, like a
+    alignment wins. A list the content asks for (``in_list`` or ``data-lo-list*``) keeps
+    its own ``NumberingStyleName``, so numbering-off from the old paragraph does not
+    overwrite it. A centered formula-only paragraph keeps its ``ParaAdjust``, like a
     ``data-lo-para`` name. A direct value already on the new
     paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
     the paragraph style's value. *stamped* holds the import target's direct
@@ -324,6 +344,10 @@ def restore_host_para_props(
             if rec is not None:
                 # Without this a named margin that equals the style's value looks dropped.
                 explicit_uno |= rec.margin_props()
+                # A list the content asks for owns NumberingStyleName; restoring numbering-off
+                # would strip that list from the imported paragraph.
+                if rec.in_list or rec.has_list_attrs():
+                    explicit_uno.add("NumberingStyleName")
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.

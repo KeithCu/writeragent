@@ -13,6 +13,13 @@ from typing import Any
 from tests.edit_checks.calc import (
     SORT_RANGE,
     Allowed,
+    _apply_col_delete,
+    _apply_col_insert,
+    _apply_row_insert,
+    _copy_sheet_in_snap,
+    _rewrite_formula,
+    _stale_result_changed,
+    apply_row_delete,
     calc_differences,
     calc_save_differences,
     stale_formula_results,
@@ -457,7 +464,7 @@ def test_calc_save_xlsx_covered_merge_cell_and_wrapped_merge_row_height() -> Non
 
 
 def test_calc_save_xlsx_filter_numbers_compared_as_numbers() -> None:
-    """On .xlsx, numeric filter criteria reloaded as numeric strings ('15' vs 15.0) pass, while wrong values or .ods diffs fail."""
+    """Numeric filter criteria reloaded as numeric strings ('15' vs 15.0) pass on .xlsx and .ods, while wrong values fail."""
     open_0 = _wb({"A1": _cell("Score", "Score", "Score", cell_type="TEXT")})
     open_1 = copy.deepcopy(open_0)
     open_1["by_sheet"]["Sales"]["filter"] = {
@@ -480,7 +487,10 @@ def test_calc_save_xlsx_filter_numbers_compared_as_numbers() -> None:
 
     ods_str = copy.deepcopy(open_1)
     ods_str["by_sheet"]["Sales"]["filter"]["fields"][0].update(numeric=False, value="15")
-    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_str) != []
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_str) == []
+    ods_wrong = copy.deepcopy(open_1)
+    ods_wrong["by_sheet"]["Sales"]["filter"]["fields"][0].update(numeric=False, value="16")
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_wrong) != []
 
 
 def test_calc_save_xlsx_pivot_unused_auto_and_data_prefix() -> None:
@@ -891,11 +901,12 @@ def test_calc_conditional_other_sheet_formulas_follow_the_box_corner() -> None:
 
 
 class _StaleCell:
-    def __init__(self, formula: str, value: float, shown: str) -> None:
+    def __init__(self, formula: str, value: float, shown: str, *, result_type: int = 1) -> None:
         self.formula = formula
         self.value = value
         self.shown = shown
         self.error = 0
+        self.result_type = result_type
 
     def getFormula(self) -> str:
         return self.formula
@@ -908,6 +919,10 @@ class _StaleCell:
 
     def getString(self) -> str:
         return self.shown
+
+    def getPropertyValue(self, name: str) -> int:
+        assert name == "FormulaResultType2"
+        return self.result_type
 
 
 class _StaleCursor:
@@ -987,3 +1002,364 @@ def test_stale_formula_results_reports_changed_values_and_skips_volatile_and_tin
 
     rounding = stale_formula_results(_StaleDoc(_StaleCell("=B2", 0.5 - 1e-12, "0"), (0.5, "1")))
     assert rounding == []
+
+    text = stale_formula_results(_StaleDoc(_StaleCell('=A1&"x"', 0.0, "old", result_type=2), (0.0, "new")))
+    assert text and "Sales.A1" in text[0]
+    assert _stale_result_changed(('=A1&"x"', 0.0, 0, "old", 2), ('=A1&"x"', 0.0, 0, "new", 2))
+    assert not _stale_result_changed(("=B2", 1.0, 0, "1", 1), ("=B2", 1.0, 0, "1.0", 1))
+
+
+def test_copy_sheet_moves_a_global_name_base_onto_the_new_sheet() -> None:
+    snap = {
+        "sheets": [
+            {"name": "Budget", "visible": True, "protected": False},
+            {"name": "Rates", "visible": True, "protected": False},
+        ],
+        "names": [{"scope": "global", "name": "TaxRate", "content": "$Rates.$B$2", "base": ("Budget", 0, 0), "flags": 0}],
+        "databases": [],
+        "by_sheet": {
+            "Budget": {"cells": {}, "used": "A1:A1"},
+            "Rates": {"cells": {}, "used": "A1:B2"},
+        },
+    }
+    copied = _copy_sheet_in_snap(snap, "Rates", "RatesCopy")
+    local = next(item for item in copied["names"] if item["scope"] == "RatesCopy")
+    assert local["name"] == "TaxRate"
+    assert local["content"] == "$RatesCopy.$B$2"
+    assert local["base"] == ("RatesCopy", 0, 0)
+
+
+def _struct_snap(cells: dict[str, dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    sheet = _sheet(cells, default_look=_look(), **extra)
+    return {
+        "sheets": [{"name": "Sales", "visible": True, "protected": False}],
+        "names": extra.pop("names", []) if "names" in extra else [],
+        "databases": [],
+        "by_sheet": {"Sales": sheet},
+    }
+
+
+def test_calc_differences_fills_a_missing_allowed_cell_with_a_blank() -> None:
+    before = _struct_snap({"A1": _cell("1", 1.0, "1")})
+    after = copy.deepcopy(before)
+    after["by_sheet"]["Sales"]["cells"]["C1"] = _cell("9", 9.0, "9")
+    allowed = Allowed(content=frozenset({("Sales", "C1")}), formula_results=True)
+    assert calc_differences(before, after, allowed) == []
+    cleared = copy.deepcopy(before)
+    del cleared["by_sheet"]["Sales"]["cells"]["A1"]
+    assert calc_differences(before, cleared, Allowed(content=frozenset({("Sales", "A1")}))) == []
+    leftover = copy.deepcopy(before)
+    leftover["by_sheet"]["Sales"]["cells"]["A1"]["look"]["CharWeight"] = 150.0
+    assert calc_differences(before, leftover, Allowed(content=frozenset({("Sales", "A1")}))) != []
+
+    bold = _struct_snap({"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": _look(CharWeight=150.0)}})
+    wiped = copy.deepcopy(bold)
+    del wiped["by_sheet"]["Sales"]["cells"]["A1"]
+    assert calc_differences(bold, wiped, Allowed(content=frozenset({("Sales", "A1")}))) != []
+    written = copy.deepcopy(before)
+    written["by_sheet"]["Sales"]["cells"]["C1"] = {**_cell("9", 9.0, "9"), "look": _look(CharWeight=150.0)}
+    assert calc_differences(before, written, Allowed(content=frozenset({("Sales", "C1")}))) != []
+    last_row = _struct_snap(
+        {
+            "A1": _cell("Item", "Item", "Item", cell_type="TEXT"),
+            "A4": _cell("Rate", "Rate", "Rate", cell_type="TEXT"),
+            "B4": {**_cell("0.1", 0.1, "10%", cell_type="VALUE"), "look": _look(number_format="0%")},
+        },
+        used="A1:B4",
+    )
+    cleared_last = copy.deepcopy(last_row)
+    del cleared_last["by_sheet"]["Sales"]["cells"]["A4"]
+    del cleared_last["by_sheet"]["Sales"]["cells"]["B4"]
+    cleared_last["by_sheet"]["Sales"]["used"] = "A1:B3"
+    assert calc_differences(
+        last_row, cleared_last, Allowed(content=frozenset({("Sales", "A4"), ("Sales", "B4")}))
+    ) == []
+
+
+def test_calc_differences_masks_formula_error_with_results() -> None:
+    before = _struct_snap({"A1": _cell("=1/0", 0.0, "#DIV/0!", cell_type="FORMULA")})
+    before["by_sheet"]["Sales"]["cells"]["A1"]["error"] = 532
+    after = copy.deepcopy(before)
+    after["by_sheet"]["Sales"]["cells"]["A1"]["error"] = 519
+    assert calc_differences(before, after, Allowed(formula_results=True)) == []
+    assert calc_differences(before, after) != []
+
+
+def test_calc_quoted_sheet_name_is_not_read_as_a_cell() -> None:
+    def mapper(col: int, row: int) -> tuple[int, int]:
+        return (col + 1, row)
+
+    assert _rewrite_formula("=$'Q1 data'.B:C", "Sales", "Q1 data", mapper) == "=$'Q1 data'.C:D"
+    assert "R1" not in _rewrite_formula("=$'Q1 data'.B2", "Sales", "Q1 data", mapper)
+
+
+def test_calc_whole_column_reference_moves_on_insert() -> None:
+    before = _struct_snap({"A1": _cell("=SUM($Orders.G:G)", 1.0, "1", cell_type="FORMULA")})
+    before["sheets"].append({"name": "Orders", "visible": True, "protected": False})
+    before["by_sheet"]["Orders"] = _sheet({"G1": _cell("1", 1.0, "1")}, default_look=_look())
+    after = _apply_col_insert(before, "Orders", 1)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.H:H)"
+    assert calc_differences(before, after, Allowed(insert_col=("Orders", 1))) == []
+    stale = copy.deepcopy(after)
+    stale["by_sheet"]["Sales"]["cells"]["A1"]["formula"] = "=SUM($Orders.G:G)"
+    assert calc_differences(before, stale, Allowed(insert_col=("Orders", 1))) != []
+
+
+def test_calc_inserted_cells_inherit_neighbour_look_and_validation() -> None:
+    look = _look(CharWeight=150.0)
+    before = _struct_snap(
+        {"A1": {**_cell("Item", "Item", "Item", cell_type="TEXT"), "look": look}},
+        validation=[{"cell": "A1", "type": "LIST", "formula1": '"A;B"', "formula2": "", "operator": "EQUAL"}],
+    )
+    after_row = _apply_row_insert(before, "Sales", 1)
+    assert after_row["by_sheet"]["Sales"]["cells"]["A2"]["look"]["CharWeight"] == 150.0
+    assert after_row["by_sheet"]["Sales"]["validation"][1]["cell"] == "A2"
+    after_col = _apply_col_insert(before, "Sales", 1)
+    assert after_col["by_sheet"]["Sales"]["cells"]["B1"]["look"]["CharWeight"] == 150.0
+    first_row = _apply_row_insert(before, "Sales", 0)
+    assert "A1" not in first_row["by_sheet"]["Sales"]["cells"] or first_row["by_sheet"]["Sales"]["cells"]["A1"]["type"] == "EMPTY"
+    first_col = _apply_col_insert(before, "Sales", 0)
+    assert first_col["by_sheet"]["Sales"]["cells"].get("A1", {}).get("type", "EMPTY") == "EMPTY"
+
+
+def test_calc_structure_resorts_comments_and_validation() -> None:
+    before = _struct_snap(
+        {"A1": _cell("1", 1.0, "1"), "A2": _cell("2", 2.0, "2")},
+        comments=[{"cell": "A1", "author": "A", "text": "one"}, {"cell": "A2", "author": "A", "text": "two"}],
+        validation=[
+            {"cell": "A1", "type": "LIST", "formula1": "1", "formula2": "", "operator": "EQUAL"},
+            {"cell": "A2", "type": "LIST", "formula1": "2", "formula2": "", "operator": "EQUAL"},
+        ],
+    )
+    after = apply_row_delete(before, "Sales", 0)
+    assert [item["cell"] for item in after["by_sheet"]["Sales"]["comments"]] == ["A1"]
+    assert [item["cell"] for item in after["by_sheet"]["Sales"]["validation"]] == ["A1"]
+    assert after["by_sheet"]["Sales"]["comments"][0]["text"] == "two"
+
+
+def test_calc_inserted_column_beside_hidden_keeps_default_width_unlisted() -> None:
+    before = _struct_snap({"A1": _cell("1", 1.0, "1")}, hidden_cols=[5], col_widths=[(5, 2258)])
+    after = _apply_col_insert(before, "Sales", 6)
+    assert (6, 2258) not in after["by_sheet"]["Sales"]["col_widths"]
+    hidden_insert = _apply_col_insert(before, "Sales", 5)
+    assert 5 in hidden_insert["by_sheet"]["Sales"]["hidden_cols"]
+    assert 6 in hidden_insert["by_sheet"]["Sales"]["hidden_cols"]
+
+
+def test_calc_save_xlsx_rounds_time_floats_and_maps_run_fonts() -> None:
+    open_0 = _wb({"A1": _cell("0.5", 0.123456789012345, "12:00")})
+    open_0["by_sheet"]["Sales"]["cells"]["A1"]["runs"] = [("12:00", 100.0, "NONE", "", 0, 10.0, "Liberation Sans")]
+    open_1 = copy.deepcopy(open_0)
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["data"] = float(f"{0.123456789012345:.15g}")
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["runs"] = [("12:00", 100.0, "NONE", "", 0, 10.0, "Arial")]
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["look"]["CharFontName"] = "Arial"
+    xlsx_0["by_sheet"]["Sales"]["cells"]["A1"]["look"]["CharFontName"] = "Arial"
+    xlsx_0["by_sheet"]["Sales"]["cells"]["A1"]["runs"] = [("12:00", 100.0, "NONE", "", 0, 10.0, "Arial")]
+    xlsx_0["by_sheet"]["Sales"]["cells"]["A1"]["data"] = float(f"{0.123456789012345:.15g}")
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok, ".xlsx") == []
+    wrong = copy.deepcopy(xlsx_ok)
+    wrong["by_sheet"]["Sales"]["cells"]["A1"]["data"] = 0.5
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong, ".xlsx") != []
+
+
+def test_calc_save_xlsx_ignores_look_of_a_filled_covered_merge_cell() -> None:
+    open_0 = _wb(
+        {
+            "A1": _cell("top", "top", "top", cell_type="TEXT"),
+            "B1": {**_cell("kept", "kept", "kept", cell_type="TEXT"), "look": _look(number_format="0%")},
+        },
+        merges=["A1:B1"],
+    )
+    open_1 = copy.deepcopy(open_0)
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["B1"]["look"] = _look(number_format="General")
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["B1"]["shown"] = "top"
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok, ".xlsx") == []
+    changed = copy.deepcopy(xlsx_ok)
+    changed["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "other"
+    changed["by_sheet"]["Sales"]["cells"]["B1"]["data"] = "other"
+    assert calc_save_differences([open_0, open_1], xlsx_0, changed, ".xlsx") != []
+
+
+def test_calc_differences_ignores_general_formula_number_format() -> None:
+    before = _struct_snap(
+        {
+            "A1": _cell("1", 1.0, "1"),
+            "B1": _cell("=A1", 1.0, "1", cell_type="FORMULA"),
+        }
+    )
+    after = copy.deepcopy(before)
+    after["by_sheet"]["Sales"]["cells"]["B1"]["look"]["number_format"] = "0%"
+    assert calc_differences(before, after, Allowed(content=frozenset({("Sales", "A1")}), formula_results=True)) == []
+    assert calc_differences(before, after) != []
+    unread = _struct_snap({"H3": _cell("=1", 1.0, "1", cell_type="FORMULA")})
+    unread_after = copy.deepcopy(unread)
+    unread_after["by_sheet"]["Sales"]["cells"]["H3"]["look"]["number_format"] = "0%"
+    assert calc_differences(
+        unread, unread_after, Allowed(content=frozenset({("Sales", "A1")}), formula_results=True)
+    ) != []
+
+
+def test_rewrite_formula_leaves_a_name_that_looks_like_a_cell() -> None:
+    def mapper(col: int, row: int) -> tuple[int, int]:
+        return (col, row + 1)
+
+    assert _rewrite_formula("=SUM(Q1_Sales)", "Budget", "Budget", mapper, relative_to_origin=True) == "=SUM(Q1_Sales)"
+    assert _rewrite_formula("=SUM(H1Total)", "Budget", "Budget", mapper, relative_to_origin=True) == "=SUM(H1Total)"
+    assert _rewrite_formula("=Q1+1", "Budget", "Budget", mapper, relative_to_origin=True) == "=Q2+1"
+
+
+def test_calc_save_xlsx_treats_name_error_from_broken_ref_as_ref() -> None:
+    """``.xlsx`` reload reports a #REF! cell and its dependents as #NAME?; both sides count as broken."""
+    open_0 = _wb(
+        {
+            "A1": _cell("=SUM(A1:B2)", 1.0, "1", cell_type="FORMULA"),
+            "B1": _cell("=A1", 1.0, "1", cell_type="FORMULA"),
+        }
+    )
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["A1"] = {
+        **_cell("=SUM(B#REF!:B2)", None, "#REF!", cell_type="FORMULA"),
+        "error": 524,
+        "data": None,
+    }
+    open_1["by_sheet"]["Sales"]["cells"]["B1"] = {
+        **_cell("=A1", None, "#REF!", cell_type="FORMULA"),
+        "error": 524,
+        "data": None,
+    }
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["formula"] = "=SUM(#ref!)"
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["error"] = 525
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["A1"]["shown"] = "#NAME?"
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["B1"]["error"] = 525
+    xlsx_ok["by_sheet"]["Sales"]["cells"]["B1"]["shown"] = "#NAME?"
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok, ".xlsx") == []
+    lost = copy.deepcopy(xlsx_ok)
+    lost["by_sheet"]["Sales"]["cells"]["B1"]["error"] = 0
+    lost["by_sheet"]["Sales"]["cells"]["B1"]["shown"] = "1"
+    lost["by_sheet"]["Sales"]["cells"]["B1"]["data"] = 1.0
+    assert calc_save_differences([open_0, open_1], xlsx_0, lost, ".xlsx") != []
+
+
+def test_calc_save_aligns_default_look_on_a_renamed_sheet() -> None:
+    open_0 = _wb({"A1": _cell("1", 1.0, "1")}, default_look=_look())
+    open_1 = copy.deepcopy(open_0)
+    open_1["sheets"] = [{"name": "SalesX", "visible": True, "protected": False}]
+    open_1["by_sheet"] = {"SalesX": copy.deepcopy(open_0["by_sheet"]["Sales"])}
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_0["by_sheet"]["Sales"]["default_look"] = _look(CharFontName="Arial", VertJustify=3)
+    xlsx_0["by_sheet"]["Sales"]["cells"]["A1"]["look"] = _look(CharFontName="Arial", VertJustify=3)
+    xlsx_ok = _xlsx_copy(open_1)
+    xlsx_ok["by_sheet"]["SalesX"]["default_look"] = _look(CharFontName="Arial", VertJustify=3)
+    xlsx_ok["by_sheet"]["SalesX"]["cells"]["A1"]["look"] = _look(CharFontName="Arial", VertJustify=3)
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_ok, ".xlsx") == []
+    wrong = copy.deepcopy(xlsx_ok)
+    wrong["by_sheet"]["SalesX"]["default_look"]["CharFontName"] = "Courier New"
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong, ".xlsx") != []
+
+
+def test_calc_conditional_formulas_left_of_the_range_stay_distinct() -> None:
+    rule = {"type": 0, "operator": 0, "formula1": "E3>1", "formula2": "", "style": "Result"}
+    before = _struct_snap(
+        {f"F{row}": _cell("3", 3.0, "3") for row in range(3, 11)},
+        conditional=[{"ranges": ["F3:F10"], "rules": [copy.deepcopy(rule)]}],
+        used="F3:F10",
+    )
+    moved = copy.deepcopy(before)
+    moved["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "D3>1"
+    assert calc_differences(before, moved, None) != []
+    cols = copy.deepcopy(before)
+    cols["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "COUNTIF(A:A;1)"
+    other = copy.deepcopy(cols)
+    other["by_sheet"]["Sales"]["conditional"][0]["rules"][0]["formula1"] = "COUNTIF(B:B;1)"
+    assert calc_differences(cols, other, None) != []
+
+
+def _orders_formula_snap(formula: str) -> dict[str, Any]:
+    before = _struct_snap({"A1": _cell(formula, 1.0, "1", cell_type="FORMULA")})
+    before["sheets"].append({"name": "Orders", "visible": True, "protected": False})
+    before["by_sheet"]["Orders"] = _sheet(
+        {"A1": _cell("Id", "Id", "Id", cell_type="TEXT"), "G1": _cell("1", 1.0, "1"), "H1": _cell("2", 2.0, "2")},
+        default_look=_look(),
+        used="A1:H4",
+    )
+    return before
+
+
+def test_calc_row_delete_leaves_a_whole_column_reference() -> None:
+    before = _orders_formula_snap("=SUM($Orders.G:G)")
+    after = apply_row_delete(before, "Orders", 0)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.G:G)"
+
+
+def test_calc_column_delete_shrinks_a_whole_column_range() -> None:
+    before = _orders_formula_snap("=SUM($Orders.G:H)")
+    after = _apply_col_delete(before, "Orders", 7)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.G:G)"
+
+
+def test_calc_row_delete_shrinks_a_whole_row_range() -> None:
+    before = _orders_formula_snap("=SUM($Orders.3:4)")
+    after = apply_row_delete(before, "Orders", 3)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.3:3)"
+
+
+def test_calc_column_delete_leaves_a_whole_row_reference() -> None:
+    before = _orders_formula_snap("=SUM($Orders.3:4)")
+    after = _apply_col_delete(before, "Orders", 0)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.3:4)"
+
+
+def test_calc_column_delete_of_the_only_column_writes_ref_rows() -> None:
+    before = _orders_formula_snap("=SUM($Orders.G:G)")
+    after = _apply_col_delete(before, "Orders", 6)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.#REF!$1:#REF!$1048576)"
+
+
+def test_calc_row_delete_of_the_only_row_writes_ref_columns() -> None:
+    before = _orders_formula_snap("=SUM($Orders.3:3)")
+    after = apply_row_delete(before, "Orders", 2)
+    assert after["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.$A#REF!:$XFD#REF!)"
+    absolute = _orders_formula_snap("=SUM($Orders.$3:$3)")
+    after_abs = apply_row_delete(absolute, "Orders", 2)
+    assert after_abs["by_sheet"]["Sales"]["cells"]["A1"]["formula"] == "=SUM($Orders.$A$#REF!:$XFD$#REF!)"
+
+
+def test_calc_save_xlsx_dollars_sheet_refs_written_by_the_edit() -> None:
+    open_0 = _wb({"A1": _cell("1", 1.0, "1")})
+    open_0["sheets"].append({"name": "Overview", "visible": True, "protected": False})
+    open_0["by_sheet"]["Overview"] = _sheet({"A1": _cell("1", 1.0, "1")}, default_look=_look())
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["cells"]["B1"] = _cell("=Overview.A1", 1.0, "1", cell_type="FORMULA")
+    xlsx_0 = _xlsx_copy(open_0)
+    xlsx_1 = _xlsx_copy(open_1)
+    xlsx_1["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "=$Overview.A1"
+    assert calc_save_differences([open_0, open_1], xlsx_0, xlsx_1, ".xlsx") == []
+    wrong = copy.deepcopy(xlsx_1)
+    wrong["by_sheet"]["Sales"]["cells"]["B1"]["formula"] = "=$Sales.A1"
+    assert calc_save_differences([open_0, open_1], xlsx_0, wrong, ".xlsx") != []
+
+
+def test_calc_save_ods_filter_formatted_number_matches_shown_text() -> None:
+    open_0 = _wb(
+        {
+            "A1": _cell("Total", "Total", "Total", cell_type="TEXT"),
+            "A2": {**_cell("16002", 16002.0, "16,002"), "look": _look(number_format="#,##0")},
+        }
+    )
+    open_1 = copy.deepcopy(open_0)
+    open_1["by_sheet"]["Sales"]["filter"] = {
+        "header": True,
+        "fields": [{"field": 0, "operator": 4, "connection": "", "numeric": True, "value": 16002.0}],
+    }
+    ods_1 = copy.deepcopy(open_1)
+    ods_1["by_sheet"]["Sales"]["filter"]["fields"][0].update(numeric=False, value="16,002")
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), ods_1) == []
+    wrong = copy.deepcopy(ods_1)
+    wrong["by_sheet"]["Sales"]["filter"]["fields"][0]["value"] = "16,003"
+    assert calc_save_differences([open_0, open_1], copy.deepcopy(open_0), wrong) != []

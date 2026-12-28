@@ -53,6 +53,8 @@ class Call(Generic[SnapT, AllowT]):
     (positive) call, which must give back the state that many edits away.
     *partial* goes with *expect_refused* for a tool that refuses but keeps its
     earlier work: the call is then judged like an edit.
+    *ok_refusal_codes* lists codes that a random target may hit: the call is
+    then counted as skipped, and the document must still be unchanged.
     """
 
     args: dict[str, Any]
@@ -64,6 +66,7 @@ class Call(Generic[SnapT, AllowT]):
     skip_save_formats: frozenset[str] = frozenset()
     history_steps: int = 0
     partial: bool = False
+    ok_refusal_codes: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -360,7 +363,11 @@ def check_edits(
                 undo_broken = True
             if problems:
                 failures.append(Failure("refused", action.name, "\n".join(problems)))
-            if not call.expect_refused:
+            accepted_code = not call.expect_refused and result.get("code") in call.ok_refusal_codes
+            if accepted_code:
+                if not problems and skipped is not None:
+                    skipped.append(action.name)
+            elif not call.expect_refused:
                 msg = result.get("message") or result.get("error")
                 failures.append(
                     Failure("landed", action.name, f"unexpected refusal (code={result.get('code')!r}): {msg}")

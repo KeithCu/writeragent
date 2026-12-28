@@ -25,7 +25,7 @@ from tests.edit_checks.calc import (
     NO_CHANGE,
     Allowed,
     CalcSnap,
-    apply_row_delete,
+    delete_adds_ref_error,
     empty_cell,
     filter_header_is_region,
     _conditional_by_cell,
@@ -74,30 +74,6 @@ def _block_values_match(cells: dict[str, Any], sc: int, sr: int, values: list[li
             elif got.get("shown") != str(expected):
                 return False
     return True
-
-
-def _row_delete_adds_ref_error(view: CalcSnap, target_sheet: str, row_idx: int) -> bool:
-    """True when deleting 0-based *row_idx* on *target_sheet* introduces a new ``#REF!`` in any formula or named range."""
-    after = apply_row_delete(view, target_sheet, row_idx)
-    for sheet_name, body in after["by_sheet"].items():
-        orig_cells = view["by_sheet"][sheet_name]["cells"]
-        for addr, cell in body["cells"].items():
-            if cell["type"] != "FORMULA" or "#REF!" not in str(cell["formula"]):
-                continue
-            if sheet_name == target_sheet:
-                col, row = parse_address(addr)
-                orig_addr = format_address(col, row if row < row_idx else row + 1)
-            else:
-                orig_addr = addr
-            orig_formula = str(orig_cells.get(orig_addr, {}).get("formula", ""))
-            if "#REF!" not in orig_formula:
-                return True
-    orig_names = {(n["scope"], n["name"]): str(n["content"]) for n in view["names"]}
-    for item in after["names"]:
-        new_content = str(item["content"])
-        if "#REF!" in new_content and "#REF!" not in orig_names.get((item["scope"], item["name"]), ""):
-            return True
-    return False
 
 
 def _cell_range_free(view: CalcSnap, sheet: str, sc: int, sr: int, ec: int, er: int) -> bool:
@@ -1392,7 +1368,7 @@ def _make_delete_row_action(name: str, *, confirm: bool) -> Action[CalcSnap, All
                 landed=landed,
             )
         # Only expect a refusal when deleting Costs row 3 introduces a new #REF! in a formula or named range.
-        if not _row_delete_adds_ref_error(view, "Costs", 2):
+        if not delete_adds_ref_error(view, "Costs", 2, axis="row"):
             return None
         return Call(
             args=args,

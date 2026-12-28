@@ -61,13 +61,10 @@ class PanelEventsController:
     @staticmethod
     def mcp_subscribe_must_defer() -> bool:
         """True when get_tools() could need bootstrap and this is not the Python main thread."""
-        # Lazy: UNO-free boundary / plugin.app bootstrap check.
-        from plugin.framework.queue_executor import MainThread
-        from plugin.app import bootstrap_complete
+        # Lazy: UNO-free boundary / bootstrap check.
+        from plugin.bootstrap import bootstrap_must_defer
 
-        if bootstrap_complete():
-            return False
-        return not MainThread.on_python_main_thread()
+        return bootstrap_must_defer()
 
     @staticmethod
     def post_to_main(fn: Any) -> None:

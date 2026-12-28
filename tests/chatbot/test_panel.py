@@ -604,7 +604,7 @@ class TestSendDispose:
         from plugin.chatbot.panel_events import PanelEventsController
 
         with (
-            patch("plugin.app.bootstrap_complete", return_value=(bootstrap_state is BootstrapState.INITIALIZED)),
+            patch("plugin.bootstrap.bootstrap_initialized", return_value=(bootstrap_state is BootstrapState.INITIALIZED)),
             patch("plugin.framework.queue_executor.MainThread.on_python_main_thread", return_value=py_main),
         ):
             assert PanelEventsController.mcp_subscribe_must_defer() is expected
