@@ -117,14 +117,13 @@ def insert_html_after_paragraph(
 
     In LibreOffice ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``),
     importing into an existing paragraph calls ``SplitNode`` twice at the insert point,
-    and ``SwHTMLParser::Continue`` (``:766-805``) runs ``pTextNode->JoinNext()`` on the
-    first imported paragraph, which merges the first block onto the text before *cursor*.
-    Importing at the start of an empty
-    paragraph avoids that merge, so this moves *cursor* to the end of its paragraph,
-    inserts a paragraph break to open an empty paragraph, imports at its start, and
-    drops the trailing leftover paragraph (merging forward when *content* contains a
-    table). Any empty paragraph StarWriter leaves before a leading table is removed by
-    ``insert_mixed_or_plain_html``.
+    and ``SwHTMLParser::Continue`` (``:766-805``) runs ``JoinNext`` on the node before
+    the insert point, which merges the first imported block onto the text before
+    *cursor*. Importing at the start of an empty paragraph avoids that merge, so this
+    moves *cursor* to the end of its paragraph, inserts a paragraph break to open an
+    empty paragraph, imports at its start, and drops the trailing leftover paragraph
+    (merging forward when *content* contains a table). Any empty paragraph StarWriter
+    leaves before a leading table is removed by ``insert_mixed_or_plain_html``.
 
     When *apply_styles* is True, block ``data-lo-style`` and ``data-lo-para`` are safe
     here because the import goes into a fresh empty paragraph and never merges.

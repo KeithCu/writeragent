@@ -39,7 +39,7 @@ DEAL_MAX_SHAPE_RANK = 4  # ndarray rank; grids are 2-D, pytest uses up to 4
 DEAL_MAX_PLACEHOLDER_INDEX = 64  # Excel %Pn% deps; f-string of the int
 DEAL_MAX_SOURCE = 8192  # real =PY() / Excel scripts
 DEAL_MAX_MSGID = 1024  # gettext _(); longest shipped msgid is ~500 chars
-DEAL_MAX_PATH = 256  # filesystem paths (is_safe_workspace_path); not PATH_MAX
+DEAL_MAX_PATH = 256  # Python executable basename (sandbox._is_acceptable_python_basename); not PATH_MAX
 DEAL_MAX_TOKEN = 64
 DEAL_MAX_XL_EXPR = 64  # DAG xl("%Pn%",headers=False)
 DEAL_MAX_ORIGIN = 256  # CORS Origin
