@@ -10,6 +10,7 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 | [Pool orders](../../tests/compute_service/test_pool_orders.py) | Three or four clients share the worker pool while workers are replaced, fail, sit idle or shut down | simulated |
 | [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
 | [Real mix](../../tests/harness/compute_mix.py) | Workbooks, one-shot calls, killed workers and broken connections against the real server | real |
+| [Recalculation storm](../../tests/compute_service/test_recalc_storm.py) | Many documents recalculate at once on the real server; every value must be right and `/health` must stay quick | real |
 | [Parser tests](../../tests/compute_service/test_parsers_verification.py) | Random and damaged requests go through the service's own parsers | no threads |
 
 ## How it works
@@ -52,6 +53,7 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 | One chat-order failure again | `make chat-fuzz REPLAY=build/chat-fuzz/two-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
+| Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
 | One part with more seeds | `WRITERAGENT_COMPUTE_ORDERS=5000 python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py` |
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
