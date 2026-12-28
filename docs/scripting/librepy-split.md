@@ -32,7 +32,7 @@ Build / install targets and the prototype tree live under [Prototype extension](
 | **WriterAgent AI overlay on top of LibrePy** (both OXTs installed, shared `plugin/` via `extend_path`) | **Not shipped** — goal in [Coexistence](#coexistence-options) / prototype §7; **today install only one OXT at a time** |
 | **WriterAgent stripped of duplicate `=PY()` / menus** | **Not shipped** — full WriterAgent OXT still bundles its own Python stack |
 
-`plugin/__init__.py` already uses `pkgutil.extend_path` (useful for other dual-OXT pairs such as WriterAgent + LibreHarper). LibrePy × WriterAgent side-by-side ownership of `=PY()` is still future work.
+LibrePy and WriterAgent still ship the top-level package name `plugin`, so those two OXTs stay mutually exclusive. LibreHarper’s build renames its staged tree to `libreharper_plugin`, so LibreHarper can sit beside LibrePy or WriterAgent in one LibreOffice process. `plugin/__init__.py` still uses `pkgutil.extend_path` for the shared `plugin` name. LibrePy × WriterAgent side-by-side ownership of `=PY()` is still future work.
 
 ---
 

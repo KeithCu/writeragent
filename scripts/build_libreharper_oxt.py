@@ -35,18 +35,18 @@ from scripts.build_oxt import (  # noqa: E402
 )
 from scripts.libreharper_bundle_paths import (  # noqa: E402
     LIBREHARPER_DOC_INIT,
+    LIBREHARPER_PACKAGE_INIT,
+    LIBREHARPER_PACKAGE_NAME,
     LIBREHARPER_VENDOR_PACKAGES,
     LIBREHARPER_WRITER_INIT,
     collect_libreharper_plugin_paths,
     is_libreharper_forbidden_chat_ui,
     iter_libreharper_vendor_packages,
+    relocate_libreharper_package,
     slim_libreharper_package_inits,
 )
 from scripts.manifest_registry import patch_description_xml  # noqa: E402
-from scripts.plugin_import_graph import (  # noqa: E402
-    missing_dual_install_imports,
-    missing_module_level_plugin_imports,
-)
+from scripts.plugin_import_graph import missing_module_level_plugin_imports  # noqa: E402
 
 LIBREHARPER_BUNDLE_DIR = "build/bundle-libreharper"
 LIBREHARPER_EXTENSION_ID = "org.extension.libreharper"
@@ -63,15 +63,15 @@ REQUIRED_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
     "META-INF/manifest.xml",
     "description.xml",
     "registry/org/openoffice/Office/LinguisticLibreHarperGrammar.xcu",
-    "plugin/writer/locale/harper_proofreader.py",
-    "plugin/_manifest.py",
-    "plugin/__init__.py",
-    "plugin/lib/json_repair/__init__.py",
+    "libreharper_plugin/writer/locale/harper_proofreader.py",
+    "libreharper_plugin/_manifest.py",
+    "libreharper_plugin/__init__.py",
+    "libreharper_plugin/lib/json_repair/__init__.py",
     "assets/extension_icon.png",
-    "plugin/framework/module_base.py",
-    "plugin/writer/__init__.py",
-    "plugin/doc/__init__.py",
-    "plugin/framework/client/__init__.py",
+    "libreharper_plugin/framework/module_base.py",
+    "libreharper_plugin/writer/__init__.py",
+    "libreharper_plugin/doc/__init__.py",
+    "libreharper_plugin/framework/client/__init__.py",
 )
 
 LIBREHARPER_LOCALES_SOURCE = "locales"
@@ -125,8 +125,9 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
             raise LibreHarperBuildError(f"LibreHarper bundle missing required file: {rel}")
 
     stub_checks = (
-        ("plugin/writer/__init__.py", LIBREHARPER_WRITER_INIT),
-        ("plugin/doc/__init__.py", LIBREHARPER_DOC_INIT),
+        ("%s/writer/__init__.py" % LIBREHARPER_PACKAGE_NAME, LIBREHARPER_WRITER_INIT),
+        ("%s/doc/__init__.py" % LIBREHARPER_PACKAGE_NAME, LIBREHARPER_DOC_INIT),
+        ("%s/__init__.py" % LIBREHARPER_PACKAGE_NAME, LIBREHARPER_PACKAGE_INIT),
     )
     for rel, expected in stub_checks:
         full = os.path.join(bundle_path, rel.replace("/", os.sep))
@@ -139,6 +140,9 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
         full = os.path.join(bundle_path, rel.replace("/", os.sep))
         if os.path.exists(full):
             raise LibreHarperBuildError(f"LibreHarper bundle contains forbidden file: {rel}")
+
+    if os.path.isdir(os.path.join(bundle_path, "plugin")):
+        raise LibreHarperBuildError("LibreHarper bundle still contains a plugin/ package")
 
     locales_dir = os.path.join(bundle_path, "locales")
     has_mo = os.path.isdir(locales_dir) and any(os.path.isfile(os.path.join(locales_dir, lang, "LC_MESSAGES", LIBREHARPER_MO_NAME)) for lang in os.listdir(locales_dir))
@@ -190,14 +194,24 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
             f"description.xml version '{ver_val}' != '{EXTENSION_VERSION}'"
         )
 
-    manifest_py = os.path.join(bundle_path, "plugin", "_manifest.py")
+    manifest_py = os.path.join(bundle_path, LIBREHARPER_PACKAGE_NAME, "_manifest.py")
     with open(manifest_py, encoding="utf-8") as fh:
         code = fh.read()
     ns_dict: dict[str, object] = {}
+    # _manifest.py imports N_ from the staged package, which is not on sys.path
+    # during the build the way the source ``plugin`` tree is.
+    sys.path.insert(0, bundle_path)
     try:
         exec(code, ns_dict)
     except Exception as exc:
-        raise LibreHarperBuildError(f"Failed to evaluate plugin/_manifest.py: {exc}") from exc
+        raise LibreHarperBuildError(
+            f"Failed to evaluate {LIBREHARPER_PACKAGE_NAME}/_manifest.py: {exc}"
+        ) from exc
+    finally:
+        if sys.path and sys.path[0] == bundle_path:
+            sys.path.pop(0)
+        for name in [mod for mod in sys.modules if mod == LIBREHARPER_PACKAGE_NAME or mod.startswith(LIBREHARPER_PACKAGE_NAME + ".")]:
+            sys.modules.pop(name, None)
 
     modules = ns_dict.get("MODULES", [])
     doc_mod = None
@@ -207,14 +221,14 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
                 doc_mod = m
                 break
     if doc_mod is None:
-        raise LibreHarperBuildError("plugin/_manifest.py missing 'doc' module")
+        raise LibreHarperBuildError("%s/_manifest.py missing 'doc' module" % LIBREHARPER_PACKAGE_NAME)
 
     cfg = doc_mod.get("config", {}) if isinstance(doc_mod, dict) else {}
     grammar_cfg = cfg.get("grammar_proofreader_enabled", {}) if isinstance(cfg, dict) else {}
     default_provider = grammar_cfg.get("default") if isinstance(grammar_cfg, dict) else None
     if default_provider != "harper":
         raise LibreHarperBuildError(
-            f"plugin/_manifest.py grammar_proofreader_enabled default is '{default_provider}', expected 'harper'"
+            f"{LIBREHARPER_PACKAGE_NAME}/_manifest.py grammar_proofreader_enabled default is '{default_provider}', expected 'harper'"
         )
 
 
@@ -285,13 +299,6 @@ def _preflight_libreharper(base_dir: str, plugin_paths: list[str]) -> None:
     if missing_imports:
         raise LibreHarperBuildError(
             "LibreHarper bundle missing required plugin imports:\n  " + "\n  ".join(missing_imports)
-        )
-
-    dual_missing = missing_dual_install_imports(base_dir, plugin_paths)
-    if dual_missing:
-        raise LibreHarperBuildError(
-            "LibreHarper dual-install missing required imports from plugin/chatbot/__init__.py:\n  "
-            + "\n  ".join(dual_missing)
         )
 
 
@@ -374,8 +381,13 @@ def assemble_libreharper_bundle(base_dir: str, *, strip: bool = True) -> int:
     slim_libreharper_package_inits(os.path.join(bundle_path, "plugin"))
     print("  Slimmed writer/doc package inits for LibreHarper")
 
+    relocate_libreharper_package(bundle_path)
+    print("  Renamed staged package plugin -> %s" % LIBREHARPER_PACKAGE_NAME)
+
     try:
-        verify_bundle_manifest(bundle_path, require_addons=False)
+        verify_bundle_manifest(
+            bundle_path, require_addons=False, plugin_package=LIBREHARPER_PACKAGE_NAME
+        )
     except RuntimeError as err:
         raise LibreHarperBuildError(str(err)) from err
 
@@ -398,7 +410,9 @@ def zip_libreharper_bundle(base_dir: str, output: str) -> int:
     validate_libreharper_bundle(bundle_path)
 
     try:
-        verify_bundle_manifest(bundle_path, require_addons=False)
+        verify_bundle_manifest(
+            bundle_path, require_addons=False, plugin_package=LIBREHARPER_PACKAGE_NAME
+        )
     except RuntimeError as err:
         raise LibreHarperBuildError(str(err)) from err
 

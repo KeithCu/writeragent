@@ -406,7 +406,9 @@ def preflight_writeragent(base_dir: str) -> None:
         raise RuntimeError("Missing latex2mathml-*.dist-info/METADATA. Run: make vendor")
 
 
-def verify_bundle_manifest(bundle_path: str, *, require_addons: bool = True) -> None:
+def verify_bundle_manifest(
+    bundle_path: str, *, require_addons: bool = True, plugin_package: str = "plugin"
+) -> None:
     """Verify that all files declared in META-INF/manifest.xml exist in bundle_path."""
     manifest_xml = os.path.join(bundle_path, "META-INF", "manifest.xml")
     if not os.path.isfile(manifest_xml):
@@ -431,18 +433,18 @@ def verify_bundle_manifest(bundle_path: str, *, require_addons: bool = True) -> 
         if not os.path.exists(entry_file):
             raise RuntimeError(f"Bundle manifest points at missing file: {full_path}")
 
-    manifest_py = os.path.join(bundle_path, "plugin", "_manifest.py")
+    manifest_py = os.path.join(bundle_path, plugin_package, "_manifest.py")
     if not os.path.isfile(manifest_py):
-        raise RuntimeError(f"Bundle missing required plugin/_manifest.py: {bundle_path}")
+        raise RuntimeError(f"Bundle missing required {plugin_package}/_manifest.py: {bundle_path}")
 
-    audio_dir = os.path.join(bundle_path, "plugin", "audio")
+    audio_dir = os.path.join(bundle_path, plugin_package, "audio")
     audio_catalog = os.path.join(audio_dir, "data", "voice_catalog.json")
     if os.path.isdir(audio_dir) and not os.path.isfile(audio_catalog):
         raise RuntimeError(f"Bundle missing required audio catalog: {audio_catalog}")
 
     # Both folders hold Apache-2.0 code from Hugging Face smolagents, so each ships the licence text.
     for apache_pkg in ("smolagents", "compiled_python_executor"):
-        apache_dir = os.path.join(bundle_path, "plugin", "contrib", apache_pkg)
+        apache_dir = os.path.join(bundle_path, plugin_package, "contrib", apache_pkg)
         apache_license = os.path.join(apache_dir, "LICENSE")
         if os.path.isdir(apache_dir) and not os.path.isfile(apache_license):
             raise RuntimeError(f"Bundle missing required {apache_pkg} license: {apache_license}")

@@ -188,29 +188,3 @@ def missing_module_level_plugin_imports(
                     missing.append(f"{rel} -> from {mod} import {alias.name}")
 
     return missing
-
-
-def missing_dual_install_imports(
-    repo_root: Path | str, shipped: set[str] | list[str]
-) -> list[str]:
-    root = Path(repo_root)
-    shipped_set = set(shipped)
-    init_path = root / "plugin" / "chatbot" / "__init__.py"
-    if not init_path.is_file():
-        return []
-    tree = ast.parse(init_path.read_text(encoding="utf-8"), filename="plugin/chatbot/__init__.py")
-    missing: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, ast.ImportFrom) or not node.module:
-            continue
-        if not (node.module == "plugin" or node.module.startswith("plugin.")):
-            continue
-        for alias in node.names:
-            if alias.name == "*":
-                continue
-            rel = node.module.replace(".", "/") + "/" + alias.name + ".py"
-            pkg = node.module.replace(".", "/") + "/" + alias.name + "/__init__.py"
-            file_mod = node.module.replace(".", "/") + ".py"
-            if rel not in shipped_set and pkg not in shipped_set and file_mod not in shipped_set:
-                missing.append(f"plugin/chatbot/__init__.py -> from {node.module} import {alias.name}")
-    return missing

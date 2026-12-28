@@ -32,12 +32,13 @@ from scripts.build_libreharper_oxt import (
 )
 from scripts.libreharper_bundle_paths import (
     LIBREHARPER_DOC_INIT,
+    LIBREHARPER_PACKAGE_NAME,
     LIBREHARPER_WRITER_INIT,
     collect_libreharper_plugin_paths,
     is_libreharper_forbidden_chat_ui,
+    rewrite_plugin_package_source,
 )
 from scripts.plugin_import_graph import (
-    missing_dual_install_imports,
     missing_module_level_plugin_imports,
     plugin_imports_any_scope,
 )
@@ -88,11 +89,6 @@ def _setup_temp_project(tmp_path: Path) -> Path:
         dst = base / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / rel, dst)
-
-    # Shipped chatbot init needed for dual-install import scan
-    cb_init = base / "plugin" / "chatbot" / "__init__.py"
-    cb_init.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(PROJECT_ROOT / "plugin" / "chatbot" / "__init__.py", cb_init)
 
     shutil.copytree(PROJECT_ROOT / "locales", base / "locales")
 
@@ -153,38 +149,24 @@ def test_libreharper_sandbox_module_imports_only_framework() -> None:
     assert {m for m in imports if not m.startswith("plugin.framework.")} == set()
 
 
-def test_libreharper_bundle_covers_chatbot_package_init_for_dual_install() -> None:
-    paths = collect_libreharper_plugin_paths(str(PROJECT_ROOT))
-    missing = missing_dual_install_imports(PROJECT_ROOT, paths)
-    assert missing == []
-
-
-def test_libreharper_dual_install_can_import_extension_update_check(tmp_path: Path) -> None:
-    root = PROJECT_ROOT
-    stage = tmp_path / "bundle"
-    for rel in collect_libreharper_plugin_paths(str(root)):
-        dest = stage / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / rel, dest)
-    cb_init = stage / "plugin" / "chatbot" / "__init__.py"
-    cb_init.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(root / "plugin" / "chatbot" / "__init__.py", cb_init)
-
-    code = (
-        "from plugin.chatbot.extension_update_check import schedule_extension_update_check_once\n"
-        "assert schedule_extension_update_check_once is not None\n"
-        "from plugin.framework.module_base import ModuleBase\n"
-        "assert ModuleBase is not None\n"
+def test_rewrite_plugin_package_source_leaves_comments_and_messages() -> None:
+    source = (
+        "# from plugin.framework import config\n"
+        'msg = "plugin._manifest is missing"\n'
+        "from plugin.framework import config\n"
+        'name = "plugin"\n'
+        'dotted = "plugin."\n'
+        'mod = "plugin.framework.logging"\n'
+        'path = "plugin/writer/locale/harper.py"\n'
     )
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=str(stage),
-        env={**os.environ, "PYTHONPATH": str(stage), "PYTHONDONTWRITEBYTECODE": "1"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr or result.stdout
+    rewritten = rewrite_plugin_package_source(source)
+    assert "# from plugin.framework import config" in rewritten
+    assert 'msg = "plugin._manifest is missing"' in rewritten
+    assert "from libreharper_plugin.framework import config" in rewritten
+    assert 'name = "libreharper_plugin"' in rewritten
+    assert 'dotted = "libreharper_plugin."' in rewritten
+    assert 'mod = "libreharper_plugin.framework.logging"' in rewritten
+    assert 'path = "plugin/writer/locale/harper.py"' in rewritten
 
 
 def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
@@ -211,13 +193,15 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
             assert forbidden not in namelist, f"forbidden path in zip: {forbidden}"
 
         assert "plugin/framework/service.py" not in namelist
+        assert not any(n == "plugin" or n.startswith("plugin/") for n in namelist)
         assert [n for n in namelist if n.startswith("assets/")] == ["assets/extension_icon.png"]
 
         # Verify stub init contents and shipped real client __init__.py
-        assert zf.read("plugin/writer/__init__.py").decode("utf-8") == LIBREHARPER_WRITER_INIT
-        assert zf.read("plugin/doc/__init__.py").decode("utf-8") == LIBREHARPER_DOC_INIT
+        pkg = LIBREHARPER_PACKAGE_NAME
+        assert zf.read("%s/writer/__init__.py" % pkg).decode("utf-8") == LIBREHARPER_WRITER_INIT
+        assert zf.read("%s/doc/__init__.py" % pkg).decode("utf-8") == LIBREHARPER_DOC_INIT
         real_client_init = (PROJECT_ROOT / "plugin" / "framework" / "client" / "__init__.py").read_bytes()
-        assert zf.read("plugin/framework/client/__init__.py") == real_client_init
+        assert zf.read("%s/framework/client/__init__.py" % pkg) == real_client_init
 
         # Verify manifest.xml full-paths all exist in zip
         m_tree = ET.fromstring(zf.read("META-INF/manifest.xml"))
@@ -241,7 +225,13 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
 
         # Verify plugin/_manifest.py has doc module with default harper
         manifest_ns: dict[str, object] = {}
-        exec(zf.read("plugin/_manifest.py").decode("utf-8"), manifest_ns)
+        bundle_root = str(base / LIBREHARPER_BUNDLE_DIR)
+        sys.path.insert(0, bundle_root)
+        try:
+            exec(zf.read("%s/_manifest.py" % LIBREHARPER_PACKAGE_NAME).decode("utf-8"), manifest_ns)
+        finally:
+            if sys.path and sys.path[0] == bundle_root:
+                sys.path.pop(0)
         modules = manifest_ns.get("MODULES", [])
         assert isinstance(modules, list)
         doc_mod = next(m for m in modules if isinstance(m, dict) and m.get("name") == "doc")
@@ -347,3 +337,167 @@ def test_libreharper_bundle_covers_resolve_proofread_writer_model_imports() -> N
     bundled = set(collect_libreharper_plugin_paths(str(PROJECT_ROOT)))
     missing = sorted(imported_paths - bundled)
     assert missing == []
+
+
+def _staged_python_plugin_refs(bundle_root: Path) -> list[str]:
+    """Return leftover ``plugin`` package imports or module strings in the staged tree."""
+    import ast
+    import io
+    import tokenize
+
+    leftovers: list[str] = []
+    package_root = bundle_root / LIBREHARPER_PACKAGE_NAME
+    for path in sorted(package_root.rglob("*.py")):
+        rel = path.relative_to(bundle_root).as_posix()
+        if "/lib/" in rel:
+            continue
+        source = path.read_text(encoding="utf-8")
+        state = "normal"
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for tok in tokens:
+            if tok.type == tokenize.NAME and tok.string in ("import", "from"):
+                state = tok.string
+                continue
+            if tok.type == tokenize.NAME and state in ("import", "from") and tok.string == "plugin":
+                leftovers.append("%s: %s plugin" % (rel, state))
+                state = "normal"
+                continue
+            if tok.type == tokenize.STRING:
+                try:
+                    value = ast.literal_eval(tok.string)
+                except (SyntaxError, ValueError):
+                    continue
+                if isinstance(value, str) and (
+                    value in ("plugin", "plugin.")
+                    or (
+                        value.startswith("plugin.")
+                        and all(part.isidentifier() for part in value[7:].split("."))
+                    )
+                ):
+                    leftovers.append("%s: %r" % (rel, value))
+            if tok.type in (tokenize.NEWLINE, tokenize.NL) or (
+                tok.type == tokenize.NAME and tok.string not in ("import", "from", "plugin")
+            ):
+                if tok.type == tokenize.NAME and tok.string not in ("import", "from"):
+                    state = "normal"
+    return leftovers
+
+
+def test_libreharper_staged_bundle_uses_own_package_name(tmp_path: Path) -> None:
+    base = _setup_temp_project(tmp_path)
+    assemble_libreharper_bundle(str(base), strip=False)
+    bundle = base / LIBREHARPER_BUNDLE_DIR
+    leftovers = _staged_python_plugin_refs(bundle)
+    assert leftovers == []
+    manifest = (bundle / "META-INF" / "manifest.xml").read_text(encoding="utf-8")
+    assert 'manifest:full-path="libreharper_plugin/writer/locale/harper_proofreader.py"' in manifest
+    assert not (bundle / "plugin").exists()
+
+
+def _install_uno_stubs() -> str:
+    return r'''
+import sys, types
+
+class _Dummy:
+    def __init__(self, *a, **k):
+        pass
+    def __getattr__(self, name):
+        return _Dummy()
+    def __call__(self, *a, **k):
+        return _Dummy()
+
+def _pkg(name):
+    mod = sys.modules.get(name)
+    if mod is None:
+        mod = types.ModuleType(name)
+        mod.__path__ = []
+        sys.modules[name] = mod
+    return mod
+
+uno = _pkg("uno")
+unohelper = _pkg("unohelper")
+class Base:
+    pass
+unohelper.Base = Base
+unohelper.ImplementationHelper = _Dummy
+
+for pkg in (
+    "com", "com.sun", "com.sun.star",
+    "com.sun.star.beans", "com.sun.star.lang", "com.sun.star.linguistic2",
+    "com.sun.star.text", "com.sun.star.frame", "com.sun.star.awt",
+    "com.sun.star.datatransfer", "com.sun.star.uno", "com.sun.star.util",
+    "com.sun.star.container", "com.sun.star.ui", "com.sun.star.sheet",
+    "com.sun.star.task", "com.sun.star.document",
+):
+    _pkg(pkg)
+
+def _export(modname, names):
+    mod = sys.modules[modname]
+    for name in names:
+        setattr(mod, name, type(name, (), {}))
+
+_export("com.sun.star.beans", ["XPropertySet", "UnknownPropertyException"])
+_export("com.sun.star.lang", ["XServiceDisplayName", "XServiceInfo", "XServiceName", "XInitialization", "IllegalArgumentException"])
+_export("com.sun.star.linguistic2", ["XProofreader", "XSupportedLocales", "XLinguServiceEventBroadcaster"])
+_export("com.sun.star.text", ["XFlatParagraph"])
+_export("com.sun.star.frame", ["DispatchDescriptor", "XDispatch", "XDispatchProvider"])
+_export("com.sun.star.datatransfer", ["DataFlavor", "XTransferable"])
+_export("com.sun.star.awt", ["XItemListener", "XTextListener"])
+_export("com.sun.star.util", ["URL"])
+'''
+
+
+def _stage_librepy_tree(dest: Path) -> None:
+    from scripts.build_librepy_oxt import _ensure_librepy_manifest, stage_librepy_plugin_tree
+    from scripts.build_oxt import sync_vendor_into_lib
+    from scripts.librepy_bundle_paths import LIBREPY_VENDOR_PACKAGES
+
+    stage_librepy_plugin_tree(str(PROJECT_ROOT), str(dest))
+    _ensure_librepy_manifest(str(PROJECT_ROOT))
+    manifest_src = PROJECT_ROOT / "build" / "generated" / "_manifest_librepy.py"
+    manifest_dst = dest / "plugin" / "_manifest.py"
+    manifest_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(manifest_src, manifest_dst)
+    sync_vendor_into_lib(
+        str(PROJECT_ROOT / "vendor"),
+        str(dest / "plugin" / "lib"),
+        prune_websockets=False,
+        only=LIBREPY_VENDOR_PACKAGES,
+    )
+
+
+@pytest.mark.parametrize("order", ["librepy-first", "harper-first"])
+def test_librepy_and_libreharper_staged_trees_import_in_both_orders(tmp_path: Path, order: str) -> None:
+    harper_base = _setup_temp_project(tmp_path / "harper-project")
+    assemble_libreharper_bundle(str(harper_base), strip=False)
+    harper_stage = harper_base / LIBREHARPER_BUNDLE_DIR
+
+    librepy_stage = tmp_path / "librepy-stage"
+    _stage_librepy_tree(librepy_stage)
+
+    if order == "librepy-first":
+        path_entries = [str(librepy_stage), str(harper_stage)]
+    else:
+        path_entries = [str(harper_stage), str(librepy_stage)]
+
+    code = (
+        _install_uno_stubs()
+        + "import plugin.main_core as main_core\n"
+        + "assert main_core is not None\n"
+        + "import libreharper_plugin.writer.locale.harper_proofreader as harper_proofreader\n"
+        + "assert harper_proofreader.HarperProofreader is not None\n"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(path_entries),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout

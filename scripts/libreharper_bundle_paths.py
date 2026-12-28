@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import ast
+import io
 import os
+import tokenize
 
 # vendor/ package dirs copied into plugin/lib/ (config JSON repair).
 LIBREHARPER_VENDOR_PACKAGES: frozenset[str] = frozenset({"json_repair"})
+
+# Staged OXT package name. The source tree stays ``plugin``; the build renames
+# the copy so LibreOffice can load LibreHarper beside LibrePy or WriterAgent.
+LIBREHARPER_PACKAGE_NAME = "libreharper_plugin"
+_OLD_PACKAGE_NAME = "plugin"
+
+LIBREHARPER_PACKAGE_INIT = '''\
+"""LibreHarper top-level package."""
+'''
 
 LIBREHARPER_WRITER_INIT = '''\
 """Slim writer package init for LibreHarper (no Writer tool registration)."""
@@ -52,11 +64,6 @@ LIBREHARPER_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/event_bus.py",
     "plugin/framework/url_utils.py",
     "plugin/framework/thread_guard.py",
-    # chatbot/__init__.py (WriterAgent, dual-install via plugin.extend_path) imports
-    # ModuleBase. make deploy-harper leaves WriterAgent installed, and
-    # plugin.framework is a regular package — LibreHarper's copy wins if it is
-    # first on plugin.__path__. Omitting this file is the
-    # "No module named 'plugin.framework.module_base'" update-check miss.
     "plugin/framework/module_base.py",
     "plugin/framework/module_graph.py",
     "plugin/framework/uno_bootstrap.py",
@@ -191,3 +198,207 @@ def slim_libreharper_package_inits(bundle_plugin_dir: str) -> None:
     if not os.path.isfile(venv_init):
         with open(venv_init, "w", encoding="utf-8", newline="\n") as fh:
             fh.write('"""Empty venv package stub (LibreHarper; Harper lives under writer.locale)."""\n')
+
+
+def _is_plugin_module_string(value: str) -> bool:
+    """True when *value* is the package name or a dotted ``plugin.…`` module path."""
+    if value in (_OLD_PACKAGE_NAME, _OLD_PACKAGE_NAME + "."):
+        return True
+    prefix = _OLD_PACKAGE_NAME + "."
+    if not value.startswith(prefix):
+        return False
+    rest = value[len(prefix) :]
+    return bool(rest) and all(part.isidentifier() for part in rest.split("."))
+
+
+def _rename_plugin_module_string(value: str) -> str:
+    if value == _OLD_PACKAGE_NAME:
+        return LIBREHARPER_PACKAGE_NAME
+    if value == _OLD_PACKAGE_NAME + ".":
+        return LIBREHARPER_PACKAGE_NAME + "."
+    return LIBREHARPER_PACKAGE_NAME + value[len(_OLD_PACKAGE_NAME) :]
+
+
+def _line_offsets(source: str) -> list[int]:
+    offsets = [0]
+    for line in source.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(line))
+    return offsets
+
+
+def rewrite_plugin_package_source(source: str) -> str:
+    """Rename ``plugin`` package references in Python source using token positions.
+
+    Comments, messages, and filesystem paths stay as written. Import names and
+    module-path strings ("plugin", "plugin.", "plugin.foo") change.
+    """
+    offsets = _line_offsets(source)
+    replacements: list[tuple[int, int, str]] = []
+    # import_path: reading a module path after ``import`` or ``from``.
+    # from_import: after ``from <path> import``, names are attributes, not the package.
+    state = "normal"
+    at_path_start = False
+    paren_depth = 0
+
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    for tok in tokens:
+        ttype = tok.type
+        tstring = tok.string
+        if ttype in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING):
+            continue
+        if ttype == tokenize.NEWLINE:
+            if paren_depth == 0:
+                state = "normal"
+                at_path_start = False
+            continue
+        if ttype == tokenize.OP:
+            if tstring in "([{":
+                paren_depth += 1
+            elif tstring in ")]}":
+                paren_depth = max(0, paren_depth - 1)
+            elif tstring == "," and state == "import_path":
+                at_path_start = True
+            continue
+        if ttype == tokenize.NAME:
+            if state == "normal" and tstring == "import":
+                state = "import_path"
+                at_path_start = True
+                continue
+            if state == "normal" and tstring == "from":
+                state = "from_path"
+                at_path_start = True
+                continue
+            if state == "from_path" and tstring == "import":
+                state = "from_import"
+                at_path_start = False
+                continue
+            if state in ("import_path", "from_path") and at_path_start and tstring == _OLD_PACKAGE_NAME:
+                start = offsets[tok.start[0] - 1] + tok.start[1]
+                end = offsets[tok.end[0] - 1] + tok.end[1]
+                replacements.append((start, end, LIBREHARPER_PACKAGE_NAME))
+            if state in ("import_path", "from_path"):
+                at_path_start = False
+            continue
+        if ttype == tokenize.STRING:
+            if not tstring or tstring[0] not in "'\"":
+                continue
+            try:
+                value = ast.literal_eval(tstring)
+            except (SyntaxError, ValueError):
+                continue
+            if isinstance(value, str) and _is_plugin_module_string(value):
+                start = offsets[tok.start[0] - 1] + tok.start[1]
+                end = offsets[tok.end[0] - 1] + tok.end[1]
+                quote = tstring[0]
+                replacements.append((start, end, quote + _rename_plugin_module_string(value) + quote))
+
+    if not replacements:
+        return source
+    out = source
+    for start, end, text in reversed(replacements):
+        out = out[:start] + text + out[end:]
+    return out
+
+
+def _rewrite_python_file(path: str) -> None:
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    rewritten = rewrite_plugin_package_source(source)
+    if rewritten != source:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(rewritten)
+
+
+def _rewrite_plugin_paths_in_markup(path: str) -> None:
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    rewritten = text.replace(_OLD_PACKAGE_NAME + "/", LIBREHARPER_PACKAGE_NAME + "/")
+    if rewritten != text:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(rewritten)
+
+
+def _patch_staged_json_repair_import(package_dir: str) -> None:
+    """Load vendored json_repair from this package so ``plugin/lib`` stays off sys.path."""
+    path = os.path.join(package_dir, "framework", "json_utils.py")
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    old = "        import json_repair\n"
+    new = "        from %s.lib import json_repair\n" % LIBREHARPER_PACKAGE_NAME
+    if old not in source:
+        raise RuntimeError("LibreHarper json_utils.py is missing the json_repair import")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(source.replace(old, new, 1))
+
+
+def _keep_staged_lib_off_sys_path(package_dir: str) -> None:
+    """Do not put LibreHarper's vendored lib on sys.path; LibrePy ships json_repair too."""
+    path = os.path.join(package_dir, "framework", "uno_bootstrap.py")
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    old = '        (also_add_lib, ("%s", "lib")),\n' % LIBREHARPER_PACKAGE_NAME
+    new = "        # Vendored json_repair is imported as %s.lib.json_repair.\n" % LIBREHARPER_PACKAGE_NAME
+    if old not in source:
+        raise RuntimeError("LibreHarper uno_bootstrap.py is missing the lib sys.path entry")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(source.replace(old, new, 1))
+
+
+def _drop_staged_plugin_path_audit(package_dir: str) -> None:
+    """The shared-name root audit has no role once LibreHarper owns its package."""
+    init_path = os.path.join(package_dir, "__init__.py")
+    with open(init_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(LIBREHARPER_PACKAGE_INIT)
+
+    logging_path = os.path.join(package_dir, "framework", "logging.py")
+    with open(logging_path, encoding="utf-8") as fh:
+        source = fh.read()
+    old = (
+        "        try:\n"
+        "            from %s import audit_plugin_roots\n"
+        "\n"
+        "            audit_plugin_roots()\n"
+        "        except Exception:\n"
+        '            log.exception("plugin path audit failed")\n'
+    ) % LIBREHARPER_PACKAGE_NAME
+    if old not in source:
+        raise RuntimeError("LibreHarper logging.py is missing the plugin path audit call")
+    with open(logging_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(source.replace(old, "", 1))
+
+
+def relocate_libreharper_package(bundle_path: str) -> None:
+    """Rename the staged ``plugin`` tree to ``libreharper_plugin`` and rewrite references."""
+    plugin_dir = os.path.join(bundle_path, _OLD_PACKAGE_NAME)
+    package_dir = os.path.join(bundle_path, LIBREHARPER_PACKAGE_NAME)
+    if not os.path.isdir(plugin_dir):
+        raise FileNotFoundError("LibreHarper bundle missing plugin/ before package rename")
+    if os.path.exists(package_dir):
+        raise FileExistsError("LibreHarper bundle already has %s/" % LIBREHARPER_PACKAGE_NAME)
+
+    lib_dir = os.path.join(plugin_dir, "lib")
+    for root, dirnames, filenames in os.walk(plugin_dir):
+        if os.path.abspath(root) == os.path.abspath(plugin_dir):
+            dirnames[:] = [name for name in dirnames if name != "lib"]
+        elif os.path.abspath(root).startswith(os.path.abspath(lib_dir) + os.sep):
+            continue
+        for filename in filenames:
+            if filename.endswith(".py"):
+                _rewrite_python_file(os.path.join(root, filename))
+
+    for dirpath, _dirnames, filenames in os.walk(bundle_path):
+        for filename in filenames:
+            if filename == "manifest.xml" or filename.endswith(".xcu"):
+                _rewrite_plugin_paths_in_markup(os.path.join(dirpath, filename))
+
+    os.rename(plugin_dir, package_dir)
+
+    lib_init = os.path.join(package_dir, "lib", "__init__.py")
+    os.makedirs(os.path.dirname(lib_init), exist_ok=True)
+    if not os.path.isfile(lib_init):
+        with open(lib_init, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('"""Vendored packages imported as %s.lib.*."""\n' % LIBREHARPER_PACKAGE_NAME)
+
+    _patch_staged_json_repair_import(package_dir)
+    _keep_staged_lib_off_sys_path(package_dir)
+    _drop_staged_plugin_path_audit(package_dir)
