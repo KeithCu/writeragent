@@ -32,7 +32,7 @@ A tenth part, the MCP port taken by another program while the server starts, sto
 
 ## Running it
 
-A failure prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; see [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 ## What is checked
 
@@ -89,7 +89,7 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 ### Open
 
 - `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
-- `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off, and the user learns it only from the sidebar menu. Try again a little later, or show a message.
+- `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off and no message appears. Try again a little later, or show a message.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
 - `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. Vision runs in the ordinary Python child, so it only needs a job in those orders.
