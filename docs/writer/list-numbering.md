@@ -87,7 +87,11 @@ project does not turn it on for these tests.
     bullets, and start value.
   - Nested items (`NumberingLevel > 0`) carry `data-lo-list-level` (0-based, `0..9`),
     so lifting an inner `<ol>`/`<ul>` and writing it back restores `NumberingLevel`
-    instead of flattening sub-items to level 0.
+    instead of flattening sub-items to level 0. A table-cell list read omits that
+    token, so write-back shifts later items that have no level token by the first
+    item's kept level minus the nesting the parsed record already gives that first
+    item, but only when the written list has one item or as many items as it
+    replaces (`first_block_layout`).
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
     `NumberingIsNumber=False` on write-back. A list paragraph written without

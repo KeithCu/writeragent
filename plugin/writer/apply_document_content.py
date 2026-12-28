@@ -67,7 +67,12 @@ from plugin.writer.table_grid import CellValueBackup, TableFormulaRefresh, is_ta
 from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
-from plugin.writer.paragraph_edges import fills_paragraphs, grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
+from plugin.writer.paragraph_edges import (
+    fills_paragraphs,
+    grow_to_paragraph_over_edge_space,
+    paragraph_boundary_cursor,
+    trim_form_field_search_edge_blanks,
+)
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
 from plugin.framework.errors import (
     Diagnostic,
@@ -396,6 +401,7 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
+    old_html: str = ""
     # How many soft hyphens old_content starts / ends with; search itself ignores them.
     soft_hyphen_lead: int = 0
     soft_hyphen_trail: int = 0
@@ -1234,6 +1240,7 @@ class ApplyDocumentContent(ToolBase):
                        plain: str,
                        report: write_report.WriteReport,
                        old_text: str | None = None,
+                       old_html: str = "",
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
@@ -1303,6 +1310,9 @@ class ApplyDocumentContent(ToolBase):
                         )
 
             def replace_html() -> None:
+                write_content = (
+                    trim_form_field_search_edge_blanks(found, old_html, content) if old_html else content
+                )
                 # While recording, struck notes stay pending review (Reject restores them), so
                 # deleted_notes reports only unrecorded deletions — matching _edit_selection and
                 # record_preserve_replace.
@@ -1310,7 +1320,7 @@ class ApplyDocumentContent(ToolBase):
                 rep = html_replace.replace_single_range_with_content(
                     doc,
                     found,
-                    content,
+                    write_content,
                     ctx.ctx,
                     break_error_code=break_error_code,
                 )
@@ -1967,6 +1977,7 @@ class ApplyDocumentContent(ToolBase):
             override=override,
             anchor=anchor,
             old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
+            old_html=old_raw if target == "search" and not regex else "",
         )
 
     def _dispatch_edit(
@@ -2039,6 +2050,7 @@ class ApplyDocumentContent(ToolBase):
                             content=params.content, ctx=ctx,
                             track_reviewable=params.track_reviewable, override=params.override, batch=True,
                             plain=params.plain, report=report, old_text=params.old_text,
+                            old_html=params.old_html,
                             has_table=params.has_table, value_cells=value_cells,
                             refresh=refresh)
                         link_reports.extend(reports)
@@ -2471,6 +2483,7 @@ class ApplyDocumentContent(ToolBase):
                 track_reviewable=params.track_reviewable, override=params.override, batch=False,
                 plain=params.plain, report=report,
                 old_text=params.old_text,
+                old_html=params.old_html,
                 fix_outline=params.anchor is None,
                 break_error_code="OBJECT_IN_ANCHOR_RANGE" if params.anchor is not None else "OBJECT_IN_REPLACE_RANGE",
                 has_table=params.has_table)
