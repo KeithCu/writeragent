@@ -48,7 +48,7 @@ What held up: killed Python children, quitting in the middle of work, the conver
 
 ## Things to know for the next run
 
-- Many failures were the script's own. Keys go to the wrong window right after a document opens. Writer capitalises the first word. A blank cell is NaN in `data`, so its sum is an error. `Text.getString()` can leave out tables.
+- Many failures were the script's own. Keys go to the wrong window right after a document opens. Writer capitalises the first word. A blank cell is NaN in `data`, so its sum is an error. `Text.getString()` can leave out tables. Two sessions that save to the same file look like a freeze, because one waits in the box about a locked document.
 - A fragment under 15 characters without a full stop isn't grammar checked, by design.
 - With WriterAgent installed, LibreOffice picks its proofreader for English, also while its grammar setting is off.
 - The release build drops debug and info messages, so a quiet log says little. Look at the window.
@@ -58,7 +58,7 @@ What held up: killed Python children, quitting in the middle of work, the conver
 - `[eng M few]` Put the session scripts into the repository as a run by hand, like the sidebar fuzzer, so that LibrePy.oxt and LibreHarper.oxt get random use before each release.
 - `[eng S many]` Install the three extensions in pairs in the nightly tests, in both orders, and create one service of each.
 - `[eng S many]` After each random session, close the untouched documents and expect no question about saving.
-- `[eng S few]` Look again if either shows up once more: LibreOffice aborted once in about 90 Writer sessions, right after Run All in a notebook, and froze once in about 300 starts with LibreHarper. Neither came back in directed tries.
+- `[eng S few]` Look again if it shows up once more: LibreOffice aborted once in about 90 Writer sessions, right after Run All in a notebook. It didn't come back in directed tries.
 - `[eng S few]` Run both extensions on Windows and macOS. Paths, the download and the script window differ there; only Linux was tried.
 - `[eng S few]` Update an installed LibrePy or LibreHarper to a newer version while LibreOffice holds documents from the old one.
 - `[eng S few]` Try LibrePy with a user interface in another language. Texts in dialogs were only looked at in English.
