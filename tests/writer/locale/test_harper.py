@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import json
 import os
 import queue
+import ssl
 import subprocess
 import threading
 import time
@@ -42,6 +43,9 @@ def _reset_harper_client_cache() -> None:
     shutdown_harper_runtime()
     yield
     shutdown_harper_runtime()
+    from plugin.writer.locale.grammar_obs import set_grammar_status
+
+    set_grammar_status(None)
 
 
 def test_lsp_range_to_offset_single_line() -> None:
@@ -1133,8 +1137,7 @@ def test_ensure_missing_binary_still_fails_and_cools_down(ensure_jobs: list[str]
         harper_module.runtime.ensure_body("/tmp/cfg", "en-US")
     assert harper_module.runtime.state is HarperRuntimeState.FAILED
     assert harper_module.runtime.clients == {}
-    mock_status.failed.assert_called_once()
-    assert mock_status.failed.call_args[0][0] == "Harper"
+    mock_status.start_failed.assert_called_once()
     assert harper_try_lint("Hello.", "/tmp/cfg", bcp47="en-US", ctx=object()) is None
     assert ensure_jobs == []
 
@@ -1356,6 +1359,9 @@ def test_main_thread_state_lock_does_not_wait_out_a_held_runtime_lock() -> None:
             mock_bg.assert_not_called()
             assert harper_module.runtime.state is HarperRuntimeState.READY
             assert harper_module.runtime.is_ready() is False
+            harper_module.runtime.start_failed()
+            harper_module.runtime.note_start_failure_shown()
+            harper_module.runtime.show_start_failure_once()
             assert not release.is_set()
             assert holder.is_alive()
     finally:
@@ -2045,6 +2051,112 @@ def test_ensure_failure_while_resolving_sets_failed_and_cooldown_allows_restart(
         mock_bg.assert_called_once()
 
 
+def test_ensure_async_grows_pause_after_second_start_failure() -> None:
+    """After a second failed start, ensure waits 60 s: refuse at 31 s, accept at 61 s."""
+
+    def _fail(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("harper-ls missing")
+
+    with patch.object(harper_module, "get_harper_binary", side_effect=_fail):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+
+    assert harper_module.runtime.start_failures == 2
+    harper_module.runtime.failed_at -= 31.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is False
+        mock_bg.assert_not_called()
+
+    harper_module.runtime.failed_at -= 30.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is True
+        mock_bg.assert_called_once()
+
+
+def _wrap_harper_failure(msg: str, cause: BaseException) -> RuntimeError:
+    try:
+        raise RuntimeError(msg) from cause
+    except RuntimeError as exc:
+        return exc
+
+
+def _api_harper_failure(cause: BaseException) -> RuntimeError:
+    return _wrap_harper_failure(f"Harper releases API request failed: {cause}", cause)
+
+
+@pytest.mark.parametrize(
+    ("download", "exc", "expected"),
+    [
+        (
+            True,
+            _wrap_harper_failure(
+                "Harper releases API request failed: <urlopen error CERTIFICATE_VERIFY_FAILED>",
+                urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper asset harper-ls-x86_64-unknown-linux-gnu.tar.gz not found in latest release v2"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper release asset is missing a sha256 digest"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: [Errno 13] Permission denied: '/home/u/Downloads/LOPortable/user/harper/harper-ls'",
+                PermissionError(13, "Permission denied"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: Harper LSP operation timed out",
+                TimeoutError("Harper LSP operation timed out"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "rate limit exceeded", {}, None)),
+            "couldn't download the grammar checker (GitHub request limit). It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 500, "Server Error", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required"))),
+            "couldn't download the grammar checker (proxy). It tries again while you write.",
+        ),
+        (
+            True,
+            _wrap_harper_failure(
+                "Failed to auto-download Harper binary: [Errno 28] No space left on device",
+                OSError(28, "No space left on device"),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+    ],
+)
+def test_harper_start_failure_message_uses_stage_and_chain(
+    download: bool, exc: BaseException, expected: str
+) -> None:
+    assert harper_module.harper_start_failure_message(exc, download=download) == expected
+
+
 def test_harper_initialize_spawns_through_managed_subprocess() -> None:
     init_response = _make_lsp_chunk(
         json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}}).encode("utf-8")
@@ -2383,3 +2495,123 @@ def test_lint_dialect_switches_do_not_reuse_previous_diagnostics() -> None:
     opens = [m["params"]["textDocument"]["uri"] for m in server.sent if m.get("method") == "textDocument/didOpen"]
     assert len(opens) == 5  # first lint plus one fresh document per dialect change
     assert len(set(opens)) == len(opens)
+
+
+def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed first start shows the reason once, ends the bar, then a later start checks."""
+    from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.grammar_obs import StatusBarGrammarStatus, set_grammar_status
+    from plugin.writer.locale.grammar_settings import GrammarProfile
+
+    def _download_failed(*_args: Any, **_kwargs: Any) -> str:
+        raise RuntimeError("Harper releases API request failed: no connection") from urllib.error.URLError("no connection")
+
+    sink = StatusBarGrammarStatus()
+    set_grammar_status(sink)
+    mock_indicator = MagicMock()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.return_value = mock_indicator
+    monkeypatch.setattr("plugin.writer.locale.grammar_obs._HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+
+    ctx = MagicMock()
+    with (
+        patch("plugin.framework.logging.init_logging"),
+        patch("plugin.writer.locale.grammar_persistence.grammar_registry.register_live_proofreader"),
+        patch("plugin.writer.locale.harper.maybe_start_harper_async"),
+    ):
+        pr = WriterAgentAiGrammarProofreader(ctx)
+    pr._profile = GrammarProfile("harper", "harper", False)
+
+    with (
+        patch.object(harper_module, "get_harper_binary", side_effect=_download_failed),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=None),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+
+    assert harper_module.runtime.state is HarperRuntimeState.FAILED
+    mock_indicator.start.assert_not_called()
+
+    with (
+        patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+        patch("plugin.writer.locale.harper.harper_try_lint", return_value=None),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+        patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+        patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+    ):
+        pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], [], checker_identity="harper")
+        shown = mock_indicator.start.call_args.args[0]
+        assert "Starting" not in shown
+        assert "couldn't download the grammar checker (no connection)" in shown
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+        mock_indicator.end.assert_called()
+        assert sink._indicator is None
+
+        mock_indicator.start.reset_mock()
+        mock_indicator.setText.reset_mock()
+        mock_indicator.end.reset_mock()
+        pr._try_harper_fast_path("doc", "en-US", [(0, 12, "Second one.")], [], checker_identity="harper")
+        mock_indicator.start.assert_not_called()
+        mock_indicator.setText.assert_not_called()
+
+    client = MagicMock()
+    client.is_alive.return_value = True
+    with (
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+        patch.object(sink, "ready", wraps=sink.ready) as mock_ready,
+    ):
+        _ready_runtime(client)
+    assert harper_module.runtime.start_failures == 0
+    mock_ready.assert_called_once()
+    assert mock_ready.call_args.kwargs.get("result") == "Harper ready"
+    assert harper_module.runtime.is_ready()
+
+    combined: list[dict[str, Any]] = []
+    with (
+        patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+        patch("plugin.writer.locale.harper.harper_try_lint", return_value={"errors": []}) as mock_lint,
+        patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+        patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+        patch("plugin.writer.locale.grammar_proofread_cache.normalize_errors_for_text", return_value=[]),
+        patch("plugin.writer.locale.grammar_proofread_cache.cache_put_sentence"),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+    ):
+        pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], combined, checker_identity="harper")
+    mock_lint.assert_called_once()
