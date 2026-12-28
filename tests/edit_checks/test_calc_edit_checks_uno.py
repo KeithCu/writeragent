@@ -41,6 +41,9 @@ from tests.edit_checks.calc_actions import (
     CALC_EXTRA_ACTIONS,
     CALC_KNOWN_FAILURES as KNOWN_FAILURES,
     CALC_SETUP_BEFORE as _SETUP_BEFORE,
+    CF_ADD_FORMULA,
+    CF_ADD_PARTIAL_OVERLAP,
+    CF_REMOVE_ALL,
     SET_THEMED_FONT_COLOR,
 )
 from tests.edit_checks.calc_faults import (
@@ -255,7 +258,7 @@ def _conditional_diffs(before: CalcSnap, after: CalcSnap, allowed: Allowed | Non
 
 @native_test
 def test_calc_conditional_relative_rule_survives_range_holes_uno(ctx: Any) -> None:
-    """A relative rule still matches after a middle cell, the top cell, and a row insert."""
+    """A relative rule still matches after a middle cell, Undo of that hole, the top cell, and a row insert."""
     with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
         _rebuild(ctx, doc)
         sales = doc.getSheets().getByName("Sales")
@@ -265,11 +268,27 @@ def test_calc_conditional_relative_rule_survives_range_holes_uno(ctx: Any) -> No
             doc,
             ctx,
             "conditional_formatting_add",
-            {"range": ["Sales.B5:B7"], "operator": "FORMULA", "formula1": "B5>3", "style": "Bad"},
+            {
+                "range": ["Sales.B5:B7"],
+                "operator": "FORMULA",
+                "formula1": "AND(B5>3;B5<9)",
+                "style": "Bad",
+            },
             doc_type="calc",
         )
         assert added.get("status") == "ok", added
         before = calc_snapshot(doc)
+        cleared_middle = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B6"]}, doc_type="calc"
+        )
+        assert cleared_middle.get("status") == "ok", cleared_middle
+        after_middle = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_middle, Allowed(conditional=frozenset({("Sales", "B6")}))) == []
+
+        doc.getUndoManager().undo()
+        after_undo = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_undo, None) == []
+
         cleared_middle = TestingFactory.execute_tool(
             doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B6"]}, doc_type="calc"
         )
@@ -294,6 +313,24 @@ def test_calc_conditional_relative_rule_survives_range_holes_uno(ctx: Any) -> No
         assert inserted.get("status") == "ok", inserted
         after_insert = calc_snapshot(doc)
         assert _conditional_diffs(after_top, after_insert, Allowed(insert_row=("Sales", 0), formula_results=True)) == []
+
+
+@native_test
+def test_calc_cf_overlap_insert_chain_uno(ctx: Any) -> None:
+    """The formula, remove-all, partial-overlap, insert-row chain snapshots without crashing."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        failures = check_edits(
+            ctx,
+            doc,
+            CALC_APP,
+            [CF_ADD_FORMULA, CF_REMOVE_ALL, CF_ADD_PARTIAL_OVERLAP, INSERT_ROW],
+            seed=1,
+            check_save=False,
+        )
+    assert not failures, "conditional-format overlap chain failures:\n" + "\n".join(
+        f"{item.action} [{item.check}]: {item.details}" for item in failures
+    )
 
 
 @native_test

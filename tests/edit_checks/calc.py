@@ -426,12 +426,27 @@ def _conditional_entries(doc: Any, sheet: Any) -> list[dict[str, Any]]:
         rules = []
         corner = _cf_box_corner(ranges) if ranges else (0, 0)
         unique = _cf_unique_cell(covers, fmt_idx)
-        # The cell ConditionalFormat property lists only classic entries, in order
-        # (sc/source/ui/unoobj/fmtuno.cxx:163-182), and only the first format of a
-        # cell (cellsuno.cxx:2406-2412, rIndex[0]).
+        # A rule with no cell of its own keeps its raw text; a hole at its top
+        # then shows as a difference. ConditionalFormatLocal lists only classic
+        # entries, in order (sc/source/ui/unoobj/fmtuno.cxx:163-182), and only
+        # the first format of a cell (cellsuno.cxx:2406-2412, rIndex[0]). After
+        # Undo a cell's property can answer for another rule or for none. The
+        # Local property prints formulas the way the sheet-level entries do
+        # (cellsuno.cxx:2401-2405; condformatuno.cxx:774-776, GRAM_DEFAULT).
         classic = (
-            sheet.getCellByPosition(*unique).getPropertyValue("ConditionalFormat") if unique is not None else None
+            sheet.getCellByPosition(*unique).getPropertyValue("ConditionalFormatLocal")
+            if unique is not None
+            else None
         )
+        own = [
+            str(fmt.getByIndex(i).getPropertyValue("Formula1") or "")
+            for i in range(fmt.getCount())
+            if int(fmt.getByIndex(i).getType()) == 0
+        ]
+        if classic is not None and [
+            str(classic.getByIndex(i).getFormula1() or "") for i in range(classic.getCount())
+        ] != own:
+            classic = None
         classic_idx = 0
         for idx in range(fmt.getCount()):
             entry = fmt.getByIndex(idx)

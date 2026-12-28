@@ -1211,21 +1211,14 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                 if remove_one:
                     args["rule_index"] = 0
 
-                def landed(before: CalcSnap, after: CalcSnap) -> bool:
+                def landed(_b: CalcSnap, after: CalcSnap) -> bool:
+                    matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
                     if not remove_one:
-                        matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
                         return not matched
-                    before_by = _conditional_by_cell(before["by_sheet"][sheet]["conditional"], sheet)
-                    after_by = _conditional_by_cell(after["by_sheet"][sheet]["conditional"], sheet)
-                    gone_by = _conditional_by_cell([{"ranges": [label], "rules": entry["rules"][:1]}], sheet)
-                    for addr in merged_addrs([label]):
-                        kept = list(before_by.get(addr, []))
-                        gone = gone_by.get(addr, [])
-                        if gone and gone[0] in kept:
-                            kept.remove(gone[0])
-                        if after_by.get(addr, []) != kept:
-                            return False
-                    return True
+                    # Only the entry that now holds this range counts: LibreOffice can leave a stale entry over it.
+                    kept = _conditional_by_cell([{"ranges": entry["ranges"], "rules": entry["rules"][1:]}], sheet)
+                    left_by = _conditional_by_cell(matched, sheet)
+                    return all(left_by.get(addr, []) == kept[addr] for addr in merged_addrs([label]))
 
                 return Call(args=args, allowed=Allowed(conditional=allowed_cf), landed=landed)
         return None

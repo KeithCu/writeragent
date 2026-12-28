@@ -256,6 +256,45 @@ def test_cf_partial_overlap_checks_added_rule_operator_and_formula() -> None:
     assert not call.landed(v, _after_with({"type": 0, "operator": 2, "formula1": "3", "formula2": "0", "style": "Bad"}))
 
 
+def test_cf_remove_one_lands_on_split_ranges() -> None:
+    """Removing the first rule of a split relative range lands; leaving the snapshot unchanged does not."""
+    v = calc.sample_calc_snapshot()
+    rule0 = {"type": 0, "operator": 24, "formula1": "B2>3", "formula2": "", "style": "Bad"}
+    rule1 = {"type": 0, "operator": 24, "formula1": "B2<9", "formula2": "", "style": "Good"}
+    v["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B5:B7", "B2:B3"], "rules": [copy.deepcopy(rule0), copy.deepcopy(rule1)]},
+    ]
+    call = ca.CF_REMOVE_ONE.make(v, _rng())
+    assert call is not None
+    correct = copy.deepcopy(v)
+    correct["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["B5:B7", "B2:B3"], "rules": [copy.deepcopy(rule1)]},
+    ]
+    assert call.landed(v, correct)
+    assert not call.landed(v, v)
+
+
+def test_cf_remove_one_lands_when_a_stale_entry_overlaps() -> None:
+    """A leftover overlapping entry does not hide a correct removal of the first rule."""
+    v = calc.sample_calc_snapshot()
+    stale = {"type": 0, "operator": 24, "formula1": "B3>3", "formula2": "", "style": "Bad"}
+    live0 = {"type": 0, "operator": 24, "formula1": "B2>3", "formula2": "", "style": "Bad"}
+    live1 = {"type": 0, "operator": 1, "formula1": "3", "formula2": "0", "style": "Bad"}
+    v["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["A3:A4"], "rules": [copy.deepcopy(stale)]},
+        {"ranges": ["A2:A3"], "rules": [copy.deepcopy(live0), copy.deepcopy(live1)]},
+    ]
+    call = ca.CF_REMOVE_ONE.make(v, _rng())
+    assert call is not None
+    correct = copy.deepcopy(v)
+    correct["by_sheet"]["Sales"]["conditional"] = [
+        {"ranges": ["A3:A4"], "rules": [copy.deepcopy(stale)]},
+        {"ranges": ["A2:A3"], "rules": [copy.deepcopy(live1)]},
+    ]
+    assert call.landed(v, correct)
+    assert not call.landed(v, v)
+
+
 @pytest.mark.parametrize(
     ("action", "field", "expected_val"),
     [

@@ -800,8 +800,8 @@ def test_calc_renaming_a_sheet_moves_validation_formulas() -> None:
     assert calc_differences(before, stale, Allowed(sheet_renamed=("Sales", "SalesX"))) != []
 
 
-def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() -> None:
-    """A split range whose formula is relative to the new first cell still matches the original rule."""
+def test_calc_conditional_formulas_compare_relative_to_the_box_corner() -> None:
+    """A split range whose formula is relative to the box corner still matches the original rule."""
     rule = {"type": 0, "operator": 0, "formula1": "B2>3", "formula2": "", "style": "Result"}
     before = {
         "sheets": [{"name": "Sales", "visible": True, "protected": False}],
@@ -836,6 +836,9 @@ def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() ->
     ]
     assert calc_differences(abs_before, abs_split, None) == []
 
+
+def test_calc_conditional_formulas_match_after_range_holes() -> None:
+    """A hole in the middle keeps the formula; a hole at the top re-anchors it to the new corner."""
     hole_rule = {"type": 0, "operator": 0, "formula1": "B2>3", "formula2": "", "style": "Result"}
     hole_before = {
         "sheets": [{"name": "Sales", "visible": True, "protected": False}],
@@ -860,6 +863,9 @@ def test_calc_conditional_formulas_compare_relative_to_the_first_range_cell() ->
     ]
     assert calc_differences(hole_before, top, Allowed(conditional=frozenset({("Sales", "B2")}))) == []
 
+
+def test_calc_conditional_other_sheet_formulas_follow_the_box_corner() -> None:
+    """A formula that reads another sheet still follows this sheet's box corner after a split."""
     other_rule = {"type": 0, "operator": 0, "formula1": "$Costs.B2>3", "formula2": "", "style": "Result"}
     other_before = {
         "sheets": [
