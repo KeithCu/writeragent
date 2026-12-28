@@ -1057,6 +1057,80 @@ def test_web_research_empty_agent_result_is_an_error(tmp_path, agent_result):
         mock_write_cache.assert_not_called()
 
 
+def test_web_research_failed_final_request_is_not_cached(tmp_path):
+    """A wrap-up provider error at the step limit is an error and is not stored."""
+    from plugin.chatbot.web_research import WebResearchTool
+    from plugin.contrib.smolagents.models import (
+        ChatMessage,
+        ChatMessageToolCall,
+        ChatMessageToolCallFunction,
+        MessageRole,
+        Model,
+    )
+    from plugin.tests.testing_utils import MockContext
+
+    class _ReadThenFail(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+            self.api = MagicMock()
+            self.api.config = {}
+            self.api.stop = MagicMock()
+
+        def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ChatMessageToolCall(
+                            function=ChatMessageToolCallFunction(
+                                name="read_page",
+                                arguments={"url": "https://example.com/missing", "part": 1},
+                            ),
+                            id="c1",
+                            type="function",
+                        )
+                    ],
+                )
+            raise RuntimeError("provider boom")
+
+    ctx = MagicMock()
+    ctx.ctx = MockContext()
+    setattr(ctx.ctx, "getServiceManager", MagicMock())
+    ctx.send_cancellation = None
+    ctx.status_callback = None
+    ctx.append_thinking_callback = None
+    ctx.approval_callback = None
+    ctx.chat_append_callback = None
+
+    def _cfg_int(key):
+        if key == "chatbot.web_cache_validity_days":
+            return 30
+        if key == "chatbot.web_research_cache_jaccard_percent":
+            return 40
+        if key == "chatbot.web_research_cache_min_overlap":
+            return 8
+        if key == "chatbot.max_web_research_steps":
+            return 1
+        return 50
+
+    with patch("plugin.framework.config.user_config_dir", return_value=str(tmp_path)), \
+         patch("plugin.framework.config.get_api_config", return_value={}), \
+         patch("plugin.framework.config.get_config", side_effect=_research_config_side_effect(_cfg_int)), \
+         patch("plugin.framework.client.response_normalizers.should_prepend_dev_llm_system_prefix", return_value=False), \
+         patch("plugin.chatbot.web_research.resolve_research_locale", return_value=("en_US", "english")), \
+         patch("plugin.chatbot.web_research.resolve_context_window", return_value=32_768), \
+         patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_ReadThenFail()), \
+         patch("plugin.chatbot.web_research._write_research_cache") as mock_write_cache:
+
+        res = WebResearchTool().execute(ctx, query="Failed wrap-up query")
+        assert res["status"] == "error"
+        assert "provider boom" in str(res.get("message") or "")
+        mock_write_cache.assert_not_called()
+
+
 def test_deep_and_shallow_execute_do_not_share_cache_rows(tmp_path):
     """A shallow row must not satisfy deep=True, and a deep row must not satisfy ordinary research."""
     from plugin.chatbot.web_research import WebResearchTool, _cache_key_inputs
