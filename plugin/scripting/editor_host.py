@@ -48,7 +48,7 @@ from plugin.framework.ipc import (
     write_packed_frame_with_timeout,
 )
 from plugin.framework.managed_subprocess import ManagedSubprocess, kill_process_tree
-from plugin.framework.queue_executor import MainThread, main
+from plugin.framework.queue_executor import MainThread, main, pump_main_thread_work_queue
 from plugin.framework.subprocess_env import scrub_subprocess_env
 from plugin.framework.thread_guard import background, main_thread_only
 from plugin.framework.uno_context import product_display_name
@@ -109,6 +109,9 @@ except Exception:
 _WEBVIEW_PROBE_CODE_MONACO = _WEBVIEW_PROBE_CODE.replace("    import webview\n", "    import webview\n    import rocher\n")
 
 EDITOR_BACKENDS = ("codemirror", "monaco")
+
+# Idle budget for handle_waiting_messages: only time spent with nothing queued counts.
+_FLUSH_IDLE_SEC = 1.0
 
 
 def selected_editor_backend() -> str:
@@ -451,6 +454,8 @@ class PersistentEditor:
         self._ready_event = threading.Event()
         self._save_lock = threading.Lock()
         self._save_tokens: dict[tuple[str, str], object] = {}
+        self._flush_event: threading.Event | None = None
+        self._flush_seq: int = 0
 
         self.sessions: dict[str, EditorSessionState] = {}
         self.focused_id: str | None = None
@@ -576,7 +581,8 @@ class PersistentEditor:
     def send(self, message: dict[str, Any], *, session: EditorSessionState | None = None) -> None:
         """Thread-safe write to child stdin. Session messages get ``session_id`` + ``target``."""
         kind = message_type(message)
-        if kind and kind not in PARENT_TO_CHILD_TYPES:
+        # flush is answered by the child's pipe reader (editor_main.py:303) and is never queued for the page.
+        if kind and kind not in PARENT_TO_CHILD_TYPES and kind != "flush":
             log.warning("editor_host: type %s is not queued by the editor child", kind)
         sid = session_id_of(message)
         state = session or (self.lookup(sid) if sid else self.focused())
@@ -625,6 +631,35 @@ class PersistentEditor:
         """Return stderr already captured by the drain thread."""
         tail = self._stderr_tail
         return tail.text().strip() if tail is not None else ""
+
+    def handle_waiting_messages(self) -> None:
+        """Drain child messages that are still in the pipe before a new open.
+
+        The reader handles one frame at a time and waits on the UI thread for
+        save, close, and picker work, so a later dirty or closed can still be
+        unread when the menu command runs. ``flush`` is answered by the child's
+        pipe reader, so ``flushed`` arrives after those earlier frames. The wait
+        drains the MainThread work queue so those marshalled jobs can finish;
+        only idle time with nothing queued counts toward ``_FLUSH_IDLE_SEC``.
+        A missing window or a silent child leaves the open path as it was.
+        """
+        if not self.is_running or self.focused() is None:
+            return
+        done = threading.Event()
+        self._flush_seq += 1
+        seq = self._flush_seq
+        self._flush_event = done
+        try:
+            self.send({"type": "flush", "seq": seq})
+        except Exception:
+            log.exception("Editor flush could not be sent")
+            return
+        idle = 0.0
+        while not done.is_set() and idle < _FLUSH_IDLE_SEC:
+            if self.executor.pending_work_count():
+                pump_main_thread_work_queue(executor=self.executor)
+            elif not done.wait(0.02):
+                idle += 0.02
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -1017,6 +1052,13 @@ class PersistentEditor:
         # The child's GUI loop is up; wait_for_ready may now send the first load.
         self._ready_event.set()
 
+    def _on_flushed(self, msg: dict[str, Any]) -> None:
+        if msg.get("seq") != self._flush_seq:
+            return
+        done = self._flush_event
+        if done is not None:
+            done.set()
+
     def _incoming_handlers(self) -> dict[str, _EditorDeliver]:
         """Handler for each child-to-parent type (editor_ipc.CHILD_TO_PARENT_TYPES).
 
@@ -1025,6 +1067,7 @@ class PersistentEditor:
         """
         return {
             "ready": self._on_ready,
+            "flushed": self._on_flushed,
             "closed": self._on_close,
             "dirty": self._on_dirty,
             "save": self._on_save,
@@ -1200,6 +1243,7 @@ def prepare_monaco_buffer_replace(
     "queued" means request_save was sent; if the focused session is already gone,
     the result is "cancel" so the caller does not load.
     """
+    _PERSISTENT_EDITOR.handle_waiting_messages()
     if not monaco_session_needs_flush():
         return "proceed"
     focused = _PERSISTENT_EDITOR.focused()

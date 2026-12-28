@@ -54,6 +54,8 @@ Same framing as [`worker_harness.py`](../../plugin/scripting/venv/worker_harness
 | `dirty` | child → LO | Unsaved-edit flag for that session. |
 | `ask_unsaved` | child → LO | Picker asks Save / Don't save / Cancel for the named script; the host answers `unsaved_choice`. |
 | `closed` | child → LO | Tear down **that** `session_id`. (The child's reader also stops on a parent `closed`; the host does not send one.) |
+| `flush` | LO → child | Asks the pipe reader to reply `flushed` with the same `seq` after every message the window already sent. The host waits for that reply (draining the UI work queue, 1 s of idle at most) before it opens another buffer. |
+| `flushed` | child → LO | Pipe-reader reply to `flush`, echoing `seq`. Not queued for the page. The host ignores a `flushed` whose `seq` is not the wait in progress. |
 | `scripts_list` / `request_scripts` / `save_script` / … | either | Run Python Script picker; stamp the envelope like any other session message. A requested `save_script` carries `requested: true`; when a queued `load` follows, `scripts_list` carries `load_follows: true`. |
 | `script_stored` | LO → child | Name and code of the script a Run stored, sent before the run starts so switching scripts keeps the edit; it answers no Save or Delete. |
 
@@ -69,7 +71,7 @@ Every message **except** `ready` includes:
 
 Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX object name), and every caller also sends `doc_uid`. `run_script_doc` is **popped** before pickle.
 
-**Flow:** `launch_monaco_editor` mints or reuses a session, registers `on_save` / `on_closed` in `PersistentEditor.sessions[session_id]`, sends stamped `load`. Reusing the same target clears `pending_load`, `pending_on_save`, and `pending_on_closed`, so a `queue_save_then_load` still in flight cannot fire on a later unrelated save. Child remembers the last `load`’s envelope and stamps `_write_parent`. JS stores `session_id` and ignores `saved`/`error` for a different id. Host `_dispatch_incoming` looks up the id; unknown ids are ignored (not applied to the focused editor). Picker messages with an unknown `session_id` return before `handle_editor_script_message`. A save whose `executor.execute` raises also clears `pending_load`, `pending_on_save`, and `pending_on_closed` and the save token. A failure inside the save callback does not clear them. A requested `save_script` (`requested: true`) that is refused or raises drops the queued load; when it succeeds, any queued `run_script` load re-reads the script before `end_session` and `_activate_load`.
+**Flow:** `launch_monaco_editor` mints or reuses a session, registers `on_save` / `on_closed` in `PersistentEditor.sessions[session_id]`, sends stamped `load`. Reusing the same target clears `pending_load`, `pending_on_save`, and `pending_on_closed`, so a `queue_save_then_load` still in flight cannot fire on a later unrelated save. The child's pipe reader stores the last `load`’s envelope. Page calls pass the id the window is showing into `_write_parent`; `ready`, `flushed`, and a window-close `closed` stamp the child's stored id. JS stores `session_id` and ignores `saved`/`error` for a different id. Save and Run send nothing until the page has a session id. Host `_dispatch_incoming` looks up the id; unknown ids are ignored (not applied to the focused editor). Picker messages with an unknown `session_id` return before `handle_editor_script_message`. A save whose `executor.execute` raises also clears `pending_load`, `pending_on_save`, and `pending_on_closed` and the save token. A failure inside the save callback does not clear them. A requested `save_script` (`requested: true`) that is refused or raises drops the queued load; when it succeeds, any queued `run_script` load re-reads the script before `end_session` and `_activate_load`.
 
 **One child process, N host sessions.** UI queues in the child are keyed by `session_id`. **Simple UI (current):** one focused view — opening a *different* target `end_session`s the previous one and sends `load`. A Run Script `load` for the same document during a run keeps the running session and changes its target; a Run Script `load` for another document never shares a session. Any dirty buffer (calc cell, Run Python Script, init script, or LaTeX) confirms first. Yes sends `request_save` on the old id, then loads the new buffer. Choosing No discards the edits. Cancel keeps the current editor. That replace-on-switch policy is UI, not the protocol. Extra windows later keep unfocused sessions in the map (see [Multiple editor views](#multiple-editor-views-windows-vs-tabs)).
 
@@ -93,7 +95,7 @@ Callers put identity on `load` (cell A1, script name, init `resource`, LaTeX obj
 ### Child (`pywebview`)
 
 - **GUI thread:** `js_api` (`notify_save`, `notify_cancel`, `poll_messages`).
-- **Pipe thread:** read stdin only; push `load` / `saved` / `error` / `request_save` onto per-`session_id` UI queues (JS `poll_messages`).
+- **Pipe thread:** read stdin only; push `load` / `saved` / `error` / `request_save` onto per-`session_id` UI queues (JS `poll_messages`). `flush` is answered here with `flushed` and is not queued.
 - **Never call `evaluate_js()` from the pipe thread` (GTK/WebView2 deadlock). JS polls `poll_messages()` ~80ms and updates Monaco.
 
 ---
