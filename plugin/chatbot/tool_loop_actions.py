@@ -473,7 +473,7 @@ class TurnController:
             self.fold_chunk(host, tail)
         return self.open_text()
 
-    def close_stopped(self, host: Any, partial: str | None = None) -> None:
+    def close_stopped(self, host: Any, partial: str | None = None, *, replace_open: bool = False) -> None:
         """Finalise this turn after Stop.
 
         A running tool cannot be killed. Enqueue is already a no-op, so its
@@ -481,6 +481,8 @@ class TurnController:
         Rows already written stay. The open assistant row is committed, each
         tool call with no tool row gets one cancelled row, and the stop line
         is an ordinary assistant message. ``tool_calls`` are not removed.
+        ``replace_open`` is for an agent turn: the open row also holds tool
+        lines and thinking, so the stored answer is ``partial`` instead.
         """
         if not self.can_write(host):
             return
@@ -494,7 +496,7 @@ class TurnController:
         self._stop_committed = True
         emitted = self.take_open_text(host)
         fallback = partial.strip() if isinstance(partial, str) else ""
-        chosen = emitted or (fallback if fallback != "No response." else "")
+        chosen = ("" if replace_open else emitted) or (fallback if fallback != "No response." else "")
         if chosen:
             persist_assistant_on_turn(host, content=chosen)
         closed = _append_cancelled_tool_rows(self.messages)

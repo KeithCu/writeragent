@@ -27,6 +27,7 @@ from plugin.scripting.python_runner import insert_result_into_calc
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
+    note_windows_html_paste_leftover,
     with_native_doc,
 )
 from tests.harness.uno_profile_config import repo_venv_in_profile
@@ -171,6 +172,149 @@ def test_set_style_v_align_and_merge_center_vertical_justify_uno(ctx, doc):
     c1 = sheet.getCellByPosition(2, 0)
     assert c1.getPropertyValue("VertJustify") == 2
     assert c1.getPropertyValue("HoriJustify") == CENTER
+
+
+def _portion_looks(cell: Any) -> list[tuple[str, float, float, int, str]]:
+    return [
+        (
+            portion.getString(),
+            float(portion.getPropertyValue("CharWeight")),
+            float(portion.getPropertyValue("CharHeight")),
+            int(portion.getPropertyValue("CharColor")),
+            str(portion.getPropertyValue("CharPosture")),
+        )
+        for portion in _portions(cell)
+    ]
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_paints_color_and_size_on_hard_formatted_runs_uno(ctx, doc):
+    """insert_html stamps colour and size on each run; set_style must rewrite those runs and undo in one step."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": "<b>rent</b> and <i>more</i>"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    cell = sheet.getCellByPosition(0, 0)
+    before = _portion_looks(cell)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#c00000", "font_size": 14})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(height == 14.0 and color == 0xC00000 for _text, _weight, height, color, _posture in looks), looks
+    by_text = {text: (weight, posture) for text, weight, _height, _color, posture in looks}
+    assert by_text["rent"][0] == FontWeight.BOLD, looks
+    assert "ITALIC" in by_text["more"][1], looks
+    assert cell.getPropertyValue("CharHeight") == 14.0
+    assert cell.getPropertyValue("CharColor") == 0xC00000
+
+    doc.getUndoManager().undo()
+    assert _portion_looks(cell) == before
+    assert cell.getString() == "rent and more"
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_paints_hard_formatted_cell_inside_plain_range_uno(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setString("plain")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B1", "html": "<b>rent</b> and more"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    sheet.getCellByPosition(2, 0).setValue(3)
+    rich = sheet.getCellByPosition(1, 0)
+    before_rich = _portion_looks(rich)
+
+    styled = _execute_calc_tool(
+        doc, ctx, "set_style", {"range": ["A1:C1"], "font_color": "#c00000", "font_size": 14}
+    )
+    assert styled.get("status") == "ok", styled
+    plain = sheet.getCellByPosition(0, 0)
+    assert plain.getPropertyValue("CharColor") == 0xC00000
+    assert plain.getPropertyValue("CharHeight") == 14.0
+    looks = _portion_looks(rich)
+    assert all(height == 14.0 and color == 0xC00000 for _text, _weight, height, color, _posture in looks), looks
+    assert any(text == "rent" and weight == FontWeight.BOLD for text, weight, _h, _c, _p in looks), looks
+    assert sheet.getCellByPosition(2, 0).getPropertyValue("CharColor") == 0xC00000
+    assert sheet.getCellByPosition(2, 0).getPropertyValue("CharHeight") == 14.0
+
+    doc.getUndoManager().undo()
+    assert plain.getPropertyValue("CharColor") != 0xC00000
+    assert _portion_looks(rich) == before_rich
+    assert sheet.getCellByPosition(2, 0).getValue() == 3
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_keeps_run_size_when_painting_uniform_color_uno(ctx, doc):
+    """When a colour paint makes every run the same, PutData can move the shared size onto the cell; the later cell write must not drop 18 pt."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    html = '<span style="font-size:18pt"><span style="color:#ff0000">rent</span> and more</span>'
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    cell = sheet.getCellByPosition(0, 0)
+    before = _portion_looks(cell)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#0000ff"})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(height == 18.0 and color == 255 for _text, _weight, height, color, _posture in looks), looks
+
+    doc.getUndoManager().undo()
+    assert _portion_looks(cell) == before
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_keeps_named_cell_style_height_uno(ctx, doc):
+    """A colour-only set_style on a named-style cell must leave CharHeight inherited so a later style size still applies."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    styles = doc.getStyleFamilies().getByName("CellStyles")
+    if not styles.hasByName("Mine"):
+        styles.insertByName("Mine", doc.createInstance("com.sun.star.style.CellStyle"))
+    styles.getByName("Mine").setPropertyValue("CharHeight", 12.0)
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setString("rent and more")
+    cell.setPropertyValue("CellStyle", "Mine")
+    cursor = cell.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(4, True)
+    cursor.setPropertyValue("CharColor", 0xFF0000)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#0000ff"})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(color == 255 for _text, _weight, _height, color, _posture in looks), looks
+    assert cell.getPropertyState("CharHeight").value == "DEFAULT_VALUE"
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_does_not_stamp_color_on_uncolored_runs_uno(ctx, doc):
+    """A bold word with no colour of its own must keep CharColor inherited so a conditional format can still colour the text."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setString("rent and more")
+    cursor = cell.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(4, True)
+    cursor.setPropertyValue("CharWeight", FontWeight.BOLD)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#ff0000"})
+    assert styled.get("status") == "ok", styled
+    assert cell.getPropertyValue("CharColor") == 0xFF0000
+    portions = _portions(cell)
+    assert portions, portions
+    assert all(portion.getPropertyValue("CharColor") == 0xFF0000 for portion in portions), [
+        (portion.getString(), portion.getPropertyValue("CharColor")) for portion in portions
+    ]
+    assert all(portion.getPropertyState("CharColor").value == "DEFAULT_VALUE" for portion in portions), [
+        (portion.getString(), portion.getPropertyState("CharColor").value) for portion in portions
+    ]
 
 
 @native_test
