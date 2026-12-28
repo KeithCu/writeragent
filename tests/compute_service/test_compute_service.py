@@ -3744,3 +3744,107 @@ def test_execute_receives_the_admission_deadline() -> None:
     assert clock.budget_sec == 7.0
     assert 6.0 < clock.left() <= 7.0
     assert "timeout_sec" not in seen
+
+
+def _wait_until(predicate: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+def test_arrival_order_semaphore_hands_permits_to_the_first_waiter() -> None:
+    """A later acquire must not take a permit while an earlier waiter is queued."""
+    from compute_service.server import _ArrivalOrderSemaphore
+
+    sem = _ArrivalOrderSemaphore(1)
+    assert sem.acquire(timeout=0)
+    order: list[int] = []
+    hold_first = threading.Event()
+
+    def waiter(idx: int) -> None:
+        assert sem.acquire(timeout=5)
+        order.append(idx)
+        if idx == 1:
+            hold_first.set()
+        sem.release()
+
+    first = threading.Thread(target=waiter, args=(1,))
+    first.start()
+    _wait_until(lambda: len(sem._waiters) == 1)
+    second = threading.Thread(target=waiter, args=(2,))
+    second.start()
+    _wait_until(lambda: len(sem._waiters) == 2)
+    # A third caller must not barge past the queue while a permit is free.
+    sem.release()
+    assert hold_first.wait(timeout=5)
+    first.join(timeout=5)
+    second.join(timeout=5)
+    assert not first.is_alive() and not second.is_alive()
+    assert order == [1, 2]
+    assert sem.acquire(timeout=0)
+
+
+def test_arrival_order_semaphore_timeout_zero_does_not_wait() -> None:
+    from compute_service.server import _ArrivalOrderSemaphore
+
+    sem = _ArrivalOrderSemaphore(1)
+    assert sem.acquire(timeout=0)
+    assert not sem.acquire(timeout=0)
+    sem.release()
+    assert sem.acquire(blocking=False)
+
+
+def test_default_admission_serves_waiters_in_arrival_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The production gate, not a test override, serves execute waiters in arrival order."""
+    import compute_service.server as server_mod
+
+    monkeypatch.setattr(server_mod, "admission_permits", lambda settings: 1)
+    captured: list[server_mod._ArrivalOrderSemaphore] = []
+    real = server_mod._ArrivalOrderSemaphore
+
+    class _Capture(real):
+        def __init__(self, value: int = 1) -> None:
+            super().__init__(value)
+            captured.append(self)
+
+    monkeypatch.setattr(server_mod, "_ArrivalOrderSemaphore", _Capture)
+
+    hold = threading.Event()
+    first_entered = threading.Event()
+    order: list[str] = []
+
+    def execute_fn(**kwargs: Any) -> dict[str, Any]:
+        req_id = str(kwargs.get("req_id"))
+        order.append(req_id)
+        if req_id == "hold":
+            first_entered.set()
+            assert hold.wait(timeout=5)
+        return {"status": "ok", "result_json": b'{"status":"ok","result":1}'}
+
+    app = create_wsgi_app(ComputeSettings(workers=1), execute_fn=execute_fn)
+    assert captured, "default admission must use the arrival-order gate"
+
+    def post(req_id: str) -> None:
+        _wsgi_post(app, json.dumps({"id": req_id, "code": "result = 1"}).encode("utf-8"), path="/v1/execute")
+
+    holder = threading.Thread(target=post, args=("hold",))
+    holder.start()
+    assert first_entered.wait(timeout=5)
+    gate = captured[0]
+
+    first = threading.Thread(target=post, args=("first",))
+    first.start()
+    _wait_until(lambda: len(gate._waiters) == 1)
+    second = threading.Thread(target=post, args=("second",))
+    second.start()
+    _wait_until(lambda: len(gate._waiters) == 2)
+
+    hold.set()
+    holder.join(timeout=5)
+    first.join(timeout=5)
+    second.join(timeout=5)
+    assert not holder.is_alive() and not first.is_alive() and not second.is_alive()
+    assert order == ["hold", "first", "second"]

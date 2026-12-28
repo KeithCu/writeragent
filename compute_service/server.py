@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import dataclass
 from functools import partial
 import hmac
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -752,11 +753,75 @@ def _admit_vision(
     return _admit_parts(environ, settings, start_response, route)
 
 
+class _PermitGate(Protocol):
+    """Acquire/release surface shared by the production gate and test overrides."""
+
+    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool: ...
+    def release(self) -> None: ...
+
+
+class _ArrivalOrderSemaphore:
+    """Hand permits to waiters in the order they called ``acquire``.
+
+    ``threading.Semaphore`` lets a later caller take a permit while an earlier
+    waiter is still blocked, so a storm can 503 a cell that arrived first.
+    """
+
+    def __init__(self, value: int = 1) -> None:
+        if value < 0:
+            raise ValueError("semaphore initial value must be >= 0")
+        self._value: int = value
+        self._cond: threading.Condition = threading.Condition()
+        self._waiters: deque[object] = deque()
+
+    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
+        if not blocking and timeout is not None:
+            raise ValueError("can't specify timeout for non-blocking acquire")
+        with self._cond:
+            if self._value > 0 and not self._waiters:
+                self._value -= 1
+                return True
+            if not blocking or timeout == 0:
+                return False
+            ticket = object()
+            self._waiters.append(ticket)
+            got = False
+            deadline = None if timeout is None else time.monotonic() + timeout
+            try:
+                while True:
+                    if self._waiters[0] is ticket and self._value > 0:
+                        self._waiters.popleft()
+                        self._value -= 1
+                        got = True
+                        if self._waiters and self._value > 0:
+                            self._cond.notify_all()
+                        return True
+                    remaining = None if deadline is None else deadline - time.monotonic()
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._cond.wait(remaining)
+            finally:
+                if not got:
+                    try:
+                        self._waiters.remove(ticket)
+                    except ValueError:
+                        pass
+                    if self._waiters and self._value > 0:
+                        self._cond.notify_all()
+
+    def release(self, n: int = 1) -> None:
+        if n < 1:
+            raise ValueError("n must be one or more")
+        with self._cond:
+            self._value += n
+            self._cond.notify_all()
+
+
 def _gated(
     environ: dict[str, Any],
     start_response: Any,
     settings: ComputeSettings,
-    semaphore: threading.Semaphore,
+    semaphore: _PermitGate,
     route: _Route,
 ) -> list[bytes]:
     """Execute route.handle guarded by auth, concurrency permit, try/finally, and 500 fallback.
@@ -1050,8 +1115,8 @@ def create_wsgi_app(
     listener before the permit. ``semaphore`` and ``poll_semaphore`` override
     the gates in tests.
     """
-    permits = semaphore if semaphore is not None else threading.Semaphore(admission_permits(settings))
-    poll_permits = poll_semaphore if poll_semaphore is not None else threading.Semaphore(results_poll_permits(settings))
+    permits: _PermitGate = semaphore if semaphore is not None else _ArrivalOrderSemaphore(admission_permits(settings))
+    poll_permits: _PermitGate = poll_semaphore if poll_semaphore is not None else _ArrivalOrderSemaphore(results_poll_permits(settings))
     mirror_lock = threading.Lock()
     resolved_mirror: GeometricSessionManager | None = mirror
 

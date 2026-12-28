@@ -121,7 +121,7 @@ None of the more than 60,000 cells got a wrong value, and the service was back t
 
 What a storm still does:
 
-- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. Some cells run out of time earlier, because waiting cells are not served in the order they came. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
+- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. Waiting cells are served in arrival order. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
 - **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
 - **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
