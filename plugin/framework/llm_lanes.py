@@ -38,17 +38,23 @@ _GRAMMAR_INFLIGHT_COUNT = 0
 _LLM_LANE_POLL_SEC = 0.25
 
 
-def _acquire_llm_request_lock(timeout: float | None, status_callback: Callable[[str], None] | None, resume_status: str | None) -> None:
+def _acquire_llm_request_lock(timeout: float | None, status_callback: Callable[[str], None] | None, resume_status: str | None, still_wanted: Callable[[], bool] | None = None) -> bool:
     """Take ``_LLM_REQUEST_LOCK``. The caller must release it.
+
+    Returns True when this call took the lock. When *still_wanted* is given,
+    it is tested before each acquire, including the first; a False result
+    returns False without taking the lock.
 
     `status_callback` must not block, marshal (`main.call`/`main.run`/`main.post`),
     or take a lock another thread can hold while waiting on this lane (this
     lane's lock, or SolarMutex via marshalling). Short leaf locks such as a
     queue's mutex are fine. Waiting text runs after a failed acquire, while this
     call does not hold the lock (another thread may). Resume text runs after
-    this call has acquired the lock; it means the request is starting. The lock
-    is not reentrant, so acquiring it from the callback deadlocks. Callers only
-    enqueue a status item or log.
+    this call has acquired the lock; it means the request is starting. Resume
+    text also runs when this call gives up after showing the waiting text, so
+    the sidebar does not keep that waiting line. The lock is not reentrant, so
+    acquiring it from the callback deadlocks. Callers only enqueue a status
+    item or log.
     """
     wait_seconds: float = config.get_config("request_timeout") if timeout is None else timeout
 
@@ -59,6 +65,10 @@ def _acquire_llm_request_lock(timeout: float | None, status_callback: Callable[[
         cancellation = get_current_send_cancellation()
         if cancellation and cancellation.is_cancelled():
             raise BlockingWaitStopped("stopped")
+        if still_wanted is not None and not still_wanted():
+            if notified_status and status_callback is not None:
+                status_callback(resume_status or "")
+            return False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             log.warning("llm_request_lane timed out after %ss waiting for LLM lock", wait_seconds)
@@ -76,6 +86,7 @@ def _acquire_llm_request_lock(timeout: float | None, status_callback: Callable[[
     except Exception:
         _LLM_REQUEST_LOCK.release()
         raise
+    return True
 
 
 @contextmanager
@@ -143,11 +154,19 @@ class LlmRequestLaneHold:
     def resume(self, pause_no: int) -> None:
         """Retake the lane after the user answers this pause.
 
-        Keeps the lock only when *pause_no* is still the latest pause and this
-        hold is not closed. Otherwise the lock is released so a newer box can
-        wait without this send holding the lane.
+        Stops waiting when *pause_no* is no longer the latest pause or this
+        hold is closed: this send's own later retake may already hold the
+        lane, and waiting for that lock would stall until the timeout. Keeps
+        the lock only when *pause_no* is still the latest pause and this hold
+        is not closed. Otherwise a lock taken just as a newer pause landed is
+        released so that later box can wait without this send holding the lane.
         """
-        _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status)
+        def still_wanted() -> bool:
+            with self._mu:
+                return not self._closed and pause_no == self._pause_no
+
+        if not _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status, still_wanted):
+            return
         with self._mu:
             if self._closed or pause_no != self._pause_no:
                 _LLM_REQUEST_LOCK.release()

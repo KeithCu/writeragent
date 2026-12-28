@@ -145,6 +145,25 @@ def test_agent_backend_prompt_omits_mcp_when_server_stopped():
     assert not any("MCP" in text for text in running_panel.responses)
 
 
+class _CallbackLaneHold:
+    """Lane hold for tests that invoke the approval callback without a live worker."""
+
+    def __init__(self, **_kwargs: object) -> None:
+        pass
+
+    def __enter__(self) -> "_CallbackLaneHold":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def pause(self) -> int:
+        return 1
+
+    def resume(self, pause_no: int) -> None:
+        return None
+
+
 def test_agent_backend_lane_status_callback_queues_status() -> None:
     from typing import Any
 
@@ -157,22 +176,11 @@ def test_agent_backend_lane_status_callback_queues_status() -> None:
 
     saved_callback: list[Any] = []
 
-    class FakeHold:
+    class FakeHold(_CallbackLaneHold):
         def __init__(self, *, status_callback: Any = None, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
             if status_callback is not None:
                 saved_callback.append(status_callback)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args: Any) -> None:
-            return None
-
-        def pause(self) -> int:
-            return 1
-
-        def resume(self, pause_no: int) -> None:
-            return None
 
     captured_drain_q: list[Any] = []
 
@@ -210,25 +218,6 @@ def _agent_cfg(key, *_args, **_kwargs):
     if key == "agent_backend.prompt_for_permission":
         return True
     return None
-
-
-class _CallbackLaneHold:
-    """Lane hold for tests that invoke the approval callback without a live worker."""
-
-    def __init__(self, **_kwargs: object) -> None:
-        pass
-
-    def __enter__(self) -> "_CallbackLaneHold":
-        return self
-
-    def __exit__(self, *_args: object) -> None:
-        return None
-
-    def pause(self) -> int:
-        return 1
-
-    def resume(self, pause_no: int) -> None:
-        return None
 
 
 def _drive_agent_permission_drain(q, run_agent, *_args, on_approval_callback=None, **_kwargs):
@@ -567,6 +556,132 @@ def test_agent_permission_retake_timeout_still_submits() -> None:
 
     adapter.submit_approval.assert_called_once_with(7, True)
     assert _("Thinking...") in statuses
+
+
+def test_agent_permission_two_boxes_submit_both_answers() -> None:
+    """Answer 1 is submitted while another caller still holds the lane."""
+    from plugin.framework.llm_lanes import _LLM_REQUEST_LOCK, llm_request_lane
+    from plugin.framework.worker_pool import run_in_background as real_run_in_background
+
+    panel = DummyChatbotPanel()
+    panel.session.refresh_document_context = MagicMock()
+    panel.session.document_context = "doc"
+    model = MagicMock()
+    model.getURL.return_value = "file:///tmp/doc.odt"
+
+    box1_open = threading.Event()
+    box2_open = threading.Event()
+    release_box1 = threading.Event()
+    release_box2 = threading.Event()
+    other_holding = threading.Event()
+    other_in_lane = threading.Event()
+    release_other = threading.Event()
+    answer1_submitted = threading.Event()
+    answer2_submitted = threading.Event()
+    answer1_while_other_held = threading.Event()
+    answer2_after_other_left = threading.Event()
+    retake_handles: list[object] = []
+    dialogs_shown = 0
+
+    adapter = MagicMock()
+    adapter.is_available.return_value = True
+
+    def send(queue, **_kwargs):
+        queue.put((StreamQueueKind.APPROVAL_REQUIRED, "run tool 1", "shell", {}, 7))
+        queue.put((StreamQueueKind.APPROVAL_REQUIRED, "run tool 2", "shell", {}, 8))
+        answer1_submitted.wait(5)
+        answer2_submitted.wait(5)
+        queue.put((StreamQueueKind.STREAM_DONE, None))
+
+    adapter.send.side_effect = send
+
+    def on_submit(request_id, approved):
+        if request_id == 7 and approved is True:
+            if other_in_lane.is_set():
+                answer1_while_other_held.set()
+            answer1_submitted.set()
+        elif request_id == 8 and approved is True:
+            if not other_in_lane.is_set():
+                answer2_after_other_left.set()
+            answer2_submitted.set()
+
+    adapter.submit_approval.side_effect = on_submit
+
+    def fake_dialog(*_a, **_k):
+        nonlocal dialogs_shown
+        dialogs_shown += 1
+        if dialogs_shown == 1:
+            box1_open.set()
+            other_holding.wait(5)
+            release_box1.wait(5)
+            return True
+        box2_open.set()
+        release_box2.wait(5)
+        return True
+
+    def other_chat() -> None:
+        box1_open.wait(5)
+        with llm_request_lane(timeout=2.0):
+            other_in_lane.set()
+            other_holding.set()
+            answer1_submitted.wait(5)
+            release_other.wait(5)
+            other_in_lane.clear()
+
+    def coordinator() -> None:
+        box1_open.wait(5)
+        other_holding.wait(5)
+        release_box1.set()
+        answer1_submitted.wait(5)
+        box2_open.wait(5)
+        release_box2.set()
+        release_other.set()
+
+    def capture_run(func, *args, **kwargs):
+        handle = real_run_in_background(func, *args, **kwargs)
+        if kwargs.get("name") == "acp-permission-lane":
+            retake_handles.append(handle)
+        return handle
+
+    other = threading.Thread(target=other_chat, name="other-doc-chat-two-boxes")
+    driver = threading.Thread(target=coordinator, name="two-boxes-coordinator")
+    panel._run_unified_worker_drain_loop = _drive_agent_permission_drain  # type: ignore
+    other.start()
+    driver.start()
+    try:
+        with (
+            patch("plugin.chatbot.send_handlers.get_config", side_effect=_agent_cfg),
+            patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+            patch("plugin.chatbot.send_handlers.get_core_directives_for_type", return_value=""),
+            patch("plugin.chatbot.send_handlers.full_manual", return_value=""),
+            patch("plugin.chatbot.send_handlers.show_approval_dialog", side_effect=fake_dialog),
+            patch("plugin.chatbot.send_handlers.run_in_background", side_effect=capture_run),
+            patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
+        ):
+            panel._execute_agent_backend_effect("hello", model, "writer")
+        for handle in retake_handles:
+            handle.join(timeout=5)
+            assert not handle.is_alive()
+    finally:
+        release_box1.set()
+        release_box2.set()
+        release_other.set()
+        answer1_submitted.set()
+        answer2_submitted.set()
+        other.join(timeout=5)
+        driver.join(timeout=5)
+        assert not other.is_alive()
+        assert not driver.is_alive()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+    assert answer1_while_other_held.is_set()
+    assert answer2_after_other_left.is_set()
+    adapter.submit_approval.assert_any_call(7, True)
+    adapter.submit_approval.assert_any_call(8, True)
 
 
 def test_agent_backend_prompt_includes_mcp_when_server_running():
