@@ -573,3 +573,19 @@ The following areas are intentionally excluded from the mock LLM sidebar test su
 | **S10** | mock-sidebar | `noisy`, `delay` | clear while STT in flight | late transcript handles safely | **Landed** |
 | **S11** | mock-sidebar | `noisy`, 4 s STT hold | press Stop during `[Transcribing audio...]` | goes idle after the hold; transcript not sent to chat; `next_hello_ok()` | **Landed** |
 | **R10** | mock-sidebar | `noisy`, `delay` | type + send while STT in flight | typed sent, late STT not auto sent to new turn | **Landed** |
+
+---
+
+## 5. Real-Mouse Random Click Fuzzer (`make sidebar-fuzz`)
+
+Linux only (not part of `make test`, PR CI, or nightly runs). Exercises the live Writer + Calc chat sidebars side by side on a 2200×1050 virtual screen (`xvfb-run`, `dbus-run-session`, `openbox`, `xdotool`) using an isolated HOME under `build/sidebar-fuzz/home` so neither the user's mouse nor their LibreOffice profile is touched.
+
+```bash
+make sidebar-fuzz                   # 5 minutes, random seed
+make sidebar-fuzz MINUTES=2 SEED=42 # 2 minutes starting at seed 42
+make sidebar-fuzz REPLAY=42         # replay seed 42 ten times and report failure count
+```
+
+- **Driver:** [`tests/chatbot/test_sidebar_clicks_uno.py`](../../tests/chatbot/test_sidebar_clicks_uno.py) runs under `testing_runner --user-profile` only when explicitly named (so `make test-mock-sidebar` stays unchanged). It positions Writer and Calc side by side, calibrates the openbox title-bar y-offset once against the Ask box, drives `config.decide_hook` with timed piece-by-piece SSE replies (`content_pieces`, `reasoning_pieces`, `hang_after_chunks`), randomly sends 1–3 questions per window with Stop / double-Stop / Clear / `.uno:CloseDoc`, and evaluates all six invariants via [`tests/chatbot/sidebar_click_checks.py`](../../tests/chatbot/sidebar_click_checks.py).
+- **Checks unit tests:** [`tests/chatbot/test_sidebar_click_checks.py`](../../tests/chatbot/test_sidebar_click_checks.py) covers one passing record and failing records for each of the six checks without launching LibreOffice.
+- **Failure artifacts:** failing, hung, or crashed sessions are saved under `build/sidebar-fuzz/` as JSON (seed, actions, problems, debug log slice, full record) alongside a PNG screenshot, and LibreOffice is restarted for the next seed.

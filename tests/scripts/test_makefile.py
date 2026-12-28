@@ -197,3 +197,15 @@ def test_make_test_bot_defaults_to_pr_tier_and_keeps_roundtrip_full() -> None:
     out_pytest = _make_dry_run("pytest")
     assert "not nightly" not in out_pytest
     assert "and nightly" not in out_pytest
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
+    """sidebar-fuzz defaults to 5 minutes without changing compute-fuzz's 480-minute default."""
+    sidebar_out = _make_dry_run("sidebar-fuzz")
+    assert "sidebar_fuzz.py" in sidebar_out
+    assert '--minutes "5"' in sidebar_out
+
+    compute_out = _make_dry_run("compute-fuzz")
+    assert "fuzz_compute_service.py" in compute_out
+    assert '--minutes "480"' in compute_out

@@ -994,6 +994,27 @@ def test_parse_cli_args_tier(monkeypatch: pytest.MonkeyPatch) -> None:
         tr._parse_cli_args(["--tier", "invalid"])
 
 
+def test_discover_uno_files_sidebar_clicks_requires_user_profile_and_name() -> None:
+    """test_sidebar_clicks_uno.py runs only under --user-profile when explicitly named."""
+    repo_root = Path(__file__).resolve().parents[2]
+    plain_user_profile = tr.discover_uno_files(repo_root, use_user_profile=True)
+    assert "tests/chatbot/test_mock_llm_sidebar_uno.py" in plain_user_profile
+    assert "tests/chatbot/test_sidebar_clicks_uno.py" not in plain_user_profile
+
+    packet_b = tr.discover_uno_files(repo_root, use_user_profile=True, filters=["B"])
+    assert "tests/chatbot/test_sidebar_clicks_uno.py" not in packet_b
+
+    named = tr.discover_uno_files(
+        repo_root, use_user_profile=True, filters=["tests/chatbot/test_sidebar_clicks_uno.py"]
+    )
+    assert "tests/chatbot/test_sidebar_clicks_uno.py" in named
+
+    headless_named = tr.discover_uno_files(
+        repo_root, use_user_profile=False, filters=["tests/chatbot/test_sidebar_clicks_uno.py"]
+    )
+    assert "tests/chatbot/test_sidebar_clicks_uno.py" not in headless_named
+
+
 def test_run_all_tests_tier_partition_is_complementary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

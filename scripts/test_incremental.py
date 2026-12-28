@@ -69,6 +69,7 @@ _EXCLUDED_UNO_FILES = frozenset(
     {
         "test_mock_llm_sidebar_uno.py",
         "test_mock_llm_peer_sidebar_uno.py",
+        "test_sidebar_clicks_uno.py",
         "test_demo_video_uno.py",
     }
 )

@@ -1080,8 +1080,13 @@ _USER_PROFILE_ONLY_UNO = frozenset(
     {
         "test_mock_llm_sidebar_uno.py",
         "test_mock_llm_peer_sidebar_uno.py",
+        "test_sidebar_clicks_uno.py",
     }
 )
+
+# User-profile modules that run only when a CLI filter explicitly names the file,
+# so plain ``make test-mock-sidebar`` keeps running the fixed mock-sidebar suites.
+_NAMED_ONLY_USER_PROFILE_UNO = frozenset({"test_sidebar_clicks_uno.py"})
 
 # Product-video scenes (make demo-video). Never load under make test / test-uno /
 # test-mock-sidebar: setup raises SkipTest without WRITERAGENT_DEMO=1, and the
@@ -1171,6 +1176,12 @@ def _select_shard_paths(rel_paths: list[str], shard: int) -> list[str]:
     return [path for path in rel_paths if shard_of[path] == shard]
 
 
+def _filter_names_uno_file(filters: Sequence[str], filename: str) -> bool:
+    """True when a CLI filter explicitly names *filename* or its stem."""
+    stem = Path(filename).stem
+    return any(stem in token for token in filters)
+
+
 def discover_uno_files(
     repo_root: str | Path,
     *,
@@ -1213,6 +1224,8 @@ def discover_uno_files(
                 continue
             # Demo scenes only via make demo-video (WRITERAGENT_DEMO=1).
             if filename in _DEMO_ONLY_UNO and not demo_enabled:
+                continue
+            if filename in _NAMED_ONLY_USER_PROFILE_UNO and not _filter_names_uno_file(filters, filename):
                 continue
             full_path = os.path.join(walk_root, filename)
             rel_path = os.path.relpath(full_path, root_str).replace(os.sep, "/")
