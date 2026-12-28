@@ -457,6 +457,12 @@ class _FakeCursor:
         assert value == ""
         del self.paras[self.index : self._end_index]
 
+    def createEnumeration(self) -> _FakeEnum:
+        lo = min(self.index, self._end_index)
+        hi = max(self.index, self._end_index)
+        items = [_FakeParaElement() for i in range(lo, hi + 1) if 0 <= i < len(self.paras)]
+        return _FakeEnum(items)
+
 
 class _FakeParaElement:
     def supportsService(self, name: str) -> bool:
@@ -484,9 +490,6 @@ class _FakeXText:
 
     def createTextCursorByRange(self, pos: Any) -> _FakeCursor:
         return _FakeCursor(self.paras, self, index=pos.index, collapsed=self.collapsed)
-
-    def createEnumeration(self) -> _FakeEnum:
-        return _FakeEnum([_FakeParaElement() for _ in self.paras])
 
     def deleteContents(self, *_args: Any) -> None:
         raise AssertionError("deleteContents must not be called")

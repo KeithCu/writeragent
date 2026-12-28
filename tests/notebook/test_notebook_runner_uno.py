@@ -20,7 +20,7 @@ from unittest.mock import patch
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.notebook.cell_registry import cell_id_to_hex, load_registry
 from plugin.notebook.form_lookup import find_control_shape_by_name
-from plugin.notebook.layout import IMAGE_OMITTED_TEXT, OUTPUT_IMAGE_TITLE
+from plugin.notebook.layout import IMAGE_OMITTED_TEXT, OUTPUT_IMAGE_TITLE, PARAGRAPH_BREAK
 from plugin.notebook.notebook_runner import (
     _leading_text_cursor,
     _paragraph_has_frame,
@@ -1190,23 +1190,64 @@ def test_rerun_keeps_notes_typed_after_output(ctx, doc):
             pass
 
 
-def _insert_table_after_output(doc, output_text: str, cell_text: str):
-    """Insert a 1x1 table immediately after the paragraph that contains *output_text*."""
+def _paragraph_containing(doc, output_text: str):
+    """Return the body paragraph whose text contains *output_text*."""
     text = doc.getText()
     enum = text.createEnumeration()
-    found = None
     while enum_has_more(enum):
         para = enum.nextElement()
         if para.supportsService("com.sun.star.text.Paragraph") and output_text in str(para.getString() or ""):
-            found = para
-            break
-    assert found is not None, f"output {output_text!r} missing: {_paragraphs(doc)!r}"
+            return para
+    raise AssertionError(f"output {output_text!r} missing: {_paragraphs(doc)!r}")
+
+
+def _insert_table_after_output(doc, output_text: str, cell_text: str):
+    """Insert a 1x1 table immediately after the paragraph that contains *output_text*."""
+    text = doc.getText()
+    found = _paragraph_containing(doc, output_text)
     cursor = text.createTextCursorByRange(found.getEnd())
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(1, 1)
     text.insertTextContent(cursor, table, False)
     table.getCellByName("A1").setString(cell_text)
     return table
+
+
+def _insert_blank_then_table_after_output(doc, output_text: str, cell_text: str):
+    """Insert a 1x1 table after *output_text*, with one blank paragraph between them."""
+    table = _insert_table_after_output(doc, output_text, cell_text)
+    text = doc.getText()
+    found = _paragraph_containing(doc, output_text)
+    cursor = text.createTextCursorByRange(found.getEnd())
+    text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+    return table
+
+
+def _blank_count_between_output_and_table(doc, output_text: str) -> int:
+    """Count empty paragraphs between *output_text* and the next body table."""
+    text = doc.getText()
+    enum = text.createEnumeration()
+    seen_output = False
+    blanks = 0
+    while enum_has_more(enum):
+        element = enum.nextElement()
+        if element.supportsService("com.sun.star.text.TextTable"):
+            if seen_output:
+                return blanks
+            continue
+        if not element.supportsService("com.sun.star.text.Paragraph"):
+            continue
+        content = str(element.getString() or "")
+        if not seen_output:
+            if output_text in content:
+                seen_output = True
+            continue
+        if content.strip():
+            break
+        blanks += 1
+    raise AssertionError(
+        f"no table after {output_text!r}: blanks={blanks} paras={_paragraphs(doc)!r}"
+    )
 
 
 def _table_cell_texts(doc) -> list[str]:
@@ -1221,7 +1262,7 @@ def _table_cell_texts(doc) -> list[str]:
 @native_test
 @with_native_doc("writer", hidden=not current_office().options.show_window)
 def test_clear_and_rewrite_keeps_tables_under_output(ctx, doc):
-    """Rewriting cell output keeps a table under the first cell and under the last cell."""
+    """Rewriting cell output keeps a table under each cell and one blank above a table that started with one."""
     ipynb = _two_print_cells_ipynb_path()
     try:
         import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
@@ -1232,21 +1273,33 @@ def test_clear_and_rewrite_keeps_tables_under_output(ctx, doc):
         apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}, ctx=ctx)
         apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}, ctx=ctx)
         _insert_table_after_output(doc, "WA_NB_CELL_TWO", "Table under last.")
-        _insert_table_after_output(doc, "WA_NB_CELL_ONE", "Table under first.")
+        _insert_blank_then_table_after_output(doc, "WA_NB_CELL_ONE", "Table under first.")
+        blanks = _blank_count_between_output_and_table(doc, "WA_NB_CELL_ONE")
+        assert blanks == 1, (
+            f"setup did not leave one blank above the first table: blanks={blanks} paras={_paragraphs(doc)!r}"
+        )
 
-        clear_cell_output(doc, first)
-        apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}, ctx=ctx)
-        clear_cell_output(doc, second)
-        apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}, ctx=ctx)
+        for rewrite in (1, 2):
+            clear_cell_output(doc, first)
+            apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}, ctx=ctx)
+            clear_cell_output(doc, second)
+            apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}, ctx=ctx)
 
-        body = doc.getText().getString() or ""
-        paras = _paragraphs(doc)
-        cells = _table_cell_texts(doc)
-        assert doc.getTextTables().getCount() == 2, f"table lost after rewrite: {cells!r} paras={paras!r}"
-        assert "Table under first." in cells, f"first-cell table text lost: {cells!r}"
-        assert "Table under last." in cells, f"last-cell table text lost: {cells!r}"
-        assert body.count("WA_NB_CELL_ONE") == 1, f"first output stacked: {paras!r}"
-        assert body.count("WA_NB_CELL_TWO") == 1, f"second output stacked: {paras!r}"
+            body = doc.getText().getString() or ""
+            paras = _paragraphs(doc)
+            cells = _table_cell_texts(doc)
+            blanks = _blank_count_between_output_and_table(doc, "WA_NB_CELL_ONE")
+            assert doc.getTextTables().getCount() == 2, (
+                f"table lost after rewrite {rewrite}: {cells!r} paras={paras!r}"
+            )
+            assert "Table under first." in cells, f"first-cell table text lost on rewrite {rewrite}: {cells!r}"
+            assert "Table under last." in cells, f"last-cell table text lost on rewrite {rewrite}: {cells!r}"
+            assert body.count("WA_NB_CELL_ONE") == 1, f"first output stacked on rewrite {rewrite}: {paras!r}"
+            assert body.count("WA_NB_CELL_TWO") == 1, f"second output stacked on rewrite {rewrite}: {paras!r}"
+            assert blanks == 1, (
+                f"rewrite {rewrite} did not keep exactly one blank above the first table: "
+                f"blanks={blanks} paras={paras!r}"
+            )
     finally:
         try:
             ipynb.unlink()
