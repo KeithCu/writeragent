@@ -17,25 +17,47 @@
   var currentSelectedName = "";
   var currentOrigin = "user";
   var selectedScriptName = "";
-  var deletedScriptName = null;
+  var pendingDelete = null;
   var currentMode = "";
   var syncDropdownOnly = false;
   var documentAvailable = false;
   var documentReadonly = false;
   var documentStale = false;
   var initialRequested = false;
-  // Code sent by the last save_script. The host answers with scripts_list,
-  // not "saved", so the shell's own "saved" handler never cleared dirty.
-  var pendingSavedCode = null;
+  // The interceptor sees load before editor_shell.js stores the id, so keep it here.
+  var pageSessionId = "";
+  var requestSeq = 0;
+  // Last save_script for the current buffer: { request, code }. The host answers with
+  // scripts_list carrying reply_to, so the shell's own "saved" handler never clears dirty.
+  var pendingSave = null;
   // Pending action held while the host asks Save / Don't save / Cancel,
   // then while a Yes save is in flight: { type: "switch", name: string } or { type: "new" }.
   var pendingUnsavedAction = null;
   var runPendingAfterSave = false;
   // New in flight; key is the list key being created, and from/text are the script and text shown when Create was clicked.
   var pendingNew = null;
+  // Save As in flight; name/origin are the script shown before submit, and key is the target list key.
+  var saveAsFrom = null;
+
+  function nextRequest() {
+    requestSeq += 1;
+    return requestSeq;
+  }
 
   function uiApi() {
     return window.waEditorUi || null;
+  }
+
+  function currentSessionId() {
+    if (pageSessionId) {
+      return pageSessionId;
+    }
+    var api = uiApi();
+    if (api && api.sessionId) {
+      // The shell polls the first load before setupInterception wraps poll_messages.
+      return api.sessionId() || "";
+    }
+    return "";
   }
 
   function forgetRunSnapshot() {
@@ -194,20 +216,24 @@
 
   function applyScriptsList(msg) {
     if (msg.load_follows) {
-      pendingSavedCode = null;
+      pendingSave = null;
       pendingUnsavedAction = null;
       runPendingAfterSave = false;
       pendingNew = null;
       return;
     }
     var shown = currentSelectedName;
-    var savedCode = pendingSavedCode;
-    pendingSavedCode = null;
+    var replyTo = msg.reply_to;
+    var savedCode = null;
     var deferredAction = null;
-    if (runPendingAfterSave) {
-      deferredAction = pendingUnsavedAction;
-      runPendingAfterSave = false;
-      pendingUnsavedAction = null;
+    if (pendingSave !== null && replyTo === pendingSave.request) {
+      savedCode = pendingSave.code;
+      pendingSave = null;
+      if (runPendingAfterSave) {
+        deferredAction = pendingUnsavedAction;
+        runPendingAfterSave = false;
+        pendingUnsavedAction = null;
+      }
     }
     if (savedCode !== null && !msg.status_error_text && window.editor) {
       // Clear only when the buffer still matches what was saved; an edit
@@ -228,6 +254,14 @@
     documentAvailable = !!msg.document_available;
     documentReadonly = !!msg.document_readonly;
     documentStale = !!msg.document_stale;
+    // Only the reply with the Save As number ends the wait, because an earlier save's list does not have the new name yet.
+    if (saveAsFrom !== null && replyTo === saveAsFrom.request) {
+      if (msg.status_error_text && currentSelectedName === saveAsFrom.key) {
+        currentSelectedName = saveAsFrom.name;
+        currentOrigin = saveAsFrom.origin;
+      }
+      saveAsFrom = null;
+    }
     // A read-only fallback stores the raw My Scripts name, but the [Doc] row
     // is still listed. Follow that My Scripts row or the next Save retries
     // the document and drops the edit.
@@ -242,9 +276,14 @@
     }
     syncDropdownOnly = true;
     updateToolbarState();
+    var sentSelect = false;
     var select = getSelectEl();
-    var hadDeletedScript = !!deletedScriptName;
-    deletedScriptName = null;
+    var hadDeletedScript = false;
+    if (pendingDelete !== null && replyTo === pendingDelete.request) {
+      hadDeletedScript = true;
+      currentSelectedName = "";
+      pendingDelete = null;
+    }
     updateDropdown();
     if (hadDeletedScript) {
       var newName = select ? select.value : currentSelectedName;
@@ -255,21 +294,21 @@
         setEditorValueClean("");
         setDataBindingVisible(false);
       }
-      if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-        window.pywebview.api.select_script(newName || "");
-      }
+      sendSelectScript(newName);
+      sentSelect = true;
     }
-    // Show the new script only once the host lists it, so the text always belongs to currentSelectedName.
+    // Show the new script only once the host confirms it, so the text always belongs to currentSelectedName.
     // An edit or a script switch made while New was in flight stays.
     // Skip while an unsaved prompt is open so a late New list cannot replace the buffer before the user answers.
-    if (msg.status_error_text) {
-      pendingNew = null;
-    } else if (pendingNew && select && scriptIndex[pendingNew.key] && scriptIndex[pendingNew.key].code === NEW_SCRIPT_TEMPLATE) {
+    if (pendingNew !== null && replyTo === pendingNew.request) {
       var created = pendingNew;
       pendingNew = null;
-      if (pendingUnsavedAction === null && deferredAction === null && shown === created.from && window.editor && window.editor.getValue() === created.text) {
-        select.value = created.key;
-        switchToSelected();
+      if (!msg.status_error_text && select && scriptIndex[created.key] && scriptIndex[created.key].code === NEW_SCRIPT_TEMPLATE) {
+        if (pendingUnsavedAction === null && deferredAction === null && shown === created.from && window.editor && window.editor.getValue() === created.text) {
+          select.value = created.key;
+          switchToSelected();
+          sentSelect = true;
+        }
       }
     }
     if (msg.status_ok_text) {
@@ -281,6 +320,13 @@
     // Yes in the unsaved prompt: run the deferred action only after the save succeeded.
     if (deferredAction !== null && savedCode !== null && !msg.status_error_text) {
       runUnsavedAction(deferredAction);
+      if (deferredAction.type === "switch") {
+        sentSelect = true;
+      }
+    }
+    // Keep LibreOffice's selection in step when the window stays on another script than the list named.
+    if (!sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
+      sendSelectScript(currentSelectedName);
     }
   }
 
@@ -304,7 +350,7 @@
     // The host answers with unsaved_choice (Save / Don't save / Cancel).
     if (pendingUnsavedAction === null && window.pywebview && window.pywebview.api && window.pywebview.api.ask_unsaved) {
       pendingUnsavedAction = action;
-      window.pywebview.api.ask_unsaved(currentSelectedName || t("this_script", "this script"));
+      window.pywebview.api.ask_unsaved(currentSelectedName || t("this_script", "this script"), currentSessionId());
     }
     return true;
   }
@@ -318,7 +364,7 @@
       pendingUnsavedAction = null;
       runUnsavedAction(action);
     } else if (msg.choice === "save") {
-      if (saveActiveScript(currentSelectedName)) {
+      if (saveActiveScript(currentSelectedName, true)) {
         runPendingAfterSave = true;
       } else {
         pendingUnsavedAction = null;
@@ -360,9 +406,14 @@
     if (!msg) return;
 
     if (msg.type === "load") {
+      pageSessionId = msg.session_id || "";
+      pendingSave = null;
       pendingNew = null;
+      saveAsFrom = null;
+      pendingDelete = null;
       pendingUnsavedAction = null;
       runPendingAfterSave = false;
+      hideScriptModal();
       if (window.waEditorUi && window.waEditorUi.applyUiFromLoad) {
         window.waEditorUi.applyUiFromLoad(msg);
       }
@@ -385,7 +436,7 @@
           currentOrigin = originFromName(selectedScriptName);
         }
         if (window.pywebview && window.pywebview.api && window.pywebview.api.request_scripts) {
-          window.pywebview.api.request_scripts();
+          window.pywebview.api.request_scripts(pageSessionId);
           initialRequested = true;
         }
       } else {
@@ -396,7 +447,6 @@
           select.innerHTML = "";
           select.value = "";
         }
-        closeScriptModal();
       }
     } else if (msg.type === "scripts_list") {
       applyScriptsList(msg);
@@ -409,9 +459,34 @@
       onUnsavedChoice(msg);
     } else if (msg.type === "error") {
       // A save that times out answers with error, not scripts_list; a Run's error does not answer the save.
-      if (runPendingAfterSave && msg.action !== "run") {
-        pendingUnsavedAction = null;
-        runPendingAfterSave = false;
+      if (msg.action !== "run") {
+        var hasReplyTo = msg.reply_to !== undefined && msg.reply_to !== null;
+        if (pendingSave !== null && msg.reply_to === pendingSave.request) {
+          pendingSave = null;
+          if (runPendingAfterSave) {
+            pendingUnsavedAction = null;
+            runPendingAfterSave = false;
+          }
+        } else if (!hasReplyTo && runPendingAfterSave) {
+          // An untagged error unlocks the editor shell, so drop the deferred action too.
+          pendingUnsavedAction = null;
+          runPendingAfterSave = false;
+        }
+        if (saveAsFrom !== null && msg.reply_to === saveAsFrom.request) {
+          if (currentSelectedName === saveAsFrom.key) {
+            currentSelectedName = saveAsFrom.name;
+            currentOrigin = saveAsFrom.origin;
+          }
+          saveAsFrom = null;
+        }
+        if (pendingNew !== null && msg.reply_to === pendingNew.request) {
+          pendingNew = null;
+        }
+        if (pendingDelete !== null && msg.reply_to === pendingDelete.request) {
+          currentSelectedName = pendingDelete.name;
+          currentOrigin = originFromName(pendingDelete.name);
+          pendingDelete = null;
+        }
       }
     }
   }
@@ -425,6 +500,18 @@
       handleScriptsManagerMessages(msg);
     }
   };
+
+  // Script the editor text belongs to: "" while a delete is in flight so Run skips storing;
+  // a name missing from the list when that script can no longer be read so the host refuses.
+  window.waShownScript = function() {
+    return currentSelectedName;
+  };
+
+  function sendSelectScript(name) {
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
+      window.pywebview.api.select_script(name || "", currentSessionId());
+    }
+  }
 
   function updateDropdown() {
     var select = getSelectEl();
@@ -462,6 +549,15 @@
       select.value = lastVal;
       currentOrigin = scriptIndex[lastVal].origin;
       restored = true;
+    }
+    if (!restored && currentSelectedName) {
+      // Keep the shown script name when the new list omits it; adopting another
+      // row here would store this editor's text over that script on Run or Save.
+      select.value = "";
+      updateDeleteButtonVisibility();
+      updateToolbarState();
+      syncDropdownOnly = false;
+      return;
     }
     if (!restored) {
       if (selectedScriptName && scriptIndex[selectedScriptName]) {
@@ -512,6 +608,7 @@
     var select = getSelectEl();
     var name = select.value;
     currentSelectedName = name;
+    saveAsFrom = null;
     var selectedOpt = select.options[select.selectedIndex];
     if (name && scriptIndex[name]) {
       currentOrigin = scriptIndex[name].origin;
@@ -531,9 +628,7 @@
     } else {
       setDataBindingVisible(false);
     }
-    if (window.pywebview && window.pywebview.api && window.pywebview.api.select_script) {
-      window.pywebview.api.select_script(name || "");
-    }
+    sendSelectScript(name);
   }
 
   // Save As prefills the storage name. The dropdown value for a document or
@@ -543,7 +638,7 @@
   // real name. User-script keys have no prefix and stay unchanged.
   function storageNameForSaveAs(displayName) {
     var entry = scriptIndex[displayName];
-    var origin = entry ? (entry.origin || "") : "";
+    var origin = entry ? (entry.origin || "") : currentOrigin;
     if (origin === "user" || origin === "") {
       return displayName;
     }
@@ -633,13 +728,27 @@
     }
   }
 
-  function closeScriptModal() {
+  function hideScriptModal() {
     var modal = getNewScriptModal();
     if (modal) {
       modal.classList.add("toolbar-hidden");
     }
+  }
+
+  function closeScriptModal() {
+    hideScriptModal();
     if (window.editor) {
       window.editor.focus();
+    }
+  }
+
+  function startPendingSave(req, code, lock) {
+    pendingSave = { request: req, code: code };
+    if (lock || runPendingAfterSave) {
+      var api = uiApi();
+      if (api && api.setSavePendingLoad) {
+        api.setSavePendingLoad(true, req);
+      }
     }
   }
 
@@ -671,36 +780,40 @@
     var key = origin === "document" ? documentScriptListKey(name) : name;
     var text = window.editor ? window.editor.getValue() : "";
     var code = text;
+    var req = nextRequest();
     if (currentModalAction === "new") {
       code = NEW_SCRIPT_TEMPLATE;
-      pendingNew = { key: key, from: currentSelectedName, text: text };
+      pendingNew = { key: key, from: currentSelectedName, text: text, request: req };
     } else {
+      saveAsFrom = { name: currentSelectedName, origin: currentOrigin, key: key, request: req };
       currentSelectedName = key;
       currentOrigin = origin;
-      pendingSavedCode = code;
+      startPendingSave(req, code, false);
       forgetRunSnapshot();
     }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
-      window.pywebview.api.save_script(name, code, origin);
+      window.pywebview.api.save_script(name, code, origin, false, currentSessionId(), req);
       setStatus(fmt("saving_script", name), "ok");
     }
     closeScriptModal();
   }
 
-  // Save *activeScript* through save_script; the scripts_list reply clears dirty.
-  function saveActiveScript(activeScript) {
+  // Save *activeScript* through save_script; the matching scripts_list reply clears dirty.
+  function saveActiveScript(activeScript, lockForUnsaved) {
     if (!activeScript) {
       return false;
     }
     if (window.editor && window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
       var code = window.editor.getValue();
       var origin = scriptIndex[activeScript] ? scriptIndex[activeScript].origin : currentOrigin;
-      pendingSavedCode = code;
+      var req = nextRequest();
       forgetRunSnapshot();
-      var requested = window.waEditorUi && window.waEditorUi.lockForRequestedSave
-        ? window.waEditorUi.lockForRequestedSave()
+      var api = uiApi();
+      var requested = api && api.lockForRequestedSave
+        ? api.lockForRequestedSave(req)
         : false;
-      window.pywebview.api.save_script(activeScript, code, origin, requested);
+      startPendingSave(req, code, lockForUnsaved && !requested);
+      window.pywebview.api.save_script(activeScript, code, origin, requested, currentSessionId(), req);
       setStatus(fmt("saving_script", activeScript), "ok");
       return true;
     }
@@ -728,10 +841,11 @@
       }
       if (window.pywebview && window.pywebview.api && window.pywebview.api.delete_script) {
         var origin = scriptIndex[name] ? scriptIndex[name].origin : currentOrigin;
-        deletedScriptName = name;
+        var req = nextRequest();
+        pendingDelete = { name: name, request: req };
         currentSelectedName = "";
         currentOrigin = "user";
-        window.pywebview.api.delete_script(name, origin);
+        window.pywebview.api.delete_script(name, origin, currentSessionId(), req);
         setStatus(fmt("deleting_script", name), "ok");
       }
     }
@@ -765,7 +879,7 @@
         if (container) container.classList.remove("toolbar-hidden");
         var btnNew = document.getElementById("btn-new-script");
         if (btnNew) btnNew.classList.remove("toolbar-hidden");
-        window.pywebview.api.request_scripts();
+        window.pywebview.api.request_scripts(currentSessionId());
         initialRequested = true;
       }
     }
@@ -842,7 +956,7 @@
         // After load or Save As, the dropdown still shows the previous script until scripts_list arrives.
         // While a delete is in flight currentSelectedName is empty, and the plain Save path would write
         // this text over whichever script the host selects next.
-        var activeScript = currentSelectedName || deletedScriptName;
+        var activeScript = currentSelectedName || (pendingDelete ? pendingDelete.name : "");
         if (activeScript) {
           event.stopImmediatePropagation();
           event.preventDefault();

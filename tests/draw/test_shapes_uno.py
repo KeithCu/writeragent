@@ -39,7 +39,7 @@ from plugin.draw.shapes import (
     UpsertShape,
     UpsertShapesMany,
 )
-from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
+from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox, shape_geometry
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.writer.match_location import WriterHeaderFooterLookup
@@ -2903,6 +2903,142 @@ def test_rotated_summary_and_edit_draw_uno(ctx, doc):
     _assert_rotated_summary_and_edit(ctx, doc, "draw")
 
 
+def _assert_flipped_rotated_size_edit(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    um = doc.getUndoManager()
+    cases = [
+        ("fh_r30", {"flip_h": True, "rotation_angle": 30}),
+        ("fv_r30", {"flip_v": True, "rotation_angle": 30}),
+        ("fhv_r30", {"flip_h": True, "flip_v": True, "rotation_angle": 30}),
+        ("fv_r0", {"flip_v": True}),
+    ]
+    for name, extra in cases:
+        created = UpsertShape().execute(
+            tctx,
+            action="create",
+            shape_type="right-triangle",
+            name=name,
+            x=5000,
+            y=5000,
+            width=4000,
+            height=2000,
+            **extra,
+        )
+        assert created["status"] == "ok", (doc_type, name, created)
+        before = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(before["x"] - 5000) <= 3 and abs(before["y"] - 5000) <= 3, (doc_type, name, "create", before)
+        resized = UpsertShape().execute(tctx, action="edit", name=name, width=5000, height=3000)
+        assert resized["status"] == "ok", (doc_type, name, resized)
+        row = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(row["x"] - before["x"]) <= 3 and abs(row["y"] - before["y"]) <= 3, (doc_type, name, before, row)
+        assert abs(row["width"] - 5000) <= 3 and abs(row["height"] - 3000) <= 3, (doc_type, name, row)
+
+        um.undo()
+        undone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(undone["x"] - before["x"]) <= 3 and abs(undone["y"] - before["y"]) <= 3, (doc_type, name, "undo", before, undone)
+        assert abs(undone["width"] - 4000) <= 3 and abs(undone["height"] - 2000) <= 3, (doc_type, name, "undo", undone)
+
+        um.redo()
+        redone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        assert abs(redone["x"] - before["x"]) <= 3 and abs(redone["y"] - before["y"]) <= 3, (doc_type, name, "redo", before, redone)
+        assert abs(redone["width"] - 5000) <= 3 and abs(redone["height"] - 3000) <= 3, (doc_type, name, "redo", redone)
+
+    before_move = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    moved = UpsertShape().execute(tctx, action="edit", name="fhv_r30", x=8000, y=7000)
+    assert moved["status"] == "ok", (doc_type, moved)
+    row_moved = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(row_moved["x"] - 8000) <= 3 and abs(row_moved["y"] - 7000) <= 3, (doc_type, row_moved)
+
+    um.undo()
+    move_undone = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(move_undone["x"] - before_move["x"]) <= 3 and abs(move_undone["y"] - before_move["y"]) <= 3, (doc_type, "move_undo", before_move, move_undone)
+    um.redo()
+    move_redone = GetDrawSummary().execute(tctx, match="fhv_r30")["shapes"][0]
+    assert abs(move_redone["x"] - 8000) <= 3 and abs(move_redone["y"] - 7000) <= 3, (doc_type, "move_redo", move_redone)
+
+    undo_cases = [
+        ("rot_fh", {"flip_h": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("rot_fv", {"flip_v": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("rot_fhv", {"flip_h": True, "flip_v": True, "rotation_angle": 30}, {"rotation_angle": 70}),
+        ("plain_fv", {}, {"width": 5000, "height": 3000, "flip_v": True}),
+    ]
+    for name, create_extra, edit_extra in undo_cases:
+        created = UpsertShape().execute(
+            tctx,
+            action="create",
+            shape_type="right-triangle",
+            name=name,
+            x=5000,
+            y=5000,
+            width=4000,
+            height=2000,
+            **create_extra,
+        )
+        assert created["status"] == "ok", (doc_type, name, created)
+        before = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        edited = UpsertShape().execute(tctx, action="edit", name=name, **edit_extra)
+        assert edited["status"] == "ok", (doc_type, name, edited)
+        after = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        # Writer rounding moves a rotated box by up to 5.
+        assert abs(after["x"] - before["x"]) <= 6 and abs(after["y"] - before["y"]) <= 6, (doc_type, name, "edit", before, after)
+
+        um.undo()
+        undone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        for key in ("x", "y", "width", "height"):
+            assert abs(undone[key] - before[key]) <= 3, (doc_type, name, "undo", key, before, undone)
+        assert undone.get("rotation_angle", 0) == before.get("rotation_angle", 0), (doc_type, name, "undo_angle", before, undone)
+
+        um.redo()
+        redone = GetDrawSummary().execute(tctx, match=name)["shapes"][0]
+        for key in ("x", "y", "width", "height"):
+            assert abs(redone[key] - after[key]) <= 3, (doc_type, name, "redo", key, after, redone)
+        assert redone.get("rotation_angle", 0) == after.get("rotation_angle", 0), (doc_type, name, "redo_angle", after, redone)
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_flipped_rotated_size_edit_draw_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_flipped_rotated_size_edit_calc_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "calc")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_flipped_rotated_size_edit_writer_uno(ctx, doc):
+    _assert_flipped_rotated_size_edit(ctx, doc, "writer")
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    mate = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="grp_mate",
+        x=12000,
+        y=5000,
+        width=2000,
+        height=2000,
+    )
+    assert mate["status"] == "ok", mate
+    grouped = GroupShapes().execute(tctx, indices=["fv_r0", "grp_mate"], name="fv_grp")
+    assert grouped["status"] == "ok", grouped
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    _, child, _, find_err = find_shape_on_page(page, name="fv_r0")
+    assert not find_err and child is not None, find_err
+    before = shape_geometry(child)
+    assert before is not None
+    resized = UpsertShape().execute(tctx, action="edit", name="fv_r0", width=6000, height=4000)
+    assert resized["status"] == "ok", resized
+    _, child, _, find_err = find_shape_on_page(page, name="fv_r0")
+    assert not find_err and child is not None, find_err
+    after = shape_geometry(child)
+    assert after is not None
+    assert abs(after["x"] - before["x"]) <= 3 and abs(after["y"] - before["y"]) <= 3, (before, after)
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
@@ -4879,6 +5015,55 @@ def test_writer_text_box_edit_keeps_drawing_picture_uno(ctx, doc):
     assert [s.Name for _i, s in _named_draw_shapes(doc, "DrawingPic")] == ["DrawingPic"]
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_table_without_picture_uno(ctx, doc):
+    """Editing text on a Writer text box holding only a table keeps the table and warns about cell text."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    cell = _append_table(doc, text).getCellByName("A1")
+    cell.setString("cell text")
+
+    _edit_caption_box(ctx, doc, "New words", warnings=[_TABLE_TEXT_WARNING])
+
+    assert "New words" in shape.getString()
+    assert doc.getTextTables().getCount() == 1
+    assert cell.getString() == "cell text"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_keeps_chart_object_frame_and_shape_uno(ctx, doc):
+    """Editing text on a Writer text box keeps inline charts, embedded objects, nested frames, and shapes."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    for name, clsid in (
+        ("BoxChart", "12dcae26-281f-416f-a234-c3086127382e"),
+        ("BoxMath", "078B7ABA-54FC-457F-8551-6147E776A997"),
+    ):
+        obj = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+        obj.setName(name)
+        obj.setPropertyValue("CLSID", clsid)
+        obj.setPropertyValue("AnchorType", AS_CHARACTER)
+        text.insertTextContent(text.getStart(), obj, False)
+    nested = doc.createInstance("com.sun.star.text.TextFrame")
+    nested.setName("BoxFrame")
+    nested.setSize(Size(1000, 500))
+    nested.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), nested, False)
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.Name = "BoxRect"
+    rect.setSize(Size(800, 400))
+    rect.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(text.getStart(), rect, False)
+
+    _edit_caption_box(ctx, doc, "New words")
+
+    assert shape.getString() == "New words"
+    assert doc.getEmbeddedObjects().hasByName("BoxChart")
+    assert doc.getEmbeddedObjects().hasByName("BoxMath")
+    assert doc.getTextFrames().hasByName("BoxFrame")
+    assert [s.Name for _i, s in _named_draw_shapes(doc, "BoxRect")] == ["BoxRect"]
+
+
 def _assert_text_box_refused(doc, res, boxes, undo_before, count):
     """The call named every box, added no undo step and left the page's shapes as they were."""
     assert res["status"] == "error", res
@@ -5338,6 +5523,66 @@ def test_writer_shape_upsert_on_text_frame_points_to_frame_set_properties_uno(ct
     assert res["status"] == "error", res
     assert res["code"] == "TEXT_FRAME_OBJECT"
     assert "frame_set_properties" in res["message"]
+
+    assert (
+        UpsertShape().execute(
+            tctx, action="create", shape_type="rectangle", name="Rect1", x=1000, y=1000, width=2000, height=2000
+        )["status"]
+        == "ok"
+    )
+    res_align = AlignShapes().execute(tctx, indices=["Frame1", "Rect1"], alignment="left")
+    assert res_align["status"] == "error", res_align
+    assert res_align["code"] == "TEXT_FRAME_OBJECT", res_align
+    assert "frame_set_properties" in res_align["message"], res_align
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_geometry_and_align_on_picture_point_to_image_set_properties_uno(ctx, doc):
+    """shape_upsert geometry edits, shape_align, and shape_distribute on a Writer picture point to image_set_properties."""
+    text = doc.getText()
+    _anchor_picture(doc, text, "PicPara", AT_PARAGRAPH)
+    _anchor_picture(doc, text, "PicInline", AS_CHARACTER)
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect1", x=1000, y=1000, width=2000, height=2000)["status"] == "ok"
+    assert UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="Rect2", x=4000, y=1000, width=2000, height=2000)["status"] == "ok"
+
+    for geom_kwargs in ({"x": 2000}, {"width": 5000}):
+        res = UpsertShape().execute(tctx, action="edit", name="PicPara", **geom_kwargs)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert "move or resize" in res["message"], res
+        assert "image_set_properties" in res["message"], res
+        assert "rotated" not in res["message"], res
+
+    for pic_name, alignment in (("PicPara", "left"), ("PicPara", "top"), ("PicInline", "left"), ("PicInline", "top")):
+        res = AlignShapes().execute(tctx, indices=[pic_name, "Rect1"], alignment=alignment)
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_GRAPHIC_OBJECT", res
+        assert pic_name in res["message"], res
+        assert "image_set_properties" in res["message"], res
+        assert res["details"]["parameter"] == "indices", res
+
+    res_both = AlignShapes().execute(tctx, indices=["PicPara", "PicInline", "Rect1"], alignment="top")
+    assert res_both["status"] == "error", res_both
+    assert res_both["code"] == "TEXT_GRAPHIC_OBJECT", res_both
+    assert "PicPara" in res_both["message"] and "PicInline" in res_both["message"], res_both
+    assert "image_set_properties" in res_both["message"], res_both
+    assert res_both["details"]["parameter"] == "indices", res_both
+
+    res_dist = DistributeShapes().execute(tctx, indices=["PicPara", "Rect1", "Rect2"], axis="horizontal")
+    assert res_dist["status"] == "error", res_dist
+    assert res_dist["code"] == "TEXT_GRAPHIC_OBJECT", res_dist
+    assert "PicPara" in res_dist["message"], res_dist
+    assert "image_set_properties" in res_dist["message"], res_dist
+    assert res_dist["details"]["parameter"] == "indices", res_dist
+
+    pic_idx = next(
+        i for i in range(doc.getDrawPage().getCount()) if doc.getDrawPage().getByIndex(i).getName() == "PicPara"
+    )
+    rename_res = UpsertShape().execute(tctx, action="edit", index=pic_idx, name="PicRenamed", rotation_angle=0)
+    assert rename_res["status"] == "ok", rename_res
+    assert doc.getGraphicObjects().hasByName("PicRenamed")
 
 
 def _assert_unsupported_edit_warnings(tctx, shape_idx: int, *, kind: str, hint: str) -> None:

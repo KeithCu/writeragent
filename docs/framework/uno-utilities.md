@@ -67,7 +67,7 @@ Still [`uno_context.py`](../../plugin/framework/uno_context.py), plus the resear
 | Symbol | Module | Purpose |
 |--------|--------|---------|
 | `normalize_doc_url` | `uno_context` | Strip + drop a trailing `/` so URL identity compares. |
-| `get_runtime_uid` | `uno_context` | Per-session id (`getRuntimeUID` / attribute / property); works for untitled docs. |
+| `get_runtime_uid` | `uno_context` | Per-session id (`RuntimeUID` attribute / property); works for untitled docs. |
 | `uno_same` | `uno_context` | UNO object identity: `is` → `==` (`PyUNO_cmp` compares wrapped UNO `Any`s, and the debug thread-guard proxy unwraps `_target` in `__eq__`). PyUNO wrappers, not a thread-proxy requirement. Calc shapes canvas uses it to match the active sheet to `getByIndex` (distinct wrappers). |
 | `resolve_document_by_url` | `uno_context` | Walk desktop components; match normalized URL **or** RuntimeUID; return `(model, doc_type)` (registered scratch documents excluded). A failed `nextElement` ends the walk (the enumeration may not advance). A fetched element that then raises is skipped. LibreOffice's desktop enumeration is a finite snapshot (`OComponentAccess::createEnumeration`, `OComponentEnumeration::nextElement`), so the walk needs no limit. |
 | `get_open_documents` | `document_research` | List open OfficeDocuments with name/url/uid/path/type/active/modified (untitled kept; registered scratch documents, including hidden research reads, excluded). |
@@ -230,7 +230,7 @@ Shared across Writer / Calc / Draw / Impress image and shape tools. **Not** inse
 | `mm_to_unit` / `mm_to_units` / `px_to_units` / `units_to_px` / `graphic_pixel_size` | 1/100 mm ↔ 96-DPI px (`UNITS_PER_INCH` / `PX_PER_INCH`, rounded both ways). |
 | `px_to_display_units` / `GENERATED_IMAGE_MAX_DISPLAY_MM` | Px → 1/100 mm, then cap longer edge at 135mm (generate resolution ≠ page size). |
 | `is_graphic_object` / `selected_graphic_object` / `graphic_objects_in_selection` | Graphic detection and selection. |
-| `list_graphic_objects` / `get_graphic_object_by_name` / `find_image` / `no_image_selected_error` / `graphic_from_object` | Name lookup across Writer text + Draw pages, and shared vision image resolution. |
+| `list_graphic_objects` / `get_graphic_object_by_name` / `find_image` / `no_image_selected_error` / `graphic_from_object` | Name lookup across Writer text + Draw pages (skipping Writer header/footer/repeated-heading layout copies), and shared vision image resolution. |
 | `get_active_draw_page` / `draw_page_for_insert` / `position_on_draw_page` / `remove_graphic_from_draw_pages` | Draw/Impress page and position helpers. |
 | `SHAPE_TOOL_UNO_SERVICES` | Union of Writer/Calc/Draw/Impress services for shared tool names. |
 
@@ -428,7 +428,7 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 | `uno_context.normalize_doc_url` vs `document_scripts._normalize_doc_url` | Trailing-slash strip | **Landed.** Script identity imports `normalize_doc_url`; the document_scripts copy is gone. |
 | `document_research._path_to_file_url` vs `embeddings_fs.path_to_file_url` vs `format._file_url` | `Path(abspath).as_uri()` | **Landed.** Shared `url_utils.path_to_file_url` (filesystem section). Old copies deleted; no aliases. |
 | `url_utils.normalize_file_url` vs `path_from_file_url` | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Off-main/stdlib callers use `url_utils.path_from_file_url` (single stdlib parser, no other copy). |
-| Desktop component walks | `resolve_document_by_url`, `open_documents`, `get_open_documents`, `_collect_open_file_urls` | All walk open models through `uno_context.iter_open_models` (with `propagate_enum_errors=True` for `get_open_documents`). `iter_open_models` skips broken elements per-component (including leftover HTML-paste Writers raising PyUNO traceback-conversion, GHA 34593327841) without aborting the listing, and `get_open_documents` wraps each yielded model with `guard_uno`. |
+| Desktop component walks | `resolve_document_by_url`, `open_documents`, `get_open_documents`, `_collect_open_file_urls` | All walk open models through `uno_context.iter_open_models` (with `propagate_enum_errors=True` for `get_open_documents`). `iter_open_models` skips broken elements per-component (including leftover HTML-paste Writers raising PyUNO traceback-conversion, GHA 34593327841) without aborting the listing, falls back to top-level `desktop.getFrames()` when a closing frame makes enumeration raise a disposal, and `get_open_documents` wraps each yielded model with `guard_uno`. |
 
 ### 3.2 Intentional splits (do not collapse)
 

@@ -564,6 +564,7 @@ def test_get_page_objects_no_view_cursor_wins_over_unresolved_page_count():
 
 def test_scan_page_header_footer_shapes_once_with_working_index_and_location(monkeypatch):
     from types import SimpleNamespace
+    from plugin.doc import text_helpers
     from plugin.draw import tree as tree_mod
     from plugin.writer import match_location
 
@@ -573,7 +574,7 @@ def test_scan_page_header_footer_shapes_once_with_working_index_and_location(mon
     monkeypatch.setattr(structural, "AT_PARAGRAPH", at_para)
     monkeypatch.setattr(structural, "AT_CHARACTER", object())
     monkeypatch.setattr(structural, "AS_CHARACTER", object())
-    monkeypatch.setattr(tree_mod, "AT_PAGE", at_page)
+    monkeypatch.setattr(text_helpers, "uno_same", lambda a, b: a is b)
     monkeypatch.setattr(tree_mod, "uno_same", lambda a, b: a is b)
     monkeypatch.setattr(match_location, "uno_same", lambda a, b: a is b)
     monkeypatch.setattr(structural, "uno_same", lambda a, b: a is b)
@@ -622,6 +623,7 @@ def test_scan_page_header_footer_shapes_once_with_working_index_and_location(mon
     def _make_hf_shape(name, stype, hftext, text=""):
         s = MagicMock()
         s.Name = name
+        s.getName.return_value = name
         s.getShapeType.return_value = stype
         s.getString.return_value = text
         s.getPosition.return_value = SimpleNamespace(X=0, Y=100)

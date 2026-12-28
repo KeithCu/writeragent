@@ -40,6 +40,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from plugin.testing_runner import (  # noqa: E402
     UNO_SHARD_COUNT,
+    UNO_TIERS,
     discover_uno_files,
     pack_uno_subset,
 )
@@ -587,7 +588,9 @@ def run_lo_uno_files(
     if not run_all and not shard and not items:
         return 0
 
-    tier_args = ["--tier", tier] if tier != "all" else []
+    # Always forward --tier so an exported WRITERAGENT_UNO_TIER cannot make
+    # workers disagree with the parent's discovery when tier == "all".
+    tier_args = ["--tier", tier]
     reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(lo_python)
     specs: list[WorkerSpec] = []
@@ -608,7 +611,7 @@ def run_lo_uno_files(
                     lo_python=lo_python,
                     base_env=base_env,
                     repo_root=repo_root,
-                    # Absolute: the runner matches paths by substring, so "./tests/..." would silently select nothing.
+                    # Absolute: the runner matches paths by substring, so "./tests/..." would match no suite and fail discovery.
                     runner_args=[*tier_args, *(str(repo_root / rel) for rel in chunk)],
                     files=chunk,
                     target_label=f"shard {shard}/{UNO_SHARD_COUNT}, {len(chunk)} files" if shard else "",
@@ -649,7 +652,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     )
     parser.add_argument(
         "--tier",
-        choices=("all", "pr", "nightly"),
+        choices=UNO_TIERS,
         default="all",
         help="Suite tier passed to shard discovery and every worker.",
     )

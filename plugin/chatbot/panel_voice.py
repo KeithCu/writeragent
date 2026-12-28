@@ -14,10 +14,10 @@ from plugin.chatbot.record_gesture import (
     hands_free_silence_text,
     hands_free_status_text,
 )
-from plugin.chatbot.dialogs import query_text, set_model_enabled
+from plugin.chatbot.dialogs import set_model_enabled
 from plugin.chatbot.history_db import AUDIO_ATTACHED_PLACEHOLDER
 from plugin.chatbot.send_state import SendEvent, SendEventKind, StartSendEffect, spawn_scope
-from plugin.framework.async_stream import defer_until_drain_done
+from plugin.framework.async_stream import clear_drain_capture, defer_until_drain_done
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.config import fill_api_key, get_api_config, get_current_endpoint, get_config
 from plugin.framework.client.llm_client import LlmClient
@@ -51,12 +51,22 @@ def stop_tts() -> None:
 
 
 def stop_playback_if_speaking(host: Any) -> bool:
-    """If speech is active, stop playback, exit hands-free, and disable Stop."""
+    """Stop speech if it is playing. True means this click is used up.
+
+    During a take, leave hands-free and Stop as they are. For a busy send
+    this returns False after stopping speech, so the caller also cancels
+    the send.
+    """
     # Lazy: heavy/optional TTS backend.
     from plugin.audio.tts_service import is_speaking
 
     if is_speaking():
         stop_tts()
+        # A take still needs Stop, and the ActionEvent owns the step-down.
+        # Exiting hands-free here would make one click both stop speech and
+        # leave sticky.
+        if host.sidebar_state.send.is_recording:
+            return True
         if not host._send_busy:
             # Playback-only Stop does not dispatch STOP_CLICKED. Still leave
             # hands-free, or the TTS poll would arm the mic again.
@@ -101,8 +111,8 @@ class _CancellableWaiter:
         run_in_background(_worker, name=name, dedicated=True)
 
 
-def _join_voice_text(a: str, b: str) -> str:
-    """Combine voice transcript with typed text separated by a newline."""
+def join_voice_text(a: str, b: str) -> str:
+    """Combine two Ask fragments with a newline. Empty sides drop out."""
     if a and b:
         return (a + "\n" + b).strip()
     return a or b
@@ -147,9 +157,9 @@ def _check_stt_eligibility() -> _SttEligibility:
     )
 
 
-def _format_transcription_error(err: Exception) -> str:
+def format_transcription_error(err: Exception) -> str:
     """Format the sidebar banner for a failed transcription."""
-    return "\n" + _("[Transcription error: {0}]").format(str(err)) + "\n"
+    return _("[Transcription error: {0}]").format(str(err))
 
 
 class PanelVoiceController:
@@ -158,6 +168,7 @@ class PanelVoiceController:
     _panel: Any
     _sticky_restart_pending: bool
     _empty_take_count: int
+    _speech_gen: int
 
     def __init__(self, panel: Any) -> None:
         self._panel = panel
@@ -166,6 +177,9 @@ class PanelVoiceController:
         self._empty_take_count = 0
         self._hold_waiter: _CancellableWaiter = _CancellableWaiter()
         self._sticky_waiter: _CancellableWaiter = _CancellableWaiter()
+        # Latest speak_reply generation. A cut-off utterance still posts
+        # on_complete; only the current generation may grey Stop.
+        self._speech_gen = 0
 
     def note_send_completed(self, was_busy: bool) -> None:
         # Flag only. The drain flushes after speak_text_async so a voice reply
@@ -341,10 +355,14 @@ class PanelVoiceController:
         self._panel._wait_for_take = False
         self._panel.audio_wav_path = path
 
+        # Neither branch below runs a send drain, so nothing else clears the
+        # scope StartSendEffect armed. Clear it before _close_turn_ui so the
+        # peer kick in that function sees is_busy() as False.
         if path is None:
             # Init-time Stop Rec (or failed capture) with no audio: end turn quietly.
             clear_pending_audio_wav(self._panel)
             assign_send_outcome(self._panel, "stopped")
+            self._panel._send_cancellation = None
             self._panel._close_turn_ui(speak=False)
             return
 
@@ -354,6 +372,7 @@ class PanelVoiceController:
                 self._reap_stopped_take_into_ask()
             finally:
                 clear_pending_audio_wav(self._panel)
+                self._panel._send_cancellation = None
                 self._panel._close_turn_ui(speak=False)
             return
 
@@ -502,7 +521,7 @@ class PanelVoiceController:
                 transcript_text = run_blocking_in_thread(self._panel.ctx, _call)
             except Exception as e:
                 log.exception("Transcription error in transcribe_audio")
-                self._panel._append_response(_format_transcription_error(e))
+                self._panel._append_response("\n%s\n" % format_transcription_error(e))
                 raise
             if is_cancelled(cancel_scope):
                 log.info("Speech-to-text finished after Stop; preserving transcript for query box")
@@ -511,30 +530,21 @@ class PanelVoiceController:
         finally:
             self._cleanup_stt(wav_path)
 
-    def _ask_text(self) -> str:
-        return query_text(self._panel.query_control)
-
     def _apply_stt_transcript(self, transcript: str, query_text: str) -> tuple[str, bool]:
-        """Apply finished STT transcript to *query_text* or Ask box on Stop/empty."""
-        typed_after = self._ask_text()
+        """Join the pre-record Ask text with the transcript. Leave the live Ask box alone.
 
+        Send emptied Ask before transcription, so anything now in the box is
+        the next draft and is not part of this voice question.
+        """
         if send_outcome_is_stopped(self._panel):
             # Do not auto-send late transcript into the new typed turn.
             # Put it back in Ask so it is not silently lost.
             self._put_stopped_transcript_in_ask(transcript, query_text)
             return query_text, True
 
-        user_changed_ask = bool(typed_after and typed_after != query_text)
-        if user_changed_ask:
-            query_text = typed_after
-
         if transcript:
             self._empty_take_count = 0
-            if user_changed_ask:
-                restored = _join_voice_text(typed_after, transcript)
-                self._panel._restore_query_text(restored)
-            else:
-                query_text = _join_voice_text(query_text, transcript)
+            query_text = join_voice_text(query_text, transcript)
 
         # WAV is deleted in transcribe_audio finally. Empty STT must not
         # fall through into a chat POST with a blank user message.
@@ -548,7 +558,7 @@ class PanelVoiceController:
 
     def _record_stt_error(self, e: Exception, query_text: str, *, append_ui: bool) -> None:
         if append_ui:
-            self._panel._append_response(_format_transcription_error(e))
+            self._panel._append_response("\n%s\n" % format_transcription_error(e))
         if isinstance(e, NetworkError):
             log.exception("NetworkError during STT fallback")
         else:
@@ -571,8 +581,9 @@ class PanelVoiceController:
         ``send_scope(cancel_scope)`` because it is still a callback of this
         send. ``on_done`` always runs,
         including after Stop or teardown; callers decide whether the result
-        still applies. After ``on_done``, ``_finish`` runs any turn close that
-        a drain parked while STT was in flight.
+        still applies. ``_finish`` clears the drain capture slot first (see
+        the comment there). After ``on_done``, ``_finish`` runs any turn close
+        that a drain parked while STT was in flight.
         """
         prepared = self._prepare_stt(wav_path, stt_model)
         if prepared is None:
@@ -580,6 +591,13 @@ class PanelVoiceController:
         cancel_scope, _call = prepared
 
         def _finish(transcript: str, err: Exception | None) -> None:
+            # Forget the drain in the capture slot so defer_until_drain_done
+            # below (and in on_done) attaches only to a drain started during
+            # this callback. With another document streaming, the parked turn
+            # close would otherwise wait on that stream, and this sidebar would
+            # stay on "Stopping…" and refuse Send and Record until the other
+            # document finishes.
+            clear_drain_capture()
             self._cleanup_stt(wav_path)
             try:
                 # The post is unscoped so Stop cannot drop cleanup, but on_done
@@ -634,6 +652,7 @@ class PanelVoiceController:
             self._panel._stt_pending_close = None
             self._panel._stt_defer_close = False
             exit_err: BaseException | None = None
+            resolved_query = query_text
             try:
                 if self._panel._panel_teardown:
                     return
@@ -646,13 +665,14 @@ class PanelVoiceController:
                 new_query, should_exit = self._apply_stt_transcript(transcript, query_text)
                 if should_exit:
                     return
+                resolved_query = new_query
                 on_resolved(new_query)
             except BaseException as exc:
                 exit_err = exc
 
                 turn = current_turn(self._panel)
                 if turn is None or not turn.stored_user_row():
-                    self._panel._restore_query_text(query_text)
+                    self._panel._restore_query_text(resolved_query)
                 log.exception("Async STT continuation unhandled exception")
             finally:
                 if close_drain is not None:
@@ -665,13 +685,7 @@ class PanelVoiceController:
 
     def _put_stopped_transcript_in_ask(self, transcript: str, query_text: str) -> None:
         """Put a finished transcript in Ask when the send was stopped (not auto-send)."""
-        typed_after = self._ask_text()
-
-        new_text = _join_voice_text(query_text, transcript)
-        if typed_after and typed_after != query_text:
-            new_text = _join_voice_text(typed_after, transcript)
-
-        self._panel._restore_query_text(new_text)
+        self._panel._restore_query_text(join_voice_text(query_text, transcript))
         self._panel.sync_has_text_from_query()
 
     def _reap_stopped_take_into_ask(self) -> None:
@@ -684,12 +698,13 @@ class PanelVoiceController:
         if not (local_stt or stt_model) or not self._panel.audio_wav_path:
             return
 
-        query_text = self._ask_text()
-
         try:
             transcript = self.transcribe_audio(self._panel.audio_wav_path, stt_model)
             if transcript:
-                self._put_stopped_transcript_in_ask(transcript, query_text)
+                # Ask was never emptied on this path. Read it after transcription
+                # so typing during that wait stays, then append the transcript.
+                self._panel._append_query_text(transcript)
+                self._panel.sync_has_text_from_query()
         except Exception as exc:
             log.debug("Transcription failed on stop during reap: %s", exc)
 
@@ -773,8 +788,14 @@ class PanelVoiceController:
 
                             # Restore the send-complete status after download/fallback lines.
                             prior_status = terminal or "Ready"
+                            self._speech_gen += 1
+                            speech_gen = self._speech_gen
+
+                            last_tts_status: str | None = None
 
                             def _disable_stop() -> None:
+                                if speech_gen != self._speech_gen:
+                                    return
                                 if self._panel_gone():
                                     return
                                 if not self._panel._send_busy:
@@ -785,10 +806,16 @@ class PanelVoiceController:
                                             self._panel._set_status(hands_free_status_text())
                                     else:
                                         set_model_enabled(self._panel.stop_control, False, "disable stop after speech")
-                                        self._panel._set_status(_(prior_status))
+                                        # Restore only while this speech's last line is still showing.
+                                        # A failed send, Record error, or Clear may already have replaced it.
+                                        if last_tts_status is not None and self._panel.status_control:
+                                            if self._panel.status_control.getText() == last_tts_status:
+                                                self._panel._set_status(_(prior_status))
 
                             def _apply_tts_status(message: str) -> None:
+                                nonlocal last_tts_status
                                 if not self._panel_gone():
+                                    last_tts_status = message
                                     self._panel._set_status(message)
 
                             def _on_tts_status(message: str) -> None:

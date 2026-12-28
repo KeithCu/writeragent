@@ -28,7 +28,12 @@ A directory or file in which every test is nightly goes into `NIGHTLY_UNO_PATHS`
 (`plugin/testing_runner.py`) instead, as `tests/edit_checks` does. A file whose tests are all
 marked one by one fails in PR CI until it is listed there.
 
-Local runs (`make test-bot`, `uno-probe.sh`, `make test-uno-full`) ignore the tier and run both.
+`make test-bot` defaults to the `pr` tier for both halves and still sets
+`WRITERAGENT_ROUNDTRIP_FULL=1`: `PYTEST_TIER=all|nightly` overrides only pytest, and
+`WRITERAGENT_UNO_TIER=all|nightly` overrides only isolated UNO tests. Because `make test` calls
+`test-bot`, its pytest half also defaults to `pr`. Direct `uno-probe.sh` and `make test-uno-full`
+runs use both tiers unless `WRITERAGENT_UNO_TIER` is set; `make pytest` uses both unless
+`PYTEST_TIER` is set.
 Release Verify runs both on Linux, macOS and Windows; the nightly workflow is Linux only.
 
 **The check:** a PR-tier test that takes over 8 seconds in PR CI gets a "Slow PR test" warning on
@@ -53,7 +58,7 @@ real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
 
 | Job | What it runs |
 |---|---|
-| `Test & Typecheck (<os>)` | `make typecheck` with every checker, PR-tier unit tests (`make pytest PYTEST_TIER=pr`), Excel to Python round trip, script integration tests (non-Windows), LibrePy and LibreHarper packaging |
+| `Test & Typecheck (<os>)` | Python 3.11 import check (`scripts/check_plugin_imports.py`), `make typecheck` with every checker, PR-tier unit tests (`make pytest PYTEST_TIER=pr`), Excel to Python round trip, script integration tests (non-Windows), LibrePy and LibreHarper packaging |
 | `UNO Shard N/2 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
 
 The jobs run side by side, so the longest one sets the time. Setup is about 75 seconds of each.

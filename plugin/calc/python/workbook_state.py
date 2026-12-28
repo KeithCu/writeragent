@@ -194,6 +194,13 @@ class WorkbookState:
             return True
         return scheduled in self.prior_keys
 
+    def detach_listeners(self) -> None:
+        """Remove registered SheetModifyDispatcher listeners from their sheet objects."""
+        listeners = list(self.listeners.values())
+        self.listeners.clear()
+        for listener in listeners:
+            best_effort(listener.detach, "detach sheet modify listener")
+
     def clear(self) -> None:
         """Drop this workbook's spills, listeners, and debounce timers."""
         self.spills.clear()
@@ -219,11 +226,11 @@ class WorkbookState:
 
     @classmethod
     def forget_key(cls, key: str) -> None:
-        """Drop the cached state for an unloaded workbook."""
+        """Drop the cached state for an unloaded workbook and detach its sheet listeners."""
         if not key:
             return
+        to_clear: list[WorkbookState] = []
         with _LOCK:
-            to_clear: list[WorkbookState] = []
             for obj, st in list(_STATES.items()):
                 if st.scheduled_key_matches(key):
                     _STATES.pop(obj, None)
@@ -232,8 +239,13 @@ class WorkbookState:
                 if entry[0].scheduled_key_matches(key):
                     _STATE_BY_DOC_ID.pop(doc_id, None)
                     to_clear.append(entry[0])
-            for st in to_clear:
-                st.clear()
+        # Detach and clear outside _LOCK because both make UNO / timer-join calls.
+        # forget_key must detach because the document can stay open after its state is
+        # forgotten (the pooled Calc test document); on unload LibreOffice disposes the
+        # listeners itself (sc/source/ui/unoobj/cellsuno.cxx:1483-1503).
+        for st in to_clear:
+            st.detach_listeners()
+            st.clear()
 
     @classmethod
     def by_key(cls, key: str) -> WorkbookState | None:

@@ -130,21 +130,46 @@ def test_copy_xtext_keeps_nested_text_table_uno(ctx: Any, doc: Any) -> None:
 @with_native_doc("writer")
 @roundtrip
 def test_copy_table_keeps_merged_banner_d2_uno(ctx: Any, doc: Any) -> None:
-    """HTML copy used range(cols); after A1:D1 merge that dropped D2."""
+    """HTML copy keeps D2 after an A1:D1 merge and preserves column widths on merged and plain tables."""
+    from plugin.framework.scratch_writer import new_blank_writer
+    from plugin.writer.range_copy import copy_xtext_into_doc, set_table_column_separators
+    from plugin.writer.specialized.tables import TableGetCells, TableList
+
+    def _make_seps(positions: tuple[int, ...]) -> list[Any]:
+        seps = []
+        for pos in positions:
+            sep: Any = uno.createUnoStruct("com.sun.star.text.TableColumnSeparator")
+            sep.Position = pos
+            sep.IsVisible = True
+            seps.append(sep)
+        return seps
+
+    def _row_seps(tbl: Any) -> list[list[int]]:
+        rows = tbl.getRows()
+        return [
+            [int(s.Position) for s in (rows.getByIndex(idx).getPropertyValue("TableColumnSeparators") or ())]
+            for idx in range(int(rows.getCount()))
+        ]
+
     text = doc.getText()
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(5, 4)
     text.insertTextContent(text.getEnd(), table, False)
     table.setName("ExportMerged")
+    # Set separators before mergeRange: afterwards the table-level write is ignored.
+    set_table_column_separators(table, _make_seps((1500, 4000, 6000)))
     table.getCellByName("A1").setString("Title")
     cursor = table.createCursorByCellName("A1")
     cursor.gotoCellByName("D1", True)
     cursor.mergeRange()
     table.getCellByName("D2").setString("Telèfon responsable")
 
-    from plugin.framework.scratch_writer import new_blank_writer
-    from plugin.writer.range_copy import copy_xtext_into_doc
-    from plugin.writer.specialized.tables import TableGetCells, TableList
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    plain = doc.createInstance("com.sun.star.text.TextTable")
+    plain.initialize(2, 3)
+    text.insertTextContent(text.getEnd(), plain, False)
+    plain.setName("ExportPlain")
+    set_table_column_separators(plain, _make_seps((1500, 6000)))
 
     temp_doc = None
     try:
@@ -153,11 +178,21 @@ def test_copy_table_keeps_merged_banner_d2_uno(ctx: Any, doc: Any) -> None:
         tool_ctx = TestingFactory.create_context(doc=temp_doc, ctx=ctx, env="native")
         listed = TableList().execute(tool_ctx)
         assert listed.get("status") == "ok", listed
-        assert listed["count"] >= 1, listed
+        assert listed["count"] >= 2, listed
         dest_name = listed["tables"][0]["name"]
         cells = TableGetCells().execute(tool_ctx, name=dest_name)
         assert cells.get("status") == "ok", cells
         assert cells["cells"].get("D2") == "Telèfon responsable", cells
+
+        for src_tbl in (table, plain):
+            dst_tbl = temp_doc.getTextTables().getByName(src_tbl.getName())
+            src_rows = _row_seps(src_tbl)
+            dst_rows = _row_seps(dst_tbl)
+            assert len(dst_rows) == len(src_rows), (src_tbl.getName(), src_rows, dst_rows)
+            for r_idx, (src_pos, dst_pos) in enumerate(zip(src_rows, dst_rows)):
+                assert len(dst_pos) == len(src_pos), (src_tbl.getName(), r_idx, src_pos, dst_pos)
+                for sp, dp in zip(src_pos, dst_pos):
+                    assert abs(dp - sp) <= 1, (src_tbl.getName(), r_idx, src_pos, dst_pos)
     finally:
         if temp_doc is not None:
             close_scratch_document(temp_doc)

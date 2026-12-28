@@ -108,6 +108,36 @@ class _FakeStatusControl:
         self._text = text
 
 
+class _AskBox:
+    """In-memory Ask control for restore and button-label tests."""
+
+    def __init__(self, text: str = "") -> None:
+        self._text = text
+        self.writes = 0
+        self.selection: Any = None
+
+    def getText(self) -> str:
+        return self._text
+
+    def setText(self, text: str) -> None:
+        self.writes += 1
+        self._text = text
+
+    def setSelection(self, selection: Any) -> None:
+        self.selection = selection
+
+    def getModel(self) -> Any:
+        return self
+
+    @property
+    def Text(self) -> str:
+        return self._text
+
+    @Text.setter
+    def Text(self, text: str) -> None:
+        self._text = text
+
+
 class TestGrammarStatusDocType:
     def test_non_writer_sidebar_ignores_grammar_bus(self) -> None:
         listener = _make_send_listener()
@@ -1157,6 +1187,7 @@ class TestTtsStopInteraction:
         send_listener = MagicMock()
         send_listener._approval_event = None
         send_listener._send_busy = False
+        send_listener.sidebar_state.send.is_recording = False
         send_listener._voice.stop_during_take.return_value = False
         stop_model = MagicMock()
         stop_model.Enabled = True
@@ -1174,6 +1205,7 @@ class TestTtsStopInteraction:
         send_listener = MagicMock()
         send_listener._approval_event = None
         send_listener._send_busy = False
+        send_listener.sidebar_state.send.is_recording = False
         stop_model = MagicMock()
         stop_model.Enabled = True
         send_listener.stop_control.getModel.return_value = stop_model
@@ -1192,6 +1224,173 @@ class TestTtsStopInteraction:
             listener.on_action_performed(MagicMock())
             mock_stop_speech.assert_called_once()
             session.clear.assert_called_once()
+
+    def _speak_ready_reply(self, listener: SendButtonListener, content: str) -> dict[str, Any]:
+        from plugin.chatbot.tool_loop_actions import begin_send_turn
+
+        listener._panel_teardown = False
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        assign_send_outcome(listener, "ready")
+        listener.queue_executor.post = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+        spoken = MagicMock()
+        spoken.messages = []
+        listener.session = spoken
+        begin_send_turn(listener)
+        spoken.messages.append({"role": "assistant", "content": content})
+        captured: dict[str, Any] = {}
+
+        def _speak(_text: str, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        with (
+            patch("plugin.framework.config.get_config", return_value=True),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=True),
+            patch("plugin.audio.tts_service.speak_text_async", side_effect=_speak),
+            patch("plugin.audio.tts_service.is_speaking", return_value=True),
+            patch("plugin.chatbot.panel_voice.session_for_turn", return_value=spoken),
+        ):
+            listener._voice.speak_reply()
+        return captured
+
+    def test_clear_after_speech_disables_stop(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        captured = self._speak_ready_reply(listener, "Hello there")
+        assert stop_model.Enabled is True
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        listener.session = MagicMock(history_notice="")
+        listener.session.messages = []
+        clear = ClearButtonListener(listener.session, listener.status_control, listener, "greeting")
+        with patch("plugin.audio.tts_service.stop_speech"):
+            clear.on_action_performed(MagicMock())
+        captured["on_complete"]()
+        assert stop_model.Enabled is False
+
+    def test_stale_speech_complete_leaves_stop_enabled_for_newer_speech(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        first = self._speak_ready_reply(listener, "First reply")
+        second = self._speak_ready_reply(listener, "Second reply")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        assert stop_model.Enabled is True
+        first["on_complete"]()
+        assert stop_model.Enabled is True
+        second["on_complete"]()
+        assert stop_model.Enabled is False
+
+    def test_late_speech_complete_keeps_error_status(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        listener.status_control = _FakeStatusControl("Ready")
+        captured = self._speak_ready_reply(listener, "Hello there")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        listener.status_control.setText("Error")
+        captured["on_complete"]()
+        assert listener.status_control.getText() == "Error"
+        assert stop_model.Enabled is False
+
+    def test_speech_complete_restores_status_when_download_line_still_shows(self) -> None:
+        listener = _make_send_listener()
+        stop_model = MagicMock()
+        stop_model.Enabled = False
+        listener.stop_control.getModel.return_value = stop_model
+        listener.status_control = _FakeStatusControl("Ready")
+        captured = self._speak_ready_reply(listener, "Hello there")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.IDLE, False, False, True),
+            tool_loop=None,
+        )
+        captured["on_status"]("Downloading voice...")
+        assert listener.status_control.getText() == "Downloading voice..."
+        captured["on_complete"]()
+        assert listener.status_control.getText() == "Ready"
+        assert stop_model.Enabled is False
+
+    @pytest.mark.parametrize("sticky", [False, True])
+    def test_stop_during_recording_leaves_stop_enabled_while_speech_plays(self, sticky: bool) -> None:
+        listener, _send_model = _hands_free_listener()
+        if sticky:
+            notify_record_mouse_pressed(listener)
+            listener._voice._on_record_hold_elapsed()
+            notify_record_mouse_released(listener)
+            listener.on_action_performed(MagicMock())
+        else:
+            listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
+        assert listener.sidebar_state.send.is_recording
+        assert listener._record_gesture.sticky is sticky
+        stop_model = listener.stop_control.getModel()
+        stop_model.Enabled = True
+        speaking = [True]
+
+        def _stop_speech() -> None:
+            speaking[0] = False
+
+        def _click_stop() -> None:
+            notify_stop_mouse_pressed(listener)
+            StopButtonListener(listener).on_action_performed(MagicMock())
+
+        with (
+            patch("plugin.audio.tts_service.is_speaking", side_effect=lambda: speaking[0]),
+            patch("plugin.audio.tts_service.stop_speech", side_effect=_stop_speech),
+        ):
+            _click_stop()
+            assert speaking[0] is False
+            assert stop_model.Enabled is True
+            assert listener.sidebar_state.send.is_recording is True
+            assert listener._record_gesture.sticky is sticky
+            _click_stop()
+        if sticky:
+            assert listener._record_gesture.sticky is False
+            assert listener.sidebar_state.send.is_recording is True
+            listener.audio_recorder.cleanup.assert_not_called()
+        else:
+            assert listener.sidebar_state.send.is_recording is False
+            listener.audio_recorder.cleanup.assert_called_once()
+
+    @pytest.mark.parametrize("via", ["mouse", "action"])
+    def test_stop_while_busy_and_speaking_cancels_send(self, via: str) -> None:
+        listener = _make_send_listener()
+        posted: list[Any] = []
+        listener.queue_executor.post = lambda fn, *a, **k: posted.append(fn)
+        listener._do_send = MagicMock()
+        listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
+        listener.dispatch(SendEvent(SendEventKind.SEND_CLICKED))
+        assert listener.sidebar_state.send.is_busy
+        assert listener._send_cancellation is not None
+        speaking = [True]
+
+        def _stop_speech() -> None:
+            speaking[0] = False
+
+        with (
+            patch("plugin.audio.tts_service.is_speaking", side_effect=lambda: speaking[0]),
+            patch("plugin.audio.tts_service.stop_speech", side_effect=_stop_speech),
+        ):
+            if via == "mouse":
+                notify_stop_mouse_pressed(listener)
+            else:
+                StopButtonListener(listener).on_action_performed(MagicMock())
+        assert speaking[0] is False
+        assert listener._send_cancellation.is_cancelled()
+        assert listener.stop_requested
 
 
 def _hands_free_listener() -> tuple[SendButtonListener, Any]:
@@ -2794,17 +2993,36 @@ class TestJ02Regression:
     def test_do_send_early_returns_restore_ask_text(self) -> None:
         """_do_send restores Ask text if an exception occurs before committing the user message."""
         listener = _make_send_listener()
-        listener.query_control = MagicMock()
+        ask = _AskBox("Draft message")
+        listener.query_control = ask
         listener.session = MagicMock()
         listener.session.messages = []
 
-        with patch("plugin.chatbot.dialogs.get_control_text", return_value="Draft message"), \
-             patch("plugin.chatbot.dialogs.set_control_text") as mock_set_text, \
-             patch.object(listener, "_require_send_document", return_value=(MagicMock(), "writer")), \
+        with patch.object(listener, "_require_send_document", return_value=(MagicMock(), "writer")), \
              patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model", side_effect=RuntimeError("boom")):
             with pytest.raises(RuntimeError, match="boom"):
                 listener._do_send()
-            mock_set_text.assert_any_call(listener.query_control, "Draft message")
+            assert ask.getText() == "Draft message"
+
+    def test_api_error_empty_ask_shows_record(self) -> None:
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        send_model.Label = "Send"
+        listener.send_control.getModel.return_value = send_model
+        listener.query_control = _AskBox("")
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, True, False, True),
+            tool_loop=None,
+        )
+        assign_send_outcome(listener, "error")
+        with (
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.panel.drop_turn"),
+            patch("plugin.doc.peer_message.kick_pending_peer_starts"),
+        ):
+            listener._close_turn_ui(speak=False)
+        assert listener.sidebar_state.send.has_text is False
+        assert send_model.Label == "Record"
 
     def test_disposing_unsubscribes_subscriptions(self) -> None:
         """disposing loops and unsubscribes all (bus, event_name, handler) tuples in self._subscriptions."""
@@ -3320,3 +3538,138 @@ class TestStopDuringSetup:
         assert not listener.sidebar_state.send.is_busy
         assert appended.count(STOP_LINE) == 1
         assert status.getText() == "Stopped"
+
+    @staticmethod
+    def _make_panel_with_query(initial: str) -> tuple[SendButtonListener, dict[str, str], list[str], _FakeStatusControl]:
+        listener, appended, status = TestStopDuringSetup._make_panel_with_widget()
+        listener.image_model_selector = None
+        listener._send_cancellation = SendCancellation()
+        ask = {"text": initial}
+        listener._set_query = lambda text: ask.__setitem__("text", text)  # type: ignore[method-assign]
+        return listener, ask, appended, status
+
+    @staticmethod
+    def _drain(listener: SendButtonListener, ask: dict[str, str], body: Any) -> None:
+        with (
+            patch("plugin.framework.config.get_config", return_value=False),
+            patch("plugin.chatbot.panel_voice.get_config", return_value=False),
+            patch("plugin.chatbot.dialogs.get_control_text", side_effect=lambda *_a, **_k: ask["text"]),
+            patch("plugin.chatbot.panel.stop_tts"),
+        ):
+            listener._run_turn_drain(
+                body=body,
+                on_close=lambda: listener._close_turn_ui(speak=True),
+                stop_before_body=True,
+            )
+
+    def test_stop_before_chat_setup_restores_ask_and_shows_stopped(self) -> None:
+        listener, ask, appended, status = self._make_panel_with_query("Summarize this doc")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _body() -> None:
+            asked = listener._read_and_clear_query()
+            assert asked == "Summarize this doc"
+            assert ask["text"] == ""
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
+
+        self._drain(listener, ask, _body)
+
+        assert ask["text"] == "Summarize this doc"
+        assert status.getText() == "Stopped"
+        assert appended == []
+        assert len(listener.session.messages) == 1
+        assert listener.sidebar_state.send.has_text is True
+
+    def test_stop_before_chat_setup_keeps_newer_draft_in_ask(self) -> None:
+        listener, ask, appended, status = self._make_panel_with_query("Summarize this doc")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _body() -> None:
+            asked = listener._read_and_clear_query()
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            ask["text"] = "a newer draft"
+            listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
+
+        self._drain(listener, ask, _body)
+
+        assert ask["text"] == "Summarize this doc\na newer draft"
+        assert status.getText() == "Stopped"
+        assert appended == []
+        assert len(listener.session.messages) == 1
+        assert listener.sidebar_state.send.has_text is True
+
+    def test_stop_during_client_setup_restores_ask_and_shows_stopped(self) -> None:
+        listener, ask, appended, status = self._make_panel_with_query("Expanded prompt")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _stop_on_ensure(panel: Any, _cfg: Any) -> MagicMock:
+            panel.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            return MagicMock()
+
+        def _body() -> None:
+            asked = listener._read_and_clear_query()
+            assert asked == "Expanded prompt"
+            listener._tool_calling._do_send_chat_with_tools(
+                asked,
+                MagicMock(),
+                "writer",
+                user_transcript_text="/summarize",
+            )
+
+        with (
+            patch("plugin.chatbot.tool_loop.build_tool_execute_fn", return_value=MagicMock()),
+            patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
+            patch("plugin.chatbot.tool_loop.get_config", return_value=1024),
+            patch("plugin.chatbot.tool_loop.get_api_config", return_value={"model": "m"}),
+            patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+            patch("plugin.chatbot.tool_loop._ensure_llm_client", side_effect=_stop_on_ensure),
+        ):
+            self._drain(listener, ask, _body)
+
+        assert ask["text"] == "/summarize"
+        assert status.getText() == "Stopped"
+        assert appended == []
+        assert len(listener.session.messages) == 1
+        assert listener.sidebar_state.send.has_text is True
+
+    def test_stop_before_peer_setup_keeps_ask_and_closes_stopped(self) -> None:
+        listener, ask, appended, status = self._make_panel_with_query("User draft")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _body() -> None:
+            listener.session.add_user_message("peer body")
+            listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
+            listener._tool_calling._do_send_chat_with_tools(
+                "peer body", MagicMock(), "writer", skip_append_user=True
+            )
+
+        self._drain(listener, ask, _body)
+
+        assert ask["text"] == "User draft"
+        assert status.getText() == "Stopped"
+        assert appended.count(STOP_LINE) == 1
+
+    def test_mode_switch_before_chat_setup_restores_ask_without_stopped_status(self) -> None:
+        from plugin.chatbot.chat_session import ChatSession
+
+        listener, ask, appended, status = self._make_panel_with_query("Draft before switch")
+        begin_send_turn(listener)
+        assign_send_outcome(listener, "ready")
+
+        def _body() -> None:
+            asked = listener._read_and_clear_query()
+            assert asked == "Draft before switch"
+            listener.set_session(ChatSession("other mode"))
+            listener._tool_calling._do_send_chat_with_tools(asked, MagicMock(), "writer")
+
+        self._drain(listener, ask, _body)
+
+        assert ask["text"] == "Draft before switch"
+        assert status.getText() == "Ready"
+        assert appended == []
+        assert listener.sidebar_state.send.has_text is True

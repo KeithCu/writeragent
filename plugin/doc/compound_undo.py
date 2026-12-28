@@ -326,18 +326,23 @@ def add_shape_insert_undo(um: Any, title: str, shape: Any) -> None:
     Undo reads the shape's page and z-order when it runs: a front slide insert can move the
     shape to another page object, and ``SvxDrawPage::remove`` ignores a shape on another page.
     Redo puts the shape back at that page and z-order, because ``add`` always appends on top.
+    A Calc cell undone or redone earlier in the same step turns recording back on
+    (``ScSimpleUndo::EndUndo`` / ``EndRedo``, ``sc/source/ui/undo/undobase.cxx``), and a
+    removal recorded then crashes LibreOffice.
     """
     slot: list[Any] = []
 
     def undo() -> None:
         page = shape.getParent()
         slot[:] = (page, shape.getPropertyValue("ZOrder"))
-        page.remove(shape)
+        with UndoLock(um.getParent()):
+            page.remove(shape)
 
     def redo() -> None:
         page, z_order = slot
-        page.add(shape)
-        shape.setPropertyValue("ZOrder", z_order)
+        with UndoLock(um.getParent()):
+            page.add(shape)
+            shape.setPropertyValue("ZOrder", z_order)
 
     add_undo_action(um, title, undo, redo)
 

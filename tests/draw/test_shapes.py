@@ -1943,6 +1943,41 @@ def test_apply_rotation_records_failure_when_position_unreadable():
     shape.setPropertyValue.assert_not_called()
 
 
+def test_shift_compensates_large_position_offset():
+    from types import SimpleNamespace
+
+    from plugin.draw.shapes import _shift
+
+    def _make_shape(offset: tuple[int, int]):
+        logic = [4268, 6634]
+        calls: list[tuple[int, int]] = []
+        shape = MagicMock()
+        shape.getPosition.side_effect = lambda: SimpleNamespace(X=logic[0] + offset[0], Y=logic[1] + offset[1])
+
+        def _set_pos(pt):
+            calls.append((pt.X, pt.Y))
+            logic[0], logic[1] = pt.X, pt.Y
+
+        shape.setPosition.side_effect = _set_pos
+        return shape, calls
+
+    shape, calls = _make_shape((1500, -2500))
+    _shift(shape, 0, 0)
+    assert calls == []
+
+    before = shape.getPosition()
+    _shift(shape, 300, -400)
+    after = shape.getPosition()
+    assert (after.X - before.X, after.Y - before.Y) == (300, -400)
+    assert len(calls) == 2
+
+    # Misses within one twip (0 or 1 unit) do not trigger a second write.
+    for small_offset in ((0, 0), (1, -1)):
+        shape, calls = _make_shape(small_offset)
+        _shift(shape, 50, 60)
+        assert len(calls) == 1
+
+
 def test_shape_align_and_distribute_refuse_inline_page_shapes():
     from types import SimpleNamespace
 
@@ -3079,6 +3114,180 @@ def test_shape_upsert_on_writer_text_frame_points_to_frame_set_properties():
     frame.getPosition.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "geom_kwargs",
+    [
+        {"x": 1000},
+        {"width": 5000},
+    ],
+)
+def test_shape_upsert_on_writer_picture_points_to_image_set_properties(geom_kwargs):
+    pic = MagicMock()
+    pic.Name = "Pic1"
+    pic.getShapeType.return_value = "FrameShape"
+    pic.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextGraphicObject"
+    pic.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = pic
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Pic1", **geom_kwargs)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_GRAPHIC_OBJECT"
+    assert "move or resize" in res["message"]
+    assert "image_set_properties" in res["message"]
+    assert "rotated" not in res["message"]
+    assert res["details"]["image_name"] == "Pic1"
+    pic.getPosition.assert_not_called()
+
+
+def test_shape_align_and_distribute_on_writer_picture_point_to_image_set_properties():
+    pic1 = MagicMock()
+    pic1.Name = "Pic1"
+    pic1.getShapeType.return_value = "FrameShape"
+    pic1.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextGraphicObject"
+    pic1.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    pic2 = MagicMock()
+    pic2.Name = "Pic2"
+    pic2.getShapeType.return_value = "FrameShape"
+    pic2.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextGraphicObject"
+    pic2.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    rect1 = MagicMock()
+    rect1.Name = "Rect1"
+    rect1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    rect2 = MagicMock()
+    rect2.Name = "Rect2"
+    rect2.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+
+    shapes = [pic1, pic2, rect1, rect2]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.shape_is_as_character", side_effect=lambda s: s is pic1),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        for alignment in ("left", "top"):
+            res = AlignShapes().execute(ctx, indices=[0, 1, 2], alignment=alignment)
+            assert res["status"] == "error"
+            assert res["code"] == "TEXT_GRAPHIC_OBJECT"
+            assert "Pic1" in res["message"]
+            assert "Pic2" in res["message"]
+            assert "image_set_properties" in res["message"]
+            assert res["details"]["parameter"] == "indices"
+
+        res_dist = DistributeShapes().execute(ctx, indices=[0, 2, 3], axis="horizontal")
+        assert res_dist["status"] == "error"
+        assert res_dist["code"] == "TEXT_GRAPHIC_OBJECT"
+        assert "Pic1" in res_dist["message"]
+        assert "image_set_properties" in res_dist["message"]
+        assert res_dist["details"]["parameter"] == "indices"
+
+    pic1.getPosition.assert_not_called()
+    pic2.getPosition.assert_not_called()
+    rect1.setPosition.assert_not_called()
+    rect2.setPosition.assert_not_called()
+
+
+@pytest.mark.parametrize("geom_kwargs", [{"x": 1000}, {"width": 5000}])
+def test_shape_upsert_on_writer_embedded_returns_embedded_object_error(geom_kwargs):
+    emb = MagicMock()
+    emb.Name = "Embed1"
+    emb.getShapeType.return_value = "FrameShape"
+    emb.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextEmbeddedObject"
+    emb.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = emb
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Embed1", **geom_kwargs)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_EMBEDDED_OBJECT"
+    assert res["details"]["object_name"] == "Embed1"
+    emb.getPosition.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("service", "name", "expected_code", "expected_hint"),
+    [
+        ("com.sun.star.text.TextFrame", "Frame1", "TEXT_FRAME_OBJECT", "frame_set_properties"),
+        ("com.sun.star.text.TextEmbeddedObject", "Embed1", "TEXT_EMBEDDED_OBJECT", "anchor and orientation"),
+    ],
+)
+def test_shape_align_and_distribute_on_writer_frame_and_embedded_return_pointer(
+    service, name, expected_code, expected_hint
+):
+    obj = MagicMock()
+    obj.Name = name
+    obj.getShapeType.return_value = "FrameShape"
+    obj.supportsService.side_effect = lambda s: s == service
+    obj.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    rect1 = MagicMock()
+    rect1.Name = "Rect1"
+    rect1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    rect2 = MagicMock()
+    rect2.Name = "Rect2"
+    rect2.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+
+    shapes = [obj, rect1, rect2]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.shape_is_as_character", side_effect=lambda s: s is obj),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        for alignment in ("left", "top"):
+            res = AlignShapes().execute(ctx, indices=[0, 1], alignment=alignment)
+            assert res["status"] == "error"
+            assert res["code"] == expected_code
+            assert name in res["message"]
+            assert expected_hint in res["message"]
+            assert res["details"]["parameter"] == "indices"
+
+        res_dist = DistributeShapes().execute(ctx, indices=[0, 1, 2], axis="horizontal")
+        assert res_dist["status"] == "error"
+        assert res_dist["code"] == expected_code
+        assert name in res_dist["message"]
+        assert expected_hint in res_dist["message"]
+        assert res_dist["details"]["parameter"] == "indices"
+
+    obj.getPosition.assert_not_called()
+    rect1.setPosition.assert_not_called()
+    rect2.setPosition.assert_not_called()
+
+
 def test_apply_shape_properties_reports_unsupported_props_and_ignores_empty_text():
     class _BareShape:
         def getShapeType(self) -> str:
@@ -3128,3 +3337,34 @@ def test_failed_props_warning_adds_table_and_group_hints():
     assert "index (such as 2.0) or name" in group_grad
 
     assert _failed_props_warning(rect, ["fill_color"]) == "Failed to apply properties: fill_color"
+
+
+def test_text_box_objects_includes_non_picture_shapes_and_tables():
+    from plugin.draw.shapes import _text_box_objects
+
+    def _named(name: str, service: str) -> MagicMock:
+        obj = MagicMock()
+        obj.getName.return_value = name
+        obj.supportsService.side_effect = lambda s: s == service
+        return obj
+
+    chart = _named("Chart1", "com.sun.star.text.TextEmbeddedObject")
+    frame = _named("Frame1", "com.sun.star.text.TextFrame")
+    rect = _named("Rect1", "com.sun.star.drawing.RectangleShape")
+    table = _named("Table1", "com.sun.star.text.TextTable")
+    para = _named("", "com.sun.star.text.Paragraph")
+
+    remaining = [para, table]
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = lambda: bool(remaining)
+    enum.nextElement.side_effect = lambda: remaining.pop(0)
+    tb_text = MagicMock()
+    tb_text.createEnumeration.return_value = enum
+    tb_frame = MagicMock()
+    tb_frame.getText.return_value = tb_text
+
+    with patch("plugin.draw.shapes.region_shapes", return_value=([(chart, None), (frame, None), (rect, None)], True)):
+        names, struck = _text_box_objects(MagicMock(), tb_frame)
+
+    assert names == ["Chart1", "Frame1", "Rect1", "Table1"]
+    assert struck is True

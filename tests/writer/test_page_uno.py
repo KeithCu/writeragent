@@ -2119,6 +2119,21 @@ def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
     assert undo_titles(doc) == ()
     assert res_props.get("warning") == expected_warning, res_props
 
+    # Setting an equal value skips the write, preserves undo, and does not warn.
+    body.insertString(body.getEnd(), "edit_eq ", False)
+    before_eq = undo_titles(doc)
+    assert before_eq
+    res_eq = PageSetStyleProperties().execute(tctx, style=name, left_margin_mm=25)
+    assert res_eq["status"] == "ok", res_eq
+    assert res_eq["updated"] == [], res_eq
+    assert undo_titles(doc) == before_eq
+    assert "warning" not in res_eq, res_eq
+
+    # Setting header_height_mm while the header is off refuses and preserves undo.
+    res_hdr_off = PageSetStyleProperties().execute(tctx, style=name, header_height_mm=25)
+    assert res_hdr_off["status"] == "error", res_hdr_off
+    assert undo_titles(doc) == before_eq
+
     # No-op page_set_style_properties preserves undo and does not warn.
     body.insertString(body.getEnd(), "edit_noop ", False)
     before_noop = undo_titles(doc)
@@ -2133,6 +2148,26 @@ def test_page_tools_warn_when_clearing_undo_uno(ctx, doc):
     assert res_cols["status"] == "ok", res_cols
     assert undo_titles(doc) == ()
     assert res_cols.get("warning") == expected_warning, res_cols
+
+    # Repeating the same 2-column layout preserves undo and does not warn.
+    body.insertString(body.getEnd(), "edit_cols2_noop ", False)
+    before_cols2 = undo_titles(doc)
+    assert before_cols2
+    res_cols_noop = PageSetColumns().execute(tctx, style=name, column_count=2, spacing_mm=5)
+    assert res_cols_noop["status"] == "ok", res_cols_noop
+    assert undo_titles(doc) == before_cols2
+    assert "warning" not in res_cols_noop, res_cols_noop
+
+    # Repeating a 1-column layout (stored as 0 columns by Writer) also preserves undo and does not warn.
+    res_col1 = PageSetColumns().execute(tctx, style=name, column_count=1, spacing_mm=0)
+    assert res_col1["status"] == "ok", res_col1
+    body.insertString(body.getEnd(), "edit_col1_noop ", False)
+    before_col1 = undo_titles(doc)
+    assert before_col1
+    res_col1_noop = PageSetColumns().execute(tctx, style=name, column_count=1, spacing_mm=0)
+    assert res_col1_noop["status"] == "ok", res_col1_noop
+    assert undo_titles(doc) == before_col1
+    assert "warning" not in res_col1_noop, res_col1_noop
 
     # 3. style_clone(family=PageStyles) with header text and prior edit -> clears undo and warns.
     styles = doc.getStyleFamilies().getByName("PageStyles")

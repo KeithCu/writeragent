@@ -1,8 +1,10 @@
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.errors import ToolExecutionError
 from plugin.framework.i18n import _ as tr
 from plugin.tests.testing_utils import DisposedException, TestingFactory
 from plugin.writer import write_report
@@ -132,6 +134,7 @@ def _portion(kind, field=None):
 
 def _paragraph(portions, anchored=()):
     para = MagicMock()
+    para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
     para.createEnumeration.side_effect = lambda: _enum_of(portions)
     para.createContentEnumeration.side_effect = lambda _service: _enum_of(anchored)
     return para
@@ -270,6 +273,7 @@ class _EqualWrapper:
 def test_set_page_style_properties_writes_first_is_shared():
     doc = MagicMock()
     families, page_styles, style = MagicMock(), MagicMock(), MagicMock()
+    style.getPropertyValue.side_effect = lambda prop: True if prop == "HeaderIsOn" else MagicMock()
     doc.getStyleFamilies.return_value = families
     families.getByName.return_value = page_styles
     page_styles.hasByName.return_value = True
@@ -1705,6 +1709,55 @@ def test_page_set_columns_noop_when_spacing_omitted_and_count_matches() -> None:
     style.setPropertyValue.assert_not_called()
 
 
+def test_page_set_columns_noop_when_explicit_spacing_matches() -> None:
+    from plugin.writer.page import PageSetColumns
+
+    def _run(count: int, spacing_mm: float, cols: tuple[Any, ...]) -> tuple[dict[str, Any], MagicMock, MagicMock]:
+        doc = MagicMock()
+        style = MagicMock()
+        text_columns = MagicMock()
+        text_columns.getColumnCount.return_value = len(cols)
+        text_columns.getColumns.return_value = cols
+        style.getPropertyValue.return_value = text_columns
+        doc.getStyleFamilies().getByName().getByName.return_value = style
+        res = PageSetColumns().execute(
+            SimpleNamespace(doc=doc), style="Standard", column_count=count, spacing_mm=spacing_mm
+        )
+        return res, text_columns, style
+
+    # 2 equal columns, twip-equivalent gap (251 and 250 hmm both map to 142 twips): skip write.
+    res, tc, style = _run(
+        2, 5.0, (SimpleNamespace(Width=32767, LeftMargin=0, RightMargin=251), SimpleNamespace(Width=32768, LeftMargin=250, RightMargin=0))
+    )
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 2, "spacing_mm": 5.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    # 1 column with zero margins (or LibreOffice's 0-column representation): skip write even when spacing_mm is passed.
+    res, tc, style = _run(1, 0.0, (SimpleNamespace(Width=65535, LeftMargin=0, RightMargin=0),))
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 1, "spacing_mm": 0.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    res, tc, style = _run(1, 0.0, ())
+    assert res == {"status": "ok", "style_name": "Standard", "column_count": 1, "spacing_mm": 0.0}
+    tc.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()
+
+    # Unequal widths or different gap still write.
+    _, tc_unequal, style_unequal = _run(
+        2, 5.0, (SimpleNamespace(Width=40000, LeftMargin=0, RightMargin=250), SimpleNamespace(Width=25535, LeftMargin=250, RightMargin=0))
+    )
+    tc_unequal.setColumnCount.assert_called_once_with(2)
+    style_unequal.setPropertyValue.assert_called_once()
+
+    _, tc_gap, style_gap = _run(
+        2, 5.0, (SimpleNamespace(Width=32767, LeftMargin=0, RightMargin=350), SimpleNamespace(Width=32768, LeftMargin=350, RightMargin=0))
+    )
+    tc_gap.setColumnCount.assert_called_once_with(2)
+    style_gap.setPropertyValue.assert_called_once()
+
+
 def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
     expected = tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
 
@@ -1762,3 +1815,110 @@ def test_flag_page_style_undo_cleared_and_page_tools_warn() -> None:
     res_cols = PageSetColumns().execute(ctx, style="Standard", column_count=2, spacing_mm=5)
     assert res_cols["status"] == "ok"
     assert res_cols["warning"] == expected
+
+
+def test_page_set_header_footer_text_error_keeps_reason_and_details() -> None:
+    expected = tr(PAGE_STYLE_UNDO_CLEARED_WARNING)
+    undo_stack: list[str] = ["Typing"]
+    style = MagicMock()
+    style.getPropertyValue.side_effect = lambda name: (
+        False if name == "HeaderIsOn" else None if name == "HeaderIsDynamicHeight" else MagicMock()
+    )
+    style.setPropertyValue.side_effect = lambda name, val: undo_stack.clear() if name == "HeaderIsOn" and val else None
+    doc = MagicMock()
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = lambda: tuple(undo_stack)
+    doc.getStyleFamilies().getByName().hasByName.return_value = True
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+
+    with patch("plugin.writer.page.replace_xtext_with_html", side_effect=RuntimeError()):
+        res_empty = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H</p>")
+    assert res_empty["status"] == "error"
+    assert res_empty["code"] == "TOOL_EXECUTION_ERROR"
+    assert res_empty["message"].endswith("RuntimeError")
+    assert res_empty["warning"] == expected
+
+    undo_stack[:] = ["Typing"]
+    with patch(
+        "plugin.writer.page.replace_xtext_with_html",
+        side_effect=ToolExecutionError("refused", code="INVALID_PARAM", details={"x": 1}),
+    ):
+        res_domain = PageSetHeaderFooterText().execute(ctx, style="Standard", region="header", content="<p>H</p>")
+    assert res_domain["status"] == "error"
+    assert res_domain["code"] == "INVALID_PARAM"
+    assert res_domain["details"] == {"x": 1}
+    assert res_domain["message"] == "refused"
+    assert res_domain["warning"] == expected
+
+
+def test_page_set_style_properties_skips_equal_values() -> None:
+    doc = MagicMock()
+    doc.RecordChanges = True
+    style = MagicMock()
+    # 2499 hmm is 25 mm rounded to Writer's internal twips (1417 twips).
+    props = {"LeftMargin": 2499, "IsLandscape": False, "Width": 21000, "Height": 29700}
+    style.getPropertyValue.side_effect = props.__getitem__
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ("Typing",)]
+    ctx = SimpleNamespace(doc=doc)
+
+    res = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25, is_landscape=False)
+    assert res["status"] == "ok"
+    assert res["updated"] == []
+    assert "style_unreviewed" not in res
+    assert "warning" not in res
+    style.setPropertyValue.assert_not_called()
+
+    # A change that moves to the next twip still writes.
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_changed = PageSetStyleProperties().execute(ctx, style="Standard", left_margin_mm=25.02)
+    assert res_changed["status"] == "ok"
+    assert res_changed["updated"] == ["left_margin"]
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 2502)
+
+
+def test_page_set_style_properties_refuses_header_footer_props_when_off() -> None:
+    doc = MagicMock()
+    style = MagicMock()
+    props: dict[str, object] = {"HeaderIsOn": False, "FooterIsOn": False}
+    style.getPropertyValue.side_effect = props.get
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = SimpleNamespace(doc=doc)
+
+    res_hdr = PageSetStyleProperties().execute(ctx, style="Standard", header_height_mm=25)
+    assert res_hdr["status"] == "error"
+    assert "header_height_mm" in res_hdr["message"]
+    assert "header_is_on=true" in res_hdr["message"]
+
+    res_ftr = PageSetStyleProperties().execute(ctx, style="Standard", footer_is_shared=False)
+    assert res_ftr["status"] == "error"
+    assert "footer_is_shared" in res_ftr["message"]
+
+    res_first = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first["status"] == "error"
+    assert "first_is_shared" in res_first["message"]
+
+    style.setPropertyValue.assert_not_called()
+
+    # Mixed call: valid settings still apply, and skipped ones come back in warnings (not warning).
+    doc.getUndoManager().getAllUndoActionTitles.side_effect = [("Typing",), ()]
+    res_mixed = PageSetStyleProperties().execute(
+        ctx, style="Standard", left_margin_mm=30, header_is_on=False, header_height_mm=0
+    )
+    assert res_mixed["status"] == "ok"
+    assert res_mixed["updated"] == ["left_margin"]
+    assert "header_height_mm" in " ".join(res_mixed["warnings"])
+    assert "Nothing was changed" not in " ".join(res_mixed["warnings"])
+    assert "warning" in res_mixed
+    style.setPropertyValue.assert_called_once_with("LeftMargin", 3000)
+
+    # Allowed when enabling the region in the same call.
+    res_enable = PageSetStyleProperties().execute(ctx, style="Standard", header_is_on=True, header_height_mm=25)
+    assert res_enable["status"] == "ok"
+    assert res_enable["updated"] == ["header_is_on", "header_height"]
+
+    # first_is_shared is allowed when either region is on.
+    props["FooterIsOn"] = True
+    res_first_ok = PageSetStyleProperties().execute(ctx, style="Standard", first_is_shared=False)
+    assert res_first_ok["status"] == "ok"
+    assert res_first_ok["updated"] == ["first_is_shared"]

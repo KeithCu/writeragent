@@ -13,6 +13,7 @@ from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer import html_insert, html_replace, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search_normalize import MatchMode
+from plugin.writer.shape_text_search import replace_text_in_shape
 from plugin.tests.testing_utils import DisposedException
 from tests.writer.search_fakes import SampleFakeDoc, sample_apply_replace
 
@@ -522,7 +523,7 @@ def test_shape_replace_leak_is_not_reported_as_replaced():
     ctx.doc.getUndoManager.return_value = undo
 
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=1):
@@ -690,7 +691,7 @@ def test_shape_edit_refuses_without_undo_context():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         res = ApplyDocumentContent().execute(
@@ -702,7 +703,7 @@ def test_shape_edit_refuses_without_undo_context():
     ctx.doc.getUndoManager.return_value.isLocked.return_value = False
     ctx.doc.getUndoManager.return_value.enterUndoContext.side_effect = RuntimeError("no undo")
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         res = ApplyDocumentContent().execute(
@@ -717,7 +718,7 @@ def test_shape_edit_enter_disposed_reraises():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.replace_text_in_shape") as replace:
         with pytest.raises(DocumentDisposedError):
@@ -734,7 +735,7 @@ def test_shape_edit_rolls_back_when_replace_returns_false():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -752,7 +753,7 @@ def test_shape_edit_refuses_when_shape_ref_missing():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=None), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -770,7 +771,7 @@ def test_shape_edit_regex_shares_stripped_pattern():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_ranges_regex_case", return_value=[]), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape) as mock_find_shape, \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]) as mock_find_shape, \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -784,7 +785,7 @@ def test_shape_edit_regex_shares_stripped_pattern():
         ctx.doc, "hel+o  x", use_regex=True, case_sensitive=False
     )
     mock_replace.assert_called_once_with(
-        shape, "hel+o  x", "BAR", case_sensitive=False, use_regex=True, all_matches=False
+        shape, "hel+o  x", "BAR", case_sensitive=False, use_regex=True, all_matches=False, occurrence=0
     )
     assert mock_replace.call_args[0][1] != "hel+o x"
 
@@ -794,7 +795,7 @@ def test_shape_edit_all_matches_reports_count_and_warns_on_markup():
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -809,7 +810,7 @@ def test_shape_edit_all_matches_reports_count_and_warns_on_markup():
     assert res["warnings"][0]["code"] == "SHAPE_FORMATTING_DROPPED"
     assert "delegate_to_subagent domain='shapes'" in res["warnings"][0]["message"]
     mock_replace.assert_called_once_with(
-        shape, "dup", "new", case_sensitive=False, use_regex=False, all_matches=True
+        shape, "dup", "new", case_sensitive=False, use_regex=False, all_matches=True, occurrence=0
     )
 
 
@@ -819,7 +820,7 @@ def test_shape_edit_plain_and_unformatted_content_have_no_warning(content):
     shape = MagicMock()
     shape.Name = "Box"
     with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
-         patch("plugin.writer.shape_text_search.drawing_shape_object_containing", return_value=shape), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
          patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
          patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
          patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
@@ -829,6 +830,197 @@ def test_shape_edit_plain_and_unformatted_content_have_no_warning(content):
 
     assert res["status"] == "ok"
     assert "warnings" not in res
+
+
+def _fake_writer_shape(name: str, text: str):
+    buf = {"s": text}
+
+    class _Cur:
+        def __init__(self):
+            self._start = 0
+            self._end = 0
+
+        def goRight(self, count, expand):
+            if expand:
+                self._end += count
+            else:
+                self._start += count
+                self._end = self._start
+
+        def getString(self):
+            return buf["s"][self._start : self._end]
+
+        def setString(self, value):
+            buf["s"] = buf["s"][: self._start] + value + buf["s"][self._end :]
+
+    xtext = MagicMock()
+    xtext.getString.side_effect = lambda: buf["s"]
+    xtext.createTextCursorByRange.side_effect = lambda _r: _Cur()
+    shape = MagicMock()
+    shape.Name = name
+    shape.getText.return_value = xtext
+    shape.getString.side_effect = lambda: buf["s"]
+    return shape, lambda: buf["s"]
+
+
+def test_shape_edit_occurrence_selects_match_across_shapes_and_checks_bounds():
+    ctx = _edit_ctx()
+    s1, b1 = _fake_writer_shape("Box1", "dup one dup")
+    s2, b2 = _fake_writer_shape("Box2", "dup two")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 2), (s2, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.edit_text_with_undo", side_effect=lambda _d, _t, _r, fn: fn()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        oor = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=7
+        )
+        assert oor["status"] == "error"
+        assert oor["code"] == "OCCURRENCE_OUT_OF_RANGE"
+        assert oor["details"]["count"] == 3
+        assert "occurrence 7 out of range (found 3 match(es), use 0..2)." in oor["message"]
+        assert b1() == "dup one dup"
+        assert b2() == "dup two"
+
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=2
+        )
+
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 1
+    assert res["occurrence"] == 2
+    assert "inside drawing shape 'Box2'" in res["message"]
+    assert b1() == "dup one dup"
+    assert b2() == "NEW two"
+
+
+def test_dry_run_occurrence_oor_on_shape_only_matches():
+    ctx = _edit_ctx()
+    s1, _ = _fake_writer_shape("Box1", "dup one dup")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 2)]), \
+         patch("plugin.writer.shape_text_search.sweep_draw_shape_preview_matches", return_value=[
+             {"location": "shape 'Box1'", "text": "dup"},
+             {"location": "shape 'Box1'", "text": "dup"},
+         ]), \
+         patch("plugin.writer.shape_text_search.sweep_comment_preview_matches", return_value=[]), \
+         patch("plugin.writer.search_miss.build_search_not_found_response", return_value={"message": "not found"}), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        oor = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=2, dry_run=True
+        )
+        ok_in_range = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=1, dry_run=True
+        )
+        ok_before = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", position="before", occurrence=2, dry_run=True
+        )
+
+    assert oor["status"] == "error"
+    assert oor["code"] == "OCCURRENCE_OUT_OF_RANGE"
+    assert oor["details"]["count"] == 2
+    assert oor["details"]["replaceable_count"] == 0
+    assert ok_in_range["status"] == "ok"
+    assert ok_before["status"] == "ok"
+
+
+def test_shape_edit_occurrence_failure_names_targeted_shape():
+    ctx = _edit_ctx()
+    s1 = MagicMock()
+    s1.Name = "Box1"
+    s2 = MagicMock()
+    s2.Name = "Box2"
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 2), (s2, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", return_value=0) as mock_replace:
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", occurrence=2
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "SHAPE_TEXT_NEEDS_DELEGATION"
+    assert "'Box2'" in res["message"]
+    mock_replace.assert_called_once_with(
+        s2, "dup", "NEW", case_sensitive=False, use_regex=False, all_matches=False, occurrence=0
+    )
+
+
+def test_shape_edit_all_matches_replaces_across_shapes_in_one_undo_context():
+    ctx = _edit_ctx()
+    mgr = ctx.doc.getUndoManager.return_value
+    mgr.isLocked.return_value = False
+    s1, b1 = _fake_writer_shape("Box1", "dup one dup")
+    s2, b2 = _fake_writer_shape("Box2", "dup two")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 2), (s2, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.edit_text_with_undo", side_effect=lambda _d, _t, _r, fn: fn()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", all_matches=True
+        )
+
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 3
+    assert "Replaced 3 occurrences across 2 drawing shapes ('Box1', 'Box2')" in res["message"]
+    assert b1() == "NEW one NEW"
+    assert b2() == "NEW two"
+    mgr.enterUndoContext.assert_called_once()
+    mgr.leaveUndoContext.assert_called_once()
+
+
+def test_shape_edit_all_matches_reports_skipped_shapes():
+    ctx = _edit_ctx()
+    s1, b1 = _fake_writer_shape("Box1", "dup one")
+    s2, b2 = _fake_writer_shape("Box2", "dup two")
+
+    def _replace_one_shape(shape, old, new, **kwargs):
+        if shape is s2:
+            return 0
+        return replace_text_in_shape(shape, old, new, **kwargs)
+
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(s1, 1), (s2, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.edit_text_with_undo", side_effect=lambda _d, _t, _r, fn: fn()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
+         patch("plugin.writer.apply_document_content.replace_text_in_shape", side_effect=_replace_one_shape):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", all_matches=True
+        )
+
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 1
+    assert "inside drawing shape 'Box1'" in res["message"]
+    assert "'Box2'" in res["message"]
+    assert "could not be replaced" in res["message"]
+    assert b1() == "NEW one"
+    assert b2() == "dup two"
+
+
+@pytest.mark.parametrize("position", ["before", "after"])
+def test_insert_next_to_shape_only_match_leaves_shape_text_unchanged(position):
+    ctx = _edit_ctx()
+    shape, text = _fake_writer_shape("Box1", "one dup two")
+    with patch("plugin.writer.search_find.find_literal_ranges", return_value=([], MatchMode(False, False))), \
+         patch("plugin.writer.shape_text_search.matching_draw_shapes", return_value=[(shape, 1)]), \
+         patch("plugin.writer.apply_document_content._capture_writer_shape_ref", return_value=MagicMock()), \
+         patch("plugin.writer.apply_document_content.edit_text_with_undo", side_effect=lambda _d, _t, _r, fn: fn()), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="dup", content="NEW", position=position
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "SHAPE_TEXT_NEEDS_DELEGATION"
+    assert text() == "one dup two"
 
 
 def test_all_matches_failure_keeps_a_code_and_reraises_disposed():

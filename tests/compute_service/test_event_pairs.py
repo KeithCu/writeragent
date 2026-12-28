@@ -50,13 +50,15 @@ from tests.harness.compute_events import (
 from tests.harness.compute_sim import (
     DirectSheetTransport,
     FakeWorker,
-    OrderRun,
     SheetClient,
     assert_clean_shutdown,
+    simulated_service,
+)
+from tests.harness.order_runs import (
+    OrderRun,
     format_order_diagnostics,
     planted,
     run_orders,
-    simulated_service,
 )
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 

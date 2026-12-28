@@ -75,6 +75,7 @@ from plugin.framework.queue_executor import (
 )
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled, send_scope
 from plugin.framework.uno_context import get_toolkit
+from plugin.framework.uno_listeners import ListenerBoundary
 
 if TYPE_CHECKING:
     from plugin.framework.send_cancellation import SendCancellation
@@ -783,7 +784,7 @@ class _EventDrain:
             if items:
                 try:
                     _process_batch(state, items, self._cancel, self._flush_pending)
-                except Exception as exc:
+                except (Exception, ListenerBoundary) as exc:
                     log.exception("run_stream_drain_loop batch processing failed")
                     state.outcome.done = True
                     state.outcome.reason = "error"
@@ -813,7 +814,7 @@ class _EventDrain:
             else:
                 self._immediate_streak += 1
                 self._schedule_next()
-        except Exception as exc:
+        except (Exception, ListenerBoundary) as exc:
             log.exception("event drain slice failed")
             self._fail(exc)
 

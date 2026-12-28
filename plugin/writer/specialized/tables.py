@@ -17,7 +17,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import TableFormulaRefresh, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -690,8 +690,9 @@ class TableSetCell(ToolWriterTableBase):
         "Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). "
         "Writer: the new text keeps the character formatting of the text it replaces, writing the "
         "cell's current text changes nothing, and the write is recorded as a tracked change while "
-        "Track Changes or review mode is on. With Track Changes off, a cell holding a formula or a "
-        "number value becomes plain text (the formula is removed). A cell that hosts a nested table "
+        "Track Changes or review mode is on. With Track Changes off, a number cell whose new text "
+        "matches its own number format keeps that format and value; a formula cell or non-matching "
+        "text becomes plain text (the formula is removed, and Undo restores it). A cell that hosts a nested table "
         "keeps that table and rewrites only the host paragraphs; edit the nested table by its own name."
     )
     is_mutation: bool | None = True
@@ -828,10 +829,14 @@ class TableSetCell(ToolWriterTableBase):
                     # Last, so any refusal above leaves the undo stack, Redo, and fields alone.
                     refresh.before_write()
 
-                # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
-                # in-place replace would keep them, and Writer would recompute the cell text over
-                # the edit.
-                if is_value_or_formula_cell(cell):
+                # SwXCell::setString clears the formula and value; an in-place replace would keep
+                # them and Writer would recompute the cell text over the edit. CellValueBackup
+                # keeps a matching VALUE cell's NumberFormat and restores VALUE/FORMULA on Undo.
+                if (
+                    backup := CellValueBackup.capture(
+                        ctx.doc, cell, table_name=name, cell_name=cell_name
+                    )
+                ) is not None:
                     guard_value_or_formula_cell(
                         ctx.doc,
                         cell,
@@ -839,8 +844,16 @@ class TableSetCell(ToolWriterTableBase):
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
                     _before_write([cell])
-                    session.record_mutation(lambda: cell.setString(normalized_new))
-                    return write_report.FORMATTING_RESET, recording
+
+                    def _write_value_cell() -> bool:
+                        backup.record_undo()
+                        return backup.write(uno_ctx, cell, normalized_new)
+
+                    kept_value = session.record_mutation(_write_value_cell)
+                    return (
+                        write_report.FORMATTING_KEPT if kept_value else write_report.FORMATTING_RESET,
+                        recording,
+                    )
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
                         session,
@@ -1015,8 +1028,11 @@ class ManageTableStructure(ToolWriterTableBase):
             if insert:
                 # While recording, SwTable::InsertRow_ (sw/source/core/doc/tblrwcl.cxx) and NewInsertCol
                 # (sw/source/core/table/swnewtable.cxx) record the new band as a tracked insertion,
-                # with a U+200D dummy character in its cells.
+                # with a U+200D dummy character in its cells. Both tracked and untracked inserts call
+                # SetFieldsDirty(true) (SwDoc::InsertRow / InsertCol, ndtbl.cxx).
+                zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
                 _unused, tracked = record_write(ctx.doc, uno_ctx, lambda: edit_table_band(band, action, idx, axis_arg))
+                formula_warnings.extend(zero_guard.warnings())
             else:
                 band_cells = [table.getCellByName(n) for n in band_names]
                 struck_before = struck_delete_count(ctx.doc, band_cells)
@@ -1025,7 +1041,10 @@ class ManageTableStructure(ToolWriterTableBase):
                 # sw/source/core/fields/cellfml.cxx). Tracked deletes leave the band
                 # in place, so formulas stay valid until Accept.
 
+                formula_state: BandDeleteFormulaState | None = None
+
                 def _apply() -> bool:
+                    nonlocal formula_state
                     if uno_read(lambda: is_recording_changes(ctx.doc), False):
                         delete_band_tracked(ctx.doc, uno_ctx, table, name, axis_arg, idx)
                         return True
@@ -1052,7 +1071,19 @@ class ManageTableStructure(ToolWriterTableBase):
                     return False
 
                 undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
-                tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                try:
+                    tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                except (RollbackFailedError, UndoContextLeakError):
+                    raise
+                except ToolExecutionError as exc:
+                    zeroed = warnings_after_refused_band_delete(formula_state)
+                    if zeroed:
+                        raise ToolExecutionError(
+                            "%s %s" % (exc.message, " ".join(zeroed)),
+                            code=exc.code,
+                            details=exc.details,
+                        ) from exc
+                    raise
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1069,7 +1100,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 flag_tracked(result)
             if insert:
                 append_warnings(result, band_insert_formula_notes(ctx.doc, table, name, axis_arg, idx))
-            elif formula_warnings:
+            if formula_warnings:
                 append_warnings(result, formula_warnings)
             return result
         except ValueError as ve:
@@ -1139,6 +1170,7 @@ class TableMergeCells(ToolWriterTableBase):
         # createCursorByCellName raises a bare RuntimeException on a name that is not a real cell
         # (e.g. lower-case 'a1'), so both corners are resolved against getCellNames() first.
         cursor = table.createCursorByCellName(first)
+        zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
         # SwDoc::MergeTable sets RedlineFlags::Ignore (sw/source/core/docnode/ndtbl.cxx), so merges
         # are never recorded as tracked changes; this is not wrapped in record_write.
         # mergeRange returns False on a DDE table or an old-model table whose block LibreOffice rejects.
@@ -1156,6 +1188,7 @@ class TableMergeCells(ToolWriterTableBase):
             _("LibreOffice cannot record merging table cells as a tracked change, so the cells were merged directly "
               "and rejecting changes does not split them again (Ctrl+Z undoes it). Tell the user."),
         )
+        append_warnings(result, zero_guard.warnings())
         return result
 
 
@@ -1209,6 +1242,7 @@ class TableSplitCell(ToolWriterTableBase):
         if (lock := edit_lock(ctx.doc, table.getCellByName(cell_name), cells=(cell_name,), table=table)) is not None:
             return lock.error()
         cursor = table.createCursorByCellName(cell_name)
+        zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
         # Count is the number of new cells, and Horizontal=True adds horizontal dividing lines
         # (more rows): SwXTextTableCursor::splitRange passes !Horizontal as bVert to SwDoc::SplitTable.
         # While recording, a split into rows of a new-model table goes through SwTable::NewSplitRow ->
@@ -1235,6 +1269,7 @@ class TableSplitCell(ToolWriterTableBase):
                 _("LibreOffice records splitting a table cell into rows but not into columns, so this split "
                   "was made directly and rejecting changes does not undo it (Ctrl+Z does). Tell the user."),
             )
+        append_warnings(result, zero_guard.warnings())
         return result
 
 
@@ -1355,6 +1390,7 @@ class TableInsert(ToolWriterTableBase):
                 created_name = uno_read(lambda: str(table.getName()), "")
 
             uno_ctx = resolve_uno_context(ctx)
+            zero_guard = WordTotalsZeroGuard.capture(doc)
             _unused, recording = record_write(doc, uno_ctx, _apply)
 
             res: dict[str, Any] = {
@@ -1368,6 +1404,7 @@ class TableInsert(ToolWriterTableBase):
             }
             if recording:
                 flag_tracked(res)
+            append_warnings(res, zero_guard.warnings())
             return res
         except ValueError as ve:
             return self._tool_error(str(ve))
@@ -1404,6 +1441,7 @@ class TableDelete(ToolWriterTableBase):
             nesting = nesting_for(ctx.doc, table, name)
             uno_ctx = resolve_uno_context(ctx)
             struck_before = struck_delete_count(ctx.doc, [table.getCellByName(n) for n in writer_named_cells(table)])
+            zero_guard = WordTotalsZeroGuard.capture(ctx.doc, exclude_table=name)
 
             def _apply() -> bool:
                 # In review mode the wrapper below has just turned change tracking on; a user
@@ -1426,6 +1464,10 @@ class TableDelete(ToolWriterTableBase):
                     "struck through, until the user accepts the change."
                 )
                 flag_tracked(result)
+            else:
+                # Untracked DelTable calls SetFieldsDirty(true) (sw/source/core/docnode/ndtbl.cxx);
+                # a tracked delete strikes cells in place without dirtying fields.
+                append_warnings(result, zero_guard.warnings())
             return result
         except ValueError as ve:
             return self._tool_error(str(ve))

@@ -134,7 +134,9 @@ class WriteReport:
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
     paragraph because the content was block-level. ``added_content`` is internal (not
     reported): False when the import added nothing (e.g. ``<p></p>``), so
-    ``_replace_whole_paragraphs`` keeps the emptied paragraph. ``links_retargeted`` counts
+    ``_replace_whole_paragraphs`` keeps the emptied paragraph. ``kept_table_tail`` is internal
+    (not reported): True when ``drop_leftover_paragraph`` kept the leftover empty paragraph as
+    the last paragraph of the text after a table. ``links_retargeted`` counts
     outline hyperlinks updated after a heading rename, and ``stale_links`` maps
     each ``|outline`` URL still naming an old title to its reason. ``tables_added``
     is internal (not reported): tables the import added, or None when not measured.
@@ -165,6 +167,7 @@ class WriteReport:
     math: list[dict[str, Any]] = field(default_factory=list)
     snapped_to_paragraph: bool = False
     added_content: bool = True
+    kept_table_tail: bool = False
     links_retargeted: int = 0
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     duplicate_bookmarks: list[str] = field(default_factory=list)

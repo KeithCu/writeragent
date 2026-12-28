@@ -802,6 +802,13 @@ def _summarizer_user_body(
     return body
 
 
+def _summarizer_prompt_tokens(user_body: str) -> int:
+    return (
+        estimate_message_tokens({"role": "system", "content": SUMMARIZATION_SYSTEM_PROMPT})
+        + estimate_tokens_rough(user_body)
+    )
+
+
 def _next_summary_chunk(
     lines: list[str],
     start: int,
@@ -813,13 +820,7 @@ def _next_summary_chunk(
 ) -> tuple[str, int] | None:
     def fits(text: str) -> bool:
         body = _summarizer_user_body(text, previous_summary, focus=focus)
-        tokens = (
-            estimate_message_tokens({"role": "system", "content": SUMMARIZATION_SYSTEM_PROMPT})
-            + estimate_tokens_rough(body)
-            + max_out
-            + gen_reserve(window)
-        )
-        return tokens <= window
+        return _summarizer_prompt_tokens(body) + max_out + gen_reserve(window) <= window
 
     first_line = lines[start]
     if not fits(first_line):
@@ -915,7 +916,10 @@ def _summarize_bounded(
         user_body = _summarizer_user_body(chunk_text, running, focus=focus)
 
         # Reasoning models may burn max_tokens on thinking and return empty content.
-        retry_cap = min(max(max_out * 2, 2048), 8192, window)
+        # The chunk is packed for max_out only, so a larger retry must fit in what
+        # is left; servers such as vLLM reject prompt + max_tokens over the window.
+        room = window - gen_reserve(window) - _summarizer_prompt_tokens(user_body)
+        retry_cap = min(max(max_out * 2, 2048), 8192, room)
         attempt_outs = (max_out, retry_cap) if retry_cap > max_out else (max_out,)
 
         content = ""
@@ -941,7 +945,8 @@ def _summarize_bounded(
                 break
             if attempt_idx + 1 >= len(attempt_outs):
                 log.warning(
-                    "Compaction failed: summarizer still empty after retry (finish_reason=%s, max_out=%s, tool_calls=%s)",
+                    "Compaction failed: summarizer reply empty (attempts=%d, finish_reason=%s, max_out=%s, tool_calls=%s)",
+                    attempt_idx + 1,
                     finish_reason,
                     max_tokens_out,
                     bool(result.get("tool_calls")),

@@ -824,6 +824,7 @@ UNIT_PARA_PROPERTIES = {
 
 _TYPED_SEQUENCE_PROPS = {
     "ParaTabStops": "[]com.sun.star.style.TabStop",
+    "ParaStyleConditions": "[]com.sun.star.beans.NamedValue",
     "CharInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
     "ParaInteropGrabBag": "[]com.sun.star.beans.PropertyValue",
     "ListAutoFormat": "[]com.sun.star.beans.NamedValue",
@@ -843,8 +844,9 @@ def set_para_props(target: Any, props: Mapping[str, Any]) -> None:
     Sequence-typed properties in ``_TYPED_SEQUENCE_PROPS`` (``ParaTabStops`` as ``[]TabStop``
     for ``SvxTabStopItem::PutValue`` in ``editeng/source/items/paraitem.cxx``,
     ``CharInteropGrabBag`` / ``ParaInteropGrabBag`` as ``[]PropertyValue``, and
-    ``ListAutoFormat`` as ``[]NamedValue``) are wrapped with ``uno_any`` because Writer rejects
-    an untyped ``[]any``. ``uno.invoke`` keeps the nested ``uno.Any`` typed before LibreOffice 26.8.
+    ``ParaStyleConditions`` / ``ListAutoFormat`` as ``[]NamedValue``) are wrapped with
+    ``uno_any`` because Writer rejects an untyped ``[]any``. ``uno.invoke`` keeps the
+    nested ``uno.Any`` typed before LibreOffice 26.8.
     """
     if not props:
         return
@@ -2365,3 +2367,85 @@ def keep_style_alive(style: Any) -> None:
     """
     if style is not None:
         _STYLE_KEEPALIVE.append(style)
+
+
+def anchored_shapes(text_obj: Any) -> Iterator[Any]:
+    """Yield the real (master) anchored objects listed in *text_obj*, never ``SwDrawVirtObj`` copies.
+
+    ``SwXParagraph::createContentEnumeration`` collects ``AT_PARAGRAPH`` objects and
+    ``SwXTextPortion`` (``Frame``) collects ``AT_CHARACTER`` and ``AS_CHARACTER`` objects
+    (``CollectFrameAtNode``, ``sw/source/core/unocore/unoobj2.cxx``;
+    ``sw/source/core/unocore/unoportenum.cxx:328, 925-937``). Both convert through
+    ``FrameClientToXTextContent`` (``sw/source/core/unocore/unoobj2.cxx:1835-1850``),
+    which queries ``SwDrawContact`` with ``sw::FindSdrObjectHint`` and always returns
+    ``GetMaster()`` (``sw/source/core/draw/dcontact.cxx:422-424``). Tables are skipped:
+    a shape in a cell has the cell as its anchor text. ``iter_portions`` flattens
+    ``ContentControl``, ``InContentMetadata``, and ``MetadataField`` containers.
+    """
+    for para in iter_elements(text_obj.createEnumeration()):
+        if not supports_service(para, PARAGRAPH_SERVICE):
+            continue
+        yield from iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent"))
+        for portion, kind in iter_portions(para.createEnumeration()):
+            if kind == "Frame":
+                yield from iter_elements(portion.createContentEnumeration("com.sun.star.text.TextContent"))
+
+
+def writer_copy_anchor_text(shape: Any) -> Any | None:
+    """Return *shape*'s anchor ``XText`` when it can spawn per-page layout copies, else ``None``.
+
+    ``SwDrawContact::ConnectToLayout`` (``sw/source/core/draw/dcontact.cxx:1938-1944``)
+    skips follow frames, so page-anchored shapes, body-text paragraphs, and inactive
+    (stashed) headers/footers never have ``SwDrawVirtObj`` copies. Shapes in a repeated
+    table heading row have ``SwXCell`` as their anchor text and do get copies.
+    """
+    anchor_type = uno_read(lambda: shape.getPropertyValue("AnchorType"), None)
+    if anchor_type is None or anchor_type.value == "AT_PAGE":
+        return None
+    anchor = uno_read(lambda: shape.getAnchor(), None)
+    if anchor is None:
+        return None
+    anchor_text = uno_read(lambda: anchor.getText(), None)
+    if anchor_text is None:
+        return None
+    if uno_read(lambda: anchor_text.getImplementationName(), "") == "SwXBodyText":
+        return None
+    return anchor_text
+
+
+def writer_copied_masters(
+    shape: Any,
+    anchor_text: Any,
+    cache: list[tuple[Any, list[Any]]],
+) -> list[Any]:
+    """Return the real shapes *shape* may be a layout copy of; empty when *shape* is real.
+
+    A shape counts as a copy only when *anchor_text* does not list it but does list a shape
+    with the same name and shape type. A shape the walk misses altogether therefore stays
+    visible and editable under its own slot. A failed walk caches no masters so every shape
+    stays visible; disposal is re-raised.
+    """
+    masters = next((cached for text, cached in cache if uno_same(text, anchor_text)), None)
+    if masters is None:
+        try:
+            masters = list(anchored_shapes(anchor_text))
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            log.debug("Failed to list anchored objects", exc_info=True)
+            masters = []
+        cache.append((anchor_text, masters))
+    if any(uno_same(shape, m) for m in masters):
+        return []
+    name = uno_read(lambda: str(shape.getName() or ""), "")
+    shape_type = uno_read(lambda: str(shape.getShapeType()), "")
+    return [
+        m for m in masters
+        if uno_read(lambda: str(m.getName() or ""), "") == name
+        and uno_read(lambda: str(m.getShapeType()), "") == shape_type
+    ]
+
+
+def is_writer_layout_copy(shape: Any, cache: list[tuple[Any, list[Any]]]) -> bool:
+    """True when *shape* is a Writer ``SwDrawVirtObj`` per-page layout copy."""
+    anchor_text = writer_copy_anchor_text(shape)
+    return anchor_text is not None and bool(writer_copied_masters(shape, anchor_text, cache))

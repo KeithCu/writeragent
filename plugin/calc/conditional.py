@@ -115,6 +115,21 @@ def _sheet_formats_on(cell_range: Any) -> list[Any]:
     ]
 
 
+def _addr_cell_count(addr: Any) -> int:
+    return (addr.EndColumn - addr.StartColumn + 1) * (addr.EndRow - addr.StartRow + 1)
+
+
+def _sheet_formats_covering(cell_range: Any) -> list[Any]:
+    """Return ``sheet.ConditionalFormats`` entries whose ``Range`` covers all of *cell_range*."""
+    addr = cell_range.getRangeAddress()
+    target_cells = _addr_cell_count(addr)
+    return [
+        fmt
+        for fmt in _sheet_formats_on(cell_range)
+        if sum(_addr_cell_count(a) for a in fmt.getPropertyValue("Range").queryIntersection(addr).getRangeAddresses()) == target_cells
+    ]
+
+
 def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
     """Comparable tuple of classic rules in a sheet-level ``ConditionalFormat``.
 
@@ -409,6 +424,18 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
         formats = _read_conditional_format(cell_range)
 
         if index is not None:
+            # ScCellRangesBase::GetOnePropertyValue (sc/source/ui/unoobj/cellsuno.cxx:2406-2412)
+            # returns only rIndex[0] when a range is uniformly covered by multiple formats,
+            # while SetOnePropertyValue (cellsuno.cxx:2233-2240) strips all of them.
+            # Require full coverage rather than mere overlap because handleOneRange
+            # (sc/source/core/tool/rangelst.cxx:551-577) trims overwritten top rows to
+            # nDeleteRow1+1, leaving stale entries that still touch the overwritten range;
+            # a sub-range wholly inside those stale rows is still refused because both entries cover it.
+            if len(_sheet_formats_covering(cell_range)) > 1:
+                return self._tool_error(
+                    f"Multiple conditional formats cover {range_str}; cannot remove a single rule by index.",
+                    code="INVALID_PARAM",
+                )
             if formats is None or formats.getCount() == 0:
                 return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
             if 0 <= index < formats.getCount():

@@ -49,13 +49,15 @@ from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     DirectSheetTransport,
     FakeWorker,
-    OrderFailure,
-    OrderRun,
     SheetClient,
     assert_clean_shutdown,
+    simulated_service,
+)
+from tests.harness.order_runs import (
+    OrderFailure,
+    OrderRun,
     planted,
     run_orders,
-    simulated_service,
 )
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 from tests.harness.vhs_budget import vhs_max_examples

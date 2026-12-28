@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -869,3 +870,47 @@ def test_deleted_by_the_edit_walks_enclosing_text_frames():
         td_cls.return_value.removes_anchored.return_value = False
         assert image_placeholders._deleted_by_the_edit(_model_recording(), pic_in_page_box, "Logo") is False
         table_deleted.assert_not_called()
+
+
+def test_draw_shapes_by_id_skips_writer_layout_copies():
+    from plugin.doc import text_helpers
+    from plugin.writer import image_placeholders
+
+    header = MagicMock()
+    header.getImplementationName.return_value = "SwXHeadFootText"
+
+    def _shape(name, shape_type="com.sun.star.drawing.RectangleShape", anchor_type="AT_PARAGRAPH"):
+        s = MagicMock()
+        s.getName.return_value = name
+        s.getShapeType.return_value = shape_type
+        s.getPropertyValue.side_effect = lambda prop: SimpleNamespace(value=anchor_type) if prop == "AnchorType" else None
+        s.getAnchor.return_value.getText.return_value = header
+        return s
+
+    copy_1, copy_2, master = _shape("Logo"), _shape("Logo"), _shape("Logo")
+    twin_a_copy, twin_a, twin_b_copy, twin_b = _shape("Twin"), _shape("Twin"), _shape("Twin"), _shape("Twin")
+    frame_obj = _shape("HFrame", shape_type="FrameShape")
+    raw = [copy_1, copy_2, master, twin_a_copy, twin_a, twin_b_copy, twin_b, frame_obj, frame_obj]
+
+    model = MagicMock()
+    page = model.getDrawPage.return_value
+    page.getCount.return_value = len(raw)
+    page.getByIndex.side_effect = lambda idx: raw[idx]
+
+    with (
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", return_value=[master, twin_a, twin_b, frame_obj]) as anchored,
+    ):
+        found = image_placeholders._draw_shapes_by_id(model)
+        assert found["Logo"] == [("Logo", master)]
+        assert found["Twin"] == [("Twin", twin_a), ("Twin", twin_b)]
+        assert "HFrame" not in found
+        assert anchored.call_count == 1
+
+    # A failed anchor walk fails open and keeps the shapes.
+    with (
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", side_effect=RuntimeError("boom")),
+    ):
+        kept = image_placeholders._draw_shapes_by_id(model)
+        assert kept["Logo"] == [("Logo", copy_1), ("Logo", copy_2), ("Logo", master)]

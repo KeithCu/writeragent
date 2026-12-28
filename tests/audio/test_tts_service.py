@@ -1515,7 +1515,7 @@ def test_speak_text_async_clears_active_when_worker_fails_to_start():
              patch("plugin.audio.tts_service.run_in_background", side_effect=_fake_run_in_background):
             with pytest.raises(RuntimeError, match="no thread"):
                 speak_text_async("Hello", on_complete=_done)
-        assert not on_complete_called
+        assert on_complete_called
         assert is_speaking() is False
     finally:
         stop_speech()
@@ -1920,6 +1920,47 @@ def test_speak_text_async_on_complete_fires_when_worker_raises():
             assert completed.wait(timeout=2.0), "on_complete did not fire after worker error"
             assert is_speaking() is False
     finally:
+        stop_speech()
+        for h in handles:
+            h.join(timeout=2.0)
+
+
+def test_speak_text_async_on_complete_fires_when_speech_is_stopped():
+    """Stop cuts playback off; on_complete still runs so the sidebar can grey Stop."""
+
+    def _cfg(key, default=None):
+        return {
+            "audio.tts_enabled": True,
+            "audio.tts_provider": "system",
+            "audio.tts_speed": 1.0,
+        }.get(key, default)
+
+    started = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+    handles: list[BackgroundHandle] = []
+    real_bg = tts.run_in_background
+
+    def _block(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        assert release.wait(timeout=2.0)
+
+    def _tracking_bg(fn, *args, **kwargs):
+        handle = real_bg(fn, *args, **kwargs)
+        handles.append(handle)
+        return handle
+
+    try:
+        with patch("plugin.framework.config.get_config", side_effect=_cfg), \
+             patch("plugin.audio.tts_service._speak_system", side_effect=_block), \
+             patch("plugin.audio.tts_service.run_in_background", side_effect=_tracking_bg):
+            speak_text_async("hello", on_complete=completed.set)
+            assert started.wait(timeout=2.0), "speech worker did not start"
+            stop_speech()
+            release.set()
+            assert completed.wait(timeout=2.0), "on_complete did not fire after Stop"
+    finally:
+        release.set()
         stop_speech()
         for h in handles:
             h.join(timeout=2.0)

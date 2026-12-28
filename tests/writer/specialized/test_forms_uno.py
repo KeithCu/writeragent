@@ -24,6 +24,7 @@ from com.sun.star.table.CellContentType import EMPTY, TEXT
 
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
 from plugin.app import get_tools
+from plugin.doc.compound_undo import UndoLock
 from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, with_native_doc
@@ -667,20 +668,113 @@ def test_calc_form_create_then_undo_uno(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_calc_form_generate_then_undo_restores_cell_uno(ctx, doc):
     tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
     content = (
         "<p>Name:</p>{FIELD:control='text',name='nm'}"
         "<p>Agree</p>{FIELD:control='checkbox',name='ag',label='Yes'}"
     )
     res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
+    assert "warnings" not in res
     assert _calc_a1(doc) == "Name: Agree "
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
+    assert page.Forms.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
+
+    um.redo()
+    assert _calc_a1(doc) == "Name: Agree "
+    assert page.getCount() == 2
+    assert page.Forms.getCount() == 1
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_generate_existing_form_non_text_cell_undo_uno(ctx, doc):
+    """With an existing form and a number or formula cell, one Undo removes the generated controls and keeps the user's edit."""
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    sheet = doc.getCurrentController().ActiveSheet
+    page = sheet.getDrawPage()
+    um = doc.getUndoManager()
+
+    assert get_tools().get("form_create_control").execute(tctx, control="text", name="seed")["status"] == "ok"
+
+    a1 = sheet.getCellByPosition(0, 0)
+    b2 = sheet.getCellByPosition(1, 1)
+    for label, setup, expected_type, expected_val in (
+        ("number", lambda c: c.setValue(42.0), "VALUE", 42.0),
+        ("formula", lambda c: c.setFormula("=1+2"), "FORMULA", 3.0),
+    ):
+        um.clear()
+        setup(a1)
+        b2.setString(f"user_{label}")
+        doc.getCurrentController().select(a1)
+        titles_before = um.getAllUndoActionTitles()
+        count_before = page.getCount()
+
+        res = FormGenerate()._process_form_content(
+            tctx,
+            f"<p>Lbl</p>{{FIELD:control='text',name='gen_{label}'}}",
+        )
+        assert res["status"] == "ok", res
+        assert "warnings" not in res
+        assert page.getCount() == count_before + 1
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert um.getAllUndoActionTitles() == ("WriterAgent: Form Generate",) + titles_before
+
+        um.undo()
+        assert page.getCount() == count_before
+        assert b2.getString() == f"user_{label}"
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert um.getAllUndoActionTitles() == titles_before
+
+        um.redo()
+        assert page.getCount() == count_before + 1
+        assert a1.getType().value == expected_type
+        assert a1.getValue() == expected_val
+        assert b2.getString() == f"user_{label}"
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_form_generate_undo_after_merged_cell_write_uno(ctx, doc):
+    """A cell write merged into form_generate's undo step (as a deferred spill does) must not crash Undo/Redo."""
+    tctx = ToolContext(doc, ctx, "calc", {}, "test")
+    sheet = doc.getCurrentController().ActiveSheet
+    page = sheet.getDrawPage()
+    um = doc.getUndoManager()
+    a1 = sheet.getCellByPosition(0, 0)
+    d1 = sheet.getCellByPosition(3, 0)
+
+    res = FormGenerate()._process_form_content(tctx, "<p>A</p>{FIELD:control='text',name='n1'}")
+    assert res["status"] == "ok", res
+    with UndoLock(doc, hide=True):
+        d1.setString("spilled")
+
+    assert page.getCount() == 1
+    assert a1.getString() == "A "
+    assert d1.getString() == "spilled"
+
+    for _idx in range(2):
+        um.undo()
+        assert page.getCount() == 0
+        assert a1.getString() == ""
+        assert d1.getString() == ""
+        assert um.getAllRedoActionTitles() == ("WriterAgent: Form Generate",)
+
+        um.redo()
+        assert page.getCount() == 1
+        assert a1.getString() == "A "
+        assert d1.getString() == "spilled"
 
 
 @native_test
@@ -719,18 +813,22 @@ def test_calc_form_generate_unnamed_controls_then_undo_uno(ctx, doc):
     )
     res = FormGenerate()._process_form_content(tctx, content)
     assert res["status"] == "ok", res
-    assert res["warnings"]
+    assert "warnings" not in res
     assert _calc_a1(doc) == "A B "
+    page = doc.getCurrentController().ActiveSheet.getDrawPage()
+    assert page.getCount() == 2
 
     um = doc.getUndoManager()
     um.undo()
 
     assert _calc_a1(doc) == ""
+    assert page.getCount() == 0
     assert um.getAllUndoActionTitles() == ()
     assert len(um.getAllRedoActionTitles()) == 1
 
     um.redo()
     assert _calc_a1(doc) == "A B "
+    assert page.getCount() == 2
 
 
 @native_test

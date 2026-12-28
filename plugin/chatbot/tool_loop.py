@@ -53,6 +53,7 @@ from plugin.framework.client.model_fetcher import (
     set_native_vision_support,
 )
 from plugin.chatbot.config_ui_helpers import sync_sidebar_text_model
+from plugin.chatbot.panel_voice import format_transcription_error
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
@@ -90,6 +91,7 @@ from plugin.chatbot.tool_loop_actions import (
 )
 
 from plugin.chatbot.tool_loop_state import (
+    SendOutcome,
     ToolLoopState,
     ToolLoopEvent,
     EventKind,
@@ -302,11 +304,6 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     Runs in a later drain slice via ``_handle_stream_error``. ``PanelVoiceController``
     already cleaned up the temp WAV and ``_stt_inflight`` before enqueueing *result*.
     """
-    if result.error is not None:
-        log.warning("STT fallback after native-audio error failed", exc_info=result.error)
-        host._append_response("\n" + _("[Transcription error: {0}]").format(str(result.error)) + "\n")
-        return StreamErrorOutcome.END
-
     turn = running_turn(host)
     if turn is None:
         return StreamErrorOutcome.END
@@ -314,13 +311,15 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     assert turn_session is not None
 
     transcript = result.transcript
-    if not (transcript or "").strip():
-        # Empty STT must not spawn a blank chat POST. The drain keeps running
-        # only when on_error returns SPAWNED (a replacement worker was spawned).
-        # Empty speech spawns nothing and posts no STREAM_DONE, so returning
-        # SPAWNED would leave the sidebar on Stop; END finishes this turn
-        # without showing a second API error.
-        banner_text = _("[No speech detected.]")
+    if result.error is not None or not (transcript or "").strip():
+        if result.error is not None:
+            log.warning("STT fallback after native-audio error failed", exc_info=result.error)
+            banner_text = format_transcription_error(result.error)
+            outcome: SendOutcome | None = "error"
+        else:
+            # Empty STT must not spawn a blank chat POST.
+            banner_text = _("[No speech detected.]")
+            outcome = None
         partial = turn.take_open_text(host)
         host._append_response("\n" + banner_text + "\n")
         # The user row is already stored and needs an assistant reply; combine
@@ -328,7 +327,11 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
         # keep the fallback notice too.
         stored = "%s\n%s" % (partial, banner_text) if partial else banner_text
         persist_assistant_on_turn(host, content=stored)
-        assign_send_outcome(host, None)
+        assign_send_outcome(host, outcome)
+        # The drain keeps running only when on_error returns SPAWNED. Neither
+        # empty speech nor a transcription error spawns a worker or posts
+        # STREAM_DONE, so SPAWNED would leave the sidebar on Stop; END finishes
+        # the turn without showing a second API error.
         return StreamErrorOutcome.END
 
     # Start half checked both; neither is cleared on a live turn.
@@ -336,12 +339,19 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
     assert retry_q is not None and turn.active_client is not None
 
     combined = (turn.active_query_text + "\n" + transcript).strip() if turn.active_query_text else transcript
-    if turn_session.messages and turn_session.messages[-1].get("role") == "user":
-        turn_session.messages[-1]["content"] = combined
-        if turn_session.db:
-            turn_session.db.update_last_user_content(combined)
-    else:
-        turn_session.add_user_message(combined)
+    # try_native_audio_stt_fallback already appended an open assistant status row,
+    # so the turn's user row is no longer messages[-1].
+    user_row = next(m for m in reversed(turn_session.messages) if m.get("role") == "user")
+    # Only the sound was refused, so any attached picture still belongs to the question.
+    content = user_row["content"]
+    image_parts = (
+        [p for p in content if isinstance(p, dict) and p.get("type") == "image_url"]
+        if isinstance(content, list)
+        else []
+    )
+    user_row["content"] = [{"type": "text", "text": combined}, *image_parts] if image_parts else combined
+    if turn_session.db:
+        turn_session.db.update_last_user_content(user_row["content"])
     turn.active_query_text = combined
     host._tool_calling.spawn_llm_worker(
         retry_q,
@@ -490,6 +500,19 @@ class ToolCallingMixin:
     def _sm_state(self, value: ToolLoopState | None) -> None:  # pyright: ignore[reportPropertyTypeMismatch]  # clear session with None
         self._panel.sidebar_state = dataclasses.replace(self._panel.sidebar_state, tool_loop=value)
 
+    def _abort_before_user_row(self, text: str, *, skip_append_user: bool) -> None:
+        # _read_and_clear_query emptied Ask before this ran, and no user row
+        # was stored so _close_turn_ui's awaiting_reply() guard will not close
+        # or re-label the turn. Peer sends (skip_append_user=True) never read
+        # Ask and already wrote their user row; check skip_append_user rather
+        # than turn.stored_user_row() because Clear replaces the message list,
+        # making stored_user_row() return False and risking writing a peer body
+        # into Ask. Restore merges in front of any newer typing.
+        if not skip_append_user:
+            self._panel._restore_query_text(text)
+        if self._panel.stop_requested:
+            assign_send_outcome(self._panel, "stopped")
+
     def _do_send_chat_with_tools(
         self,
         query_text: str,
@@ -505,6 +528,10 @@ class ToolCallingMixin:
         # turn here: a new turn would bind to the other chat and this reply
         # would be written there.
         if running_turn(self._panel) is None:
+            self._abort_before_user_row(
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
         execute_fn = build_tool_execute_fn(self._panel, doc_type_str)
 
@@ -546,6 +573,10 @@ class ToolCallingMixin:
         if started is None or started.session is None:
             # Clear replaced messages, or Stop aborted the turn, while this
             # send was still starting. The user row must not land on the wiped chat.
+            self._abort_before_user_row(
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
             return
         if started.model is None:
             started.model = model

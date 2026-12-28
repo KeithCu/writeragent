@@ -62,7 +62,7 @@ from plugin.writer.table_redlines import (
     refuse_edit_over_pending_insertion,
     refuse_foreign_leading_tables,
 )
-from plugin.writer.table_grid import TableFormulaRefresh, is_table_cell
+from plugin.writer.table_grid import CellValueBackup, TableFormulaRefresh, is_table_cell
 from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
@@ -275,9 +275,8 @@ def build_search_replace_response(
     else:
         msg = f"Replaced {replaced_count} occurrence(s)."
     res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
-    if use_preserve:
-        outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
-        write_report.apply_formatting_outcome(res, outcome, claim_preserved=True)
+    outcome = write_report.FORMATTING_KEPT if report is None else report.formatting
+    write_report.apply_formatting_outcome(res, outcome, claim_preserved=use_preserve)
     return res
 
 
@@ -417,18 +416,24 @@ _ANCHOR_MISS_CODES: dict[search_miss.AnchorMissKind, str] = {
 }
 
 
-def _reset_value_cell(
+def _rewrite_value_cell(
     session: EditReviewSession,
     doc: Any,
+    uno_ctx: Any,
     cell: Any,
+    backup: CellValueBackup,
     report: write_report.WriteReport,
     *,
-    use_preserve: bool,
     original: str,
     plain: str,
 ) -> None:
-    """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
-    # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
+    """Validate and rewrite a number or formula cell so .odt reload keeps the edit.
+
+    An in-place replace leaves ``RES_BOXATR_VALUE`` and ``RES_BOXATR_FORMULA`` intact, so an
+    ``.odt`` reload would revert to the old number or formula. Runs blocker checks before
+    skipping unchanged text so rich content like a same-text hyperlink is still refused.
+    """
+    # The rewrite keeps AT_PARAGRAPH objects; only in-text content is flattened or refused.
     blockers = edit_locks.plain_text_blockers(
         doc, cell, include_paragraph_anchored=False
     )
@@ -440,16 +445,14 @@ def _reset_value_cell(
             f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
             code="RICH_CONTENT_NOT_SUPPORTED",
         )
-    # The in-place replace runs first to preserve run formatting where possible;
-    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) then clears
-    # RES_BOXATR_VALUE and RES_BOXATR_FORMULA so .odt reload does not revert to the old
-    # number or formula, at the cost of flattening runs inside the cell.
-    session.record_mutation(
-        lambda: cell.setString(cell.getString()),
+    if not backup.text_changed(cell):
+        return
+    kept_value = session.record_mutation(
+        lambda: backup.write(uno_ctx, cell, str(cell.getString())),
         original_preview=original,
         proposed_preview=plain,
     )
-    if use_preserve:
+    if not kept_value:
         report.note_formatting(write_report.FORMATTING_RESET)
 
 
@@ -685,20 +688,21 @@ def _cell_untracked_refusal(doc: Any, cell: Any) -> dict[str, Any] | None:
     return refused
 
 
-def _maybe_reset_selection_value_cell(doc: Any, cell: Any) -> bool:
-    """Reset a VALUE/FORMULA cell to plain text after an unrecorded text change (see ``_reset_value_cell``).
+def _maybe_rewrite_selection_value_cell(
+    doc: Any, uno_ctx: Any, cell: Any, backup: CellValueBackup
+) -> bool:
+    """Rewrite a VALUE/FORMULA cell after an unrecorded selection edit (see ``_rewrite_value_cell``).
 
-    Skips without refusing when recording, not a value/formula cell, or blocked by objects or
-    pending tracked changes. Returns True when the cell was reset.
+    Skips without refusing when recording or blocked by objects or pending tracked changes.
+    Returns True when the cell was reset to plain text.
     """
-    if is_recording_changes(doc) or not edit_locks.is_value_or_formula_cell(cell):
+    if is_recording_changes(doc):
         return False
     if edit_locks.plain_text_blockers(doc, cell, include_paragraph_anchored=False):
         return False
     if _cell_untracked_refusal(doc, cell) is not None:
         return False
-    cell.setString(cell.getString())
-    return True
+    return not backup.write(uno_ctx, cell, str(cell.getString()))
 
 
 def _edit_selection(
@@ -794,11 +798,17 @@ def _edit_selection(
         # record_mutation's one undo step holds the selection clear and the import,
         # and a failed import rolls both back.
         def mutate() -> write_report.WriteReport:
-            before_cell_text = sel_text.getString() if in_cell and sel_text is not None else None
+            backup = (
+                CellValueBackup.capture(ctx.doc, sel_text)
+                if in_cell and sel_text is not None and not is_recording_changes(ctx.doc)
+                else None
+            )
             with TableFormulaRefresh(ctx.doc) as refresh:
                 if in_cell:
                     raise_if_range_hosts_nested_table(rng)
                     refresh.before_write()
+                    if backup is not None:
+                        backup.record_undo()
                 rep = html_insert.insert_content_at_position(
                     ctx.doc, ctx.ctx, content, "selection", selection=rng
                 )
@@ -807,8 +817,9 @@ def _edit_selection(
                 if (
                     in_cell
                     and sel_text is not None
-                    and sel_text.getString() != before_cell_text
-                    and _maybe_reset_selection_value_cell(ctx.doc, sel_text)
+                    and backup is not None
+                    and backup.text_changed(sel_text)
+                    and _maybe_rewrite_selection_value_cell(ctx.doc, ctx.ctx, sel_text, backup)
                 ):
                     rep.note_formatting(write_report.FORMATTING_RESET)
                 return rep
@@ -917,10 +928,10 @@ class ApplyDocumentContent(ToolBase):
             "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
             "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor. Which end_anchor occurrence ends the range is described on start_anchor."},
             "all_matches": {"type": "boolean", "default": False, "description": "Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content."},
-            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
+            "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). When only floating shapes match and review mode is off, position='replace' counts matches across those shapes. Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the first match, or, when old_content is an HTML block such as <p>...</p>, the first match that fills a whole paragraph."},
             "position": enum_param(
                 ["replace", "before", "after"],
-                "For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it).",
+                "For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells and floating shapes) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it).",
                 default="replace",
             ),
             "dry_run": {"type": "boolean", "description": "For target='search' with old_content: do NOT edit. Return replaceable matches (each tagged with occurrence) plus shape/comment previews, so you can check before committing."},
@@ -1070,43 +1081,72 @@ class ApplyDocumentContent(ToolBase):
 
         return reports_holder[0] if reports_holder else []
 
+    def _editable_shape_matches(self, doc: Any, params: EditParams) -> list[tuple[Any, int]]:
+        # Only a replace edits shape text here. Review mode cannot track a shape edit, and
+        # before/after would overwrite the match instead of inserting beside it, so both get the
+        # delegation response naming the matching shape. A failed shape replace is rolled back
+        # and gets the same response.
+        if params.position != "replace" or params.track_reviewable:
+            return []
+        shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
+        return shape_text_search.matching_draw_shapes(
+            doc, params.pattern, use_regex=params.regex, case_sensitive=shape_cs
+        )
+
     def _finish_search_miss(self, doc: Any, params: EditParams) -> dict[str, Any]:
         shape_cs = search_options.resolve_case_sensitive(params.case_sensitive)
-        shape = shape_text_search.drawing_shape_object_containing(
-            doc, params.pattern,
-            use_regex=params.regex, case_sensitive=shape_cs)
-        # Review mode cannot track a shape edit, and a failed shape replace is rolled back.
-        # Both fall through to build_search_not_found_response, whose sweep finds the same
-        # shape and returns the delegation (review wording via review=).
-        if shape is not None and not params.track_reviewable:
-            shape_name = shape_text_search.shape_display_name(shape)
+        matches = self._editable_shape_matches(doc, params)
+        if matches:
+            if params.all_matches:
+                targets = [(shape, 0) for shape, _count in matches]
+            else:
+                hits = [(shape, i) for shape, count in matches for i in range(count)]
+                wanted = 0 if params.occurrence is None else params.occurrence
+                if wanted >= len(hits):
+                    return self._occurrence_oor(wanted, len(hits))
+                targets = [hits[wanted]]
+            first_name = shape_text_search.shape_display_name(targets[0][0])
+            what = (
+                f"the edit in drawing shape '{first_name}'"
+                if len(targets) == 1
+                else "the edit in drawing shapes"
+            )
             title = next_agent_edit_undo_title()
             replaced_count = 0
-
-            def _do_replace() -> int:
-                return replace_text_in_shape(
-                    shape,
-                    params.pattern,
-                    params.plain,
-                    case_sensitive=shape_cs,
-                    use_regex=params.regex,
-                    all_matches=params.all_matches,
-                )
+            edited_names: list[str] = []
+            skipped_names: list[str] = []
 
             # LibreOffice records no undo steps for text edits inside a Writer drawing shape,
             # so edit_text_with_undo adds a rich-text snapshot action inside commit_or_rollback.
             # Both normal Undo/Redo and rollback after a partial failure use that action.
             def mutate() -> dict[str, Any] | None:
                 nonlocal replaced_count
-                shape_ref = _capture_writer_shape_ref(doc, shape)
-                if shape_ref is None:
-                    return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
-                replaced_count = edit_text_with_undo(
-                    doc,
-                    title,
-                    functools.partial(resolve_live_shape, doc, shape_ref),
-                    _do_replace,
-                )
+                for shape, shape_occ in targets:
+                    shape_name = shape_text_search.shape_display_name(shape)
+                    shape_ref = _capture_writer_shape_ref(doc, shape)
+                    if shape_ref is None:
+                        skipped_names.append(shape_name)
+                        continue
+                    count = edit_text_with_undo(
+                        doc,
+                        title,
+                        functools.partial(resolve_live_shape, doc, shape_ref),
+                        functools.partial(
+                            replace_text_in_shape,
+                            shape,
+                            params.pattern,
+                            params.plain,
+                            case_sensitive=shape_cs,
+                            use_regex=params.regex,
+                            all_matches=params.all_matches,
+                            occurrence=shape_occ,
+                        ),
+                    )
+                    if count:
+                        replaced_count += count
+                        edited_names.append(shape_name)
+                    else:
+                        skipped_names.append(shape_name)
                 if not replaced_count:
                     return {"status": "error", "code": "SHAPE_REPLACE_FAILED"}
                 return None
@@ -1116,7 +1156,7 @@ class ApplyDocumentContent(ToolBase):
                     doc,
                     title,
                     mutate,
-                    what=f"the edit in drawing shape '{shape_name}'",
+                    what=what,
                 )
                 err = outcome.error
                 if outcome.mutate_error is not None:
@@ -1130,25 +1170,46 @@ class ApplyDocumentContent(ToolBase):
                     return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     noun = "occurrence" if replaced_count == 1 else "occurrences"
+                    if len(edited_names) == 1:
+                        shape_label = f"drawing shape '{edited_names[0]}'"
+                        where = f"inside {shape_label}"
+                        possessive = "the shape's"
+                    else:
+                        quoted = ", ".join(f"'{n}'" for n in edited_names)
+                        shape_label = f"{len(edited_names)} drawing shapes ({quoted})"
+                        where = f"across {shape_label}"
+                        possessive = "the shapes'"
+                    message = (
+                        f"Replaced {replaced_count} {noun} {where} (edited {possessive} own "
+                        "text directly — NOT a tracked change; surrounding formatting preserved)."
+                    )
+                    if skipped_names:
+                        skipped_quoted = ", ".join(f"'{n}'" for n in skipped_names)
+                        message += (
+                            f" Matches in drawing shape(s) {skipped_quoted} could not be replaced; "
+                            "edit via the shapes toolset (delegate_to_subagent domain='shapes')."
+                        )
                     res: dict[str, Any] = {
                         "status": "ok",
-                        "message": (f"Replaced {replaced_count} {noun} inside drawing shape '{shape_name}' (edited the "
-                                    "shape's own text directly — NOT a tracked change; surrounding "
-                                    "formatting preserved)."),
+                        "message": message,
                         "replaced_count": replaced_count,
                         "review_bypassed": True,
                     }
+                    if params.occurrence is not None:
+                        res["occurrence"] = params.occurrence
                     if params.has_markup and html_import.content_has_formatting_markup(params.content):
                         append_warnings(res, [{
                             "code": "SHAPE_FORMATTING_DROPPED",
                             "message": (
-                                f"Formatting in content was not applied inside drawing shape '{shape_name}'; "
+                                f"Formatting in content was not applied inside {shape_label}; "
                                 "plain text was written instead. To format the shape's whole text (not "
                                 "part of it), use the shapes toolset (delegate_to_subagent domain='shapes')."
                             ),
                         }])
                     return res
-                # Failed shape replacement rolled back; fall through to delegation response below
+                return search_miss.shape_only_search_response(
+                    "old_content", skipped_names[0], review=False
+                )
             except ToolExecutionError as exc:
                 if exc.code != "UNDO_UNAVAILABLE":
                     raise
@@ -1175,7 +1236,7 @@ class ApplyDocumentContent(ToolBase):
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
-                       value_cells: list[Any] | None = None,
+                       value_cells: list[tuple[Any, CellValueBackup]] | None = None,
                        refresh: TableFormulaRefresh | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
@@ -1184,7 +1245,7 @@ class ApplyDocumentContent(ToolBase):
         (which refuses when undo is unavailable); an outline URL goes through ``_outline_undo``
         instead. *has_table* verifies that a table import added a table inside the undo group.
         *refresh* is the shared ``TableFormulaRefresh`` from ``all_matches``, entered without
-        exiting here so recalculation runs once after the value-cell resets that follow the loop;
+        exiting here so recalculation runs once after the value-cell rewrites that follow the loop;
         when None, this match owns its own refresh.
         Returns the hyperlink reports; failures raise ToolExecutionError with the code the caller publishes.
         """
@@ -1213,8 +1274,13 @@ class ApplyDocumentContent(ToolBase):
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
             in_cell = is_table_cell(cell)
-            is_value_cell = cell is not None and edit_locks.is_value_or_formula_cell(cell)
-            if cell is not None and is_value_cell:
+            backup: CellValueBackup | None = None
+            if in_cell and cell is not None:
+                if batch and value_cells is not None:
+                    backup = next((b for c, b in value_cells if uno_same(c, cell)), None)
+                if backup is None:
+                    backup = CellValueBackup.capture(doc, cell)
+            if cell is not None and backup is not None:
                 cell_name = uno_read(lambda: cell.CellName, "")
                 label = f"Cell {cell_name}" if cell_name else "This cell"
                 recording = is_recording_changes(doc)
@@ -1260,18 +1326,29 @@ class ApplyDocumentContent(ToolBase):
                 if refresh is not None
                 else TableFormulaRefresh(doc)
             ) as cell_refresh:
+                def _before_cell_write(ranges: Any = None) -> None:
+                    cell_refresh.before_write(ranges)
+                    if backup is None:
+                        return
+                    if batch and value_cells is not None:
+                        if not any(uno_same(c, cell) for c, _b in value_cells):
+                            backup.record_undo()
+                            value_cells.append((cell, backup))
+                    else:
+                        backup.record_undo()
+
                 if use_preserve:
                     fmt = record_preserve_replace(
                         session, doc, found, content, track_reviewable,
                         old_text=old_text,
-                        before_write=cell_refresh.before_write if in_cell else None,
+                        before_write=_before_cell_write if in_cell else None,
                         deleted_notes=report.deleted_notes,
                     )
                     report.note_formatting(fmt)
                 else:
                     if in_cell:
                         raise_if_range_hosts_nested_table(found)
-                        cell_refresh.before_write()
+                        _before_cell_write()
                     # The batch loop, _outline_undo, or run_in_undo_group below owns the undo group.
                     session.record_mutation(
                         replace_html,
@@ -1279,22 +1356,24 @@ class ApplyDocumentContent(ToolBase):
                 # Writer extends Word's styled leading space over words inserted after it; see clear_note_number_style_on_words.
                 if in_note and not had_styled_note_words:
                     edit_locks.clear_note_number_style_on_words(doc, cell)
-                if cell is not None and is_value_cell and fmt != write_report.FORMATTING_UNCHANGED:
-                    if batch:
-                        # Reset once per cell after the loop: setString rewrites the whole cell and
-                        # would collapse the remaining match ranges in it.
-                        if value_cells is not None and not any(uno_same(c, cell) for c in value_cells):
-                            value_cells.append(cell)
-                    else:
-                        _reset_value_cell(
-                            session,
-                            doc,
-                            cell,
-                            report,
-                            use_preserve=use_preserve,
-                            original=original,
-                            plain=plain,
-                        )
+                # In all_matches, defer the rewrite until after the loop: a whole-cell write
+                # would collapse remaining match ranges in that cell.
+                if (
+                    cell is not None
+                    and backup is not None
+                    and fmt != write_report.FORMATTING_UNCHANGED
+                    and not batch
+                ):
+                    _rewrite_value_cell(
+                        session,
+                        doc,
+                        ctx.ctx,
+                        cell,
+                        backup,
+                        report,
+                        original=original,
+                        plain=plain,
+                    )
             reports = (
                 restore_links(doc, anchor, snapshot, plain, override)
                 if needs_fix and snapshot is not None
@@ -1499,6 +1578,18 @@ class ApplyDocumentContent(ToolBase):
             )
             oor.update(mode.result_fields())
             return oor
+        if occurrence is not None and not ranges:
+            shape_matches = self._editable_shape_matches(ctx.doc, params)
+            shape_match_count = sum(count for _shape, count in shape_matches)
+            if shape_match_count and occurrence >= shape_match_count:
+                oor = self._occurrence_oor(
+                    occurrence, shape_match_count,
+                    replaceable_count=0,
+                    replaceable=replaceable,
+                    not_replaceable=not_replaceable,
+                )
+                oor.update(mode.result_fields())
+                return oor
         result: dict[str, object] = {
             "status": "ok",
             "dry_run": True,
@@ -1510,7 +1601,7 @@ class ApplyDocumentContent(ToolBase):
                 "count includes body, table, frame, shapes, and comments. replaceable is the edit-path preview. "
                 "replaceable_count is the full index space and can exceed the preview. not_replaceable is the "
                 "shape and comment preview. search uses the same split. Only floating shapes are "
-                "editable in review-off mode or via the shapes toolset."
+                "replaceable in review-off mode, or editable via the shapes toolset."
             ),
         }
         result.update(mode.result_fields())
@@ -1929,7 +2020,7 @@ class ApplyDocumentContent(ToolBase):
             nonlocal count, tracked_delete
             with session:
                 grow_block = params.grows_block_over_edge_space
-                value_cells: list[Any] = []
+                value_cells: list[tuple[Any, CellValueBackup]] = []
                 with TableFormulaRefresh(doc) as refresh:
                     for found in _replace_all_order(doc, ranges):
                         if doomed_names and table_and_name(found)[1] in doomed_names:
@@ -1947,14 +2038,17 @@ class ApplyDocumentContent(ToolBase):
                             refresh=refresh)
                         link_reports.extend(reports)
                         count += 1
-                    for cell in value_cells:
-                        _reset_value_cell(
+                    # Rewrite once per cell after the loop: a whole-cell write would collapse
+                    # the remaining match ranges in that cell.
+                    for cell, backup in value_cells:
+                        _rewrite_value_cell(
                             session,
                             doc,
+                            ctx.ctx,
                             cell,
+                            backup,
                             report,
-                            use_preserve=params.use_preserve,
-                            original=cell.getString(),
+                            original=backup.before_text,
                             plain=params.plain,
                         )
                 if doomed:

@@ -69,6 +69,7 @@ _EXCLUDED_UNO_FILES = frozenset(
     {
         "test_mock_llm_sidebar_uno.py",
         "test_mock_llm_peer_sidebar_uno.py",
+        "test_sidebar_clicks_uno.py",
         "test_demo_video_uno.py",
     }
 )
@@ -647,6 +648,14 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     proc = subprocess.run([*base_cmd, *selected], cwd=repo_root, check=False)
+    # pytest exits 5 when nothing ran, which is normal when every selected test is nightly.
+    if proc.returncode == 5:
+        print(
+            f"test-bot: no selected {label} tests ran (deselected by tier, or none collected)",
+            file=status_stream,
+            flush=True,
+        )
+        return 0
     return int(proc.returncode)
 
 

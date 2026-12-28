@@ -47,6 +47,7 @@ from plugin.framework.constants import (
 )
 from plugin.framework.errors import (
     best_effort,
+    is_disposal,
     reraise_if_disposed,
     suppress_disposed,
     uno_call,
@@ -462,13 +463,12 @@ def get_runtime_uid(model: Any) -> str:
     documents, so it can address a document that has no file on disk yet.
     Returns "" if unavailable.
 
-    Tries ``getRuntimeUID()``, attribute access, and ``getPropertyValue("RuntimeUID")`` in turn
+    Tries attribute access and ``getPropertyValue("RuntimeUID")`` in turn
     because LibreOffice builds expose the id through different UNO surfaces. Only plain ``str`` /
     ``int`` values are accepted so auto-mocked UNO attributes (e.g. ``MagicMock.RuntimeUID``)
     cannot masquerade as a real uid.
     """
     for accessor in (
-        lambda m: m.getRuntimeUID() if callable(getattr(m, "getRuntimeUID", None)) else None,
         lambda m: getattr(m, "RuntimeUID", None),
         lambda m: m.getPropertyValue("RuntimeUID"),
     ):
@@ -533,6 +533,31 @@ def enum_has_more(enum: Any) -> bool:
     return enum.hasMoreElements() is True
 
 
+def _usable_open_model(elem: Any, *, strict: bool, label: str) -> Any | None:
+    # Breaks uno_context <-> scratch_writer import cycle.
+    from plugin.framework.scratch_writer import is_scratch_document
+
+    try:
+        # The enumeration yields a model, or a controller or window for a frame with no model
+        # (OComponentAccess::impl_getFrameComponent, framework/source/helper/ocomponentaccess.cxx);
+        # only models are documents.
+        if not (hasattr(elem, "getURL") and callable(getattr(elem, "getURL"))):
+            return None
+        if is_scratch_document(elem):
+            return None
+        if not strict:
+            elem.getCurrentController()
+        return elem
+    except Exception as e:
+        # Leftover hidden HTML-paste Writers can stay on the desktop, and
+        # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
+        # Skip the component so one broken entry does not abort the walk.
+        # Do not log exc_info: formatting a UNO exception can raise the same
+        # traceback-conversion RuntimeException.
+        log.debug("%s element error: %s", label, type(e).__name__)
+        return None
+
+
 def iter_open_models(
     desktop: Any,
     *,
@@ -542,28 +567,35 @@ def iter_open_models(
 ) -> Generator[Any, None, None]:
     """Iterate open document models from desktop components enumeration.
 
-    LibreOffice's desktop enumeration is a finite snapshot
+    LibreOffice's desktop enumeration is a finite vector snapshot
     (``OComponentAccess::createEnumeration``, ``OComponentEnumeration::nextElement``
-    in ``framework/source/helper``), so the walk needs no limit. A failed
-    ``nextElement`` ends the walk.
+    in ``framework/source/helper``), so the walk needs no limit, and
+    ``hasMoreElements`` / ``nextElement`` raise only ``NoSuchElementException``.
+    ``createEnumeration()`` raises ``DisposedException("Frame disposed")`` when
+    a still-listed frame is in dispose, because ``OFrames::queryFrames`` calls
+    ``XFrameImpl::getFrames()`` (which starts with ``checkDisposed()``) on each
+    child frame; ``getComponentWindow()`` has the same check for a frame with
+    no controller. On disposal, this falls back to walking top-level
+    ``desktop.getFrames()`` by index and skips frames that raise or have no
+    controller (the already-yielded check handles a mid-walk disposal that the
+    snapshot itself does not produce).
 
     Guards against truthy mock loops.
     Registered scratch documents (see ``plugin.framework.scratch_writer``) are
     skipped: the user did not open them, so they must not be a lookup target,
     count as an open file, or make a single match ambiguous.
     An element that fails to resolve is skipped. By default an enumeration
-    failure ends the walk; with *strict* a real disposal is re-raised, and
-    without it the walk also skips models whose ``getCurrentController``
-    raises. *propagate_enum_errors* overrides *strict* and re-raises any
-    enumeration failure directly (needed by ``get_open_documents``, whose
-    contract re-raises runtime errors through ``reraise_listener_boundary``
-    instead of returning a partial list).
+    failure ends the walk; with *strict*, a disposal is re-raised only when
+    ``getFrames()`` raises too, and without it the walk also skips models whose
+    ``getCurrentController`` raises. *propagate_enum_errors* overrides *strict*
+    and re-raises any remaining enumeration or ``getFrames()`` failure directly
+    (needed by ``get_open_documents``, whose contract re-raises runtime errors
+    through ``reraise_listener_boundary`` instead of returning a partial list).
     """
     if desktop is None:
         return
-    # Breaks uno_context <-> scratch_writer import cycle.
-    from plugin.framework.scratch_writer import is_scratch_document
 
+    seen: list[Any] = []
     try:
         comps = desktop.getComponents()
         # An empty desktop is [] rather than an error (get_open_documents contract).
@@ -572,33 +604,46 @@ def iter_open_models(
         enum = comps.createEnumeration()
         while enum_has_more(enum):
             elem = enum.nextElement()
-            try:
-                model = None
-                # The enumeration yields a model, or a controller or window for a frame with no model
-                # (OComponentAccess::impl_getFrameComponent, framework/source/helper/ocomponentaccess.cxx);
-                # only models are documents.
-                if hasattr(elem, "getURL") and callable(getattr(elem, "getURL")):
-                    model = elem
-                if model is not None and is_scratch_document(model):
-                    continue
-                if model is not None and not strict:
-                    model.getCurrentController()
-            except Exception as e:
-                # Leftover hidden HTML-paste Writers can stay on the desktop, and
-                # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
-                # Skip the component so one broken entry does not abort the walk.
-                # Do not log exc_info: formatting a UNO exception can raise the same
-                # traceback-conversion RuntimeException.
-                log.debug("%s element error: %s", label, type(e).__name__)
-                continue
+            model = _usable_open_model(elem, strict=strict, label=label)
             if model is not None:
+                seen.append(model)
                 yield model
     except Exception as e:
-        if propagate_enum_errors:
-            raise
-        if strict:
-            reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
-        return
+        if not is_disposal(e):
+            if propagate_enum_errors:
+                raise
+            if strict:
+                reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
+            return
+        # createEnumeration() collects child frames via OFrames::queryFrames(CHILDREN)
+        # (framework/source/helper/oframes.cxx), which calls XFrameImpl::getFrames()
+        # on each child frame and hits checkDisposed() (framework/source/services/frame.cxx)
+        # while a closing frame is still listed (disposing() notifies before removing).
+        # Walk top-level desktop.getFrames() instead: OFrames::getCount/getByIndex and
+        # XFrameImpl::getController() do not checkDisposed(), while a disposed desktop
+        # still throws from Desktop::getFrames().
+        try:
+            frames = desktop.getFrames()
+            count = frames.getCount()
+        except Exception as frames_exc:
+            if propagate_enum_errors:
+                raise
+            if strict:
+                reraise_if_disposed(frames_exc, uno_disposal_message(frames_exc), object_type="Desktop")
+            return
+        for idx in range(count):
+            try:
+                frame = frames.getByIndex(idx)
+                controller = frame.getController()
+                raw_model = controller.getModel() if controller is not None else None
+            except Exception as frame_exc:
+                log.debug("%s frame %d error: %s", label, idx, type(frame_exc).__name__)
+                continue
+            if raw_model is None:
+                continue
+            model = _usable_open_model(raw_model, strict=strict, label=label)
+            if model is not None and not any(uno_same(prev, model) for prev in seen):
+                yield model
 
 
 @main_thread_only

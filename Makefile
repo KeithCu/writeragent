@@ -169,7 +169,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs compute-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -239,7 +239,7 @@ help:
 	@echo "  make check-ext              Verify extension is registered"
 	@echo "  make set-config             List all config keys"
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
-	@echo "  make test-bot               Incremental pytest on changed files, then the branch's added/modified UNO tests via isolated uno-probe.sh (skipped if the probe is absent; sets WRITERAGENT_ROUNDTRIP_FULL=1)"
+	@echo "  make test-bot               Incremental pytest (tier=pr; PYTEST_TIER=all|nightly) and branch UNO tests (tier=pr; WRITERAGENT_UNO_TIER=all|nightly) via isolated uno-probe.sh (sets WRITERAGENT_ROUNDTRIP_FULL=1; UNO skipped if probe absent)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
@@ -255,6 +255,7 @@ help:
 	@echo "  make test-mock-sidebar FILTER=E   Packet letter (B/C/D/E/F/G/O/P/K/T/R), case id (e12 / g17 / p1 / k1 / t1), or test_* name"
 	@echo "  make test-mock-sidebar FILTER=P   Dual Writer+Calc peer Packet (specialized-inner #673)"
 	@echo "  make test-mock-sidebar FILTER=K   Packet K compaction smoke (PR1 #712 + PR2 #713)"
+	@echo "  make sidebar-fuzz           Real-mouse sidebar click fuzzer in Xvfb+openbox (Linux only; MINUTES=5, SEED=..., REPLAY=...)"
 	@echo "  make excel-py-roundtrip     Excel↔DAG sample fidelity over PythonExcelSamples/"
 	@echo ""
 	@echo "Benchmarks (prompt optimization / eval):"
@@ -268,6 +269,7 @@ help:
 	@echo "  make slowtests              Slow serialization once each: A/B fixtures, contracts/CrossHair, Hypothesis (vhs)"
 	@echo "  make vhs                    Hypothesis serialization fuzz with verbose output (Hypothesis step of slowtests)"
 	@echo "  make compute-fuzz           Multi-process compute-service concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
+	@echo "  make chat-fuzz              Multi-process chat-order concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
 	@echo "  make compute-mix            Real compute-service mixed workload with --rough (SECONDS=30, WORKBOOKS=4, SEED=7, OUT_DIR=build/compute-mix)"
 	@echo "  make verify                 Pytest formal-verification suite (-k verification)"
 	@echo "  make crosshair-check        CrossHair check on payload_codec.py (long; not in make test)"
@@ -568,7 +570,7 @@ else
 endif
 
 lo-kill:
-	$(RUN_SH) $(SCRIPTS)/kill-libreoffice$(EXT)
+	"$(PYTHON)" "$(SCRIPTS)/lo_kill.py" --all
 
 # ── Cache management ─────────────────────────────────────────────────────────
 
@@ -728,7 +730,7 @@ endif
 # sessionstart, or the xdist controller wait, and it cannot abort a native or
 # subprocess block (33447705893: 261s gap, no Failed: Timeout). Not in
 # pyproject addopts — vhs/slowtests need longer.
-# PYTEST_TIER=pr leaves out the tests marked nightly, PYTEST_TIER=nightly runs only those; default is both.
+# PYTEST_TIER=pr leaves out the tests marked nightly, PYTEST_TIER=nightly runs only those; default is both (make test-bot defaults to pr).
 PYTEST_TIER_MARK = $(if $(filter pr,$(PYTEST_TIER)), and not nightly)$(if $(filter nightly,$(PYTEST_TIER)), and nightly)
 PYTEST_UNIT_FLAGS = -m "not slow and not integration$(PYTEST_TIER_MARK)" --ignore-glob="*_uno.py" --timeout=300 --timeout-method=thread $(PYTEST_XDIST) $(PYTEST_CI_DEBUG_FLAGS)
 PYTEST_UNIT = PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" -u -m pytest tests $(PYTEST_UNIT_FLAGS)
@@ -740,10 +742,11 @@ pytest: proxy-stubs
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh
 
+test-bot: PYTEST_TIER ?= pr
 test-bot: proxy-stubs
 	@echo "=== test-bot (incremental pytest) ==="
 	@PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_incremental.py -- "$(PYTHON)" -u -m pytest $(PYTEST_UNIT_FLAGS); \
-	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest; rc=$$?; fi; \
+	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest PYTEST_TIER="$(PYTEST_TIER)"; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
 	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
@@ -868,13 +871,28 @@ vhs:
 		tests/compute_service/test_pass_orders.py \
 		-k hypothesis -s --hypothesis-verbosity=verbose
 
-MINUTES ?= 480
-JOBS ?=
-REPLAY ?=
-
+compute-fuzz: MINUTES ?= 480
+compute-fuzz: JOBS ?=
+compute-fuzz: REPLAY ?=
 compute-fuzz:
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_compute_service.py \
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_orders.py compute \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
+
+chat-fuzz: manifest
+chat-fuzz: MINUTES ?= 480
+chat-fuzz: JOBS ?=
+chat-fuzz: REPLAY ?=
+chat-fuzz:
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/fuzz_orders.py chat \
+		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(JOBS)),--jobs "$(JOBS)",))
+
+sidebar-fuzz: MINUTES ?= 5
+sidebar-fuzz: SEED ?=
+sidebar-fuzz: REPLAY ?=
+sidebar-fuzz:
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/sidebar_fuzz.py \
+		--lo-python "$(LO_PYTHON)" \
+		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(SEED)),--seed "$(SEED)",))
 
 # Target-scoped so OUT_DIR stays unset for eval-ab, which treats a set OUT_DIR as an override.
 compute-mix: SECONDS ?= 30

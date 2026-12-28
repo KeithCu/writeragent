@@ -1430,3 +1430,78 @@ def test_writer_chart_create_refuses_when_undo_locked():
     assert res["code"] == "UNDO_UNAVAILABLE"
     text.insertTextContent.assert_not_called()
     assert fake_undo.entered == []
+
+
+class _FakeDiagram:
+    """Minimal diagram modeling LibreOffice's mutually exclusive Stacked/Percent."""
+
+    def __init__(self, *, dim_3d: bool = False, stacked: bool = False, percent: bool = False) -> None:
+        self.Dim3D = dim_3d
+        self.Vertical = False
+        self._stack = "percent" if percent else ("stacked" if stacked else "none")
+
+    @property
+    def Stacked(self) -> bool:
+        return self._stack == "stacked"
+
+    @Stacked.setter
+    def Stacked(self, value: bool) -> None:
+        if value:
+            self._stack = "stacked"
+        elif self._stack == "stacked":
+            self._stack = "none"
+
+    @property
+    def Percent(self) -> bool:
+        return self._stack == "percent"
+
+    @Percent.setter
+    def Percent(self, value: bool) -> None:
+        if value:
+            self._stack = "percent"
+        elif self._stack == "percent":
+            self._stack = "none"
+
+
+@pytest.mark.parametrize(
+    ("old_flags", "edit_kwargs", "expected"),
+    [
+        ({"dim_3d": True, "stacked": True}, {"chart_type": "bar"}, (True, True, False, True)),
+        ({"dim_3d": True, "percent": True}, {"chart_type": "area"}, (True, False, True, False)),
+        ({"dim_3d": True, "stacked": True}, {"chart_type": "line", "is_3d": False, "stacked": False}, (False, False, False, False)),
+        ({"percent": True}, {"chart_type": "bar", "stacked": True}, (False, True, False, True)),
+        ({"stacked": True}, {"chart_type": "bar", "percent": True}, (False, False, True, True)),
+        ({"dim_3d": True}, {"chart_type": "stock"}, (False, False, False, False)),
+        ({"dim_3d": True}, {"chart_type": "bubble"}, (False, False, False, False)),
+        ({"stacked": True}, {"chart_type": "scatter"}, (False, False, False, False)),
+        ({"percent": True}, {"chart_type": "stock"}, (False, False, False, False)),
+    ],
+    ids=[
+        "keep-3d-stacked",
+        "keep-3d-percent",
+        "explicit-false-overrides",
+        "explicit-stacked-beats-percent",
+        "explicit-percent-beats-stacked",
+        "drop-3d-for-stock",
+        "drop-3d-for-bubble",
+        "drop-stacked-for-scatter",
+        "drop-percent-for-stock",
+    ],
+)
+def test_chart_upsert_change_type_preserves_diagram_flags(old_flags, edit_kwargs, expected):
+    old_diagram = _FakeDiagram(**old_flags)
+    new_diagram = _FakeDiagram()
+    chart_doc = MagicMock()
+    chart_doc.getDiagram.return_value = old_diagram
+    chart_doc.createInstance.return_value = new_diagram
+    chart_doc.setDiagram.side_effect = lambda d: setattr(chart_doc.getDiagram, "return_value", d)
+    ctx: Any = SimpleNamespace(doc=mark_calc(MagicMock()))
+
+    with (
+        patch.object(SheetCharts, "find", return_value=ChartRef(MagicMock(), MagicMock(), "calc_sheet")),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
+    ):
+        res = _tool("chart_upsert").execute_safe(ctx, name="Chart_0", **edit_kwargs)
+
+    assert res["status"] == "ok"
+    assert (new_diagram.Dim3D, new_diagram.Stacked, new_diagram.Percent, new_diagram.Vertical) == expected

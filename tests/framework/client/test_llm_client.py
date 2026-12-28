@@ -1,13 +1,17 @@
 # Edge cases adapted from LiteLLM (BerriAI/litellm) streaming_handler.py; class docstrings cite the source anchors.
 import json
 import logging
+import socket
+import threading
 from unittest.mock import MagicMock
 
 import pytest
 
+import plugin.framework.client.llm_client as llm_client_mod
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
 from plugin.framework.client.stream_normalizer import reasoning_replay_from_assistant_response
+from plugin.framework.errors import NetworkError
 from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER
 from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
@@ -1142,3 +1146,602 @@ def test_stream_completion_retries_thinking_only_reply_at_low_effort():
     assert finish == "stop"
     second_body = json.loads(conns[1].request.call_args.kwargs["body"])
     assert second_body["output_config"] == {"effort": "low"}
+
+
+class TestSplitSurrogates:
+    """UTF-16 surrogate halves split across SSE JSON chunks are joined; lone halves become U+FFFD."""
+
+    def setup_method(self):
+        self.ctx = MagicMock()
+        self.config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+
+    def _stream(self, lines):
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        thinking_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
+            append_callback=content_parts.append,
+            append_thinking_callback=thinking_parts.append,
+        )
+        return content_parts, thinking_parts, result
+
+    def test_split_emoji_in_content_thinking_and_tool_arguments(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"reasoning_content":"Think \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"reasoning_content":"\udf89 ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"Party \uD83C"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\uDF89"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":" time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"foo","arguments":"{\"t\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "Think 🎉 ok"
+        assert result["reasoning_content"] == "Think 🎉 ok"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"t":"🎉"}'
+
+    def test_interleaved_parallel_tool_calls_keep_halves_separate(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"foo","arguments":"{\"a\":\"\ud83c"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","type":"function","function":{"name":"bar","arguments":"{\"b\":\"x\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\udf89\"}"}}]}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        _c, _t, result = self._stream(lines)
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":"x"}'}
+
+    @pytest.mark.parametrize(
+        ("endpoint", "model", "lines"),
+        [
+            (
+                "https://api.openai.com/v1",
+                "gpt-6",
+                [
+                    rb'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c0","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"a\":\"\ud83c"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"b\":1}"}' + b"\n",
+                    rb'data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"\udf89\"}"}' + b"\n",
+                    rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+                ],
+            ),
+            (
+                "https://api.anthropic.com/v1",
+                "claude-opus-5-6",
+                [
+                    rb'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"c0","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"foo","input":{}}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":\"\ud83c"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"b\":1}"}}' + b"\n",
+                    rb'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\udf89\"}"}}' + b"\n",
+                    rb'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}' + b"\n",
+                    rb'data: {"type":"message_stop"}' + b"\n",
+                ],
+            ),
+        ],
+        ids=["responses", "anthropic"],
+    )
+    def test_interleaved_output_items_keep_halves_separate(self, endpoint, model, lines):
+        client = LlmClient({"endpoint": endpoint, "api_key": "k", "model": model, "request_timeout": 60}, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=lambda _text: None,
+        )
+
+        by_id = {tc["id"]: tc["function"]["arguments"] for tc in result["tool_calls"]}
+        assert by_id == {"c0": '{"a":"🎉"}', "c1": '{"b":1}'}
+
+    def test_thinking_and_usage_chunks_between_content_halves(self):
+        lines = [
+            rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"","reasoning_content":"pause"}}]}' + b"\n",
+            rb'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}' + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"\udf89 time"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, thinking_parts, result = self._stream(lines)
+
+        assert "".join(content_parts) == "Party 🎉 time"
+        assert result["content"] == "Party 🎉 time"
+        assert "".join(thinking_parts) == "pause"
+        assert result["usage"]["prompt_tokens"] == 3
+
+    def test_responses_trailing_high_half_does_not_leak_into_tool_arguments(self):
+        config = {"endpoint": "https://api.openai.com/v1", "api_key": "k", "model": "gpt-6", "request_timeout": 60}
+        client = LlmClient(config, self.ctx)
+        lines = [
+            rb'data: {"type":"response.output_text.delta","output_index":0,"delta":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_text.done","output_index":0,"text":"Done \ud83c"}' + b"\n",
+            rb'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"foo"}}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.function_call_arguments.done","output_index":1,"arguments":"{\"a\":1}"}' + b"\n",
+            rb'data: {"type":"response.completed","response":{"status":"completed"}}' + b"\n",
+        ]
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+        content_parts: list[str] = []
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "foo", "description": "x", "parameters": {"type": "object"}}}],
+            append_callback=content_parts.append,
+        )
+
+        assert "".join(content_parts) == "Done "
+        assert result["content"] == "Done"
+        assert result["tool_calls"][0]["function"]["arguments"] == '{"a":1}'
+
+    def test_deeply_nested_chunk_with_surrogate_escape_is_skipped(self):
+        deep = b'{"choices":[{"delta":{"content":"hi \\ud83c\\udf89"}}],"x":' + b"[" * 3000 + b"]" * 3000 + b"}"
+        lines = [
+            b"data: " + deep + b"\n",
+            rb'data: {"choices":[{"delta":{"content":"ok"}}]}' + b"\n",
+            rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+            b"data: [DONE]\n",
+        ]
+        content_parts, _thinking, result = self._stream(lines)
+
+        assert "".join(content_parts) == "ok"
+        assert result["content"] == "ok"
+
+    @pytest.mark.parametrize(
+        ("lines", "expected"),
+        [
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\ud83cb"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"a\udf89b"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "a\ufffdb",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party ",
+            ),
+            (
+                [
+                    rb'data: {"choices":[{"delta":{"content":"Party \ud83c"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{"content":" ok"}}]}' + b"\n",
+                    rb'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}' + b"\n",
+                    b"data: [DONE]\n",
+                ],
+                "Party  ok",
+            ),
+        ],
+    )
+    def test_lone_surrogate_encodes_to_utf8(self, lines, expected):
+        content_parts, _thinking, result = self._stream(lines)
+
+        cb = "".join(content_parts)
+        cb.encode("utf-8")
+        result["content"].encode("utf-8")
+        assert cb == expected
+        # strip_think_tags strips leading/trailing whitespace on the assembled result.
+        assert result["content"] == expected.strip()
+
+
+class _LocalSseServer:
+    """Minimal single-thread loopback HTTP server for streaming Stop and tail tests."""
+
+    def __init__(self, handler, *, max_requests: int = 4):
+        self._handler = handler
+        self._max_requests = max_requests
+        self._stop = threading.Event()
+        self.requests: list[bytes] = []
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(4)
+        self._srv.settimeout(0.2)
+        self.port = self._srv.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1"
+
+    def _serve(self) -> None:
+        idx = 0
+        while not self._stop.is_set() and idx < self._max_requests:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.settimeout(1.0)
+                req = b""
+                while b"\r\n\r\n" not in req:
+                    try:
+                        part = conn.recv(4096)
+                    except OSError:
+                        break
+                    if not part:
+                        break
+                    req += part
+                # Drain any remaining Content-Length bytes so the client never sees RST on close.
+                if b"\r\n\r\n" in req:
+                    head, body = req.split(b"\r\n\r\n", 1)
+                    cl = 0
+                    for line in head.split(b"\r\n")[1:]:
+                        if line.lower().startswith(b"content-length:"):
+                            cl = int(line.split(b":", 1)[1].strip())
+                    while len(body) < cl:
+                        try:
+                            part = conn.recv(4096)
+                        except OSError:
+                            break
+                        if not part:
+                            break
+                        body += part
+                    req = head + b"\r\n\r\n" + body
+                self.requests.append(req)
+                conn.settimeout(None)
+                self._handler(conn, idx, self._stop)
+                idx += 1
+
+    def __enter__(self) -> "_LocalSseServer":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        self._srv.close()
+        self._thread.join(timeout=5)
+
+
+def _chunked(data: bytes) -> bytes:
+    return f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n"
+
+
+def _sse_data(obj: dict) -> bytes:
+    return b"data: " + json.dumps(obj).encode("utf-8") + b"\n\n"
+
+
+class TestStreamStopAndTail:
+    """Real-socket regression tests for Stop on silent servers and broken/silent stream tails."""
+
+    @staticmethod
+    def _client(endpoint: str, *, timeout: int = 30) -> LlmClient:
+        return LlmClient(
+            {"endpoint": endpoint, "model": "test", "request_timeout": timeout},
+            MagicMock(),
+            register_with_send=False,
+        )
+
+    @pytest.mark.parametrize("mode", ["connection_close", "chunked"])
+    def test_stop_on_silent_server_closes_socket_and_returns_stop(self, mode: str):
+        chunk_seen = threading.Event()
+        server_saw_close = threading.Event()
+        worker_done = threading.Event()
+        outcome: dict[str, object] = {}
+
+        first_sse = _sse_data(_make_chat_chunk(content="hi"))
+
+        def handler(conn, _idx, stop_event):
+            if mode == "connection_close":
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Connection: close\r\n\r\n" + first_sse
+                )
+            else:
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + _chunked(first_sse)
+                )
+            conn.settimeout(0.2)
+            while not stop_event.is_set():
+                try:
+                    if conn.recv(4096) == b"":
+                        server_saw_close.set()
+                        return
+                except TimeoutError:
+                    continue
+                except OSError:
+                    server_saw_close.set()
+                    return
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+
+            def run():
+                try:
+                    outcome["result"] = client.stream_request_with_tools(
+                        [{"role": "user", "content": "hi"}],
+                        max_tokens=100,
+                        append_callback=lambda _t: chunk_seen.set(),
+                    )
+                except BaseException as exc:
+                    outcome["error"] = exc
+                finally:
+                    worker_done.set()
+
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            try:
+                assert chunk_seen.wait(timeout=5), "client never received first SSE chunk"
+                client.stop()
+                assert worker_done.wait(timeout=2), f"worker stayed blocked after Stop ({mode})"
+                assert server_saw_close.wait(timeout=2), f"server never saw socket close ({mode})"
+            finally:
+                client.stop()
+                thread.join(timeout=5)
+
+        assert "error" not in outcome, f"unexpected error on Stop: {outcome.get('error')!r}"
+        result = outcome["result"]
+        assert isinstance(result, dict)
+        assert result["finish_reason"] == "stop"
+
+    def test_stop_during_chunked_attribute_error_returns_stop(self, monkeypatch, caplog):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+
+        def broken_iterate(_response):
+            yield json.dumps(_make_chat_chunk(content="hi"))
+            client.stop()
+            raise AttributeError("'NoneType' object has no attribute 'close'")
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", broken_iterate)
+        with caplog.at_level(logging.ERROR, logger="plugin.framework.client.llm_client"):
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["finish_reason"] == "stop"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    def test_stop_in_tail_after_tool_calls_returns_stop(self, monkeypatch):
+        client = self._client("http://127.0.0.1:5000", timeout=30)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines([])
+        tool = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "foo", "arguments": "{}"}}
+
+        def stop_in_tail(_response):
+            yield json.dumps(
+                {
+                    "id": "x",
+                    "model": "t",
+                    "choices": [{"index": 0, "delta": {"content": "Text", "tool_calls": [tool]}, "finish_reason": None}],
+                }
+            )
+            yield json.dumps(_make_chat_chunk(finish_reason="tool_calls"))
+            client.stop()
+
+        monkeypatch.setattr(llm_client_mod, "iterate_sse", stop_in_tail)
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "hi"}],
+            max_tokens=100,
+        )
+
+        assert result["finish_reason"] == "stop"
+        assert result["tool_calls"] is None
+        assert result["content"] == "Text"
+
+    def test_finish_reason_then_broken_chunked_body_keeps_reply_and_reuses_client(self):
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                payload = _sse_data(_make_chat_chunk(content="Hello", finish_reason="stop"))
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + _chunked(payload)
+                    + b"10\r\ndata: x"
+                )
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Again", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            first = client.stream_request_with_tools(
+                [{"role": "user", "content": "one"}],
+                max_tokens=100,
+            )
+            assert first["content"] == "Hello"
+            assert first["finish_reason"] == "stop"
+            assert len(srv.requests) == 1
+
+            second = client.stream_request_with_tools(
+                [{"role": "user", "content": "two"}],
+                max_tokens=100,
+            )
+            assert second["content"] == "Again"
+            assert second["finish_reason"] == "stop"
+            assert len(srv.requests) == 2
+
+    def test_finish_reason_then_silence_returns_after_tail_timeout(self, monkeypatch):
+        monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 0.2)
+        client_closed_first: list[bool] = []
+        handler_done = threading.Event()
+
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                payload = _sse_data(_make_chat_chunk(content="Complete", finish_reason="stop"))
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Connection: close\r\n\r\n" + payload
+                )
+                conn.settimeout(2.0)
+                try:
+                    client_closed_first.append(conn.recv(1) == b"")
+                except TimeoutError:
+                    client_closed_first.append(False)
+                finally:
+                    handler_done.set()
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Next", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            first = client.stream_request_with_tools(
+                [{"role": "user", "content": "one"}],
+                max_tokens=100,
+            )
+            assert first["content"] == "Complete"
+            assert first["finish_reason"] == "stop"
+            assert len(srv.requests) == 1
+            assert handler_done.wait(timeout=3.0)
+            assert client_closed_first == [True]
+
+            second = client.stream_request_with_tools(
+                [{"role": "user", "content": "two"}],
+                max_tokens=100,
+            )
+            assert second["content"] == "Next"
+            assert second["finish_reason"] == "stop"
+            assert len(srv.requests) == 2
+
+    def test_finish_reason_still_receives_trailing_usage_and_done(self, monkeypatch):
+        monkeypatch.setattr(llm_client_mod, "STREAM_TAIL_TIMEOUT_SEC", 1.0)
+        usage = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+
+        def handler(conn, _idx, _stop_event):
+            body = (
+                _chunked(_sse_data(_make_chat_chunk(content="Hi", finish_reason="stop")))
+                + _chunked(_sse_data({"choices": [], "usage": usage}))
+                + _chunked(b"data: [DONE]\n\n")
+                + b"0\r\n\r\n"
+            )
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + body
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Hi"
+        assert result["finish_reason"] == "stop"
+        assert result["usage"] == usage
+
+    def test_done_then_broken_chunked_body_keeps_reply_and_closes_connection(self):
+        def handler(conn, _idx, _stop_event):
+            body = (
+                _chunked(_sse_data(_make_chat_chunk(content="Done")))
+                + _chunked(b"data: [DONE]\n\n")
+                + b"10\r\ndata: x"
+            )
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n" + body
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=30)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Done"
+        assert len(srv.requests) == 1
+        assert client._transport._persistent_conn is None
+
+    def test_cut_before_finish_reason_raises_after_emit(self):
+        def handler(conn, _idx, _stop_event):
+            payload = _sse_data(_make_chat_chunk(content="Partial"))
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+                + _chunked(payload)
+                + b"10\r\ndata: x"
+            )
+
+        with _LocalSseServer(handler, max_requests=1) as srv:
+            client = self._client(srv.endpoint, timeout=5)
+            with pytest.raises(NetworkError) as err:
+                client.stream_request_with_tools(
+                    [{"role": "user", "content": "hi"}],
+                    max_tokens=100,
+                )
+
+        assert err.value.code == "CONNECTION_LOST"
+        assert len(srv.requests) == 1
+
+    def test_cut_before_emit_retries_and_succeeds(self):
+        def handler(conn, idx, _stop_event):
+            if idx == 0:
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + _chunked(b": keepalive\n\n")
+                    + b"10\r\ndata: x"
+                )
+            else:
+                body = (
+                    _chunked(_sse_data(_make_chat_chunk(content="Recovered", finish_reason="stop")))
+                    + _chunked(b"data: [DONE]\n\n")
+                    + b"0\r\n\r\n"
+                )
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n" + body
+                )
+
+        with _LocalSseServer(handler, max_requests=2) as srv:
+            client = self._client(srv.endpoint, timeout=5)
+            result = client.stream_request_with_tools(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=100,
+            )
+
+        assert result["content"] == "Recovered"
+        assert result["finish_reason"] == "stop"
+        assert len(srv.requests) == 2

@@ -1644,7 +1644,7 @@ def _known(groups: dict[tuple[CheckName, str], str]) -> dict[tuple[str, CheckNam
     return {(name, check): reason for (check, reason), names in groups.items() for name in names.split()}
 
 
-# Edits that fail a check today. The reasons are sorted elsewhere.
+# Edits that fail a check today. Classified in tests/edit_checks/KNOWN_FAILURES.md.
 KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     "writer": _known({
         ("landed", "a new connector gets no width or height"): (

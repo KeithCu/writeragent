@@ -4,22 +4,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for Writer table grid, column-band, and cell-name helpers."""
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from com.sun.star.util import NotNumericException
 
 from plugin.writer.range_copy import writer_cell_position
 from plugin.writer.table_grid import (
+    CellValueBackup,
     TableFormulaRefresh,
+    WordTotalsZeroGuard,
     _column_band_cells,
     _range_excludes_inserted_band,
     band_cell_names,
     band_insert_formula_notes,
+    finish_formulas_after_band_delete,
     has_refreshable_table_formula,
     is_table_cell,
+    parse_cell_number,
+    prepare_formulas_for_band_delete,
     refresh_table_formulas,
     _table_geom,
     rewrite_formula_for_band_delete,
+    warnings_after_band_delete,
+    warnings_after_refused_band_delete,
     wide_box,
     writer_named_cells,
 )
@@ -413,3 +422,300 @@ def test_band_insert_formula_notes_skips_running_total() -> None:
     ):
         notes = band_insert_formula_notes(None, below, "T", "row", 5)
     assert notes and "B6" in notes[0] and "B2:B5" in notes[0]
+
+
+def _make_formatter_ctx(converted: dict[tuple[int, str], float], formatted: dict[tuple[int, float], str]) -> MagicMock:
+    formatter = MagicMock()
+
+    def _to_num(key: int, text: str) -> float:
+        if (key, text) not in converted:
+            raise NotNumericException()
+        return converted[(key, text)]
+
+    formatter.convertStringToNumber.side_effect = _to_num
+    formatter.convertNumberToString.side_effect = lambda key, val: formatted[(key, val)]
+    uno_ctx = MagicMock()
+    uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = formatter
+    return uno_ctx
+
+
+def test_parse_cell_number_requires_exact_roundtrip() -> None:
+    """parse_cell_number accepts exact round-trips and rejects rounding, rescaling, currency swaps, and blanks."""
+    uno_ctx = _make_formatter_ctx(
+        {
+            (101, "USD 1,300.00"): 1300.0,
+            (101, "$1,300.00"): 1300.0,
+            (102, "15"): 15.0,
+            (102, "15%"): 0.15,
+            (103, "77.5"): 77.5,
+        },
+        {
+            (101, 1300.0): "USD 1,300.00",
+            (102, 15.0): "1500%",
+            (102, 0.15): "15%",
+            (103, 77.5): "78",
+        },
+    )
+    doc = MagicMock()
+    assert parse_cell_number(doc, uno_ctx, 101, "USD 1,300.00") == 1300.0
+    assert parse_cell_number(doc, uno_ctx, 101, "$1,300.00") is None
+    assert parse_cell_number(doc, uno_ctx, 102, "15") is None
+    assert parse_cell_number(doc, uno_ctx, 102, "15%") == 0.15
+    assert parse_cell_number(doc, uno_ctx, 103, "77.5") is None
+    assert parse_cell_number(doc, uno_ctx, 101, "") is None
+    assert parse_cell_number(doc, uno_ctx, -1, "USD 1,300.00") is None
+    assert parse_cell_number(doc, uno_ctx, 101, "TBD") is None
+
+
+def test_cell_value_backup_skips_restore_when_not_applied() -> None:
+    """A backup whose write never ran leaves the cell untouched on Undo."""
+    cell = MagicMock()
+    cell.getType.return_value = SimpleNamespace(value="FORMULA")
+    cell.getPropertyValue.return_value = 100
+    cell.getFormula.return_value = "sum <B2:B3>"
+    cell.getString.return_value = "60"
+    um = MagicMock()
+    um.isLocked.return_value = False
+    actions: list[object] = []
+    um.addUndoAction.side_effect = actions.append
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+    doc.getPropertyValue.return_value = False
+    doc.getTextTables.return_value.getByName.return_value.getCellByName.return_value = cell
+
+    with patch("plugin.writer.table_grid.plain_text_blockers", return_value=[]):
+        backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="B4")
+    assert backup is not None
+    backup.record_undo()
+    assert len(actions) == 1
+    actions[0].undo()  # type: ignore[union-attr]
+    cell.setFormula.assert_not_called()
+
+
+def test_cell_value_backup_uses_recorded_set_string_when_inexact() -> None:
+    """Cells with paragraph-anchored objects or multiple paragraphs bypass UndoLock and keep Undo recorded."""
+    cell = MagicMock()
+    cell.getType.return_value = SimpleNamespace(value="VALUE")
+    cell.getPropertyValue.return_value = 100
+    cell.getValue.return_value = 500.0
+    cell.getString.return_value = "500"
+    um = MagicMock()
+    um.isLocked.return_value = False
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+    doc.getPropertyValue.return_value = False
+
+    with patch("plugin.writer.table_grid.plain_text_blockers", return_value=["multiple paragraphs"]):
+        backup = CellValueBackup.capture(doc, cell, table_name="T", cell_name="A1")
+        assert backup is not None
+        backup.record_undo()
+        kept = backup.write(MagicMock(), cell, "TBD")
+    assert kept is False
+    cell.setString.assert_called_once_with("TBD")
+    um.lock.assert_not_called()
+    # Only the pre-write undo-only action was added (no redo action); _applied stayed False.
+    assert um.addUndoAction.call_count == 1
+    um.addUndoAction.call_args.args[0].undo()
+    cell.setValue.assert_not_called()
+
+
+class _FakeWordFormulaField:
+    def __init__(self, table_name: str, cell_name: str, content: str, presentation: str, *, zero_on_refresh: bool = False):
+        self.Content = content
+        self._presentation = presentation
+        self._zero_on_refresh = zero_on_refresh
+        self._cell = SimpleNamespace(CellName=cell_name)
+        self._table = SimpleNamespace(getName=lambda: table_name)
+
+    def supportsService(self, service: str) -> bool:
+        return service == "com.sun.star.text.TextField.TableFormula"
+
+    def getAnchor(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            getPropertyValue=lambda prop: self._cell if prop == "Cell" else (self._table if prop == "TextTable" else None)
+        )
+
+    def getPresentation(self, _show_command: bool) -> str:
+        return self._presentation
+
+    def on_refresh(self) -> None:
+        if self._zero_on_refresh:
+            self._presentation = "0"
+
+
+def _make_band_delete_doc(
+    tables: dict[str, FakeTable],
+    word_fields: list[_FakeWordFormulaField],
+    *,
+    field_auto_update: bool = True,
+) -> tuple[SimpleNamespace, MagicMock, list[Any]]:
+    fields = MagicMock()
+    fields.createEnumeration.side_effect = lambda: FakeUnoEnum(list(word_fields))
+
+    def _refresh() -> None:
+        for tf in word_fields:
+            tf.on_refresh()
+
+    fields.refresh.side_effect = _refresh
+    undo_actions: list[Any] = []
+    um = SimpleNamespace(
+        isLocked=lambda: False,
+        addUndoAction=undo_actions.append,
+        getParent=lambda: None,
+    )
+    rec_state = [False]
+    settings = SimpleNamespace(FieldAutoUpdate=field_auto_update)
+    doc = SimpleNamespace(
+        getTextTables=lambda: FakeTables(tables),
+        getTextFields=lambda: fields,
+        getUndoManager=lambda: um,
+        getCurrentController=lambda: SimpleNamespace(getPropertyValue=lambda _p: 1),
+        createInstance=lambda svc: settings if svc == "com.sun.star.document.Settings" else None,
+        getPropertyValue=lambda name: rec_state[0] if name == "RecordChanges" else None,
+        setPropertyValue=lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None,
+    )
+    return doc, fields, undo_actions
+
+
+def test_unrelated_word_totals_warn_when_zeroed_by_band_delete() -> None:
+    """Deleting a band from a plain table warns when refresh zeroes unrelated Word totals, with no undo action added."""
+    plain = FakeTable(4, 2, name="Plain")
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    numeric = _FakeWordFormulaField("Numbers", "B4", "sum (<B2:B3>)", "30", zero_on_refresh=False)
+    already_zero = _FakeWordFormulaField("Empty", "B4", "sum (<B2:B3>)", "0", zero_on_refresh=True)
+    doc, fields, undo_actions = _make_band_delete_doc(
+        {"Plain": plain},
+        [currency, numeric, already_zero],
+        field_auto_update=True,
+    )
+
+    state = prepare_formulas_for_band_delete(doc, plain, "Plain", "row", ["A2", "B2"])
+    assert state is not None
+    assert state.has_referring is False
+    assert undo_actions == []
+    finish_formulas_after_band_delete(doc, state)
+    fields.refresh.assert_called_once_with()
+    assert undo_actions == []
+    warnings = warnings_after_band_delete(state, "row")
+    assert len(warnings) == 1
+    assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0] and "now 0" in warnings[0]
+
+
+def test_unrelated_word_totals_quiet_when_field_auto_update_off() -> None:
+    """With FieldAutoUpdate off, unrelated Word totals are not refreshed and no warning fires."""
+    plain = FakeTable(4, 2, name="Plain")
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, undo_actions = _make_band_delete_doc({"Plain": plain}, [currency], field_auto_update=False)
+
+    state = prepare_formulas_for_band_delete(doc, plain, "Plain", "row", ["A2", "B2"])
+    finish_formulas_after_band_delete(doc, state)
+    fields.refresh.assert_not_called()
+    assert undo_actions == []
+    assert warnings_after_band_delete(state, "row") == []
+    assert currency.getPresentation(False) == "$1,500.50"
+
+
+def test_refused_band_delete_warns_only_when_native_setformula_ran() -> None:
+    """A refused delete refreshes and warns only when prepare_formulas_for_band_delete called setFormula."""
+    calc = FakeTable(4, 2, name="Calc")
+    formula_text = ["sum <B2:B3>"]
+    formula_cell = SimpleNamespace(
+        CellName="B4",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: formula_text[0],
+        setFormula=lambda v: formula_text.__setitem__(0, v),
+    )
+    orig_get_cell = calc.getCellByName
+    calc.getCellByName = lambda name: formula_cell if name == "B4" else orig_get_cell(name)
+
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, _undo_actions = _make_band_delete_doc({"Calc": calc}, [currency], field_auto_update=True)
+
+    # Deleting row 0 does not touch B2:B3, so no setFormula runs and a refusal does not refresh.
+    no_rewrite = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A1", "B1"])
+    assert no_rewrite is not None and no_rewrite.native_rewrote is False
+    assert warnings_after_refused_band_delete(no_rewrite) == []
+    fields.refresh.assert_not_called()
+
+    # Deleting row 2 shrinks B2:B3 -> B2:B2 via setFormula, so a refusal warns after refresh.
+    rewrote = prepare_formulas_for_band_delete(doc, calc, "Calc", "row", ["A3", "B3"])
+    assert rewrote is not None and rewrote.native_rewrote is True
+    warnings = warnings_after_refused_band_delete(rewrote)
+    fields.refresh.assert_called_once_with()
+    assert len(warnings) == 1
+    assert "B4" in warnings[0] and "Totals" in warnings[0] and "$1,500.50" in warnings[0]
+
+
+def test_prepare_formulas_rewrites_cross_table_native_formula_without_doc_refresh() -> None:
+    """Deleting a middle row rewrites an unchanged cross-table native formula via setFormula, never doc refresh."""
+    src = FakeTable(5, 2, name="Src")
+    src_set_calls: list[str] = []
+    src_formula = SimpleNamespace(
+        CellName="B5",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <B2:B4>",
+        setFormula=src_set_calls.append,
+    )
+    orig_src_cell = src.getCellByName
+    src.getCellByName = lambda name: src_formula if name == "B5" else orig_src_cell(name)
+
+    other = FakeTable(1, 1, name="Other")
+    other_set_calls: list[str] = []
+    other_formula = SimpleNamespace(
+        CellName="A1",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <Src.B2:B4>",
+        setFormula=other_set_calls.append,
+    )
+    other.getCellByName = lambda _name: other_formula
+
+    currency = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    doc, fields, _undo_actions = _make_band_delete_doc(
+        {"Src": src, "Other": other},
+        [currency],
+        field_auto_update=False,
+    )
+
+    state = prepare_formulas_for_band_delete(doc, src, "Src", "row", ["A3", "B3"])
+    assert state is not None
+    assert state.native_rewrote is True
+    assert other_set_calls == ["sum <Src.B2:B4>"]
+    assert src_set_calls == []
+    fields.refresh.assert_not_called()
+    assert currency.getPresentation(False) == "$1,500.50"
+
+
+def test_word_totals_zero_guard_excludes_and_respects_field_auto_update() -> None:
+    """WordTotalsZeroGuard skips excluded tables/cells and only refreshes when FieldAutoUpdate is on."""
+    doomed = _FakeWordFormulaField("Doomed", "B4", "sum (<B2:B3>)", "$900.00", zero_on_refresh=True)
+    in_band = _FakeWordFormulaField("Edited", "B2", "sum (<B1:B1>)", "$100.00", zero_on_refresh=True)
+    survivor = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    already_zero = _FakeWordFormulaField("Empty", "B4", "sum (<B2:B3>)", "0", zero_on_refresh=True)
+    doc_on, fields_on, _u1 = _make_band_delete_doc(
+        {}, [doomed, in_band, survivor, already_zero], field_auto_update=True
+    )
+
+    # Whole-table exclusion skips Doomed.
+    guard_table = WordTotalsZeroGuard.capture(doc_on, exclude_table="Doomed")
+    assert guard_table.warnings(refresh=False) == []
+    fields_on.refresh.assert_not_called()
+    warns = guard_table.warnings()
+    fields_on.refresh.assert_called_once_with()
+    assert len(warns) == 2
+    assert all("Doomed" not in w and "Empty" not in w for w in warns)
+
+    # Band-cell exclusion skips Edited.B2; with FieldAutoUpdate off, refresh does not run,
+    # but a field already zeroed (e.g. by setFormula's table-local UpdateTableFields) is still reported.
+    survivor2 = _FakeWordFormulaField("Totals", "B4", "sum (<B2:B3>)", "$1,500.50", zero_on_refresh=True)
+    in_band2 = _FakeWordFormulaField("Edited", "B2", "sum (<B1:B1>)", "$100.00", zero_on_refresh=True)
+    doc_off, fields_off, _u2 = _make_band_delete_doc({}, [in_band2, survivor2], field_auto_update=False)
+    guard_off = WordTotalsZeroGuard.capture(doc_off, exclude_table="Edited", exclude_cells={"B2"})
+    assert guard_off.warnings() == []
+    fields_off.refresh.assert_not_called()
+    assert survivor2.getPresentation(False) == "$1,500.50"
+
+    survivor2.on_refresh()  # Simulate table-local recalculation while FieldAutoUpdate is off.
+    warns_off = guard_off.warnings()
+    fields_off.refresh.assert_not_called()
+    assert len(warns_off) == 1
+    assert "B4" in warns_off[0] and "Totals" in warns_off[0] and "$1,500.50" in warns_off[0] and "now 0" in warns_off[0]

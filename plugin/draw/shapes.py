@@ -45,14 +45,14 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE, SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
-from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
+from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -657,10 +657,29 @@ def _turn(dx: float, dy: float, degrees: float) -> tuple[float, float]:
     return c * dx + s * dy, -s * dx + c * dy
 
 
+def _is_flipped_custom_shape(shape: Any) -> bool:
+    geom = custom_shape_geometry(shape)
+    return geom.get("MirroredX") is True or geom.get("MirroredY") is True
+
+
 def _shift(shape: Any, dx: float, dy: float) -> None:
-    # setPosition moves a rotated shape by the exact delta in both Draw and Writer.
+    rx, ry = round(dx), round(dy)
+    if rx == 0 and ry == 0:
+        return
     pos = shape.getPosition()
-    shape.setPosition(Point(round(pos.X + dx), round(pos.Y + dy)))
+    target_x, target_y = pos.X + rx, pos.Y + ry
+    shape.setPosition(Point(target_x, target_y))
+    # Flipped custom shapes in Draw/Impress/Calc (SvxCustomShape::getPosition,
+    # svx/source/unodraw/unoshap2.cxx:1626-1705, vs inherited SvxShape::setPosition,
+    # svx/source/unodraw/unoshape.cxx:1033-1055) and Writer group members
+    # (SwXShape::getPosition reads the member snap rect while setPosition forwards to
+    # mxShape->setPosition, sw/source/core/unocore/unodraw.cxx:2248-2284, 2286-2366)
+    # get/set with a constant offset under Move. Subtracting a miss past one twip
+    # (1.76 in 1/100 mm) lands on the exact delta without chasing Writer rounding.
+    after = shape.getPosition()
+    err_x, err_y = after.X - target_x, after.Y - target_y
+    if abs(err_x) > 2 or abs(err_y) > 2:
+        shape.setPosition(Point(target_x - err_x, target_y - err_y))
 
 
 def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, ...]) -> None:
@@ -716,8 +735,7 @@ def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str |
             code="INVALID_PARAM",
             parameter="rotation_origin",
         )
-    geom = custom_shape_geometry(shape)
-    if kwargs.get("flip_h") or geom.get("MirroredX") is True or kwargs.get("flip_v") or geom.get("MirroredY") is True:
+    if kwargs.get("flip_h") or kwargs.get("flip_v") or _is_flipped_custom_shape(shape):
         return make_tool_error(
             "Flipped custom shapes mirror their stored angle in LibreOffice; use rotation_origin='center'.",
             code="INVALID_PARAM",
@@ -946,15 +964,19 @@ def _fill_color_paints_line(shape: Any) -> bool:
     return "LineShape" in shape.getShapeType()
 
 
-def _text_box_pictures(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
-    """``(picture_names, has_struck)`` for a Writer text box, pictures in its table cells included.
+def _text_box_objects(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
+    """``(names, has_struck)`` for a Writer text box: every object anchored in its text or its table cells, then its top-level tables.
 
-    *has_struck* is True when a picture is left out of the names because its deletion is pending.
+    ``region_shapes`` lists anchored objects only, so the tables come from the box's own enumeration.
+    *has_struck* is True when an anchored object is left out of the names because its deletion is pending.
     """
-    shapes, has_struck = region_shapes(doc, tb_frame.getText())
-    # A picture is a Writer graphic object or, in some Word files, a drawing shape in the box's text.
-    pictures = [shape_name(shape) for shape, _anchor in shapes if is_graphic(shape) or supports_service(shape, DRAW_GRAPHIC_SERVICE)]
-    return pictures, has_struck
+    tb_text = tb_frame.getText()
+    shapes, has_struck = region_shapes(doc, tb_text)
+    names = [shape_name(shape) for shape, _anchor in shapes]
+    for el in iter_elements(tb_text.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            names.append(shape_name(el))
+    return names, has_struck
 
 
 def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
@@ -965,12 +987,15 @@ def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
     return any(cell.getString().strip() for cell in texts)
 
 
-def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
-    """Replace the text of a Writer text box without deleting the pictures in it.
+def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
+    """Replace the text of a Writer text box without deleting tables or anchored objects in it.
 
-    ``setString`` on the whole box removes paragraph-anchored pictures, so the new text goes
-    into the first non-blank run, or the last run of blanks when no run has visible text,
-    keeping that run's formatting, and every other run is cleared.
+    ``setString`` on the whole box removes its tables (``SwXText::setString``,
+    sw/source/core/unocore/unotext.cxx, adds a paragraph at each end so the selection covers them)
+    and the objects anchored in its text (pictures, charts, embedded objects, nested frames and
+    drawing shapes; ``DelFlyInRange``, sw/source/core/doc/docedt.cxx), so the new text goes into
+    the first non-blank run, or the last run of blanks when no run has visible text, keeping that
+    run's formatting, and every other run is cleared.
     """
     tb_text = tb_frame.getText()
     # A text box can also hold a table, which has no portions of its own.
@@ -990,12 +1015,12 @@ def _replace_text_box_text_keeping_graphics(tb_frame: Any, text: str) -> None:
     text_paras = [para for para in droppable if para.getString()]
     # Clear the other runs first, last to first, while the target still holds only old text.
     # An empty text run is left alone: in a box with one empty paragraph, setString("") on it
-    # selects the whole paragraph, which deletes the pictures anchored to it
+    # selects the whole paragraph, which deletes the objects anchored to it
     # (IsSelectFrameAnchoredAtPara, sw/source/core/undo/undobj.cxx).
     for portion, kind in reversed(portions):
         if portion is not target and (kind != "Text" or portion.getString()):
             portion.setString("")
-    # Drop the paragraphs this edit emptied, unless a picture sits in or on them. This runs
+    # Drop the paragraphs this edit emptied, unless an object sits in or on them. This runs
     # before the insert so blank lines inside the new text stay.
     for para in text_paras:
         if (
@@ -1063,7 +1088,7 @@ def _apply_shape_properties(
                     apply_autofit = "font_size" not in kwargs
                 _clamp_shape_text_autogrow(shape, apply_autofit=apply_autofit)
             if preserve_tb_frame is not None:
-                _replace_text_box_text_keeping_graphics(preserve_tb_frame, text_str)
+                _replace_text_box_text_keeping_objects(preserve_tb_frame, text_str)
             else:
                 set_shape_string(shape, text_str)
 
@@ -1648,6 +1673,7 @@ def _record_shape_edit_undo(
     before_props: dict[str, Any],
     before_text: tuple[Any, ...] | None,
     after_ref: Any,
+    box_before: tuple[int, int] | None,
 ) -> None:
     """Compare *shape* before/after an edit and record one undo step when anything changed.
 
@@ -1658,6 +1684,8 @@ def _record_shape_edit_undo(
     edit is not written to.
     """
     after_props = {p: _read_undo_prop(shape, p) for p in undo_props}
+    after_geom = shape_geometry(shape) if box_before is not None else None
+    box_after = (after_geom["x"], after_geom["y"]) if after_geom is not None else None
     changed_names: set[str] = set()
     undo_pairs: list[tuple[str, Any]] = []
     redo_pairs: list[tuple[str, Any]] = []
@@ -1709,6 +1737,7 @@ def _record_shape_edit_undo(
         pre_pairs: tuple[tuple[str, Any], ...],
         text_snap: tuple[Any, ...] | None,
         geo_pairs: tuple[tuple[str, Any], ...],
+        box: tuple[int, int] | None,
     ) -> None:
         live = None
         for ref in refs:
@@ -1723,14 +1752,25 @@ def _record_shape_edit_undo(
             restore_edit_text(doc, live, text_snap)
         for pname, pval in geo_pairs:
             write_shape_property(live, pname, pval)
+            # A flipped custom shape stores a mirrored angle (SdrObjCustomShape::NbcRotate,
+            # svx/source/svdraw/svdoashp.cxx:1565-1607), and the mirroring is its own inverse,
+            # so writing the value read back gives the recorded angle.
+            if pname == "RotateAngle":
+                back = live.getPropertyValue("RotateAngle")
+                if back != pval:
+                    write_shape_property(live, pname, back)
+        if box is not None:
+            g = shape_geometry(live)
+            if g is not None:
+                _shift(live, box[0] - g["x"], box[1] - g["y"])
         if geo_pairs:
             _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
     add_undo_action(
         um,
         _("Edit shape"),
-        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo),
-        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo),
+        partial(_apply, undo_refs, undo_pre, before_text if text_changed else None, undo_geo, box_before),
+        partial(_apply, redo_refs, redo_pre, after_text if text_changed else None, redo_geo, box_after),
     )
 
 
@@ -1966,29 +2006,51 @@ def _run_upsert_shape(
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
 
-        if (
-            (has_pos or has_size or kwargs.get("rotation_angle") is not None)
-            and shape.getShapeType() == "FrameShape"
-            and uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False)
-        ):
+        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape.getShapeType() == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
-            # (sw/source/core/unocore/unoframe.cxx:3123-3126); Writer text frames are resized
-            # and positioned through frame_set_properties rather than draw-shape geometry.
-            frame_label = old_name or str(shape_idx)
-            return make_tool_error(
-                f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
-                "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
-                "Its position is set only through its anchor and orientation, and it cannot be rotated.",
-                code="TEXT_FRAME_OBJECT",
-                frame_name=old_name or None,
-            )
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame, SwXTextGraphicObject,
+            # and SwXTextEmbeddedObject inherit SwXFrame and are not draw-shape geometry targets.
+            if _is_writer_text_frame(shape):
+                frame_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
+                    "Resize it with frame_set_properties width_mm/height_mm (textframes toolset; millimetres, not 1/100 mm). "
+                    "Its position is set only through its anchor and orientation, and it cannot be rotated.",
+                    code="TEXT_FRAME_OBJECT",
+                    frame_name=old_name or None,
+                )
+            if (has_pos or has_size) and _is_writer_graphic(shape):
+                pic_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{pic_label}' is a Writer picture, not a drawing shape, so shape_upsert cannot move or resize it. "
+                    "Edit it with image_set_properties (images toolset; width_mm/height_mm in millimetres, "
+                    "anchor_type, hori_orient, vert_orient).",
+                    code="TEXT_GRAPHIC_OBJECT",
+                    image_name=old_name or None,
+                )
+            if (has_pos or has_size) and _is_writer_embedded(shape):
+                emb_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{emb_label}' is a Writer embedded object, not a drawing shape, so shape_upsert cannot move or resize it. "
+                    "Its position is set only through its anchor and orientation.",
+                    code="TEXT_EMBEDDED_OBJECT",
+                    object_name=old_name or None,
+                )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        turned = shape_geometry(shape) if cur_pos is not None else None
-        if turned is not None and "rotation_angle" not in turned:
-            turned = None
-        cur_x = turned["x"] if turned is not None else (cur_pos.X if cur_pos is not None else 0)
-        cur_y = turned["y"] if turned is not None else (cur_pos.Y if cur_pos is not None else 0)
+        # Rotated shapes, flipped custom shapes, and custom shapes this edit flips can shift
+        # their unrotated top-left across geometry writes (MirroredY turns maGeo by 180 deg in
+        # SdrObjCustomShape::NbcMirror, svx/source/svdraw/svdoashp.cxx:1624-1628, while
+        # RotateAngle reads GetObjectRotation() at svx/source/unodraw/unoshap2.cxx:1795-1801).
+        # Keep the unrotated box for the realign step and for Undo/Redo.
+        realign = shape_geometry(shape) if cur_pos is not None or kwargs.get("rotation_angle") is not None else None
+        if realign is not None and "rotation_angle" not in realign and (
+            not (_is_flipped_custom_shape(shape) or (custom_shape_geometry(shape) and (kwargs.get("flip_h") or kwargs.get("flip_v"))))
+            or shape_is_as_character(shape)
+        ):
+            realign = None
+        cur_x = realign["x"] if realign is not None else (cur_pos.X if cur_pos is not None else 0)
+        cur_y = realign["y"] if realign is not None else (cur_pos.Y if cur_pos is not None else 0)
         new_x = "x" in kwargs and cur_pos is not None and kwargs["x"] != cur_x
         # A negative width shifts a box's x left (normalize_negative_span); a line only changes direction.
         negative_width = not is_line and kwargs.get("width", 0) < 0
@@ -2059,13 +2121,13 @@ def _run_upsert_shape(
             if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
             else None
         )
-        tb_pictures, tb_struck = _text_box_pictures(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
-        keeping_frame = tb_frame if (tb_pictures or tb_struck) else None
+        tb_objects, tb_struck = _text_box_objects(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
+        keeping_frame = tb_frame if (tb_objects or tb_struck) else None
         failed_props = _apply_shape_properties(shape, kwargs, preserve_tb_frame=keeping_frame)
-        removed_tb_pictures: list[str] = []
-        if tb_pictures:
-            kept = set(_text_box_pictures(ctx.doc, tb_frame)[0])
-            removed_tb_pictures = [n for n in tb_pictures if n not in kept]
+        removed_tb_objects: list[str] = []
+        if tb_objects:
+            kept = set(_text_box_objects(ctx.doc, tb_frame)[0])
+            removed_tb_objects = [n for n in tb_objects if n not in kept]
         # Keep old_name in taken_names: another shape on a Word-origin page may
         # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
@@ -2076,7 +2138,7 @@ def _run_upsert_shape(
                     _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), doc=ctx.doc)
                 else:
                     shape.setSize(Size(target_w, target_h))
-            if turned is not None:
+            if realign is not None and cur_pos is not None:
                 g = shape_geometry(shape)
                 if g is not None:
                     _shift(shape, box_x - g["x"], box_y - g["y"])
@@ -2096,6 +2158,7 @@ def _run_upsert_shape(
                 before_props,
                 before_text,
                 capture_shape_ref(page, actual_idx, shape, shape_idx),
+                (realign["x"], realign["y"]) if realign is not None else None,
             )
         if writer and _edit_moves_shape(kwargs):
             _resync_writer_connectors_for(ctx.doc, page, [shape])
@@ -2106,9 +2169,9 @@ def _run_upsert_shape(
             result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [_failed_props_warning(shape, failed_props)]
-        if removed_tb_pictures:
+        if removed_tb_objects:
             result["warnings"] = result.get("warnings", []) + [
-                _("Updating the text box removed pictures inside it: %s.") % ", ".join(removed_tb_pictures)
+                _("Updating the text box removed objects inside it: %s.") % ", ".join(removed_tb_objects)
             ]
         # The keeping path replaces the box's paragraphs only, so a caption in a cell stays.
         if keeping_frame is not None and _box_table_holds_text(ctx.doc, keeping_frame):
@@ -2463,6 +2526,37 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     dup_err = _reject_duplicate_shapes(resolved_indices)
     if dup_err is not None:
         return dup_err
+    # SwXFrame::getPosition throws on every Writer frame subclass (sw/source/core/unocore/unoframe.cxx:3123-3126).
+    # Check before _x_follows_text so inline pictures, frames, and embedded objects also return their own pointer.
+    for pred, code, msg_fmt in (
+        (
+            _is_writer_graphic,
+            "TEXT_GRAPHIC_OBJECT",
+            "Writer pictures are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; place them with image_set_properties "
+            "(images toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_text_frame,
+            "TEXT_FRAME_OBJECT",
+            "Writer text frames are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; place them with frame_set_properties "
+            "(textframes toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_embedded,
+            "TEXT_EMBEDDED_OBJECT",
+            "Writer embedded objects are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; their position is set only through anchor and orientation.",
+        ),
+    ):
+        found = [
+            _child_name(shape) or str(addr)
+            for addr, shape in zip(resolved_indices, shapes)
+            if shape.getShapeType() == "FrameShape" and pred(shape)
+        ]
+        if found:
+            return make_tool_error(msg_fmt % ", ".join(found), code=code, parameter="indices")
     # An inline shape's X reads 0, not its place on the page, so it would also give the other shapes a wrong edge: refuse before moving any.
     inline = [addr for addr, shape in zip(resolved_indices, shapes) if _x_follows_text(addr, shape)] if moves_x else []
     if inline:
@@ -3024,6 +3118,14 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
 
 def _is_writer_graphic(shape: Any) -> bool:
     return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
+
+
+def _is_writer_text_frame(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False))
+
+
+def _is_writer_embedded(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextEmbeddedObject"), False))
 
 
 def _child_name(shape: Any) -> str:

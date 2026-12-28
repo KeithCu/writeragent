@@ -45,8 +45,10 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import (
     ToolExecutionError,
+    WriterAgentException,
     append_warnings,
     best_effort,
+    format_error_payload,
     is_disposal,
     make_tool_error,
     resolve_exception_message,
@@ -89,6 +91,20 @@ def _mm_to_hmm(val: Any) -> int:
         raise ValueError(f"mm value must be non-negative, got {val!r}")
     # round before int avoids 2.3 * 100 truncating to 229 instead of 230
     return int(round(float(val) * 100))
+
+
+def _hmm_to_twip(hmm: int) -> int:
+    """Match LibreOffice ``o3tl::convert(hmm, mm100, twip)`` (include/o3tl/unit_conversion.hxx:77)."""
+    return (hmm * 72 + 63) // 127
+
+
+def _page_prop_equals(current: Any, val: Any, is_mm: bool) -> bool:
+    if current == val:
+        return True
+    if is_mm and isinstance(current, int) and current >= 0:
+        # Writer stores lengths in twips, so 25 mm reads back as 2499; an exact compare would rewrite it and clear undo.
+        return _hmm_to_twip(current) == _hmm_to_twip(val)
+    return False
 
 
 _LAYOUT_NAMES = ("ALL", "LEFT", "RIGHT", "MIRRORED")
@@ -411,6 +427,38 @@ def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) ->
     return None
 
 
+_HEADER_PROPS = ("header_height_mm", "header_body_distance_mm", "header_is_shared")
+_FOOTER_PROPS = ("footer_height_mm", "footer_body_distance_mm", "footer_is_shared")
+
+
+def _disabled_region_warnings(style: Any, style_name: str, kwargs: dict[str, Any]) -> tuple[set[str], list[str]]:
+    """Return ``(skipped_kwargs, warnings)`` for header/footer sub-properties while that region is off.
+
+    ``SwXPageStyle::SetPropertyValues_Impl`` (``sw/source/core/unocore/unostyle.cxx:3018-3048``)
+    silently drops those writes when the region's ``SvxSetItem`` is absent while still clearing
+    undo; ``lcl_GetHeaderFooterItem`` (line 855) falls back to the other region for ``FirstIsShared``.
+    """
+    header_on = kwargs.get("header_is_on", _region_is_on(style, "HeaderIsOn"))
+    footer_on = kwargs.get("footer_is_on", _region_is_on(style, "FooterIsOn"))
+    skipped: set[str] = set()
+    warnings: list[str] = []
+    for kind, props, is_on in (("header", _HEADER_PROPS, header_on), ("footer", _FOOTER_PROPS, footer_on)):
+        bad = [k for k in props if k in kwargs]
+        if bad and not is_on:
+            skipped.update(bad)
+            warnings.append(
+                f"Cannot set {', '.join(bad)} on page style '{style_name}' while the {kind} is off. "
+                f"Pass {kind}_is_on=true with it, or enable the {kind} first."
+            )
+    if "first_is_shared" in kwargs and not header_on and not footer_on:
+        skipped.add("first_is_shared")
+        warnings.append(
+            f"Cannot set first_is_shared on page style '{style_name}' while both the header and footer are off. "
+            "Pass header_is_on=true or footer_is_on=true with it."
+        )
+    return skipped, warnings
+
+
 def _empty_scan() -> dict[str, Any]:
     """Return an empty scan result dictionary.
 
@@ -561,6 +609,25 @@ def flag_page_style_undo_cleared(
     if cleared or page_style_write_cleared_undo(doc, undo_before):
         result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
     return result
+
+
+def page_style_error(
+    exc: BaseException,
+    label: str,
+    doc: Any,
+    undo_before: tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """Format a failure from a page-style write, attaching the undo-cleared warning if needed.
+
+    Preserves ``WriterAgentException`` code, message, details, and ``suggested_call``.
+    Other failures become ``TOOL_EXECUTION_ERROR`` prefixed with *label* and a non-empty reason.
+    """
+    err = (
+        format_error_payload(exc)
+        if isinstance(exc, WriterAgentException)
+        else make_tool_error(f"{label}: {resolve_exception_message(exc)}")
+    )
+    return flag_page_style_undo_cleared(err, doc, undo_before)
 
 
 def set_header_footer_auto_height(style: Any, region: str, enabled: bool) -> bool:
@@ -816,7 +883,7 @@ def resolve_column_spacing(cols: Any, column_count: int, spacing_mm: float | Non
     """Return the column gap in mm to apply, or None when *cols* is already at *column_count* and *spacing_mm* was omitted.
 
     ``apply_column_layout`` calls ``setColumnCount``, which resets widths to equal
-    (``SvxXTextColumns::setColumnCount`` in ``svx/source/unodraw/unoshap2.cxx``)
+    (``SvxXTextColumns::setColumnCount`` in ``svx/source/unodraw/SvxXTextColumns.cxx``)
     and writes one gap into every gap.
     """
     if spacing_mm is None and column_count == cols.getColumnCount():
@@ -833,6 +900,27 @@ def column_spacing_mm(cols: Any) -> float:
         return (col_list[0].RightMargin + col_list[1].LeftMargin) / 100
     auto = uno_read(lambda: cols.getPropertyValue("AutomaticDistance"), 0)
     return (auto or 0) / 100
+
+
+def _column_layout_matches(text_columns: Any, column_count: int, spacing_hmm: int) -> bool:
+    """True when *text_columns* already matches the equal-width layout ``apply_column_layout`` writes."""
+    current_count = text_columns.getColumnCount()
+    if current_count == 0:
+        # SwFormatCol::PutValue stores 0 columns for a single-column style (sw/source/core/layout/atrfrm.cxx:1250).
+        return column_count == 1
+    if current_count != column_count:
+        return False
+    cols = text_columns.getColumns()
+    widths = [col.Width for col in cols]
+    # SvxXTextColumns::setColumnCount adds the remainder to the last column (svx/source/unodraw/SvxXTextColumns.cxx).
+    if max(widths) - min(widths) > column_count - 1:
+        return False
+    half_spacing = spacing_hmm // 2
+    return all(
+        _page_prop_equals(col.LeftMargin, 0 if i == 0 else half_spacing, True)
+        and _page_prop_equals(col.RightMargin, 0 if i == column_count - 1 else half_spacing, True)
+        for i, col in enumerate(cols)
+    )
 
 
 def apply_column_layout(text_columns: Any, column_count: int, spacing_hmm: int) -> None:
@@ -872,7 +960,9 @@ class PageSetStyleProperties(ToolWriterPageBase):
         "Modify dimensions, margins, and header/footer toggles of a page style. "
         "header_is_on=false / footer_is_on=false refuse if that region still has "
         "text, fields, images, or tables — clear with page_set_header_footer_text "
-        "first, then disable. Enabling (true) is always allowed. No force-off."
+        "first, then disable. Enabling (true) is always allowed. No force-off. "
+        "Header/footer heights, body distances, and sharing flags apply only while "
+        "that region is on (first_is_shared while either is on)."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -941,15 +1031,19 @@ class PageSetStyleProperties(ToolWriterPageBase):
         if blocked:
             return self._tool_error(blocked)
 
+        skipped_disabled, disabled_warnings = _disabled_region_warnings(style, style_name, kwargs)
+        if skipped_disabled and skipped_disabled == {kwarg for kwarg, _uno, _conv in _PAGE_SET_SPECS if kwarg in kwargs}:
+            return self._tool_error(" ".join(disabled_warnings) + " Nothing was changed.")
+
         # type/enum checks are done by the tool schema in ToolRegistry
         # Convert before any UNO write. _mm_to_hmm, _page_style_layout_to_uno and
         # _page_color_to_uno still raise on negatives, layouts outside 0..3 and strings that are not colors; execute_safe codes that.
-        pending: list[tuple[str, str, Any]] = []
+        pending: list[tuple[str, str, Any, bool]] = []
         has_landscape = False
         landscape_val: Any = None
 
         for kwarg, uno_prop, converter in _PAGE_SET_SPECS:
-            if kwarg not in kwargs:
+            if kwarg not in kwargs or kwarg in skipped_disabled:
                 continue
             val = kwargs[kwarg]
             converted = converter(val) if converter else val
@@ -957,7 +1051,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
                 has_landscape = True
                 landscape_val = converted
             else:
-                pending.append((kwarg.removesuffix("_mm"), uno_prop, converted))
+                pending.append((kwarg.removesuffix("_mm"), uno_prop, converted, converter is _mm_to_hmm))
 
         updated: list[str] = []
         undo_before = undo_titles(doc)
@@ -975,22 +1069,27 @@ class PageSetStyleProperties(ToolWriterPageBase):
         # the snapshotted dimensions so the setter doesn't swap them silently.
         if has_landscape:
             try:
-                w_snap = style.getPropertyValue("Width")
-                h_snap = style.getPropertyValue("Height")
-                style.setPropertyValue("IsLandscape", landscape_val)
-                if "width_mm" not in kwargs:
-                    style.setPropertyValue("Width", w_snap)
-                if "height_mm" not in kwargs:
-                    style.setPropertyValue("Height", h_snap)
-                updated.append("is_landscape")
+                if style.getPropertyValue("IsLandscape") != landscape_val:
+                    w_snap = style.getPropertyValue("Width")
+                    h_snap = style.getPropertyValue("Height")
+                    style.setPropertyValue("IsLandscape", landscape_val)
+                    if "width_mm" not in kwargs:
+                        style.setPropertyValue("Width", w_snap)
+                    if "height_mm" not in kwargs:
+                        style.setPropertyValue("Height", h_snap)
+                    updated.append("is_landscape")
             except Exception as e:
                 if is_disposal(e):
                     raise
                 return fail("is_landscape", e)
 
         # Write remaining properties in spec order, stopping at first failure.
-        for label, uno_prop, val in pending:
+        # Skip equal values because every page-style write empties the undo stack
+        # (see set_header_footer_auto_height).
+        for label, uno_prop, val, is_mm in pending:
             try:
+                if _page_prop_equals(style.getPropertyValue(uno_prop), val, is_mm):
+                    continue
                 style.setPropertyValue(uno_prop, val)
                 updated.append(label)
             except Exception as e:
@@ -998,8 +1097,11 @@ class PageSetStyleProperties(ToolWriterPageBase):
                     raise
                 return fail(label, e)
 
-        result = {"status": "ok", "style_name": style_name, "updated": updated}
-        flag_style_unreviewed(result, ctx.doc)
+        result: dict[str, Any] = {"status": "ok", "style_name": style_name, "updated": updated}
+        if disabled_warnings:
+            append_warnings(result, disabled_warnings)
+        if updated:
+            flag_style_unreviewed(result, ctx.doc)
         return flag_page_style_undo_cleared(result, doc, undo_before)
 
 
@@ -1168,10 +1270,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         try:
             raise_if_unrestorable_field_spans(content)
         except ToolExecutionError as e:
-            return self._tool_error(
-                f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=e.code,
-            )
+            return format_error_payload(e)
 
         undo_before = undo_titles(ctx.doc)
         try:
@@ -1268,12 +1367,12 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                     lambda: style.setPropertyValue(is_on_prop, False),
                     "page_set_header_footer_text: rollback %s failed" % is_on_prop,
                 )
-            err_code = e.code if isinstance(e, ToolExecutionError) and e.code else "TOOL_EXECUTION_ERROR"
-            err = self._tool_error(
-                f"Error writing to {region} text on page style '{style_name}': {e}",
-                code=err_code,
+            return page_style_error(
+                e,
+                f"Error writing to {region} text on page style '{style_name}'",
+                ctx.doc,
+                undo_before,
             )
-            return flag_page_style_undo_cleared(err, ctx.doc, undo_before)
 
 
 # One \x01 per field and per struck character: a field shows digits the reader sees, and
@@ -1719,9 +1818,18 @@ class PageSetColumns(ToolWriterPageBase):
                 "column_count": column_count,
                 "spacing_mm": column_spacing_mm(text_columns),
             }
+        spacing_hmm = _mm_to_hmm(effective_spacing_mm)
+        # Any page-style write empties the undo stack, so skip it when nothing would change.
+        if _column_layout_matches(text_columns, column_count, spacing_hmm):
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "column_count": column_count,
+                "spacing_mm": effective_spacing_mm,
+            }
 
         undo_before = undo_titles(ctx.doc)
-        apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
+        apply_column_layout(text_columns, column_count, spacing_hmm)
         style.setPropertyValue("TextColumns", text_columns)
 
         result: dict[str, Any] = {

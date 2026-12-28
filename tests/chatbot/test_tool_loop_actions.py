@@ -1,3 +1,4 @@
+import json
 import queue
 import threading
 from unittest.mock import MagicMock, Mock, patch
@@ -401,6 +402,34 @@ def test_spawn_tool_worker_effect_runs_sync_tool_and_enqueues_result():
     # Every tool call gets a status callback that posts STATUS on the captured turn.
     kwargs["status_callback"]("working")
     assert host._active_q.get(timeout=2) == (StreamQueueKind.STATUS, "working")
+
+
+def test_spawn_tool_worker_cut_off_skips_tool_and_queues_error():
+    host = FakeHost()
+    interpreter = ToolLoopEffectInterpreter(host)
+
+    result = interpreter.execute(
+        SpawnToolWorkerEffect(
+            call_id="call_cut",
+            func_name="apply_content",
+            func_args_str='{"target": "full_document", "content": "Clause 1',
+            func_args={"target": "full_document", "content": "Clause 1"},
+            is_async=False,
+            cut_off=True,
+        )
+    )
+
+    assert result is False
+    host._active_execute_tool_fn.assert_not_called()
+    item = host._active_q.get(timeout=2)
+    assert item[0] == StreamQueueKind.TOOL_DONE
+    assert item[1] == "call_cut"
+    assert item[2] == "apply_content"
+    assert item[3] == '{"target": "full_document", "content": "Clause 1'
+    payload = json.loads(item[4])
+    assert payload["status"] == "error"
+    assert payload["code"] == "TOOL_CALL_CUT_OFF"
+    assert host._active_q.empty()
 
 
 def _install_fake_main_registry():
@@ -2405,3 +2434,38 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
 
     assert len(captured_ctx) == 1
     assert captured_ctx[0][1].approval_callback is not None
+
+
+def test_spawn_tool_worker_listener_boundary_enqueues_error_tool_done():
+    import json
+
+    from plugin.framework.uno_listeners import ListenerBoundary
+
+    host = FakeHost()
+    turn = current_turn(host)
+    assert turn is not None
+    turn.active_execute_tool_fn = Mock(side_effect=ListenerBoundary("disposed", RuntimeError("Frame disposed")))
+    interpreter = ToolLoopEffectInterpreter(host)
+    started = []
+
+    with patch("plugin.chatbot.tool_loop_actions.run_in_background", side_effect=_capture_background(started)):
+        interpreter.execute(
+            SpawnToolWorkerEffect(
+                call_id="call_boundary",
+                func_name="apply_content",
+                func_args_str='{"content": "hi"}',
+                func_args={"content": "hi"},
+                is_async=False,
+            )
+        )
+
+    assert len(started) == 1
+    started[0]()
+    kind, call_id, func_name, func_args_str, payload_json = host._active_q.get_nowait()
+    assert kind == StreamQueueKind.TOOL_DONE
+    assert call_id == "call_boundary"
+    assert func_name == "apply_content"
+    assert func_args_str == '{"content": "hi"}'
+    payload = json.loads(payload_json)
+    assert payload["status"] == "error"
+    assert payload["details"]["type"] == "ListenerBoundary"

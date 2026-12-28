@@ -70,7 +70,7 @@ def test_save_as_reuses_listener():
 def test_url_keyed_listener_is_ignored_after_identity_change():
     doc = CalcDocStub(url="file:///new.ods", props={"RuntimeUID": "uid-migrate"})
     sheet = doc.getSheets().getByName("Sheet1")
-    stale = SheetModifyDispatcher("ctx", doc, "Sheet1")
+    stale = SheetModifyDispatcher("ctx", doc, "Sheet1", sheet)
     sheet.addModifyListener(stale)
     SHEET_MODIFY_LISTENERS[("file:///old.ods", "Sheet1")] = stale
     got = ensure_sheet_modify_listener("ctx", doc, sheet)
@@ -91,7 +91,7 @@ def test_modify_uses_owning_document_not_active(monkeypatch):
         captured["doc"] = doc
 
     monkeypatch.setattr("plugin.calc.python.sheet_modify.schedule_sheet_modify_pass", _capture)
-    listener = SheetModifyDispatcher("ctx", other, "Sheet1")
+    listener = SheetModifyDispatcher("ctx", other, "Sheet1", sheet)
     listener.modified(SimpleNamespace(Source=sheet))
     assert captured["doc"] is owner
 
@@ -131,8 +131,10 @@ def test_unload_drops_lifecycle_keyed_listener():
     sheet = doc.getSheets().getByName("Sheet1")
     ensure_sheet_modify_listener("ctx", doc, sheet)
     assert ("uid-unload", "Sheet1") in SHEET_MODIFY_LISTENERS
+    assert len(sheet._modify_listeners) == 1
     WorkbookState.forget_key("uid-unload")
     assert ("uid-unload", "Sheet1") not in SHEET_MODIFY_LISTENERS
+    assert sheet._modify_listeners == []
 
 
 def test_rename_migrates_spill_registry_and_listener(monkeypatch):

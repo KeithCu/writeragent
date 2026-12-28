@@ -9,7 +9,11 @@ import pytest
 
 from plugin.framework.errors import DocumentDisposedError
 from plugin.tests.testing_utils import DisposedException
-from plugin.writer.shape_text_search import drawing_shape_containing, replace_text_in_shape
+from plugin.writer.shape_text_search import (
+    drawing_shape_containing,
+    matching_draw_shapes,
+    replace_text_in_shape,
+)
 
 
 def test_shape_sweep_skip_reason():
@@ -272,6 +276,41 @@ def test_replace_text_in_shape_all_matches_false_replaces_first_only():
     shape, get_buf = _fake_shape_text("Dup dup dup")
     assert replace_text_in_shape(shape, "dup", "new", case_sensitive=False, all_matches=False) == 1
     assert get_buf() == "new dup dup"
+
+
+def test_replace_text_in_shape_honors_occurrence():
+    shape, get_buf = _fake_shape_text("Dup dup dup")
+    assert replace_text_in_shape(shape, "dup", "new", case_sensitive=False, occurrence=1) == 1
+    assert get_buf() == "Dup new dup"
+
+    assert replace_text_in_shape(shape, "dup", "X", case_sensitive=False, occurrence=7) == 0
+    assert replace_text_in_shape(shape, "dup", "X", case_sensitive=False, occurrence=-1) == 0
+    assert get_buf() == "Dup new dup"
+
+
+def test_replace_text_in_shape_all_matches_ignores_occurrence():
+    shape, get_buf = _fake_shape_text("Dup dup dup")
+    assert replace_text_in_shape(
+        shape, "dup", "X", case_sensitive=False, all_matches=True, occurrence=7
+    ) == 3
+    assert get_buf() == "X X X"
+
+
+def test_matching_draw_shapes_returns_all_shapes_with_counts():
+    s1 = _FakeShape("dup foo dup", name="Box1")
+    s2 = _FakeShape("no hit here", name="Box2")
+    s3 = _FakeShape("DUP", name="Box3")
+    doc = _FakeDocWithShapes([s1, s2, s3])
+    assert matching_draw_shapes(doc, "dup", case_sensitive=False) == [(s1, 2), (s3, 1)]
+    assert matching_draw_shapes(doc, "   ", case_sensitive=False) == []
+
+
+def test_matching_draw_shapes_keeps_edge_spaces():
+    s1 = _FakeShape("the cat, other", name="Box1")
+    s2 = _FakeShape("the dog, the pig", name="Box2")
+    doc = _FakeDocWithShapes([s1, s2])
+    assert matching_draw_shapes(doc, "the ", case_sensitive=False) == [(s1, 1), (s2, 2)]
+    assert drawing_shape_containing(doc, "other ") == "Box1"
 
 
 def test_replace_text_in_shape_all_matches_nbsp_does_not_leak():
