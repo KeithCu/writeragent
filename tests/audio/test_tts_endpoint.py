@@ -25,7 +25,7 @@ from plugin.audio.tts_endpoint import (
     _speech_url,
     _tts_format_key,
 )
-from plugin.audio.tts_service import _speak_endpoint
+from plugin.audio.tts_service import Utterance, _speak_endpoint
 from plugin.framework.client import model_fetcher as cfg
 from plugin.framework.send_cancellation import SendCancellation
 
@@ -158,10 +158,10 @@ def test_caplog_redacts_credentials(caplog):
 
 def test_speak_endpoint_payload():
 
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.framework.client.requests.sync_request", return_value=_speech_meta(b"ID3fake-audio-bytes", "audio/mpeg")) as mock_sync:
         with patch("plugin.audio.tts_service._play_audio_file") as mock_play:
-            _speak_endpoint("Test hello", "https://openrouter.ai/api", "test-key", model="hexgrad/Kokoro-82M", voice="nova", cancel=cancel)
+            _speak_endpoint("Test hello", "https://openrouter.ai/api", "test-key", model="hexgrad/Kokoro-82M", voice="nova", utt=utt)
             mock_play.assert_called_once()
 
         assert mock_sync.call_args.args[0] == "https://openrouter.ai/api/v1/audio/speech"
@@ -192,7 +192,7 @@ def test_download_endpoint_speech_payload_cold_openrouter_empty_voice():
 
 def test_speak_endpoint_prefers_cached_openrouter_speech_id():
     cfg._get_catalog_memo("https://openrouter.ai/api").tts_ids = ["hexgrad/kokoro-82m", "microsoft/mai-voice-2"]
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.framework.client.requests.sync_request", return_value=_speech_meta(b"ID3fake-audio-bytes", "audio/mpeg")) as mock_sync:
         with patch("plugin.audio.tts_service._play_audio_file"):
             _speak_endpoint(
@@ -201,7 +201,7 @@ def test_speak_endpoint_prefers_cached_openrouter_speech_id():
                 "test-key",
                 model="hexgrad/Kokoro-82M",
                 voice="af_bella",
-                cancel=cancel,
+                utt=utt,
             )
         payload = json.loads(mock_sync.call_args.kwargs["data"].decode("utf-8"))
         assert payload["model"] == "hexgrad/kokoro-82m"
@@ -550,12 +550,12 @@ def test_speak_endpoint_chunks_long_text():
         downloads.append(chunk)
         return _EndpointClip(b"RIFFfake", ".wav")
 
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.audio.tts_service.download_endpoint_speech", side_effect=fake_download), \
          patch("plugin.audio.tts_service._play_audio_file", return_value=True) as play, \
          patch("plugin.audio.tts_service._release_temp"), \
          patch("plugin.audio.tts_service._speak_system") as system:
-        _speak_endpoint("A" * 4500, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", cancel=cancel)
+        _speak_endpoint("A" * 4500, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", utt=utt)
     assert [len(chunk) for chunk in downloads] == [600, 3900]
     assert play.call_count == 2
     system.assert_not_called()
@@ -569,12 +569,12 @@ def test_speak_endpoint_short_reply_single_download():
         downloads.append(chunk)
         return _EndpointClip(b"RIFFfake", ".wav")
 
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.audio.tts_service.download_endpoint_speech", side_effect=fake_download), \
          patch("plugin.audio.tts_service._play_audio_file", return_value=True) as play, \
          patch("plugin.audio.tts_service._release_temp"), \
          patch("plugin.audio.tts_service._speak_system") as system:
-        _speak_endpoint("A" * 4000, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", cancel=cancel)
+        _speak_endpoint("A" * 4000, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", utt=utt)
     assert [len(chunk) for chunk in downloads] == [4000]
     assert play.call_count == 1
     system.assert_not_called()
@@ -593,7 +593,7 @@ def test_speak_endpoint_falls_back_with_unplayed_tail():
         return None
 
     sentinel_status = MagicMock()
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.audio.tts_service.download_endpoint_speech", side_effect=fake_download), \
          patch("plugin.audio.tts_service._play_audio_file", return_value=True) as play, \
          patch("plugin.audio.tts_service._release_temp"), \
@@ -605,7 +605,7 @@ def test_speak_endpoint_falls_back_with_unplayed_tail():
             model="tts-1",
             voice="alloy",
             on_status=sentinel_status,
-            cancel=cancel,
+            utt=utt,
         )
     assert len(downloads) == 2
     assert recorded_status == [sentinel_status, sentinel_status]
@@ -615,12 +615,12 @@ def test_speak_endpoint_falls_back_with_unplayed_tail():
 
 
 def test_speak_endpoint_playback_failure_uses_system_speech():
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.audio.tts_service.download_endpoint_speech", return_value=_EndpointClip(b"RIFFfake", ".wav")), \
          patch("plugin.audio.tts_service._play_audio_file", return_value=False), \
          patch("plugin.audio.tts_service._release_temp"), \
          patch("plugin.audio.tts_service._speak_system") as system:
-        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", cancel=cancel)
+        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", utt=utt)
     system.assert_called_once()
     assert system.call_args.args[0] == "Hello"
 
@@ -629,7 +629,6 @@ def test_speak_endpoint_stopped_during_playback_skips_system():
     import plugin.audio.tts_service as tts
 
     utt = tts._begin_utterance()
-    scope = utt.scope
 
     def play(path, cancel=None, rate=1.0):
         del path, cancel, rate
@@ -643,7 +642,7 @@ def test_speak_endpoint_stopped_during_playback_skips_system():
              patch("plugin.audio.tts_service._speak_system") as system:
             _speak_endpoint(
                 "Hello", "https://api.openai.com/v1", "k", model="tts-1", voice="alloy",
-                cancel=scope,
+                utt=utt,
             )
         system.assert_not_called()
     finally:
@@ -652,24 +651,25 @@ def test_speak_endpoint_stopped_during_playback_skips_system():
 
 def test_speak_endpoint_save_temp_failure():
     statuses: list[str] = []
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation(), on_status=statuses.append)
     with patch("plugin.audio.tts_service.download_endpoint_speech", return_value=_EndpointClip(b"RIFFfake", ".wav")), \
          patch("plugin.audio.tts_service._new_speech_temp", return_value="/tmp/fake.wav"), \
          patch("plugin.audio.tts_service._release_temp"), \
          patch("builtins.open", side_effect=OSError("disk full")), \
          patch("plugin.audio.tts_service._speak_system") as system:
-        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", on_status=statuses.append, cancel=cancel)
+        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", on_status=statuses.append, utt=utt)
     assert any("Could not save speech audio" in s for s in statuses)
-    system.assert_called_once_with("Hello", speed=1.0, cancel=cancel)
+    system.assert_called_once_with("Hello", speed=1.0, utt=utt)
 
     # Cancelled scope suppresses save error
     statuses.clear()
     cancel_blocked = SendCancellation()
     cancel_blocked.cancel()
+    utt_blocked = Utterance(cancel_blocked, on_status=statuses.append)
     with patch("plugin.audio.tts_service.download_endpoint_speech", return_value=_EndpointClip(b"RIFFfake", ".wav")), \
          patch("plugin.audio.tts_service._new_speech_temp", return_value=None), \
          patch("plugin.audio.tts_service._speak_system") as system_blocked:
-        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", on_status=statuses.append, cancel=cancel_blocked)
+        _speak_endpoint("Hello", "https://api.openai.com/v1", "k", on_status=statuses.append, utt=utt_blocked)
     assert not statuses
     system_blocked.assert_not_called()
 
@@ -691,12 +691,12 @@ def test_speak_endpoint_prefetch_pipeline_overlap():
         assert chunk2_download_started.wait(timeout=5.0)
         return True
 
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation())
     with patch("plugin.audio.tts_service.download_endpoint_speech", side_effect=fake_download), \
          patch("plugin.audio.tts_service._play_audio_file", side_effect=fake_play) as play, \
          patch("plugin.audio.tts_service._release_temp"), \
          patch("plugin.audio.tts_service._speak_system"):
-        _speak_endpoint("A" * 4500, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", cancel=cancel)
+        _speak_endpoint("A" * 4500, "https://api.openai.com/v1", "k", model="tts-1", voice="alloy", utt=utt)
 
     assert play.call_count == 2
     assert chunk2_download_started.is_set()
@@ -823,7 +823,7 @@ def test_post_audio_speech_invalid_url_returns_error(caplog):
 def test_speak_endpoint_invalid_url_uses_system_speech(caplog, endpoint: str):
     caplog.set_level(logging.DEBUG)
     statuses: list[str] = []
-    cancel = SendCancellation()
+    utt = Utterance(SendCancellation(), on_status=statuses.append)
     with patch("plugin.audio.tts_service._speak_system") as system:
         _speak_endpoint(
             "Hello",
@@ -831,7 +831,7 @@ def test_speak_endpoint_invalid_url_uses_system_speech(caplog, endpoint: str):
             "k",
             model="m",
             voice="v",
-            cancel=cancel,
+            utt=utt,
             on_status=statuses.append,
         )
     system.assert_called_once()

@@ -97,15 +97,40 @@ class Utterance:
     assistant reply or speech output call.
     """
 
-    def __init__(self, scope: SendCancellation) -> None:
+    def __init__(
+        self,
+        scope: SendCancellation,
+        on_status: Callable[[str], None] | None = None,
+    ) -> None:
         self.scope: SendCancellation = scope
+        self.on_status: Callable[[str], None] | None = on_status
         self.temps: set[str] = set()
         self.ready: _ReadyQueue | None = None
         # One probe per language per reply, not once per sentence. A cancelled install is not stored.
         self.misaki: dict[str, bool] = {}
         # Remembered per utterance so offline/failed downloads do not retry per sentence.
         self.failed_downloads: set[str] = set()
+        # Set when Kokoro or Piper fails to produce audio so later sentences skip straight to OS speech.
+        # Without this, a broken Kokoro is tried twice per sentence (warm worker and one-shot),
+        # and a hung one costs about three minutes of silence each time.
+        self.engine_failed: bool = False
+        self._download_replaced: bool = False
+        self._told: set[str] = set()
+        self._final_told: bool = False
         self.closed: bool = False
+
+    def tell_once(self, text: str, *, final: bool = False) -> None:
+        """Report *text* at most once for this utterance unless already cancelled or a final line was sent."""
+        with _speech_lock:
+            if self.closed or is_cancelled(self.scope) or text in self._told:
+                return
+            if self._final_told and not final:
+                return
+            self._told.add(text)
+            if final:
+                self._final_told = True
+            on_status = self.on_status
+        notify_tts_status(text, on_status, final=final)
 
     def note_download_failed(self, key: str) -> None:
         with _speech_lock:
@@ -113,9 +138,19 @@ class Utterance:
                 return
             self.failed_downloads.add(key)
 
+    def note_download_replaced(self) -> None:
+        with _speech_lock:
+            if self.closed or self is not _current:
+                return
+            self._download_replaced = True
+
     def download_failed(self, key: str) -> bool:
         with _speech_lock:
             return key in self.failed_downloads
+
+    def download_failed_without_replacement(self) -> bool:
+        with _speech_lock:
+            return bool(self.failed_downloads) and not self._download_replaced
 
     def remember_misaki(self, lang: str, ready: bool) -> None:
         # Stop sets closed under _speech_lock, so a late prefetch write must not
@@ -397,9 +432,9 @@ def stop_speech() -> None:
     _cleanup_stopped(run_cancel, procs, queue_ref, temps)
 
 
-def _begin_utterance() -> Utterance:
+def _begin_utterance(on_status: Callable[[str], None] | None = None) -> Utterance:
     """Create the utterance, cancel the previous one, and publish the new one under a single lock hold."""
-    utt = Utterance(SendCancellation())
+    utt = Utterance(SendCancellation(), on_status=on_status)
     with _speech_lock:
         run_cancel, procs, queue_ref, temps = _swap_scope_locked(utt, True)
 
@@ -738,13 +773,83 @@ def _endpoint_chunks(text: str) -> list[str]:
     return [text[:cut].strip()] + _chunk_text(text[cut:].strip(), _DEFAULT_CHUNK_CHARS)
 
 
-def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) -> None:
+def _run_system_cmd(
+    cmd: list[str],
+    cancel: SendCancellation,
+    *,
+    env: dict[str, str] | None = None,
+    stdin_input: str | None = None,
+) -> bool:
+    """Run one OS speech command. True only when it exits 0."""
+    proc: subprocess.Popen[Any] | None = None
+    try:
+        log.info("Speaking via system command: %s", " ".join(cmd[:3]))
+        proc = _popen_for_speech(
+            cmd,
+            cancel,
+            stdin=subprocess.PIPE if stdin_input is not None else None,
+            env=env,
+            text=stdin_input is not None,
+            encoding="utf-8" if stdin_input is not None else None,
+            errors="replace" if stdin_input is not None else None,
+        )
+        if proc is None:
+            return False
+        if stdin_input is not None:
+            proc.communicate(input=stdin_input)
+            ret = proc.returncode
+        else:
+            ret = proc.wait()
+        if ret == 0:
+            log.info("System speech playback completed")
+            return True
+        if not is_cancelled(cancel):
+            log.warning("System speech command '%s' exited with code %s", cmd[0], ret)
+        return False
+    except OSError as exc:
+        log.warning("_speak_system OS error: %s", exc)
+        return False
+    except Exception as exc:
+        log.debug("_speak_system error: %s", exc, exc_info=True)
+        return False
+    finally:
+        _clear_speech_proc(proc)
+
+
+def _speak_spd_say(text: str, speed: float, cancel: SendCancellation) -> bool:
+    """Speak *text* via spd-say in chunks. True only when every chunk exits 0."""
+    rate_pct = max(-100, min(100, int((speed - 1.0) * 100)))
+    # spd-say takes text as argv; chunk if text is long
+    for chunk in _chunk_text(text, _DEFAULT_CHUNK_CHARS):
+        if is_cancelled(cancel):
+            return False
+        c_cmd = ["spd-say", "-r", str(rate_pct), "-w", "--", chunk]
+        chunk_proc: subprocess.Popen[Any] | None = None
+        try:
+            chunk_proc = _popen_for_speech(c_cmd, cancel)
+            if chunk_proc is None:
+                return False
+            ret = chunk_proc.wait()
+        except OSError as exc:
+            log.warning("_speak_system spd-say OSError: %s", exc)
+            return False
+        finally:
+            _clear_speech_proc(chunk_proc)
+        # Non-zero spd-say exit stops further chunks so the user does not hear speech after a failed synthesis call.
+        if ret != 0:
+            if not is_cancelled(cancel):
+                log.warning("spd-say exited with code %s; not speaking the remaining text", ret)
+            return False
+    return True
+
+
+def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
     """Speak text using built-in OS speech synthesis utilities."""
+    cancel = utt.scope
     temp_txt: str | None = None
     try:
-        env = None
-        stdin_input: str | None = None
-        cmd: list[str] | None = None
+        spoken = False
+        had_utility = False
 
         if sys.platform in ("darwin", "win32"):
             temp_txt = _new_speech_temp(".txt", cancel)
@@ -752,9 +857,11 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 return
             with open(temp_txt, "w", encoding="utf-8") as handle:
                 handle.write(text)
+            had_utility = True
             if sys.platform == "darwin":
                 rate = int(175 * speed)
                 cmd = ["/usr/bin/say", "-r", str(rate), "-f", temp_txt]
+                spoken = _run_system_cmd(cmd, cancel)
             else:
                 rate_int = max(-10, min(10, int((speed - 1.0) * 5)))
                 ps_script = (
@@ -766,69 +873,29 @@ def _speak_system(text: str, speed: float = 1.0, *, cancel: SendCancellation) ->
                 )
                 cmd = ["powershell", "-NoProfile", "-Command", ps_script]
                 env = {**os.environ, "WA_SAPI_FILE": temp_txt}
+                spoken = _run_system_cmd(cmd, cancel, env=env)
         else:
-            # Linux native
+            # Linux native: try espeak/espeak-ng first, then fall through to spd-say on error.
             espeak_cmd = next((exe for exe in ("espeak", "espeak-ng") if shutil.which(exe)), None)
             if espeak_cmd:
+                had_utility = True
                 speed_wpm = int(160 * speed)
-                cmd = [espeak_cmd, "-s", str(speed_wpm), "--stdin"]
-                stdin_input = text
-            elif shutil.which("spd-say"):
-                rate_pct = int((speed - 1.0) * 100)
-                rate_pct = max(-100, min(100, rate_pct))
-                # spd-say takes text as argv; chunk if text is long
-                chunks = _chunk_text(text, _DEFAULT_CHUNK_CHARS)
-                for chunk in chunks:
-                    if is_cancelled(cancel):
-                        return
-                    c_cmd = ["spd-say", "-r", str(rate_pct), "-w", "--", chunk]
-                    chunk_proc: subprocess.Popen[Any] | None = None
-                    try:
-                        chunk_proc = _popen_for_speech(c_cmd, cancel)
-                        if chunk_proc is None:
-                            return
-                        ret = chunk_proc.wait()
-                    except OSError as exc:
-                        log.warning("_speak_system spd-say OSError: %s", exc)
-                        return
-                    finally:
-                        _clear_speech_proc(chunk_proc)
-                    # Non-zero spd-say exit stops further chunks so the user does not hear speech after a failed synthesis call.
-                    if ret != 0:
-                        if not is_cancelled(cancel):
-                            log.warning("spd-say exited with code %s; not speaking the remaining text", ret)
-                        return
-                return
+                spoken = _run_system_cmd(
+                    [espeak_cmd, "-s", str(speed_wpm), "--stdin"],
+                    cancel,
+                    stdin_input=text,
+                )
+            if not spoken and not is_cancelled(cancel) and shutil.which("spd-say"):
+                had_utility = True
+                spoken = _speak_spd_say(text, speed, cancel)
 
-        if not cmd:
-            log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
-            return
-
-        proc: subprocess.Popen[Any] | None = None
-        try:
-            log.info("Speaking via system command: %s", " ".join(cmd[:3]))
-            proc = _popen_for_speech(
-                cmd,
-                cancel,
-                stdin=subprocess.PIPE if stdin_input is not None else None,
-                env=env,
-                text=stdin_input is not None,
-                encoding="utf-8" if stdin_input is not None else None,
-                errors="replace" if stdin_input is not None else None,
+        if not spoken and not is_cancelled(cancel):
+            if not had_utility:
+                log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
+            utt.tell_once(
+                _("Couldn't read this aloud: no working speech program. See Settings → Speech."),
+                final=True,
             )
-            if proc is None:
-                return
-            if stdin_input is not None:
-                proc.communicate(input=stdin_input)
-            else:
-                proc.wait()
-            log.info("System speech playback completed")
-        except OSError as exc:
-            log.warning("_speak_system OS error: %s", exc)
-        except Exception as exc:
-            log.debug("_speak_system error: %s", exc, exc_info=True)
-        finally:
-            _clear_speech_proc(proc)
     finally:
         _release_temp(temp_txt)
 
@@ -1146,15 +1213,37 @@ def _kokoro_audio_file(
     return None
 
 
-def _wav_played_or_blocked(wav_path: str | None, cancel: SendCancellation) -> bool:
+def _note_engine_failed(utt: Utterance, provider: str) -> None:
+    """Stop retrying the local engine for this reply and inform the user once unless a download failure went unreplaced."""
+    utt.engine_failed = True
+    if utt.download_failed_without_replacement():
+        return
+    msg = (
+        _("Kokoro didn't work; using OS speech")
+        if provider == "kokoro"
+        else _("Piper didn't work; using OS speech")
+    )
+    utt.tell_once(msg)
+
+
+def _tell_no_player(utt: Utterance) -> None:
+    """Report once that no audio player could play a synthesized clip."""
+    utt.tell_once(_("No audio player could play the voice; using OS speech"))
+
+
+def _wav_played_or_blocked(wav_path: str | None, utt: Utterance) -> bool:
     """True when the caller must not fall back to OS speech."""
+    cancel = utt.scope
     if not wav_path:
         return is_cancelled(cancel)
     try:
         played = _play_audio_file(wav_path, cancel=cancel)
     finally:
         _release_temp(wav_path)
-    return bool(is_cancelled(cancel) or played)
+    if is_cancelled(cancel) or played:
+        return True
+    _tell_no_player(utt)
+    return False
 
 
 def _piper_audio_file(
@@ -1228,7 +1317,8 @@ def _speak_local(
     py_exe = configured_venv_python()
     if not py_exe:
         _warn_no_venv(engine)
-        _speak_system(text, speed=speed, cancel=cancel)
+        _note_engine_failed(utt, provider)
+        _speak_system(text, speed=speed, utt=utt)
         return
     if provider == "kokoro":
         lang = kokoro_g2p_lang(text, voice)
@@ -1238,17 +1328,19 @@ def _speak_local(
         wav_path = _kokoro_audio_file(text, voice, speed, on_status, utt, py_exe=py_exe)
     else:
         wav_path = _piper_audio_file(text, voice, speed, on_status, utt, py_exe=py_exe)
-    if _wav_played_or_blocked(wav_path, cancel):
+    if _wav_played_or_blocked(wav_path, utt):
         return
-    if provider == "kokoro":
-        log.warning(
-            "Local Kokoro engine not available in configured venv. "
-            "Install with: %s. Falling back to OS speech.",
-            KOKORO_PIP_INSTALL,
-        )
-    else:
-        log.warning("Piper synthesis failed for voice %s; falling back to OS speech", voice)
-    _speak_system(text, speed=speed, cancel=cancel)
+    if not wav_path:
+        _note_engine_failed(utt, provider)
+        if provider == "kokoro":
+            log.warning(
+                "Local Kokoro engine not available in configured venv. "
+                "Install with: %s. Falling back to OS speech.",
+                KOKORO_PIP_INSTALL,
+            )
+        else:
+            log.warning("Piper synthesis failed for voice %s; falling back to OS speech", voice)
+    _speak_system(text, speed=speed, utt=utt)
 
 
 def _synthesize_sentence_clip(
@@ -1263,10 +1355,12 @@ def _synthesize_sentence_clip(
     """Synthesize one sentence without playing it for sentence prefetch."""
     cancel = utt.scope
     path: str | None = None
-    if provider == "kokoro":
-        path = _kokoro_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
-    elif provider == "piper":
-        path = _piper_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
+    tried = not utt.engine_failed and provider in ("kokoro", "piper")
+    if tried:
+        if provider == "kokoro":
+            path = _kokoro_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
+        else:
+            path = _piper_audio_file(sentence, voice, speed, on_status, utt, py_exe=py_exe)
 
     if is_cancelled(cancel):
         _release_temp(path)
@@ -1274,15 +1368,18 @@ def _synthesize_sentence_clip(
     if path and os.path.isfile(path) and os.path.getsize(path) > 0:
         return _ReadyClip(path, sentence, os.path.getsize(path))
     _release_temp(path)
+    if tried:
+        _note_engine_failed(utt, provider)
     return _ReadyClip(None, sentence, 0)
 
 
 def _play_ready_queue(
     ready: _ReadyQueue,
-    cancel: SendCancellation,
+    utt: Utterance,
     speed: float,
 ) -> None:
     """Play queued clips in order, then drop anything still buffered."""
+    cancel = utt.scope
     try:
         while True:
             clip = ready.get(cancel)
@@ -1293,9 +1390,11 @@ def _play_ready_queue(
                 _release_temp(clip.path)
                 break
             try:
-                played = clip.path and _play_audio_file(clip.path, cancel=cancel, rate=clip.rate)
+                played = bool(clip.path and _play_audio_file(clip.path, cancel=cancel, rate=clip.rate))
                 if not played and not is_cancelled(cancel):
-                    _speak_system(clip.text, speed=speed, cancel=cancel)
+                    if clip.path:
+                        _tell_no_player(utt)
+                    _speak_system(clip.text, speed=speed, utt=utt)
             finally:
                 _release_temp(clip.path)
     finally:
@@ -1337,7 +1436,7 @@ def _prefetch(
 
 def _run_ready_playback(
     produce: Callable[[_ReadyQueue], None],
-    cancel: SendCancellation,
+    utt: Utterance,
     speed: float,
     *,
     thread_name: str,
@@ -1345,7 +1444,7 @@ def _run_ready_playback(
     """Register the queue, fill it on a background thread, play it on this thread."""
     ready = _ReadyQueue()
     with _speech_lock:
-        if is_cancelled(cancel):
+        if is_cancelled(utt.scope):
             return
         if _current is not None:
             _current.ready = ready
@@ -1357,7 +1456,7 @@ def _run_ready_playback(
             ready.close()
 
     run_in_background(_run, dedicated=True, name=thread_name)
-    _play_ready_queue(ready, cancel, speed)
+    _play_ready_queue(ready, utt, speed)
 
 
 def _run_sentence_pipeline(
@@ -1377,7 +1476,7 @@ def _run_sentence_pipeline(
         _warn_no_venv("Kokoro" if provider == "kokoro" else "Piper")
 
     def _synth(index: int, sentence: str) -> _ReadyClip | None:
-        if provider == "kokoro" and _prepare_kokoro_misaki(
+        if provider == "kokoro" and not utt.engine_failed and _prepare_kokoro_misaki(
             sentence, voice, on_status, utt, py_exe=py_exe,
         ) is None:
             return None
@@ -1394,7 +1493,7 @@ def _run_sentence_pipeline(
     def _produce(ready: _ReadyQueue) -> None:
         _prefetch(sentences, _synth, ready, cancel, speak_rest_on_error=True)
 
-    _run_ready_playback(_produce, cancel, speed, thread_name="tts-prefetch")
+    _run_ready_playback(_produce, utt, speed, thread_name="tts-prefetch")
 
 
 def _speak_endpoint(
@@ -1405,10 +1504,11 @@ def _speak_endpoint(
     voice: str = "",
     speed: float = 1.0,
     *,
-    cancel: SendCancellation,
+    utt: Utterance,
     on_status: Callable[[str], None] | None = None,
 ) -> None:
     """Download audio from an OpenAI-compatible speech endpoint and play it."""
+    cancel = utt.scope
     # log_target() strips credentials and query from the URL before it is logged.
     log.info("Speaking via endpoint TTS (%s, model=%s, voice=%s)", log_target(endpoint_url), model, voice)
     chunks = _endpoint_chunks(text)
@@ -1460,7 +1560,7 @@ def _speak_endpoint(
     def _produce(ready: _ReadyQueue) -> None:
         _prefetch(chunks, _synth, ready, cancel, speak_rest_on_error=False)
 
-    _run_ready_playback(_produce, cancel, speed, thread_name="tts-endpoint-prefetch")
+    _run_ready_playback(_produce, utt, speed, thread_name="tts-endpoint-prefetch")
 
 
 def speak_text_async(
@@ -1511,7 +1611,7 @@ def speak_text_async(
             _notify_complete()
             return
 
-    utt = _begin_utterance()
+    utt = _begin_utterance(on_status=on_status)
     cancel = utt.scope
     log.info(
         "speak_text_async: queued speech for %d chars (%s)",
@@ -1575,11 +1675,11 @@ def speak_text_async(
                     model_name,
                     voice_name,
                     speed=speed_val,
-                    cancel=cancel,
+                    utt=utt,
                     on_status=on_status,
                 )
             else:
-                _speak_system(clean, speed=speed_val, cancel=cancel)
+                _speak_system(clean, speed=speed_val, utt=utt)
         except Exception as exc:
             log.exception("speak_text_async worker error: %s", exc)
         finally:
