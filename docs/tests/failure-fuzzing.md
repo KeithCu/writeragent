@@ -24,6 +24,8 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 
 One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
+What several MCP agents and a typing user do to each other needs real documents. That has [a part of its own](#mcp-agents-and-a-user-in-real-libreoffice).
+
 ## How it works
 
 **A seed decides everything that can be decided**: who calls, when, what breaks, and when Stop is pressed. The chat part runs on the scheduler with pretend time, so a seed brings the same order back exactly. The sub-agent turns need neither, since Stop comes at a counted call, so their seeds repeat exactly too. The others use real processes and real sockets. There a seed repeats the plan but not the exact moment, so a rare failure may need a few tries.
@@ -50,6 +52,27 @@ Except in the speech tests, a failed seed prints the command that repeats it. Th
 - **The user is told** when something was left out or replaced.
 
 `planted(...)` puts mistakes into the code to see that the checks notice them. That paid off here. The first version of the Python child test missed a planted mistake completely: a new child takes two seconds to start, and nearly every kill hit that start, where nothing can go wrong. Now the killer mostly waits until a script has begun.
+
+## MCP agents and a user in real LibreOffice
+
+One to three real Writer and Calc documents are open. Two or three agents edit them at once over HTTP, naming a document by its id, by its file address, or not at all. `xdotool` is the user: it types, changes windows, undoes, saves, opens dialogs and closes documents. Everything runs outside LibreOffice, so a crash or a freeze is seen from there too.
+
+Each agent's edit and each word of the user has a name that occurs nowhere else. At the end of a session:
+
+- each edit is in its document once and in no other one, and only if its answer said ok;
+- the user's words are whole and where they were typed;
+- each Undo step takes back the work of one author, and after the last step the document is as it was at the start;
+- LibreOffice was never busy for more than three seconds, and the server still answers.
+
+Linux only, not part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`, and it keeps its own HOME and profile under `build/mcp-live-fuzz/`.
+
+```bash
+make mcp-live-fuzz                   # 5 minutes, random seed
+make mcp-live-fuzz MINUTES=2 SEED=42 # 2 minutes starting at seed 42
+make mcp-live-fuzz REPLAY=42         # replay seed 42 ten times and report failure count
+```
+
+Failed sessions are saved under `build/mcp-live-fuzz/` as JSON plus a screenshot.
 
 ## What was run
 
@@ -90,8 +113,8 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **The tunnel** of the MCP server.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
-- **An agent's edits.** They come through the MCP server, which has its own orders. The two never run together.
-- **Failures in a real LibreOffice.** Only the Harper case was tried there.
+- **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
+- **Failures in a real LibreOffice.** Only the Harper case was tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run.
 
 ## Ideas for later
 

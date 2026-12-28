@@ -16,183 +16,42 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import random
 import select
-import shutil
 import signal
 import subprocess
 import sys
 import time
-from typing import Any, Callable, Sequence
+from typing import Any, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.lo_kill import kill as kill_pids, office_pids  # noqa: E402
+from scripts.live_fuzz import (  # noqa: E402
+    format_missing_tools_message,
+    isolated_env,
+    missing_tools,
+    prepare_isolated_profile,
+    profile_dir,
+    read_debug_log_since,
+    save_failure_artifact,
+    start_openbox,
+    stop_home_office,
+    stop_process,
+    xvfb_reexec_argv,
+)
 from scripts.lo_paths import find_lo_python  # noqa: E402
-from scripts.lo_profile import seed_tree  # noqa: E402
 
 DEFAULT_OUT_DIR = Path("build/sidebar-fuzz")
 DEFAULT_MINUTES = 5.0
 DEFAULT_REPLAY_TRIES = 10
-SCREEN_SPEC = "-screen 0 2200x1050x24"
 # Outer inactivity ceiling covering LibreOffice startup, click phase, and one 150 s rest wait.
 SESSION_HANG_TIMEOUT_SEC = 300.0
-DEBUG_LOG_TAIL_CHARS = 32768
 _RUNNER_TAIL_LINES = 120
-
-_REQUIRED_TOOLS = ("xvfb-run", "dbus-run-session", "openbox", "xdotool")
-_SCREENSHOT_TOOLS = ("import", "scrot")
-_PACMAN_PKGS: dict[str, str] = {
-    "xvfb-run": "xorg-server-xvfb",
-    "dbus-run-session": "dbus",
-    "openbox": "openbox",
-    "xdotool": "xdotool",
-    "import": "imagemagick",
-}
-_APT_PKGS: dict[str, str] = {
-    "xvfb-run": "xvfb",
-    "dbus-run-session": "dbus-x11",
-    "openbox": "openbox",
-    "xdotool": "xdotool",
-    "import": "imagemagick",
-}
-
-
-def missing_tools(which: Callable[[str], str | None] = shutil.which) -> list[str]:
-    """Return required external CLI tools missing from PATH."""
-    missing = [tool for tool in _REQUIRED_TOOLS if which(tool) is None]
-    if not any(which(tool) is not None for tool in _SCREENSHOT_TOOLS):
-        missing.append("import")
-    return missing
-
-
-def format_missing_tools_message(missing: Sequence[str]) -> str:
-    """One-line install instruction listing the missing tools and packages."""
-    names = ", ".join(missing)
-    pacman = " ".join(dict.fromkeys(_PACMAN_PKGS.get(t, t) for t in missing))
-    apt = " ".join(dict.fromkeys(_APT_PKGS.get(t, t) for t in missing))
-    return f"sidebar-fuzz: missing {names} — install: pacman -S {pacman} (or apt install {apt})"
-
-
-def isolated_env(home_dir: Path, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Build environment variables pointing HOME/XDG at *home_dir* and forcing X11.
-
-    Drops ``WAYLAND_DISPLAY`` and sets ``XDG_SESSION_TYPE=x11`` so Qt/kf6 and
-    GTK open windows inside Xvfb rather than on a host Wayland desktop.
-    """
-    env = dict(os.environ if base_env is None else base_env)
-    home = str(home_dir.resolve())
-    env["HOME"] = home
-    env["XDG_CONFIG_HOME"] = str((home_dir / ".config").resolve())
-    env["XDG_DATA_HOME"] = str((home_dir / ".local" / "share").resolve())
-    env["XDG_CACHE_HOME"] = str((home_dir / ".cache").resolve())
-    env["WRITERAGENT_KEYSTORE"] = "0"
-    env.pop("WAYLAND_DISPLAY", None)
-    env["XDG_SESSION_TYPE"] = "x11"
-    return env
-
-
-def _profile_dir(home_dir: Path) -> Path:
-    return home_dir / ".config" / "libreoffice" / "4"
-
-
-def _office_pids_for_home(home_dir: Path) -> list[int]:
-    """PIDs of LibreOffice processes running with ``HOME=<home_dir>`` (Linux ``/proc``).
-
-    ``testing_runner --user-profile`` does not pass ``-env:UserInstallation=``, so
-    matching ``HOME`` in ``/proc/<pid>/environ`` targets only this fuzzer's office
-    and never touches the user's LibreOffice.
-    """
-    wanted = f"HOME={home_dir.resolve()}".encode("utf-8")
-    matched: list[int] = []
-    for pid in office_pids(None):
-        try:
-            raw = Path(f"/proc/{pid}/environ").read_bytes()
-        except OSError:
-            continue
-        if wanted in raw.split(b"\0"):
-            matched.append(pid)
-    return matched
-
-
-def _stop_home_office(home_dir: Path) -> None:
-    pids = _office_pids_for_home(home_dir)
-    if pids:
-        kill_pids(pids)
-
-
-def _prepare_isolated_profile(home_dir: Path, repo_root: Path) -> Path:
-    """Seed a clean LibreOffice profile under *home_dir* with this checkout's OXT."""
-    profile_dir = _profile_dir(home_dir)
-    _stop_home_office(home_dir)
-    if profile_dir.exists():
-        shutil.rmtree(profile_dir, ignore_errors=True)
-    profile_dir.parent.mkdir(parents=True, exist_ok=True)
-    seed_tree(repo_root, profile_dir)
-    return profile_dir
-
-
-def capture_screenshot(dest: Path) -> str | None:
-    """Capture the current X11 root window to *dest*, returning its path or None."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    for cmd in (["import", "-window", "root", str(dest)], ["scrot", str(dest)]):
-        if shutil.which(cmd[0]) is None:
-            continue
-        try:
-            proc = subprocess.run(cmd, check=False, timeout=15)
-        except subprocess.TimeoutExpired:
-            continue
-        if proc.returncode == 0 and dest.is_file():
-            return str(dest)
-    return None
-
-
-def read_debug_log_since(log_path: Path, offset: int) -> str:
-    """Read *log_path* starting at byte *offset*, capped to ``DEBUG_LOG_TAIL_CHARS``."""
-    try:
-        with log_path.open("rb") as handle:
-            handle.seek(max(0, offset))
-            raw = handle.read()
-    except OSError:
-        return ""
-    text = raw.decode("utf-8", errors="replace")
-    return text[-DEBUG_LOG_TAIL_CHARS:] if len(text) > DEBUG_LOG_TAIL_CHARS else text
-
-
-def save_failure_artifact(
-    out_dir: Path,
-    *,
-    seed: int,
-    actions: list[dict[str, Any]],
-    problems: list[str],
-    debug_log: str,
-    record: dict[str, Any] | None,
-    runner_tail: list[str] | None = None,
-) -> Path:
-    """Save one failing/crashed session JSON plus a root-window screenshot under *out_dir*."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    stem = f"fail-seed-{seed}-{stamp}"
-    shot = capture_screenshot(out_dir / f"{stem}.png")
-    artifact: dict[str, Any] = {
-        "seed": seed,
-        "actions": actions,
-        "problems": problems,
-        "debug_log": debug_log,
-        "screenshot": shot,
-        "record": record,
-    }
-    if runner_tail is not None:
-        artifact["runner_tail"] = runner_tail
-    json_path = out_dir / f"{stem}.json"
-    json_path.write_text(json.dumps(artifact, indent=2, ensure_ascii=False), encoding="utf-8")
-    return json_path
 
 
 def _read_state(state_file: Path) -> dict[str, Any]:
@@ -320,17 +179,11 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     home_dir = out_dir / "home"
-    profile_dir = _profile_dir(home_dir)
-    debug_log_path = profile_dir / "user" / "config" / "writeragent_debug.log"
+    debug_log_path = profile_dir(home_dir) / "user" / "config" / "writeragent_debug.log"
     state_file = out_dir / ".state.json"
 
     env = isolated_env(home_dir)
-    wm = subprocess.Popen(
-        ["openbox"],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    wm = start_openbox(env)
     time.sleep(0.5)
 
     replay_seed: int | None = args.replay
@@ -398,7 +251,7 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                     # The last session passed but LibreOffice failed right after it. A last
                     # session that already failed is in sessions_failed.
                     batch_fail += 1
-            _stop_home_office(home_dir)
+            stop_home_office(home_dir)
 
             total_run += batch_run
             total_failed += batch_fail
@@ -406,13 +259,9 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
             if replay_tries == 0:
                 current_seed += batch_run
     finally:
-        _stop_home_office(home_dir)
+        stop_home_office(home_dir)
         state_file.unlink(missing_ok=True)
-        wm.terminate()
-        try:
-            wm.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            wm.kill()
+        stop_process(wm)
 
     elapsed = round(time.time() - t_start, 1)
     if replay_tries > 0:
@@ -450,7 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     missing = missing_tools()
     if missing:
-        print(format_missing_tools_message(missing), file=sys.stderr)
+        print(format_missing_tools_message("sidebar-fuzz", missing), file=sys.stderr)
         return 1
 
     lo_python = args.lo_python or str(find_lo_python() or "")
@@ -461,17 +310,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out_dir = Path(args.out_dir).resolve()
     home_dir = out_dir / "home"
-    _prepare_isolated_profile(home_dir, REPO_ROOT)
+    prepare_isolated_profile(home_dir, REPO_ROOT)
 
-    reexec: list[str] = [
-        "xvfb-run",
-        "--auto-servernum",
-        f"--server-args={SCREEN_SPEC}",
-        "dbus-run-session",
-        "--",
-        sys.executable,
-        str(Path(__file__).resolve()),
-        "--in-xvfb",
+    extra: list[str] = [
         "--minutes",
         str(args.minutes),
         "--out-dir",
@@ -482,11 +323,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         str(args.replay_tries),
     ]
     if args.replay is not None:
-        reexec.extend(["--replay", str(args.replay)])
+        extra.extend(["--replay", str(args.replay)])
     elif args.seed is not None:
-        reexec.extend(["--seed", str(args.seed)])
+        extra.extend(["--seed", str(args.seed)])
 
-    proc = subprocess.run(reexec, cwd=str(REPO_ROOT), check=False)
+    proc = subprocess.run(xvfb_reexec_argv(Path(__file__), extra), cwd=str(REPO_ROOT), check=False)
     return proc.returncode
 
 
