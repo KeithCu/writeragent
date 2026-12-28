@@ -28,8 +28,8 @@ from unittest.mock import patch
 
 from plugin.audio import stt_service
 from plugin.chatbot import compaction
-from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, STOP_BANNER, ChatSession
-from plugin.chatbot.compaction import CompactResult
+from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, STOP_BANNER, ChatSession
+from plugin.chatbot.compaction import CompactResult, estimate_tokens, tool_schema_tokens
 from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
 from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
@@ -65,8 +65,12 @@ _PAUSE_SEC = (0.0, 0.010, 0.060, 0.150, 0.300)
 _EDIT_SEC = (0.0, 0.050, 0.150, 0.400)
 _STT_SEC = (0.0, 0.050, 0.150, 0.300, 0.600)
 _COMPACT_SEC = (0.0, 0.100, 0.400, 1.000, 2.000)
+_SUMMARY_SEC = (0.0, 0.200, 0.600, 1.200, 2.000, 3.000)
 _STOP_DELAY_SEC = (0.0, 0.050, 0.200, 0.500, 1.000, 1.700)
 _PERSON_WAIT_SEC = (0.0, 0.020, 0.080, 0.200)
+_WINDOW_CHOICES = (2600, 3500, 4096)
+_SERVER_LIMIT_PCTS = (100, 80, 60)
+_FILLER = "pad"
 _SEND_LIMIT_SEC = 60.0
 _IDLE_POLL_SEC = 0.020
 _PATCH_MODULES = (panel_mod, send_handlers, tool_loop, tool_loop_actions, panel_voice, async_stream, stream_batch, async_drain_guard, blocking_wait, vcl_pumping, queue_executor, send_cancellation, llm_lanes, tool_mod)
@@ -75,6 +79,14 @@ _TOOL_NAMES = ("doc_edit", "fetch_insert", "web_research")
 # even with GC off, and that stop() takes a scheduler lock mid-callback.
 _HELD_BATCHERS: list[Any] = []
 _ORIG_BATCH_INIT = stream_batch.BatchingStreamQueue.__init__
+
+
+class CompactionOrderCheck(BaseException):
+    """Live compaction-order failure.
+
+    ``BaseException`` so the tool-loop and slash-compact ``except Exception``
+    arms cannot store the failure as an API error.
+    """
 
 
 class _ControlModel:
@@ -337,6 +349,9 @@ class SendRecord:
         self.compacted = False
         self.is_peer = is_peer
         self.other_chat_busy = False
+        self.overflowed = False
+        self.qa_words: list[str] = []
+        self.clear_seq = 0
 
 
 class SelectionTaskRecord:
@@ -387,6 +402,9 @@ class Chat:
         self.closed = False
         self.closed_seq: int | None = None
         self.active_selection: SelectionRunRecord | None = None
+        self.compact_ok = False
+        self.cleared_words: set[str] = set()
+        self.clear_seq = 0
 
     def idle(self) -> bool:
         listener = self.listener
@@ -476,7 +494,10 @@ class FakeLlmClient:
         return self.request_with_tools(*args, **kwargs)
 
     def request_with_tools(self, messages: list[Any], max_tokens: int = 512, tools: Any = None, append_callback: Any = None, append_thinking_callback: Any = None, cancel: SendCancellation | None = None, status_callback: Any = None, **kwargs: Any) -> dict[str, Any]:
-        del max_tokens, tools, status_callback, kwargs
+        del status_callback
+        if self.world.spec.real_compaction:
+            return self._compaction_request(messages, max_tokens, tools, append_callback, append_thinking_callback, cancel, kwargs)
+        del max_tokens, tools, kwargs
         stopped = {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
         if (cancel is not None and cancel.is_cancelled()) or self.stopped():
             return stopped
@@ -529,6 +550,107 @@ class FakeLlmClient:
                 args = {"text": f"{self.chat.letter}{req}t{t_idx}"} if name != "web_research" else {"query": f"{self.chat.letter}{req}q{t_idx}"}
                 tool_calls.append({"id": f"call_{self.chat.letter}_{req}_{t_idx}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}})
         return {"role": "assistant", "content": "".join(content_parts), "tool_calls": tool_calls, "finish_reason": "tool_calls" if tool_calls else "stop", "images": [], "usage": {}}
+
+    def _compaction_request(
+        self,
+        messages: list[Any],
+        max_tokens: int,
+        tools: Any,
+        append_callback: Any,
+        append_thinking_callback: Any,
+        cancel: SendCancellation | None,
+        kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        del append_thinking_callback
+        world = self.world
+        stopped = {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
+        try:
+            world.begin_request()
+        except CompactionOrderCheck as exc:
+            world.note_live_error(exc)
+            return stopped
+        try:
+            if world.live_error is not None:
+                return stopped
+            if (cancel is not None and cancel.is_cancelled()) or self.stopped():
+                return stopped
+            snapshot = [dict(m) if isinstance(m, dict) else m for m in messages]
+            is_summary = not kwargs.get("stream")
+            send = self.chat.current_send
+            if send is not None:
+                send.scope = cancel if cancel is not None else send.scope
+            blob = _request_blob(snapshot)
+            try:
+                world.check_request_live(self.chat, snapshot, blob, summary=is_summary, max_tokens=max_tokens, tools=tools)
+            except CompactionOrderCheck as exc:
+                world.note_live_error(exc)
+                return stopped
+            prompt_tokens = estimate_tokens([m for m in snapshot if isinstance(m, dict)])
+            if is_summary:
+                world.record(f"t={world.sched.now:.3f} summary {self.chat.letter} tokens={prompt_tokens} max_out={max_tokens}")
+                world.summarizing.add(self.chat.letter)
+                try:
+                    delay = _SUMMARY_SEC[world.sched.choose(len(_SUMMARY_SEC), "summary_delay")]
+                    if not _wait_cancel(world, cancel, delay):
+                        return stopped
+                    if (cancel is not None and cancel.is_cancelled()) or self.stopped():
+                        return stopped
+                    if prompt_tokens > world.server_limit:
+                        raise RuntimeError(f"HTTP Error 400: This model's maximum context length is {world.server_limit} tokens")
+                    roll = world.sched.choose(20, "summary_fate")
+                    if roll == 0:
+                        raise RuntimeError("summarizer failed")
+                    if roll == 1:
+                        return {"role": "assistant", "content": "", "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
+                    found = _tracked_words(blob)
+                    return {"role": "assistant", "content": " ".join(found), "tool_calls": None, "finish_reason": "stop", "images": [], "usage": {}}
+                finally:
+                    world.summarizing.discard(self.chat.letter)
+            if send is not None:
+                send.requests.append(snapshot)
+            world.record(f"t={world.sched.now:.3f} request {self.chat.letter} send={None if send is None else send.send_id} n={len(snapshot)} tokens={prompt_tokens}")
+            chat_tokens = prompt_tokens + tool_schema_tokens(tools)
+            if chat_tokens > world.server_limit:
+                if send is not None:
+                    send.overflowed = True
+                raise RuntimeError(f"HTTP Error 400: This model's maximum context length is {world.server_limit} tokens")
+            self.chat.request_n += 1
+            req = self.chat.request_n
+            n_pieces = world.sched.choose(4, "n_pieces")  # 0..3 pieces
+            content_parts: list[str] = []
+            for idx in range(n_pieces):
+                pause = _PAUSE_SEC[world.sched.choose(len(_PAUSE_SEC), "piece_pause")]
+                if pause > 0.0:
+                    world.sched.sleep(pause)
+                if (cancel is not None and cancel.is_cancelled()) or self.stopped():
+                    return stopped
+                n_words = 1 + world.sched.choose(400, "piece_words")
+                piece = _answer_piece(self.chat.letter, req, idx, n_words)
+                if send is not None:
+                    send.text_pieces.append(piece)
+                    send.qa_words.extend(_tracked_words(piece))
+                content_parts.append(piece)
+                if append_callback is not None:
+                    append_callback(piece)
+            if (cancel is not None and cancel.is_cancelled()) or self.stopped():
+                return stopped
+            want_tools = world.sched.choose(3, "want_tools") == 0
+            tool_calls = None
+            if want_tools:
+                n_tools = 1 + world.sched.choose(3, "n_tools")
+                tool_calls = []
+                for t_idx in range(n_tools):
+                    name = _TOOL_NAMES[world.sched.choose(len(_TOOL_NAMES), "tool_name")]
+                    n_chars = world.sched.choose(901, "tool_arg_chars")
+                    payload = _tool_arg_payload(self.chat.letter, req, t_idx, n_chars)
+                    args = {"text": payload} if name != "web_research" else {"query": payload}
+                    raw = json.dumps(args)
+                    tool_calls.append({"id": f"call_{self.chat.letter}_{req}_{t_idx}", "type": "function", "function": {"name": name, "arguments": raw}})
+            if send is not None and send.question and not send.is_slash_local:
+                send.qa_words.extend(_tracked_words(send.question))
+            return {"role": "assistant", "content": "".join(content_parts), "tool_calls": tool_calls, "finish_reason": "tool_calls" if tool_calls else "stop", "images": [], "usage": {}}
+        finally:
+            world.end_request()
 
 
 class _DocEditTool(ToolBase):
@@ -675,6 +797,107 @@ class _FakeBus:
         del event, handler
 
 
+def _question_text(letter: str, q_idx: int, n_words: int) -> str:
+    head = f"Q{letter}{q_idx}"
+    if n_words <= 1:
+        return head
+    return head + " " + " ".join([_FILLER] * (n_words - 1))
+
+
+def _answer_piece(letter: str, req: int, idx: int, n_words: int) -> str:
+    head = f"{letter}{req}.{idx}"
+    if n_words <= 1:
+        return head + " "
+    return head + " " + " ".join([_FILLER] * (n_words - 1)) + " "
+
+
+def _tool_arg_payload(letter: str, req: int, t_idx: int, n_chars: int) -> str:
+    """Tool arguments of at most *n_chars*, leaving room for JSON wrapping under 900."""
+    budget = max(1, min(n_chars, 860))
+    raw = f"{letter}{req}t{t_idx} " + (_FILLER + " ") * 300
+    return raw[:budget]
+
+
+def _is_tracked_word(word: str) -> bool:
+    """Question heads ``QA7`` and answer-piece heads ``A5.0``."""
+    if len(word) >= 3 and word[0] == "Q" and word[1] in "AB" and word[2:].isdigit():
+        return True
+    if len(word) >= 4 and word[0] in "AB" and "." in word:
+        left, _, right = word.partition(".")
+        return len(left) >= 2 and left[1:].isdigit() and right.isdigit()
+    return False
+
+
+def _tracked_words(text: str) -> list[str]:
+    """Unique question and answer heads.
+
+    Compaction may truncate filler inside a summary or a long turn
+    (``_cap_running_summary``, ``_next_summary_chunk``). The heads sit at
+    the start of each question and piece, so a correct compact still keeps them.
+    """
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in text.replace("\n", " ").split():
+        word = raw.strip(".,;:()[]{}\"'")
+        if not word or word in seen or not _is_tracked_word(word):
+            continue
+        seen.add(word)
+        found.append(word)
+    return found
+
+
+def _msg_text(msg: Any) -> str:
+    if not isinstance(msg, dict):
+        return str(msg)
+    parts: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+    for tc in msg.get("tool_calls") or []:
+        if isinstance(tc, dict):
+            fn = tc.get("function") or {}
+            parts.append(str(fn.get("arguments") or ""))
+    return "\n".join(parts)
+
+
+def _request_blob(messages: list[Any]) -> str:
+    return "\n".join(_msg_text(m) for m in messages)
+
+
+def _stored_qa_words(chat: Chat) -> list[str]:
+    words: list[str] = []
+    for msg in chat.session.messages:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") not in ("user", "assistant"):
+            continue
+        if msg.get(OPEN_TRANSCRIPT) or msg.get(SLASH_LOCAL):
+            continue
+        words.extend(_tracked_words(_msg_text(msg)))
+    return words
+
+
+def _wait_cancel(world: ChatWorld, cancel: SendCancellation | None, delay: float) -> bool:
+    """Sleep *delay*, waking early on cancel. False when the send stopped."""
+    if delay > 0.0:
+        if cancel is not None:
+            waiter = world.sched.threading_facade(passthrough=True).Event()
+            cancel.register_on_cancel(waiter.set)
+            try:
+                waiter.wait(delay)
+            finally:
+                cancel.unregister_on_cancel(waiter.set)
+        else:
+            world.sched.sleep(delay)
+    return not ((cancel is not None and cancel.is_cancelled()))
+
+
 def _openai_schemas(**kwargs: Any) -> list[dict[str, Any]]:
     del kwargs
     schemas = []
@@ -703,9 +926,83 @@ class ChatWorld:
         self.peer_messages: list[str] = []
         self.voice_takes: dict[str, tuple[SendRecord, str]] = {}
         self.registry = _sim_registry()
+        self.window = 32_768
+        self.server_limit = 32_768
+        self.slash_quarters = False
+        self.summarizing: set[str] = set()
+        self._inflight = 0
+        self.live_error: CompactionOrderCheck | None = None
+        self.idle_poll = _IDLE_POLL_SEC
+        if spec.real_compaction:
+            self.window = _WINDOW_CHOICES[sched.choose(len(_WINDOW_CHOICES), "window")]
+            pct = _SERVER_LIMIT_PCTS[sched.choose(len(_SERVER_LIMIT_PCTS), "server_pct")]
+            self.server_limit = max(1, self.window * pct // 100)
+            self.slash_quarters = sched.choose(2, "slash_half") == 0
+            # Coarser idle polls keep seven-question two-document runs inside the file's time budget.
+            self.idle_poll = 0.080
         # The loop needs this world, so it is built here rather than passed in.
         # It uses the scheduler facade, not the later module patches.
         self.vcl = FakeVclLoop(self)
+
+    def begin_request(self) -> None:
+        if self._inflight:
+            raise CompactionOrderCheck(f"two requests at once\n{self.diagnostics()}")
+        self._inflight += 1
+
+    def note_live_error(self, exc: CompactionOrderCheck) -> None:
+        if self.live_error is None:
+            self.live_error = exc
+
+    def end_request(self) -> None:
+        self._inflight -= 1
+
+    def check_request_live(self, chat: Chat, messages: list[Any], blob: str, *, summary: bool, max_tokens: int, tools: Any) -> None:
+        """Compaction-order checks that must run while the request is in flight."""
+        if not self.spec.real_compaction:
+            return
+
+        def fail(msg: str) -> None:
+            raise CompactionOrderCheck(f"{msg}\n{self.diagnostics()}")
+
+        present = set(_tracked_words(blob))
+        send = chat.current_send
+        # A request whose payload was built before Clear can still hold the
+        # old words. Check 2 applies to sends that started after that Clear.
+        if send is None or send.clear_seq == chat.clear_seq:
+            for word in chat.cleared_words:
+                if word in present:
+                    fail(f"request on {chat.letter} still holds cleared word {word!r}")
+        for other in self.chats.values():
+            if other is chat:
+                continue
+            for word in _stored_qa_words(other):
+                if word in present:
+                    fail(f"request on {chat.letter} holds {other.letter}'s word {word!r}")
+            for word in other.cleared_words:
+                if word in present:
+                    fail(f"request on {chat.letter} holds {other.letter}'s cleared word {word!r}")
+        if summary:
+            prompt_tokens = estimate_tokens([m for m in messages if isinstance(m, dict)])
+            if prompt_tokens + max_tokens > self.window:
+                fail(f"summary request on {chat.letter} asks {prompt_tokens}+{max_tokens} over window {self.window}")
+            return
+        if send is not None and send.clear_seq != chat.clear_seq:
+            return
+        stored = _stored_qa_words(chat)
+        for word in stored:
+            if word not in present:
+                fail(f"request on {chat.letter} lost stored word {word!r}")
+        last_user = ""
+        for msg in reversed(messages):
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                last_user = _msg_text(msg)
+                break
+        if send is not None and send.question and not send.is_slash_local and send.question not in last_user:
+            fail(f"last user message does not hold question {send.question!r}")
+        if chat.compact_ok:
+            prompt_tokens = estimate_tokens([m for m in messages if isinstance(m, dict)]) + tool_schema_tokens(tools)
+            if prompt_tokens > self.window:
+                fail(f"request after compact ok on {chat.letter} is {prompt_tokens} over window {self.window}")
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -723,20 +1020,27 @@ class ChatWorld:
         return None
 
     def diagnostics(self) -> str:
-        clicks = "\n".join(f"  {line}" for line in self.clicks) or "  (none)"
+        short = self.spec.real_compaction
+
+        def clip(text: str, n: int = 72) -> str:
+            return text if not short or len(text) <= n else text[:n] + "..."
+
+        clicks = "\n".join(f"  {clip(line, 96)}" for line in self.clicks) or "  (none)"
         requests = []
         edits = []
         rows = []
+
         for chat in self.chats.values():
             for send in chat.sends:
-                requests.append(f"  {chat.letter} send={send.send_id} q={send.question!r} pieces={send.text_pieces} stopped={send.stopped_at}")
+                pieces = [clip(p, 24) for p in send.text_pieces] if short else send.text_pieces
+                requests.append(f"  {chat.letter} send={send.send_id} q={clip(send.question)!r} pieces={pieces} stopped={send.stopped_at}")
                 for req in send.requests:
                     roles = [m.get("role") if isinstance(m, dict) else type(m).__name__ for m in req]
                     requests.append(f"    roles={roles}")
             for edit in chat.doc.edits:
-                edits.append(f"  t={edit['t']:.3f} start={edit['started_at']:.3f} {edit['chat']} {edit['text']} send={edit['send_id']}")
+                edits.append(f"  t={edit['t']:.3f} start={edit['started_at']:.3f} {edit['chat']} {clip(str(edit['text']))} send={edit['send_id']}")
             for msg in chat.session.messages:
-                rows.append(f"  {chat.letter} {msg}")
+                rows.append(f"  {chat.letter} {clip(str(msg), 120)}")
         sel_lines = []
         for sel in self.selection_runs:
             sel_lines.append(f"  sel={sel.run_id} chat={sel.chat.letter} finishes={sel.finish_count} stopped_seq={sel.stopped_seq}")
@@ -758,10 +1062,10 @@ def _reset_chat_state() -> None:
     blocking_wait._gc_suspend_depth = 0
 
 
-def _config_table(approval: bool, *, rich_text: bool = False) -> dict[str, Any]:
+def _config_table(approval: bool, *, rich_text: bool = False, compaction: bool = False) -> dict[str, Any]:
     return {
         "chat_max_tokens": 512,
-        "chat_compaction_enabled": False,
+        "chat_compaction_enabled": compaction,
         "chatbot.prompt_for_web_research": approval,
         "chatbot.show_search_thinking": False,
         "chatbot.max_tool_rounds": 15,
@@ -784,7 +1088,8 @@ def _config_table(approval: bool, *, rich_text: bool = False) -> dict[str, Any]:
 
 
 def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = False) -> list[Any]:
-    table = _config_table(approval, rich_text=rich_text)
+    real_compaction = chat_world.spec.real_compaction
+    table = _config_table(approval, rich_text=rich_text, compaction=real_compaction)
 
     def fake_get_config(key: str) -> Any:
         # Real get_config loads the file on first use and calls main.is_current().
@@ -880,6 +1185,47 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
             send.compacted = True
         return CompactResult(compacted=True, reason="ok")
 
+    real_compact = compaction.compact_session
+
+    def tracking_compact(
+        session: Any,
+        client: Any,
+        *,
+        window: int | None,
+        tools: Any = None,
+        max_tokens: int | None = None,
+        cancel: SendCancellation | None = None,
+        force: bool = False,
+        status_callback: Any = None,
+        focus: str | None = None,
+    ) -> CompactResult:
+        chat = client.chat
+        chat.compact_ok = False
+        result = real_compact(
+            session,
+            client,
+            window=window,
+            tools=tools,
+            max_tokens=max_tokens,
+            cancel=cancel,
+            force=force,
+            status_callback=status_callback,
+            focus=focus,
+        )
+        send = chat.current_send
+        if send is not None and send.is_slash_local and result.reason != "aborted":
+            # Slash compact ran; nothing_to_compact and failed still finish the send.
+            send.compacted = True
+        if result.reason == "ok":
+            chat.compact_ok = True
+        chat_world.record(
+            f"t={chat_world.sched.now:.3f} compact {chat.letter} reason={result.reason} force={force} window={window}"
+        )
+        return result
+
+    def fake_window(_client: Any) -> int:
+        return chat_world.window
+
     patches = [
         patch("plugin.framework.config.get_config", fake_global_get_config),
         patch.object(config_mod, "fill_api_key", fake_fill),
@@ -905,9 +1251,11 @@ def _patch_imports(approval: bool, *, chat_world: ChatWorld, rich_text: bool = F
         patch.object(model_fetcher, "get_text_model", lambda: "sim-model"),
         patch.object(model_fetcher, "get_stt_model", lambda: ""),
         patch.object(model_fetcher, "has_native_audio", lambda *a, **k: False),
-        patch.object(model_fetcher, "resolve_context_window", lambda _client: 32_768),
+        patch.object(model_fetcher, "resolve_context_window", fake_window if real_compaction else (lambda _client: 32_768)),
+        patch.object(tool_loop, "resolve_context_window", fake_window if real_compaction else tool_loop.resolve_context_window),
         patch.object(slash_commands, "prepare_slash_compact_on_ui_thread", fake_prepare_compact),
-        patch.object(compaction, "compact_session", fake_compact_session),
+        patch.object(compaction, "compact_session", tracking_compact if real_compaction else fake_compact_session),
+        patch.object(tool_loop, "compact_session", tracking_compact if real_compaction else tool_loop.compact_session),
         patch.object(compaction, "auth_line_for_client", lambda _client: None),
         patch.object(panel_mod, "update_activity_state", lambda *a, **k: None),
         patch.object(tool_loop, "update_activity_state", lambda *a, **k: None),
@@ -977,6 +1325,7 @@ def _start_send_record(
         is_peer=is_peer,
     )
     send.scope = scope
+    send.clear_seq = chat.clear_seq
     chat.world.next_send_id += 1
     chat.current_send = send
     chat.sends.append(send)
@@ -1112,6 +1461,14 @@ def _click_clear(chat: Chat) -> None:
     # Clear wipes the whole transcript, including earlier sends on this chat.
     for prior in chat.sends:
         prior.cleared = True
+        chat.cleared_words.update(prior.qa_words)
+        if prior.question and not prior.is_slash_local:
+            chat.cleared_words.update(_tracked_words(prior.question))
+        for piece in prior.text_pieces:
+            chat.cleared_words.update(_tracked_words(piece))
+    chat.cleared_words.update(_stored_qa_words(chat))
+    chat.compact_ok = False
+    chat.clear_seq += 1
     chat.clear_listener.on_action_performed(None)
 
 
@@ -1213,7 +1570,7 @@ def _wait_idle(chat: Chat) -> None:
             if listener is not None:
                 extra = f" busy={listener.is_busy()} fsm={listener.sidebar_state.send.is_busy} turn={listener._turn!r} scope={listener._send_cancellation!r} approval={listener._approval_event!r} tool_loop={listener.sidebar_state.tool_loop!r}"
             raise AssertionError(f"chat {chat.letter} still busy after {_SEND_LIMIT_SEC}s{extra}\n{world.diagnostics()}")
-        world.sched.sleep(_IDLE_POLL_SEC)
+        world.sched.sleep(world.idle_poll)
     send = chat.current_send
     if send is not None and send.ended_at is None:
         send.ended_at = world.sched.now
@@ -1296,6 +1653,68 @@ def _person(chat: Chat, *, allow_stop: bool, approval: bool, voice: bool = False
             elif action == 3:
                 world.sched.sleep(delay)
                 _post_and_wait(world, lambda: _click_clear(chat))
+        _wait_idle(chat)
+
+
+def _wait_summary_or_idle(chat: Chat) -> str:
+    world = chat.world
+    deadline = world.sched.now + _SEND_LIMIT_SEC
+    while True:
+        if chat.letter in world.summarizing:
+            return "summary"
+        if chat.idle():
+            return "idle"
+        if world.sched.now >= deadline:
+            raise AssertionError(f"chat {chat.letter} neither idle nor summarizing\n{world.diagnostics()}")
+        world.sched.sleep(world.idle_poll)
+
+
+def _compaction_person(chat: Chat) -> None:
+    """Ask seven questions; Stop or Clear sometimes, including as soon as a summary starts."""
+    world = chat.world
+    for q_idx in range(7):
+        if chat.closed:
+            return
+        pause = _PERSON_WAIT_SEC[world.sched.choose(len(_PERSON_WAIT_SEC), "person_pause")]
+        if pause > 0.0:
+            world.sched.sleep(pause)
+        if chat.closed:
+            return
+        if world.slash_quarters and world.sched.choose(4, "is_compact") == 0:
+            question = "/compact"
+        else:
+            n_words = 1 + world.sched.choose(500, "q_words")
+            question = _question_text(chat.letter, q_idx, n_words)
+        while True:
+            sent = [False]
+
+            def _try_send(q: str = question, out: list[bool] = sent) -> None:
+                out[0] = _click_send(chat, q)
+
+            _post_and_wait(world, _try_send)
+            if sent[0] or chat.closed:
+                break
+            _wait_idle(chat)
+        if chat.closed:
+            return
+        send = chat.current_send
+        if send is not None and question != "/compact":
+            send.qa_words.extend(_tracked_words(question))
+        action = world.sched.choose(8, "person_action")
+        if action <= 2:
+            delay = _STOP_DELAY_SEC[world.sched.choose(len(_STOP_DELAY_SEC), "stop_delay")]
+            world.sched.sleep(delay)
+            _post_and_wait(world, lambda: _click_stop(chat))
+        elif action == 3:
+            delay = _STOP_DELAY_SEC[world.sched.choose(len(_STOP_DELAY_SEC), "stop_delay")]
+            world.sched.sleep(delay)
+            _post_and_wait(world, lambda: _click_clear(chat))
+        elif action == 4:
+            if _wait_summary_or_idle(chat) == "summary":
+                if world.sched.choose(2, "summary_stop_or_clear") == 0:
+                    _post_and_wait(world, lambda: _click_stop(chat))
+                else:
+                    _post_and_wait(world, lambda: _click_clear(chat))
         _wait_idle(chat)
 
 
@@ -1468,7 +1887,7 @@ def check_world(world: ChatWorld) -> None:
                     if _find_piece(stored, piece) >= 0 or _find_piece(painted, piece) >= 0:
                         fail(f"cleared send {send.send_id} piece {piece!r} is still in the chat")
                 continue
-            if send.stopped_at is None:
+            if send.stopped_at is None and not (world.spec.real_compaction and send.overflowed and not pieces):
                 # Pieces may be split across rows; require each piece once and in order.
                 pos = 0
                 for piece in pieces:
@@ -1704,6 +2123,7 @@ class _ScenarioSpec:
     discard_batchers: bool = False
     check_mcp: bool = False
     force_web_tool: bool = False
+    real_compaction: bool = False
 
 
 def _person_actor(
@@ -1718,6 +2138,10 @@ def _person_actor(
         _person(chat_world.chats[letter], allow_stop=allow_stop, approval=approval, voice=voice, compact=compact)
 
     return (f"person-{letter}", _run)
+
+
+def _compaction_actor(letter: str) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
+    return (f"compact-person-{letter}", lambda chat_world, _ctx: _compaction_person(chat_world.chats[letter]))
 
 
 def _selection_actor(letter: str) -> tuple[str, Callable[[ChatWorld, FakeContext], None]]:
@@ -1753,6 +2177,8 @@ _SCENARIOS: dict[str, _ScenarioSpec] = {
     "close_with_chat": _ScenarioSpec(letters=("A", "B"), settle=True, actors=(_person_actor("A"), _person_actor("B"), _closer_actor("A"))),
     "repaint": _ScenarioSpec(rich_text=True, actors=(_person_actor("A"),)),
     "repaint_two": _ScenarioSpec(letters=("A", "B"), rich_text=True, actors=(_person_actor("A"), _person_actor("B"))),
+    "auto": _ScenarioSpec(real_compaction=True, actors=(_compaction_actor("A"),)),
+    "auto_two": _ScenarioSpec(real_compaction=True, letters=("A", "B"), actors=(_compaction_actor("A"), _compaction_actor("B"))),
 }
 
 
@@ -1795,7 +2221,10 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
             chat_world = ChatWorld(run, sched, spec=spec, fresh_context=use_fresh)
             _ACTIVE_REGISTRY[0] = chat_world.registry
             patches = _patch_imports(spec.approval, chat_world=chat_world, rich_text=spec.rich_text)
-            run.record(f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}")
+            run.record(
+                f"config: scenario={scenario} line_trace={use_line} fresh_context={use_fresh} approval={spec.approval}"
+                f" window={chat_world.window} server_limit={chat_world.server_limit} slash_quarters={chat_world.slash_quarters}"
+            )
 
             with patched(sched, _PATCH_MODULES, passthrough_threading=True, patch_queue=True):
                 tf = sched.threading_facade(passthrough=True)
@@ -1863,6 +2292,9 @@ def world(seed: int, run: OrderRun, *, scenario: str = "one", line_trace: bool |
 
 def run_chat_order(run: OrderRun, scenario: str) -> list[tuple[float, str, str]]:
     """Run one scenario for *run.seed* and check the quiet state."""
-    with world(run.seed, run, scenario=scenario) as chat_world:
+    line_trace = False if scenario in ("auto", "auto_two") else None
+    with world(run.seed, run, scenario=scenario, line_trace=line_trace) as chat_world:
+        if chat_world.live_error is not None:
+            raise AssertionError(str(chat_world.live_error))
         check_world(chat_world)
         return list(chat_world.sched.trace)
