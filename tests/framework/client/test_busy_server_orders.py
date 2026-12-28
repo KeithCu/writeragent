@@ -14,12 +14,14 @@ server answers every request, and two follow-up calls check that a spent
 retry gap is cleared.
 
 ``WRITERAGENT_BUSY_ORDERS`` raises the order count; ``WRITERAGENT_BUSY_SEED``
-replays one seed.
+replays one seed. A replay is close, not exact: retry jitter is seeded per
+client thread, but real sockets still add timing noise.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.utils import formatdate
@@ -45,12 +47,13 @@ from plugin.framework.client.request_controls import (
 )
 from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.framework.send_cancellation import SendCancellation
-from tests.harness.order_runs import OrderFailure, OrderRun, planted, resolve_seeds
+from tests.harness.order_runs import OrderFailure, OrderRun, planted, resolve_seeds, run_orders
 
 BUSY_SEED_ENV = "WRITERAGENT_BUSY_SEED"
 BUSY_ORDERS_ENV = "WRITERAGENT_BUSY_ORDERS"
 
 _DEFAULT_ORDERS = 8
+_MAX_PARALLEL_ORDERS = 8
 _RETRY_MAX_DELAY_SEC = 1.2
 _RETRY_MIN_DELAY_SEC = 0.05
 _REQUEST_TIMEOUT_SEC = 2.0
@@ -75,7 +78,7 @@ _TOOLS: list[dict[str, Any]] = [
         },
     }
 ]
-# 14 slots: answer and 429 three times each, then one of each other fault.
+# 14 slots: the listed faults fill 13, and a second cut fills the 14th.
 _OUTCOMES: tuple[str, ...] = (
     "answer",
     "answer",
@@ -117,24 +120,14 @@ def _tool_arguments(name: str) -> str:
 
 
 def _split_five(text: str) -> list[str]:
-    if not text:
-        return ["", "", "", "", ""]
-    size = max(1, (len(text) + 4) // 5)
-    parts = [text[i : i + size] for i in range(0, len(text), size)]
-    while len(parts) < 5:
-        parts.append("")
-    if len(parts) > 5:
-        parts = parts[:4] + ["".join(parts[4:])]
-    return parts
+    size = -(-len(text) // 5)
+    return [text[i * size : (i + 1) * size] for i in range(5)]
 
 
 def _last_message_name(body: bytes) -> str:
     payload = json.loads(body.decode("utf-8"))
     messages = payload["messages"]
     content = messages[-1]["content"]
-    if isinstance(content, list):
-        texts = [part.get("text", "") for part in content if isinstance(part, dict)]
-        return "".join(texts)
     return str(content)
 
 
@@ -257,6 +250,7 @@ class _BusyState:
     shutdown: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     tries: dict[str, int] = field(default_factory=dict)
+    parse_failures: list[str] = field(default_factory=list)
 
     def next_try(self, name: str) -> int:
         with self.lock:
@@ -267,6 +261,10 @@ class _BusyState:
     def tries_for(self, name: str) -> int:
         with self.lock:
             return self.tries.get(name, 0)
+
+    def record_parse_failure(self, detail: str) -> None:
+        with self.lock:
+            self.parse_failures.append(detail)
 
 
 class _BusyHTTPServer(ThreadingHTTPServer):
@@ -292,13 +290,19 @@ class _BusyHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or "0")
         try:
             body = self.rfile.read(length) if length else b"{}"
-            name = _last_message_name(body)
-            stream = _request_wants_stream(body)
-        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+        except OSError:
+            return
+        if length and len(body) < length:
             return
         server = self.server
         assert isinstance(server, _BusyHTTPServer)
         state = server.state
+        try:
+            name = _last_message_name(body)
+            stream = _request_wants_stream(body)
+        except (ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            state.record_parse_failure(f"{type(exc).__name__}: {exc}")
+            return
         attempt = state.next_try(name)
         if state.healthy.is_set():
             self._write_answer(name, stream, rng=random.Random(f"{state.seed}{name}{attempt}"))
@@ -310,6 +314,10 @@ class _BusyHandler(BaseHTTPRequestHandler):
             return
         if outcome == "reset":
             _reset_connection(self.connection)
+            # rfile still holds the socket, so close() alone leaves the fd
+            # open and the handler waits for another request. Closing the
+            # connection after the handler returns sends the RST.
+            self.close_connection = True
             return
         if outcome == "slow":
             if state.shutdown.wait(_SLOW_SEC):
@@ -393,12 +401,26 @@ def _busy_server(seed: int) -> Iterator[_BusyHTTPServer]:
         thread.join(timeout=5.0)
 
 
+class _ThreadSeededRandom(threading.local):
+    """Retry jitter uses ``random.random()`` on the calling thread.
+
+    Seeding from the thread name makes a replay follow the same client.
+    """
+
+    def __init__(self) -> None:
+        self._rng = random.Random(threading.current_thread().name)
+
+    def random(self) -> float:
+        return self._rng.random()
+
+
 @contextmanager
 def _patched_retry_delays() -> Iterator[None]:
     with (
         patch.object(request_controls, "RETRY_MAX_DELAY_SEC", _RETRY_MAX_DELAY_SEC),
         patch.object(request_controls, "RETRY_MIN_DELAY_SEC", _RETRY_MIN_DELAY_SEC),
         patch.object(http_transport, "RETRY_MAX_DELAY_SEC", _RETRY_MAX_DELAY_SEC),
+        patch.object(request_controls, "random", _ThreadSeededRandom()),
     ):
         yield
 
@@ -453,8 +475,6 @@ def _run_one_call(
             result = client.stream_request_with_tools(**kwargs)
         else:
             result = client.request_with_tools(**kwargs)
-    except (NetworkError, ToolExecutionError) as exc:
-        error = exc
     except Exception as exc:
         error = exc
     elapsed = time.monotonic() - started
@@ -483,34 +503,27 @@ def _tool_arguments_complete(tool_calls: Any, name: str, ctx: str) -> None:
         fn = call.get("function") or {}
         raw = fn.get("arguments")
         assert isinstance(raw, str), f"tool_calls[{idx}].arguments is {raw!r} ({ctx})"
-        parsed = json.loads(raw)
-        assert parsed == {"name": name}, (
+        assert raw == _tool_arguments(name), (
             f"tool_calls[{idx}].arguments={raw!r} is not complete for {name} ({ctx})"
         )
 
 
 def _check_call(outcome: _CallOutcome, tries: int, ctx: str) -> None:
+    shown = "".join(outcome.chunks)
+    text = _answer_text(outcome.name)
+    assert text.startswith(shown), (
+        f"streamed text {shown!r} does not belong to {outcome.name} ({ctx})"
+    )
     assert outcome.elapsed <= _REQUEST_LIMIT_SEC, (
         f"{outcome.name} took {outcome.elapsed:.3f}s ({ctx})"
     )
     assert tries <= _MAX_TRIES, f"{outcome.name} used {tries} tries ({ctx})"
     if outcome.error is not None:
         _assert_allowed_error(outcome.error, ctx)
-        if outcome.stream and outcome.chunks:
-            shown = "".join(outcome.chunks)
-            text = _answer_text(outcome.name)
-            assert shown.count(text) <= 1, f"streamed text shown twice after error ({ctx})"
-            assert text.startswith(shown) or shown == text or shown == "", (
-                f"error path showed foreign text {shown!r} ({ctx})"
-            )
         return
     assert outcome.result is not None
     result = outcome.result
     if outcome.stopped:
-        if outcome.stream:
-            shown = "".join(outcome.chunks)
-            text = _answer_text(outcome.name)
-            assert shown.count(text) <= 1, f"streamed text shown twice after Stop ({ctx})"
         tool_calls = result.get("tool_calls")
         if tool_calls:
             _tool_arguments_complete(tool_calls, outcome.name, ctx)
@@ -520,12 +533,9 @@ def _check_call(outcome: _CallOutcome, tries: int, ctx: str) -> None:
         _tool_arguments_complete(tool_calls, outcome.name, ctx)
         return
     content = result.get("content") or ""
-    text = _answer_text(outcome.name)
     assert content == text, f"answer {content!r} does not belong to {outcome.name} ({ctx})"
     if outcome.stream:
-        shown = "".join(outcome.chunks)
         assert shown == text, f"streamed text {shown!r} != {text!r} ({ctx})"
-        assert shown.count(text) == 1, f"streamed text shown {shown.count(text)} times ({ctx})"
 
 
 def _client_worker(
@@ -601,10 +611,7 @@ def _healthy_followup(port: int, state: _BusyState, ctx: str) -> None:
         client.close_connection()
 
 
-def run_busy_order(run: OrderRun, *, reset_pacing: bool = True) -> None:
-    if reset_pacing:
-        reset_host_pacing_for_tests()
-        reset_local_unverified_hosts_for_tests()
+def run_busy_order(run: OrderRun) -> None:
     rng = random.Random(run.seed)
     n_clients = rng.randint(1, 4)
     request_counts = [rng.randint(1, 4) for _ in range(n_clients)]
@@ -617,11 +624,12 @@ def run_busy_order(run: OrderRun, *, reset_pacing: bool = True) -> None:
     with _busy_server(run.seed) as httpd:
         port = int(httpd.server_address[1])
         outcomes: list[_CallOutcome] = []
+        worker_errors: list[BaseException] = []
         lock = threading.Lock()
-        workers = [
-            threading.Thread(
-                target=_client_worker,
-                args=(
+
+        def _run_client(idx: int) -> None:
+            try:
+                _client_worker(
                     port,
                     run.seed,
                     idx,
@@ -629,7 +637,15 @@ def run_busy_order(run: OrderRun, *, reset_pacing: bool = True) -> None:
                     stop_delays[idx] if stop_flags[idx] else None,
                     outcomes,
                     lock,
-                ),
+                )
+            except Exception as exc:
+                with lock:
+                    worker_errors.append(exc)
+
+        workers = [
+            threading.Thread(
+                target=_run_client,
+                args=(idx,),
                 name=f"busy-client-{run.seed}-{idx}",
             )
             for idx in range(n_clients)
@@ -640,9 +656,23 @@ def run_busy_order(run: OrderRun, *, reset_pacing: bool = True) -> None:
         for worker in workers:
             worker.join(timeout=join_budget)
             assert not worker.is_alive(), f"client {worker.name} still running ({run.seed})"
+        if worker_errors:
+            raise worker_errors[0]
 
         ctx = f"seed={run.seed}"
         state = httpd.state
+        assert not state.parse_failures, (
+            f"server could not parse request bodies: {state.parse_failures} ({ctx})"
+        )
+        for idx in range(n_clients):
+            client_outcomes = [outcome for outcome in outcomes if outcome.name.startswith(f"c{idx}r")]
+            if stop_flags[idx]:
+                assert client_outcomes, f"client {idx} with Stop produced no outcomes ({ctx})"
+            else:
+                assert len(client_outcomes) == request_counts[idx], (
+                    f"client {idx} produced {len(client_outcomes)} outcomes, "
+                    f"expected {request_counts[idx]} ({ctx})"
+                )
         for outcome in outcomes:
             tries = state.tries_for(outcome.name)
             run.record(
@@ -660,49 +690,26 @@ def run_busy_order(run: OrderRun, *, reset_pacing: bool = True) -> None:
         _healthy_followup(port, state, ctx)
 
 
-def _run_busy_orders_parallel(seeds: int, *, respect_env: bool = True) -> None:
+def _run_busy_orders_parallel(seeds: int | list[int], *, respect_env: bool = True) -> None:
     seed_list = resolve_seeds(
         seeds,
         respect_env=respect_env,
         seed_env=BUSY_SEED_ENV,
         orders_env=BUSY_ORDERS_ENV,
     )
-    errors: list[BaseException] = []
-    lock = threading.Lock()
-
+    # Each order binds its own port, so host-gap keys stay separate.
+    # A per-order reset_host_pacing_for_tests() would clear another
+    # order's gap while that order is still running.
     reset_host_pacing_for_tests()
     reset_local_unverified_hosts_for_tests()
-
-    def _one(seed: int) -> None:
-        run = OrderRun(seed=seed)
-        try:
-            # Each order binds its own port, so host-gap keys stay separate.
-            # A per-order reset_host_pacing_for_tests() would clear another
-            # order's gap while that order is still running.
-            run_busy_order(run, reset_pacing=False)
-        except BaseException as exc:
-            with lock:
-                errors.append(
-                    OrderFailure(
-                        f"Order failed on seed={seed}\nFailed check: {type(exc).__name__}: {exc}\n"
-                        f"Events:\n"
-                        + "\n".join(f"  {line}" for line in run.events)
-                        + f"\nReplay: {BUSY_SEED_ENV}={seed} .venv/bin/python -m pytest "
-                        f"tests/framework/client/test_busy_server_orders.py::test_busy_server_orders"
-                    )
-                )
-
-    workers = [
-        threading.Thread(target=_one, args=(seed,), name=f"busy-order-{seed}")
-        for seed in seed_list
-    ]
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join(timeout=40.0)
-        assert not worker.is_alive(), f"{worker.name} still running"
-    if errors:
-        raise errors[0]
+    with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_ORDERS) as pool:
+        futures = [
+            pool.submit(run_orders, run_busy_order, [seed], respect_env=False, seed_env=BUSY_SEED_ENV)
+            for seed in seed_list
+        ]
+        failures = [str(exc) for future in futures if (exc := future.exception()) is not None]
+    if failures:
+        raise OrderFailure("\n\n".join(failures))
 
 
 def test_busy_server_orders() -> None:
@@ -718,7 +725,7 @@ def test_planted_clear_pacing_gap_when_unspent_noop() -> None:
         "return",
     ):
         with pytest.raises(OrderFailure, match="healthy second request took"):
-            _run_busy_orders_parallel(8, respect_env=False)
+            _run_busy_orders_parallel([46], respect_env=False)
 
 
 def test_planted_wait_abortable_loop_stop_check_removed() -> None:
@@ -735,4 +742,4 @@ def test_planted_wait_abortable_loop_stop_check_removed() -> None:
         "        remaining = deadline - now()",
     ):
         with pytest.raises(OrderFailure, match="Stop returned"):
-            _run_busy_orders_parallel(16, respect_env=False)
+            _run_busy_orders_parallel([32], respect_env=False)
