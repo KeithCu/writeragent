@@ -35,7 +35,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_xtext_paragraphs,
 )
-from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
+from plugin.framework.errors import ToolExecutionError, WriterAgentException, best_effort, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import (
     clear_writer_body,
@@ -437,7 +437,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
 
     # Cell addresses use the bridge so sheet prefixes resolve (same as other cell tools).
     cell = CalcBridge(doc).get_cell_by_address(cell_address.strip())
-    # Only the anchor cell is checked: LibreOffice decides how far the pasted HTML spreads.
+    # Check the anchor before importing HTML; protected sheets also check the paste footprint below.
     check_editable(doc, cell_range=cell)
     replaced = cell.getFormula() if cell.getType() == FORMULA else cell.getString()
     look = _look_of(cell)
@@ -490,6 +490,17 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
         cols, rows = _paste_footprint(elements)
         end_col = min(addr.Column + cols - 1, max_col)
         end_row = min(addr.Row + rows - 1, max_row)
+        # Refuse before clearing the anchor or calling insertTransferable:
+        # ScImportExport::StartPaste (sc/source/ui/docshell/impex.cxx:230) rejects
+        # any range containing a locked cell with a dialog and returns false, which
+        # ScTabViewObj::insertTransferable discards.
+        if is_protected:
+            step = "check paste footprint"
+            check_editable(
+                doc,
+                cell_range=sheet.getCellRangeByPosition(addr.Column, addr.Row, end_col, end_row),
+            )
+            step = "find merged ranges"
         # Do not unmerge on a protected sheet: ScDocFunc::UnmergeCells has no protection
         # test (sc/source/ui/docshell/docfunc.cxx), so it would unmerge locked cells whose
         # paste and re-merge are then refused; when the paste does run on a protected sheet
@@ -535,7 +546,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 if merged:
                     step = "restore merged ranges"
                     _restore_merged_ranges(sheet, merged)
-    except ToolExecutionError:
+    except WriterAgentException:
         raise
     except Exception as e:
         reraise_if_disposed(e)

@@ -619,7 +619,9 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
     h5_i5 = sheet.getCellRangeByName("H5:I5")
     h5_i5.merge(True)
     sheet.getCellRangeByName("H5").setString("lockedmerge")
-    sheet.getCellRangeByName("H4").setPropertyValue("CellProtection", unlocked)
+    h4 = sheet.getCellRangeByName("H4")
+    h4.setString("keep")
+    h4.setPropertyValue("CellProtection", unlocked)
 
     last_row = sheet.getRows().getCount()
     sheet.getCellByPosition(2, last_row - 1).setPropertyValue("CellProtection", unlocked)
@@ -707,11 +709,21 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
         d15_portions = [(p.getString(), p.getPropertyValue("CharColor")) for p in _cell_portions(d15)]
         assert d15_portions == [("\U0001F600" * 4, 0xFF0000), (" t", -1)], d15_portions
 
-        # A table pasted over a locked merged range must not unmerge it.
+        # A table or multi-paragraph paste reaching a locked range refuses with CELLS_PROTECTED
+        # without clearing the unlocked anchor or unmerging the locked cells.
         r_locked = _execute_calc_tool(
             doc, ctx, "insert_html", {"cell": "H4", "html": "<table><tr><td>h1</td><td>h2</td></tr></table>"}
         )
-        assert r_locked.get("status") == "ok", r_locked
+        assert r_locked.get("status") == "error" and r_locked.get("code") == "CELLS_PROTECTED", r_locked
+        assert h4.getString() == "keep"
+        assert h5_i5.getIsMerged() is True
+        assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
+
+        r_para_locked = _execute_calc_tool(
+            doc, ctx, "insert_html", {"cell": "H4", "html": "<p>one</p><p>two</p>"}
+        )
+        assert r_para_locked.get("status") == "error" and r_para_locked.get("code") == "CELLS_PROTECTED", r_para_locked
+        assert h4.getString() == "keep"
         assert h5_i5.getIsMerged() is True
         assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
 
