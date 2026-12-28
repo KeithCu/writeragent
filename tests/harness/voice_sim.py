@@ -459,19 +459,18 @@ def _action_big(chat: Chat) -> None:
 
 def _press_big(chat: Chat, *, hold: bool, keyboard: bool) -> None:
     world = chat.world
-    voice: VoiceWorld = world.voice
     if keyboard:
         if chat.closed or not _enabled(chat.send_btn):
             return
         label = chat.send_btn.getModel().Label
-        before = _live_speech(voice)
+        before = _live_speech()
         _note_click(chat, "KeySend")
         _post_and_wait(world, lambda: _action_big(chat))
         if label in ("Record", "Send") and not chat.closed:
-            _assert_speech_killed(voice, before)
+            _assert_speech_killed(before)
         return
     label = chat.send_btn.getModel().Label
-    before = _live_speech(voice)
+    before = _live_speech()
     pressed = False
 
     def _note_press() -> None:
@@ -522,7 +521,7 @@ def _press_big(chat: Chat, *, hold: bool, keyboard: bool) -> None:
     two_docs = len(world.chats) > 1
     click_delivered = bool(up_ok) and pressed
     if click_delivered and label in ("Record", "Send") and not chat.closed and not (two_docs and label == "Record"):
-        _assert_speech_killed(voice, before)
+        _assert_speech_killed(before)
 
 
 def _type_word(chat: Chat) -> None:
@@ -571,10 +570,7 @@ def _voice_person(chat: Chat) -> None:
                 if _enabled(chat.stop_btn):
                     _post_and_wait(world, lambda: _click_stop(chat))
             elif kind == 3:
-                if _enabled(chat.clear_btn):
-                    voice.cleared_at[chat.letter] = world.sched.now
-                    voice.typed[chat.letter].clear()
-                    _post_and_wait(world, lambda: _click_clear(chat))
+                _press_clear(chat)
             elif kind == 4:
                 world.sched.sleep(_choose_sec(world, _PERSON_WAIT_SEC, "voice_wait"))
             elif kind == 5:
@@ -623,6 +619,22 @@ def _mic_on_for(chat: Chat) -> bool:
     return any(voice.take_letters.get(rec.wav_path) == chat.letter for rec in voice.live_mics)
 
 
+def _press_clear(chat: Chat) -> None:
+    if not _enabled(chat.clear_btn):
+        return
+    world = chat.world
+    voice: VoiceWorld = world.voice
+
+    def _do_clear() -> None:
+        # Note the time when the click runs: a transcript that lands while
+        # this callback waits in the queue is wiped by Clear.
+        voice.cleared_at[chat.letter] = world.sched.now
+        voice.typed[chat.letter].clear()
+        _click_clear(chat)
+
+    _post_and_wait(world, _do_clear)
+
+
 def _mic_watch(chat_world: ChatWorld) -> None:
     voice: VoiceWorld = chat_world.voice
     while voice.watching:
@@ -644,6 +656,11 @@ def _mic_watch(chat_world: ChatWorld) -> None:
             else:
                 voice.mic_mismatch_since[chat.letter] = None
         chat_world.sched.sleep(0.2)
+    # is_speaking() is already False after _end_utterance and before
+    # _notify_complete posts the sidebar callback. Stay until tts-speak
+    # finishes so that callback is queued before the driver closes the VCL loop.
+    while chat_world.sched.is_running("tts-speak"):
+        chat_world.sched.sleep(_IDLE_POLL_SEC)
 
 
 def _recorder_jobs_alive(chat: Chat) -> bool:
@@ -694,7 +711,6 @@ def _install_voice(chat_world: ChatWorld, sched: Scheduler, mode: str) -> None:
 
 
 def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
-    voice: VoiceWorld = chat_world.voice
     for chat in chat_world.chats.values():
         assert chat.listener is not None
         assert chat.stop_listener is not None
@@ -705,16 +721,19 @@ def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
         orig_close = chat.listener.disposing
 
         def _wrap_stop(event: Any, orig: Any = orig_stop) -> None:
+            before = _live_speech()
             orig(event)
-            _assert_speech_killed(voice)
+            _assert_speech_killed(before)
 
         def _wrap_clear(event: Any, orig: Any = orig_clear) -> None:
+            before = _live_speech()
             orig(event)
-            _assert_speech_killed(voice)
+            _assert_speech_killed(before)
 
         def _wrap_close(source: Any = None, orig: Any = orig_close) -> None:
+            before = _live_speech()
             orig(source)
-            _assert_speech_killed(voice)
+            _assert_speech_killed(before)
 
         chat.stop_listener.on_action_performed = _wrap_stop  # type: ignore[method-assign]
         chat.clear_listener.on_action_performed = _wrap_clear  # type: ignore[method-assign]
@@ -733,18 +752,20 @@ def _after_build(chat_world: ChatWorld, _ctx: FakeContext) -> None:
         chat.listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=False))
 
 
-def _live_speech(voice: VoiceWorld) -> list[FakePopen]:
-    return [proc for proc in voice.speech_procs if proc.poll() is None]
+def _live_speech() -> list[Any]:
+    """Return speech processes Stop has to kill.
+
+    A process which has spawned but is not in ``_procs`` yet is left out,
+    because ``_popen_for_speech`` kills it itself.
+    """
+    return [proc for proc in tts_service._procs if proc.poll() is None]
 
 
-def _assert_speech_killed(voice: VoiceWorld, before: list[FakePopen] | None = None) -> None:
-    # Stop, Clear, and close kill every live speech process. Send and Record
-    # stop the current reply, then the new answer may start speaking before
-    # the click returns, so only processes that were live before those clicks
-    # must be dead. A process that starts in the same instant as Stop, Clear,
-    # or close is not reached here: the pretend spawn takes no scheduler time.
-    targets = voice.speech_procs if before is None else before
-    for proc in targets:
+def _assert_speech_killed(before: list[Any]) -> None:
+    # Stop, Clear, close, Send, and Record must kill every speech process that
+    # was already in _procs. A process that has spawned but is not in _procs
+    # yet is killed by _popen_for_speech itself.
+    for proc in before:
         if proc.poll() is None:
             raise AssertionError(f"speech process {proc.pid} still alive after Stop/Clear/Send/Record/close")
 
