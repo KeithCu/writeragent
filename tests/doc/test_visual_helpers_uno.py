@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from com.sun.star.awt import Size
+from com.sun.star.awt import Point, Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE, OBLIQUE
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -19,12 +19,13 @@ from com.sun.star.text.TextContentAnchorType import (
     AT_PARAGRAPH,
 )
 
-from plugin.doc.text_helpers import uno_same
+from plugin.doc.text_helpers import is_writer_layout_copy, uno_same
 from plugin.doc.visual_helpers import (
     DRAW_GRAPHIC_SERVICE,
     apply_character_properties,
     delete_graphic,
     get_active_draw_page,
+    graphic_objects_in_selection,
     list_graphic_objects,
     remove_graphic_from_draw_pages,
     selected_graphic_object,
@@ -32,7 +33,11 @@ from plugin.doc.visual_helpers import (
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
-from plugin.writer.images.image_tools import insert_image_at_locator
+from plugin.writer.images.image_tools import (
+    export_graphic_object_to_bytes,
+    graphic_from_bytes,
+    insert_image_at_locator,
+)
 from tests.writer.doc_builders import (
     accept_all_changes,
     list_redline_types,
@@ -363,3 +368,76 @@ def test_list_graphic_objects_header_picture_listed_once_uno(ctx: Any, doc: Any)
     assert items[0][0] == "HeaderDrawPic"
     assert items[0].shape_index == 2
     assert uno_same(items[0][1], shape)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: Any) -> None:
+    """Selecting a header picture layout copy returns that picture's master so Graphic export can run."""
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("HeaderIsShared", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+
+    with open(logo_32_path(), "rb") as fh:
+        png = fh.read()
+
+    def _header_picture(x: int) -> Any:
+        shape = doc.createInstance(DRAW_GRAPHIC_SERVICE)
+        size = Size()
+        size.Width, size.Height = 3000, 1000
+        shape.setSize(size)
+        pos = Point()
+        pos.X, pos.Y = x, 0
+        shape.setPosition(pos)
+        shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        shape.setPropertyValue("Graphic", graphic_from_bytes(ctx, png))
+        shape.setName("HeaderDrawPic")
+        header_text.insertTextContent(header_text.getStart(), shape, False)
+        return shape
+
+    first = _header_picture(0)
+    second = _header_picture(4000)
+
+    body = doc.getText()
+    cursor = body.createTextCursor()
+    body.insertString(cursor, "Page 1", False)
+    for num in (2, 3):
+        body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.setPropertyValue("BreakType", PAGE_BEFORE)
+        body.insertString(cursor, f"Page {num}", False)
+
+    doc.getCurrentController().getViewCursor().jumpToLastPage()
+    page = doc.getDrawPage()
+    assert page.getCount() == 6
+
+    cache: list[tuple[Any, list[Any]]] = []
+    copies_by_master: dict[int, Any] = {}
+    for i in range(page.getCount()):
+        slot = page.getByIndex(i)
+        if not is_writer_layout_copy(slot, cache):
+            continue
+        slot_x = slot.getPosition().X
+        if slot_x == first.getPosition().X:
+            copies_by_master[0] = slot
+        elif slot_x == second.getPosition().X:
+            copies_by_master[1] = slot
+    assert set(copies_by_master) == {0, 1}
+    assert not uno_same(copies_by_master[0], first)
+    assert not uno_same(copies_by_master[1], second)
+
+    controller = doc.getCurrentController()
+    for copy, master in ((copies_by_master[0], first), (copies_by_master[1], second)):
+        controller.select(copy)
+        selected = selected_graphic_object(doc)
+        assert selected is not None
+        assert uno_same(selected, master)
+        assert not is_writer_layout_copy(selected, [])
+
+        pairs = graphic_objects_in_selection(doc)
+        assert len(pairs) == 1
+        assert pairs[0][0] == "HeaderDrawPic"
+        assert uno_same(pairs[0][1], master)
+
+        exported = export_graphic_object_to_bytes(ctx, selected)
+        assert exported
