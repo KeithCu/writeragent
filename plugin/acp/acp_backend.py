@@ -839,6 +839,8 @@ class ACPBackend(AgentBackend):
 
         wanted = str(get_config("agent_backend.model") or "").strip()
         if not wanted:
+            # A notice from a previous setting must not open the next answer.
+            self._model_notice = ""
             return
         with self._state_lock:
             if self._slot_lost_locked(conn):
@@ -848,6 +850,9 @@ class ACPBackend(AgentBackend):
             applied = self._session_model
             if self._model_warn_key == (session_id, wanted):
                 return
+        # Same-setting retry keeps a notice that Stop left unshown. Any other
+        # path drops it so a later offered model does not inherit the old text.
+        self._model_notice = ""
 
         pick = _model_selection(choices, wanted)
         if pick is None:

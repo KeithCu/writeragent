@@ -2658,10 +2658,34 @@ class TestSessionModelSelection:
         backend = _antigravity_backend()
         conn = _mock_conn()
         exc = ToolExecutionError("ACP error: Unknown model ID", details={"rpc_code": -32602})
-        calls1, _ = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
-        calls2, _ = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
+        calls1, events1 = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
+        calls2, events2 = self._run_send(backend, conn, model="gemini-3.8-flash-medium", set_exc=exc)
         assert [m for m, _p in calls1].count("session/set_model") == 1
         assert [m for m, _p in calls2].count("session/set_model") == 0
+        notices1 = [e[1] for e in events1 if e[0] == StreamQueueKind.CHUNK and "could not switch" in str(e[1])]
+        notices2 = [e[1] for e in events2 if e[0] == StreamQueueKind.CHUNK and "could not switch" in str(e[1])]
+        assert len(notices1) == 1
+        assert notices2 == []
+
+    def test_stopped_model_notice_does_not_outlive_the_setting(self):
+        backend = _antigravity_backend()
+        conn = _mock_conn()
+        real = backend._ensure_session
+
+        def ensure_then_stop(**kw):
+            real(**kw)
+            backend.stop()
+
+        backend._ensure_session = ensure_then_stop
+        _calls1, events1 = self._run_send(backend, conn, model="not-a-model")
+        assert StreamQueueKind.STOPPED in [e[0] for e in events1]
+        backend._ensure_session = real
+        calls2, events2 = self._run_send(backend, conn, model="gemini-3.8-flash-medium")
+        assert [p for m, p in calls2 if m == "session/set_model"] == [
+            {"sessionId": "sess-agy", "modelId": "gemini-3.8-flash-medium"}
+        ]
+        chunks2 = [e[1] for e in events2 if e[0] == StreamQueueKind.CHUNK]
+        assert not any("not-a-model" in str(chunk) for chunk in chunks2)
 
     def test_changed_setting_applies_on_reused_session(self):
         backend = _antigravity_backend()

@@ -136,6 +136,14 @@ def test_agent_backend_prompt_omits_mcp_when_server_stopped():
         notice_panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
     assert any("MCP" in text for text in notice_panel.responses)
 
+    running_panel = DummyChatbotPanel()
+    with (
+        patch.object(running_panel, "_execute_agent_backend_effect"),
+        patch("plugin.mcp_server.is_mcp_server_running", return_value=True),
+    ):
+        running_panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
+    assert not any("MCP" in text for text in running_panel.responses)
+
 
 def test_agent_backend_lane_status_callback_queues_status() -> None:
     from contextlib import contextmanager
@@ -550,14 +558,14 @@ def test_agent_tool_call_is_not_stored_with_the_answer():
     panel = DummyChatbotPanel()
 
     def worker(q) -> None:
-        q.put((StreamQueueKind.CHUNK, "before "))
+        q.put((StreamQueueKind.CHUNK, "before"))
         q.put((StreamQueueKind.TOOL_CALL, {"name": "read_file"}))
         q.put((StreamQueueKind.CHUNK, "after"))
         q.put((StreamQueueKind.STREAM_DONE, None))
 
     _drive_real_unified_drain(panel, worker, "agent")
     content = panel.session.add_assistant_message.call_args.kwargs["content"]
-    assert content == "before after"
+    assert content == "before\n\nafter"
     assert any("[Tool call]" in text and thinking for text, thinking in zip(panel.responses, panel.thinking_flags))
 
 
@@ -572,7 +580,7 @@ def test_agent_empty_turn_stores_no_text_banner():
     _drive_real_unified_drain(panel, worker, "agent")
     content = panel.session.add_assistant_message.call_args.kwargs["content"]
     assert content == NO_TEXT_FROM_MODEL_BANNER
-    assert NO_TEXT_FROM_MODEL_BANNER in panel.responses
+    assert any(NO_TEXT_FROM_MODEL_BANNER in text for text in panel.responses)
 
 
 def test_agent_stream_persists_visible_text_once_on_done():
@@ -588,6 +596,24 @@ def test_agent_stream_persists_visible_text_once_on_done():
     panel.session.add_assistant_message.assert_called_once_with(
         content="Hello world", tool_calls=None, reasoning_replay=None
     )
+
+
+def test_agent_stop_stores_text_not_tool_or_thinking():
+    from plugin.chatbot.tool_loop_actions import STOP_LINE, begin_send_turn
+
+    panel = DummyChatbotPanel()
+    panel.session = _RecordingSession()
+    begin_send_turn(panel)
+    _append_recording_turn(panel)
+
+    def worker(q) -> None:
+        q.put((StreamQueueKind.CHUNK, "answer"))
+        q.put((StreamQueueKind.THINKING, "hmm"))
+        q.put((StreamQueueKind.TOOL_RESULT, {"id": "t1", "rawOutput": "secret file body"}))
+        q.put((StreamQueueKind.STOPPED, None))
+
+    _drive_real_unified_drain(panel, worker, "agent")
+    assert panel.session.stored == ["answer", STOP_LINE]
 
 
 def test_agent_stop_stores_partial_or_placeholder():

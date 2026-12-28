@@ -1005,6 +1005,13 @@ def test_format_agent_tool_stream_line_basic() -> None:
     assert '"arg": 1' in res
 
 
+def test_format_agent_tool_stream_line_caps_long_payload() -> None:
+    body = "x" * 600
+    res = _format_agent_tool_stream_line("[Tool result]", {"rawOutput": body})
+    assert body not in res
+    assert res.endswith("...\n")
+
+
 @pytest.mark.verification
 @given(
     prefix=st.text(alphabet=st.characters(blacklist_categories=("Cs",), max_codepoint=127), min_size=1, max_size=10),

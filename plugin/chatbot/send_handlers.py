@@ -181,8 +181,12 @@ class SendHandlersMixin:
                 return
             # External-agent text is persisted once on STREAM_DONE / stop;
             # writing each chunk from the worker would race the UI drain.
-            if handler_type == "agent" and not is_thinking and chunk_text:
-                agent_parts.append(chunk_text)
+            if handler_type == "agent" and chunk_text:
+                if not is_thinking:
+                    agent_parts.append(chunk_text)
+                elif agent_parts and not agent_parts[-1].endswith("\n"):
+                    # A tool line or thinking came between two pieces of the answer.
+                    agent_parts.append("\n\n")
             self._panel._append_response(chunk_text, is_thinking=is_thinking)
 
         def _finish_specialized_session(payload: dict[str, Any]) -> None:
@@ -211,7 +215,8 @@ class SendHandlersMixin:
                 text = "".join(agent_parts).strip()
                 if not text:
                     text = NO_TEXT_FROM_MODEL_BANNER
-                    self._panel._append_response(text)
+                    self._panel._append_response("\n" + text + "\n")
+                # Without a row here, the next Built-in request has two user messages in a row.
                 persist_assistant_on_turn(self._panel, content=text)
             if not ended():
                 status = "done"
@@ -220,13 +225,13 @@ class SendHandlersMixin:
 
         def on_stopped() -> None:
             nonlocal status
-            # close_stopped commits the open assistant row (every chunk already painted,
-            # for web and image too) and then writes the stop line. The agent's accumulated
-            # answer text is passed only as a fallback for when nothing was painted.
+            # Web and image commit the open assistant row, then the stop line.
+            # An agent turn's open row also holds tool lines and thinking, so
+            # close_stopped stores the accumulated answer text instead.
             turn = current_turn(self._panel)
             partial = "".join(agent_parts).strip() if handler_type == "agent" else None
             if turn is not None:
-                turn.close_stopped(self._panel, partial)
+                turn.close_stopped(self._panel, partial, replace_open=handler_type == "agent")
             if ended():
                 return
             status = "stopped"
