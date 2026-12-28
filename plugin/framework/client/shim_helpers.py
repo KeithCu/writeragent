@@ -7,6 +7,10 @@ from typing import Any, TypeGuard
 
 SNAPSHOT_HEADER = "[DOCUMENT CONTENT — current state, not written by the user]"  # U+2014
 
+# Finish reasons that mean the reply was cut off. Callers skip tool-call repair
+# and refuse incomplete arguments for these reasons.
+TRUNCATED_FINISH_REASONS = ("length", "content_filter")
+
 
 def snapshot_text(doc_text: str) -> str:
     """Format document text with snapshot header and closing marker for prompt caching."""

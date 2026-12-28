@@ -195,7 +195,7 @@ def _coerce_tool_call(tool_call: Any) -> ChatMessageToolCall:
             arguments=tool_call_dict["function"]["arguments"],
             name=tool_call_dict["function"]["name"],
         ),
-        id=tool_call_dict.get("id", ""),
+        id=tool_call_dict["id"],
         type=tool_call_dict["type"],
     )
 
