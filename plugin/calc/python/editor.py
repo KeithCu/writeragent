@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import logging
 from typing import Any, TypeGuard
 
@@ -310,48 +310,106 @@ def _current_editor_parts(cell: Any) -> tuple[str, PyFormula | None]:
     return code, parts
 
 
-def _document_closed_error(doc: Any) -> dict[str, Any] | None:
-    """Closed Calc documents keep answering cell reads with empty values; ``getURL`` raises."""
-    try:
-        doc.getURL()
-    except Exception as exc:
-        if is_disposal(exc):
-            return {"type": "error", "message": _("The document was closed.")}
-        raise
-    return None
+@dataclass(frozen=True)
+class _CellEditorSnapshot:
+    """Facts that decide whether Save still targets the cell the editor loaded."""
+
+    in_place: bool
+    sheet_name: str
+    kind: str
+    content: str
+    follow_code: str | None = None
+    follow_resolves: bool | None = None
 
 
-def _editor_cell_still_loaded(
+def _cell_in_place(cell: Any) -> bool:
+    """True while *cell* still occupies its address on a live sheet.
+
+    ``ScRangeList::UpdateReference`` (`sc/source/core/tool/rangelst.cxx`) empties
+    the object's range list after a row or column delete, while
+    ``ScCellObj::RefChanged`` (`cellsuno.cxx:5747`) keeps the old address.
+    ``queryIntersection`` (`cellsuno.cxx:3625`) then reports count 0.
+    """
+    return int(cell.queryIntersection(cell.getRangeAddress()).getCount()) != 0
+
+
+def _editor_cell_snapshot(
     doc: Any,
     cell: Any,
     *,
-    loaded_code: str,
-    parsed_parts: PyFormula | None,
-    code_cell: Any | None,
     follow: bool,
-) -> bool:
-    """True when *cell* still holds what the editor loaded or last saved, ignoring moved ranges.
+    code_cell: Any | None,
+    follow_resolves: bool | None = None,
+) -> tuple[_CellEditorSnapshot, PyFormula | None]:
+    """Snapshot *cell* and return the ``=PY()`` parts from the same read.
 
-    After a row or sheet delete LibreOffice leaves the UNO cell object on the same
-    address, now pointing at the neighbour (``ScCellRangesBase::Notify`` /
-    ``ScUpdateRef``, ``sc/source/ui/unoobj/cellsuno.cxx``). Content is the check.
+    Content ignores data ranges so a moved formula still matches. Follow mode
+    stores the code cell's text and whether the ref still resolves, not the ref
+    text, because ``$A$1`` changes when rows move. Non-``=PY()`` cells use
+    ``getFormula()`` so a displayed value cannot hide a formula edit.
+    Load already resolved the ref, so the first snapshot can take that result.
     """
-    current_code, current_parts = _current_editor_parts(cell)
+    _code, parts = _current_editor_parts(cell)
+    if parts is None:
+        kind = "formula" if cell.getType() == FORMULA else "plain"
+        content = str(cell.getFormula() or "")
+    elif parts.code_is_ref:
+        kind = "ref"
+        content = "" if follow else parts.code
+    else:
+        kind = "inline"
+        content = parts.code
+    follow_code: str | None = None
+    resolved = follow_resolves
     if follow:
-        if current_parts is None or not current_parts.code_is_ref or code_cell is None:
-            return False
-        if code_cell.getString() != loaded_code:
-            return False
-        try:
-            followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), current_parts.code)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            return False
-        return _same_calc_cell(followed, code_cell)
-    if parsed_parts is None:
-        return current_parts is None and current_code == loaded_code
-    return current_parts is not None and not current_parts.code_is_ref and current_parts.code == loaded_code
+        follow_code = "" if code_cell is None else str(code_cell.getString() or "")
+        if resolved is None:
+            resolved = False
+            if parts is not None and parts.code_is_ref and code_cell is not None:
+                try:
+                    followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parts.code)
+                except Exception as exc:
+                    if is_disposal(exc):
+                        raise
+                else:
+                    resolved = _same_calc_cell(followed, code_cell)
+    snapshot = _CellEditorSnapshot(
+        in_place=_cell_in_place(cell),
+        sheet_name=str(cell.getSpreadsheet().getName() or ""),
+        kind=kind,
+        content=content,
+        follow_code=follow_code,
+        follow_resolves=resolved if follow else None,
+    )
+    return snapshot, parts
+
+
+def _cell_at_current_address(cell: Any) -> Any:
+    """The live cell at *cell*'s address. A deleted UNO object no longer tracks the sheet."""
+    addr = cell.getCellAddress()
+    return cell.getSpreadsheet().getCellByPosition(int(addr.Column), int(addr.Row))
+
+
+def _same_py_kind(loaded: PyFormula | None, current: PyFormula | None) -> bool:
+    return loaded is not None and current is not None and loaded.code_is_ref == current.code_is_ref
+
+
+def load_python_cell_editor(doc: Any, cell: Any) -> tuple[str, PyFormula | None, Any | None, str | None]:
+    """Return editor code, parsed parts, followed code cell, and code ref.
+
+    A ``=PY($A$1)`` formula loads the referenced cell's text. A self-ref stays
+    on the formula cell so Save does not overwrite the formula with code text.
+    """
+    initial_code, parsed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+    code_cell: Any | None = None
+    code_ref: str | None = None
+    if parsed_parts is not None and parsed_parts.code_is_ref:
+        followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parsed_parts.code)
+        if not _same_calc_cell(followed, cell):
+            initial_code = followed.getString()
+            code_cell = followed
+            code_ref = parsed_parts.code
+    return initial_code, parsed_parts, code_cell, code_ref
 
 
 class CellEditorSave:
@@ -359,6 +417,9 @@ class CellEditorSave:
 
     The web editor stays open after Save, so the sheet can move under it. Unchanged
     Data keeps the formula's current ranges; a first mismatch refuses the write.
+    After a successful Save this handler reads the cell back: the built-in dialog
+    can keep typed Data via ``parts_after_save``, but this session must see ranges
+    and refs as they are on the sheet for the next Save.
     """
 
     def __init__(
@@ -379,7 +440,10 @@ class CellEditorSave:
         self.follow: bool = is_follow(code_ref, code_cell, cell)
         self.loaded_code: str = initial_code
         self.loaded_data: str = data_binding_display(parsed_parts)
-        self._overwrite: bool = False
+        self._loaded: _CellEditorSnapshot = _editor_cell_snapshot(
+            doc, cell, follow=self.follow, code_cell=code_cell, follow_resolves=self.follow or None
+        )[0]
+        self._refused: _CellEditorSnapshot | None = None
 
     def __call__(self, code: str, save_as_plain: bool, data_binding: str | None = None, _action: str = "cell_save") -> dict[str, Any]:
         try:
@@ -390,50 +454,59 @@ class CellEditorSave:
             raise
 
     def _save(self, code: str, save_as_plain: bool, data_binding: str | None) -> dict[str, Any]:
-        closed = _document_closed_error(self.doc)
-        if closed is not None:
-            return closed
-        matches = _editor_cell_still_loaded(
-            self.doc,
-            self.cell,
-            loaded_code=self.loaded_code,
-            parsed_parts=self.parsed_parts,
-            code_cell=self.code_cell if self.follow else None,
-            follow=self.follow,
+        # Closed Calc documents keep answering cell reads with empty values; getURL raises.
+        self.doc.getURL()
+        current, current_parts = _editor_cell_snapshot(
+            self.doc, self.cell, follow=self.follow, code_cell=self.code_cell
         )
+        matches = current == self._loaded
+        overwrite = False
         if not matches:
-            if not self._overwrite:
-                self._overwrite = True
+            if current != self._refused:
+                self._refused = current
                 return {"type": "error", "message": _("This cell was moved or changed since you opened it")}
+            overwrite = True
         else:
-            self._overwrite = False
+            self._refused = None
         typed = "" if data_binding is None else data_binding
         data_unchanged = typed.strip() == self.loaded_data.strip()
         parsed_parts = self.parsed_parts
         code_ref = self.code_ref
         data_binding_text = data_binding
-        if matches:
-            _current_code, current_parts = _current_editor_parts(self.cell)
-            if current_parts is not None:
-                parsed_parts = current_parts
-                if current_parts.code_is_ref:
-                    code_ref = current_parts.code
-                if data_unchanged:
-                    data_binding_text = data_binding_display(current_parts)
+        cell = self.cell
+        code_cell = self.code_cell
+        still_in_place = current.in_place and current.sheet_name == self._loaded.sheet_name
+        if overwrite:
+            cell = _cell_at_current_address(cell)
+            if self.follow and code_cell is not None:
+                code_cell = _cell_at_current_address(code_cell)
+            if still_in_place:
+                current, current_parts = _editor_cell_snapshot(
+                    self.doc, cell, follow=self.follow, code_cell=code_cell
+                )
+        use_current_parts = matches or (overwrite and still_in_place and _same_py_kind(self.parsed_parts, current_parts))
+        if use_current_parts and current_parts is not None:
+            parsed_parts = current_parts
+            if current_parts.code_is_ref:
+                code_ref = current_parts.code
+            if data_unchanged:
+                data_binding_text = data_binding_display(current_parts)
         outcome = apply_cell_save(
             self.doc,
-            self.cell,
+            cell,
             parsed_parts=parsed_parts,
             new_code=code,
             save_as_plain=save_as_plain,
             data_binding_text=data_binding_text,
-            code_cell=self.code_cell if self.follow else None,
+            code_cell=code_cell if self.follow else None,
             code_ref=code_ref if self.follow else None,
         )
         if outcome.get("type") != "saved":
             return outcome
-        self.parsed_parts = parts_after_save(parsed_parts, outcome, data_binding_text)
-        self._overwrite = False
+        self.cell = cell
+        self.code_cell = code_cell
+        self._refused = None
+        # Read the written cell back so the next Save sees moved ranges and refs.
         if self.follow or not save_as_plain:
             _saved_code, saved_parts = _current_editor_parts(self.cell)
             if saved_parts is not None:
@@ -452,33 +525,10 @@ class CellEditorSave:
             self.parsed_parts = None
             self.loaded_code = self.cell.getString()
             self.loaded_data = ""
+        self._loaded = _editor_cell_snapshot(
+            self.doc, self.cell, follow=self.follow, code_cell=self.code_cell
+        )[0]
         return outcome
-
-
-def cell_editor_save_handler(doc: Any, cell: Any) -> tuple[Any, str, str]:
-    """Load *cell* as the Python editor does and return ``(save, code, data_binding)``.
-
-    Tests call ``save`` directly, without opening a window.
-    """
-    formulas = _cell_formula_strings(cell)
-    initial_code, parsed_parts, _source = _load_cell_editor_code(cell, formulas=formulas)
-    code_cell: Any | None = None
-    code_ref: str | None = None
-    if parsed_parts is not None and parsed_parts.code_is_ref:
-        followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parsed_parts.code)
-        if not _same_calc_cell(followed, cell):
-            initial_code = followed.getString()
-            code_cell = followed
-            code_ref = parsed_parts.code
-    handler = CellEditorSave(
-        doc,
-        cell,
-        initial_code=initial_code,
-        parsed_parts=parsed_parts,
-        code_cell=code_cell,
-        code_ref=code_ref,
-    )
-    return handler, initial_code, data_binding_display(parsed_parts)
 
 
 def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
@@ -542,24 +592,18 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         return
     doc, cell = resolved
 
-    formulas = _cell_formula_strings(cell)
-    initial_code, parsed_parts, source_formula = _load_cell_editor_code(cell, formulas=formulas)
-    code_cell: Any | None = None
-    code_ref: str | None = None
     # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
-    if parsed_parts is not None and parsed_parts.code_is_ref:
-        try:
-            followed = resolve_code_ref_cell(doc, cell.getSpreadsheet(), parsed_parts.code)
-        except Exception:
-            log.debug("python_editor: could not resolve code ref %r", parsed_parts.code, exc_info=True)
-            msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(parsed_parts.code))
-            return
-        if not _same_calc_cell(followed, cell):
-            initial_code = followed.getString()
-            code_cell = followed
-            code_ref = parsed_parts.code
+    try:
+        initial_code, parsed_parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
+    except Exception:
+        _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+        if failed_parts is None or not failed_parts.code_is_ref:
+            raise
+        log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
+        msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(failed_parts.code))
+        return
 
-    log.info("python_editor: initial_code len=%s parsed=%s source=%r follow=%s", len(initial_code), parsed_parts is not None, (source_formula or "")[:80], code_ref)
+    log.info("python_editor: initial_code len=%s parsed=%s follow=%s", len(initial_code), parsed_parts is not None, code_ref)
 
     exe, monaco_available = monaco_editor_available()
     if not monaco_available or exe is None:

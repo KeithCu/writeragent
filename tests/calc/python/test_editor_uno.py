@@ -330,18 +330,31 @@ def _parsed_formula(cell):
     return stored, parts
 
 
+def _editor_save(doc, cell):
+    from plugin.calc.python.editor import CellEditorSave, data_binding_display, load_python_cell_editor
+
+    code, parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
+    save = CellEditorSave(
+        doc,
+        cell,
+        initial_code=code,
+        parsed_parts=parts,
+        code_cell=code_cell,
+        code_ref=code_ref,
+    )
+    return save, code, data_binding_display(parts)
+
+
 @native_test
 @with_native_doc("calc")
 def test_cell_editor_save_keeps_moved_ranges(ctx, doc):
     """Inserting a row moves the formula; Save with unchanged Data keeps the new ranges."""
-    from plugin.calc.python.editor import cell_editor_save_handler
-
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellByPosition(0, 0).setValue(1)
     sheet.getCellByPosition(0, 1).setValue(2)
     cell = sheet.getCellByPosition(3, 4)
     cell.setFormula('=PY("result=1";A1:A2)')
-    save, _code, data = cell_editor_save_handler(doc, cell)
+    save, _code, data = _editor_save(doc, cell)
     sheet.getRows().insertByIndex(0, 1)
     outcome = save("result=2", False, data)
     assert outcome.get("ok") is True, outcome
@@ -356,13 +369,11 @@ def test_cell_editor_save_keeps_moved_ranges(ctx, doc):
 @with_native_doc("calc")
 def test_cell_editor_save_refuses_deleted_row_until_second_save(ctx, doc):
     """Deleting the open cell leaves the UNO object on the neighbour; first Save refuses."""
-    from plugin.calc.python.editor import cell_editor_save_handler
-
     sheet = doc.getSheets().getByIndex(0)
     cell = sheet.getCellByPosition(5, 5)
     cell.setFormula('=PY("result=1")')
     sheet.getCellByPosition(5, 6).setString("neighbour-F7")
-    save, _code, data = cell_editor_save_handler(doc, cell)
+    save, _code, data = _editor_save(doc, cell)
     sheet.getRows().removeByIndex(5, 1)
     refused = save("result=2", False, data)
     assert refused.get("type") == "error", refused
@@ -378,8 +389,6 @@ def test_cell_editor_save_refuses_deleted_row_until_second_save(ctx, doc):
 @with_native_doc("calc")
 def test_cell_editor_save_refuses_deleted_sheet_until_second_save(ctx, doc):
     """Deleting the open sheet leaves the UNO object on the same address of the remaining sheet."""
-    from plugin.calc.python.editor import cell_editor_save_handler
-
     sheets = doc.getSheets()
     if not sheets.hasByName("Sheet2"):
         sheets.insertNewByName("Sheet2", sheets.getCount())
@@ -387,7 +396,7 @@ def test_cell_editor_save_refuses_deleted_sheet_until_second_save(ctx, doc):
     sheet1.getCellByPosition(0, 0).setString("sheet1-A1")
     cell = sheets.getByName("Sheet2").getCellByPosition(0, 0)
     cell.setFormula('=PY("result=1")')
-    save, _code, data = cell_editor_save_handler(doc, cell)
+    save, _code, data = _editor_save(doc, cell)
     sheets.removeByName("Sheet2")
     refused = save("result=2", False, data)
     assert refused.get("type") == "error", refused
@@ -403,12 +412,10 @@ def test_cell_editor_save_refuses_deleted_sheet_until_second_save(ctx, doc):
 @with_native_doc("calc", reuse=False)
 def test_cell_editor_save_closed_document(ctx, doc):
     """Save after close reports that the document was closed and does not write."""
-    from plugin.calc.python.editor import cell_editor_save_handler
-
     sheet = doc.getSheets().getByIndex(0)
     cell = sheet.getCellByPosition(0, 0)
     cell.setFormula('=PY("result=1")')
-    save, _code, data = cell_editor_save_handler(doc, cell)
+    save, _code, data = _editor_save(doc, cell)
     doc.close(True)
     outcome = save("result=2", False, data)
     assert outcome == {"type": "error", "message": "The document was closed."}
@@ -418,13 +425,90 @@ def test_cell_editor_save_closed_document(ctx, doc):
 @with_native_doc("calc")
 def test_cell_editor_save_writes_changed_data_binding(ctx, doc):
     """A Data field the user edited is what Save writes."""
-    from plugin.calc.python.editor import cell_editor_save_handler
-
     sheet = doc.getSheets().getByIndex(0)
     cell = sheet.getCellByPosition(0, 0)
     cell.setFormula('=PY("result=1";A1:A2)')
-    save, _code, _data = cell_editor_save_handler(doc, cell)
+    save, _code, _data = _editor_save(doc, cell)
     outcome = save("result=1", False, "B1:B2")
     assert outcome.get("ok") is True, outcome
     stored, parts = _parsed_formula(cell)
     assert parts.data_args() == ["B1:B2"], stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_refuses_deleted_row_when_neighbour_has_same_code(ctx, doc):
+    """A filled-down =PY() column must not treat the neighbour as the open cell after a row delete."""
+    sheet = doc.getSheets().getByIndex(0)
+    for row in range(4, 7):
+        sheet.getCellByPosition(3, row).setFormula('=PY("result=1";A%d)' % (row + 1))
+    cell = sheet.getCellByPosition(3, 4)
+    save, _code, data = _editor_save(doc, cell)
+    sheet.getRows().removeByIndex(4, 1)
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    assert refused.get("message") == "This cell was moved or changed since you opened it"
+    stored, parts = _parsed_formula(sheet.getCellByPosition(3, 4))
+    assert parts.code == "result=1", stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_refuses_deleted_copied_sheet(ctx, doc):
+    """Deleting a copied sheet leaves the UNO object on the original sheet at the same address."""
+    sheets = doc.getSheets()
+    sheet1 = sheets.getByIndex(0)
+    sheet1.getCellByPosition(0, 0).setFormula('=PY("result=1";B1)')
+    sheets.copyByName(sheet1.getName(), "Copy", sheets.getCount())
+    cell = sheets.getByName("Copy").getCellByPosition(0, 0)
+    save, _code, data = _editor_save(doc, cell)
+    sheets.removeByName("Copy")
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    assert refused.get("message") == "This cell was moved or changed since you opened it"
+    stored, parts = _parsed_formula(sheets.getByIndex(0).getCellByPosition(0, 0))
+    assert parts.code == "result=1", stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_overwrite_keeps_moved_ranges(ctx, doc):
+    """A confirmed overwrite of a cell that is still in place keeps the formula's moved ranges."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(3, 4)
+    cell.setFormula('=PY("result=1";A1:A2)')
+    save, _code, data = _editor_save(doc, cell)
+    sheet.getRows().insertByIndex(0, 1)
+    cell.setFormula('=PY("result=9";A2:A3)')
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    saved = save("result=2", False, data)
+    assert saved.get("ok") is True, saved
+    stored, parts = _parsed_formula(cell)
+    assert parts.code == "result=2", stored
+    assert parts.data_args() == ["A2:A3"], stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_cell_editor_save_after_deleted_overwrite_follows_inserted_row(ctx, doc):
+    """After overwriting a deleted cell, a later insert must move the live formula, not a dead object."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(3, 4)
+    cell.setFormula('=PY("result=1")')
+    sheet.getCellByPosition(3, 5).setString("n")
+    save, _code, data = _editor_save(doc, cell)
+    sheet.getRows().removeByIndex(4, 1)
+    refused = save("result=2", False, data)
+    assert refused.get("type") == "error", refused
+    saved = save("result=2", False, data)
+    assert saved.get("ok") is True, saved
+    sheet.getRows().insertByIndex(0, 1)
+    stored, parts = _parsed_formula(sheet.getCellByPosition(3, 5))
+    assert parts.code == "result=2", stored
+    again = save("result=3", False, data)
+    assert again.get("ok") is True, again
+    stored, parts = _parsed_formula(sheet.getCellByPosition(3, 5))
+    assert parts.code == "result=3", stored
+    neighbour = str(sheet.getCellByPosition(3, 4).getFormula() or "")
+    assert "result=3" not in neighbour
