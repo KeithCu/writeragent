@@ -6203,6 +6203,12 @@ def test_table_set_cell_append_keeps_paragraph_level_look_uno(ctx, doc):
         weight == 150.0 and font == "Arial" and height == 9.0
         for _text, weight, font, height in looks
     ), looks
+    # Equal values stay on the paragraph: the letters keep DEFAULT_VALUE, so a
+    # later reset of a redundant write cannot move the look onto the runs.
+    portions = list(_cell_text_portions(cell))
+    assert [p.getString() for p in portions] == ["Onyx12 more"], looks
+    for name in ("CharWeight", "CharFontName", "CharHeight"):
+        assert portions[0].getPropertyState(name).value == "DEFAULT_VALUE", name
 
 
 @native_test
