@@ -31,7 +31,7 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 - Non-test production module selection is limited to changed tests and
   name-matched tests; production importers are left to CI's full run.
 - Exits with ``EXIT_FALLBACK_FULL`` (10) when uncommitted changes touch
-  ``pyproject.toml``, ``Makefile``, any ``conftest.py``, or any helper under
+  ``pyproject.toml``, ``Makefile``, or any helper under
   ``tests/`` imported (directly or transitively) by ``tests/conftest.py`` so
   the ``Makefile`` can fall back to the full target.
 """
@@ -267,8 +267,6 @@ def find_full_fallback_trigger(
             continue
         if rel in _FULL_RUN_CONFIGS:
             return ("config", rel)
-        if Path(rel).name == "conftest.py":
-            return ("conftest", rel)
         if _is_test_helper_file(rel):
             changed_helpers.append(rel)
 
@@ -446,6 +444,11 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     base = merge_base(repo_root)
     if base is not None:
         paths.update(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "--diff-filter=ACMR", base]))
+        # A stacked parent that was squash-merged is not an ancestor of master, so the
+        # merge-base diff still lists its files. Drop files whose content already
+        # matches origin/master; they are not this branch's changes.
+        if paths and _git_stdout(repo_root, ["rev-parse", "--verify", "origin/master"]) is not None:
+            paths &= set(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "origin/master"]))
         paths.update(_git_z_paths(repo_root, ["ls-files", "-z", "--others", "--exclude-standard"]))
     else:
         paths.update(get_changed_files(repo_root))
@@ -530,6 +533,10 @@ def _select_test_files(
                 selected.add(rel)
             elif _is_test_helper_file(rel):
                 changed_helpers.append(rel)
+            elif include_conftest_users and Path(rel).name == "conftest.py":
+                # Only the pytest files sitting directly beside this conftest; UNO stays with CI.
+                parent = Path(rel).parent
+                selected.update(t for t in all_test_files if Path(t).parent == parent)
             continue
         changed_non_test_py.append(rel)
 
