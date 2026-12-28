@@ -111,12 +111,24 @@ class TestSheetAndCellResolution:
         mock_sheets = MagicMock()
         mock_sheets.hasByName.return_value = True
         mock_sheets.getByName.return_value = mock_sheet
+        mock_sheets.getElementNames.return_value = ("Data",)
 
         doc = MagicMock()
         doc.getSheets.return_value = mock_sheets
 
         resolved = resolve_sheet_and_cell(doc, "Data.C10")
         assert resolved == (mock_sheet, 2, 9)
+
+    def test_resolve_sheet_and_cell_apostrophe_sheet_prefix(self):
+        from tests.doc_stubs import CalcSheetStub
+
+        doc = CalcDocStub(sheets=[CalcSheetStub("Sheet1"), CalcSheetStub("Bob's list")])
+        resolved = resolve_sheet_and_cell(doc, "Bob's list.B2")
+        assert resolved is not None
+        got_sheet, col, row = resolved
+        assert got_sheet.getName() == "Bob's list"
+        assert col == 1
+        assert row == 1
 
     def test_resolve_sheet_and_cell_invalid_address(self):
         doc = MagicMock()

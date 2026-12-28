@@ -218,6 +218,7 @@ def _empty_uno_struct(*_args, **_kwargs):
 def _calc_chart_create_parts():
     ctx = MagicMock()
     ctx.doc = mark_calc(MagicMock())
+    ctx.doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "Bob's list")
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     charts = MagicMock()
@@ -941,6 +942,34 @@ def test_calc_create_bad_position_does_not_call_add_new_by_name():
         assert ei2.value.code == "INVALID_PARAM"
         assert "Invalid position" in ei2.value.message
         charts.addNewByName.assert_not_called()
+
+
+def test_calc_create_position_accepts_apostrophe_sheet_prefix():
+    _tool, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
+    sheet = bridge.sheet_or_active()
+    sheet.getName.return_value = "Bob's list"
+    sheet.getCellRangeByName.return_value = SimpleNamespace(
+        Position=SimpleNamespace(X=2500, Y=3500),
+        Size=SimpleNamespace(Width=5000, Height=2000),
+    )
+    rect = MagicMock(Width=12000, Height=8000, X=1000, Y=1000)
+
+    with (
+        patch("plugin.calc.charts.CalcBridge", return_value=bridge),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
+        patch("plugin.calc.charts._apply_chart_styling", return_value=[]),
+    ):
+        res = SheetCharts(ctx.doc).create(
+            ctx,
+            rect,
+            "com.sun.star.chart.BarDiagram",
+            data_range="A1:B2",
+            sheet="Bob's list",
+            position="Bob's list.B1",
+        )
+    assert res["status"] == "ok"
+    sheet.getCellRangeByName.assert_called_with("B1")
+    charts.addNewByName.assert_called_once()
 
 
 def test_calc_create_position_sheet_check_is_case_insensitive():

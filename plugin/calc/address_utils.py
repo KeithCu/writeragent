@@ -172,6 +172,45 @@ def match_known_sheet_prefix(ref: str, sheet_names: Sequence[str]) -> tuple[str,
     return None
 
 
+def _drop_repeated_end_sheet(sheet: str, rest: str, sheet_names: Sequence[str]) -> str:
+    """Drop a repeated sheet prefix on a range's end cell (``A1:Sheet1.B5``)."""
+    start, sep, end = rest.partition(":")
+    if not sep or not end.strip():
+        return rest
+    end_text = end.strip()
+    end_sheet, end_cell = split_sheet_prefix(end_text)
+    if end_sheet is None:
+        hit = match_known_sheet_prefix(end_text, sheet_names) or match_known_sheet_prefix(end_text, (sheet,))
+        if hit is None:
+            return rest
+        end_sheet, end_cell = hit
+    if end_sheet.casefold() != sheet.casefold():
+        return rest
+    return f"{start}:{end_cell}"
+
+
+def split_sheet_prefix_with_names(ref: str, sheet_names: Sequence[str]) -> tuple[str | None, str]:
+    """Split *ref* into ``(sheet, rest)``, preferring a document sheet name.
+
+    A known name is tried first so an apostrophe written without doubling
+    (``Bob's list.B1``) and an unquoted dotted name (``v1.2.B1``) resolve
+    when those sheets exist. :func:`split_sheet_prefix` still reads a quoted
+    or identifier prefix whose sheet is not in *sheet_names*. A range that
+    repeats the same sheet on the end cell (``Sheet1.A1:Sheet1.B5``) drops
+    that second prefix.
+    """
+    if "." not in ref and "!" not in ref:
+        return split_sheet_prefix(ref)
+    hit = match_known_sheet_prefix(ref, sheet_names)
+    if hit is not None:
+        sheet, rest = hit
+        return sheet, _drop_repeated_end_sheet(sheet, rest, sheet_names)
+    prefix, rest = split_sheet_prefix(ref)
+    if prefix is not None:
+        rest = _drop_repeated_end_sheet(prefix, rest, sheet_names)
+    return prefix, rest
+
+
 def unreadable_range_message(ref: str, sheet_names: Sequence[str], reason: str | None = None) -> str:
     """Error text when a range string cannot be parsed, with a quoted sheet example.
 

@@ -12,7 +12,7 @@
 
 import pytest
 
-from plugin.calc.address_utils import match_known_sheet_prefix
+from plugin.calc.address_utils import match_known_sheet_prefix, split_sheet_prefix_with_names
 
 
 def test_address_utils():
@@ -82,6 +82,13 @@ def test_address_utils():
     assert match_known_sheet_prefix("Q1", ("Q1",)) is None
     assert match_known_sheet_prefix("Other.B1", names) is None
     assert match_known_sheet_prefix("Bob's list.B1", ("Bob's", "Bob's list")) == ("Bob's list", "B1")
+    known = ("Sheet1", "Bob's list", "v1.2")
+    assert split_sheet_prefix_with_names("Bob's list.B1", known) == ("Bob's list", "B1")
+    assert split_sheet_prefix_with_names("'Bob's list'.B1", known) == ("Bob's list", "B1")
+    assert split_sheet_prefix_with_names("v1.2.B1", known) == ("v1.2", "B1")
+    assert split_sheet_prefix_with_names("Sheet1.A1:Sheet1.B5", known) == ("Sheet1", "A1:B5")
+    assert split_sheet_prefix_with_names("Bob's list.A1:Bob's list.B5", known) == ("Bob's list", "A1:B5")
+    assert split_sheet_prefix_with_names("Nope.B2", known) == ("Nope", "B2")
     assert parse_range_string(split_sheet_prefix("Sheet1.A1:C5")[1]) == ((0, 0), (2, 4))
 
     try:

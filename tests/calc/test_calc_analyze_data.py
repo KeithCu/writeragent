@@ -36,6 +36,11 @@ def test_output_anchor_quoted_dotted_sheet_and_range():
     assert _output_anchor("$A$1:$C$5") == (None, 0, 0)
     assert _output_anchor("Sheet1.$B$2") == ("Sheet1", 1, 1)
     assert _output_anchor("A1") == (None, 0, 0)
+    names = ("Sheet1", "Bob's list", "v1.2")
+    assert _output_anchor("Bob's list.B1", names) == ("Bob's list", 1, 0)
+    assert _output_anchor("'Bob's list'.B1", names) == ("Bob's list", 1, 0)
+    assert _output_anchor("v1.2.B1", names) == ("v1.2", 1, 0)
+    assert _output_anchor("Bob's list.A1:Bob's list.C10", names) == ("Bob's list", 0, 0)
 
 
 @patch("plugin.calc.analysis.insert_analysis_result_into_calc")

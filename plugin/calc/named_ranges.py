@@ -32,6 +32,7 @@ from plugin.calc.address_utils import (
     parse_address,
     quote_sheet_name,
     split_sheet_prefix,
+    split_sheet_prefix_with_names,
 )
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcRangeBase
 from plugin.calc.bridge import CalcBridge, NamedRangeHit, filter_agent_sheet_names, is_agent_visible_sheet
@@ -212,7 +213,11 @@ def _parse_base_address(doc: Any, base_cell: str | None, sheet_obj: Any = None) 
     col_idx = 0
     row_idx = 0
     if base_cell and base_cell.strip():
-        prefix, address = split_sheet_prefix(base_cell.strip())
+        text = base_cell.strip()
+        names = ()
+        if "." in text or "!" in text:
+            names = tuple(doc.getSheets().getElementNames())
+        prefix, address = split_sheet_prefix_with_names(text, names)
         if prefix:
             sheet_idx = CalcBridge(doc).get_sheet(prefix).getRangeAddress().Sheet
         col_idx, row_idx = parse_address(address)

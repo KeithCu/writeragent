@@ -101,6 +101,17 @@ def test_named_range_unknown_sheet_prefix_errors(monkeypatch):
     assert pos.Sheet == 1
     assert (pos.Column, pos.Row) == (1, 1)
 
+    bobs = _doc_with_sheet_names("Sheet1", "Bob's list")
+    apostrophe = _parse_base_address(bobs, "Bob's list.B2")
+    assert apostrophe.Sheet == 1
+    assert (apostrophe.Column, apostrophe.Row) == (1, 1)
+    quoted = _parse_base_address(bobs, "'Bob's list'.B2")
+    assert quoted.Sheet == 1
+    dotted = _doc_with_sheet_names("Sheet1", "v1.2")
+    dotted_pos = _parse_base_address(dotted, "v1.2.B2")
+    assert dotted_pos.Sheet == 1
+    assert (dotted_pos.Column, dotted_pos.Row) == (1, 1)
+
     sheet4 = MagicMock()
     sheet4.getRangeAddress.return_value = MagicMock(Sheet=4)
     bare = _parse_base_address(doc, "C3", sheet_obj=sheet4)

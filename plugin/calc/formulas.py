@@ -44,7 +44,7 @@ else:
     except ImportError:
         pass
 
-from plugin.calc.address_utils import parse_address, split_sheet_prefix
+from plugin.calc.address_utils import parse_address, split_sheet_prefix_with_names
 from plugin.calc.array_formula import nests_py_call, returns_array
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import cell_value_and_type, restore_copied_formulas, restore_copied_named_ranges
@@ -198,7 +198,10 @@ class EvaluateFormula(ToolCalcErrorBase):
         # Reject a defined name before copying a sheet. A sheet prefix is
         # dropped here; only the bare coordinate is used below.
         try:
-            _prefix, local = split_sheet_prefix(cell_address)
+            names: tuple[str, ...] = ()
+            if ctx.doc is not None and ("." in cell_address or "!" in cell_address):
+                names = tuple(ctx.doc.getSheets().getElementNames())
+            _prefix, local = split_sheet_prefix_with_names(cell_address, names)
             col, row = parse_address(local.replace("$", ""))
         except ValueError as e:
             return self._tool_error(f"Invalid cell context address '{cell_address}': {e}", code="INVALID_PARAM")
