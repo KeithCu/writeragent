@@ -19,7 +19,7 @@ from com.sun.star.lang import IllegalArgumentException
 from plugin.chatbot.panel_factory import ChatPanelFactory
 from plugin.doc.live_panels import open_writeragent_deck
 from plugin.doc.udprops import get_document_property
-from plugin.framework.uno_context import create_property_value, get_desktop
+from plugin.framework.uno_context import create_property_value, execute_dispatch, get_desktop
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory
 
@@ -74,16 +74,26 @@ def _open_sidebar_and_wait(ctx: Any, doc: Any) -> str:
     return sid
 
 
+def _switch_to_property_deck(ctx: Any, doc: Any) -> None:
+    """Leave WriterAgentDeck so the next document of this application does not restore it.
+
+    LibreOffice saves the last active deck per application in
+    SidebarController::saveDeckState (sfx2/source/sidebar/SidebarController.cxx).
+    """
+    execute_dispatch(ctx, doc.getCurrentController(), ".uno:SidebarDeck.PropertyDeck")
+
+
 @native_test
 def test_new_writer_is_unmodified_after_sidebar_open(ctx: Any) -> None:
     """Opening the chat sidebar must not ask to save an untouched Writer document."""
     doc = _load_visible(ctx, "private:factory/swriter")
     try:
         _hide_sidebar(doc)
-        doc.setModified(False)
+        assert not str(get_document_property(doc, "WriterAgentSessionID", "") or "")
         assert doc.isModified() is False
         _open_sidebar_and_wait(ctx, doc)
         assert doc.isModified() is False
+        _switch_to_property_deck(ctx, doc)
     finally:
         TestingFactory.close_doc(doc)
 
@@ -107,10 +117,12 @@ def test_saved_writer_is_unmodified_after_sidebar_open(ctx: Any) -> None:
                 (create_property_value("Hidden", False),),
             )
             _hide_sidebar(reloaded)
+            assert not str(get_document_property(reloaded, "WriterAgentSessionID", "") or "")
             assert reloaded.isModified() is False
             _open_sidebar_and_wait(ctx, reloaded)
             assert get_document_property(reloaded, "WriterAgentSessionURL") == url
             assert reloaded.isModified() is False
+            _switch_to_property_deck(ctx, reloaded)
     finally:
         if doc is not None:
             TestingFactory.close_doc(doc)
@@ -129,6 +141,7 @@ def test_modified_writer_stays_modified_after_sidebar_open(ctx: Any) -> None:
         assert doc.isModified() is True
         _open_sidebar_and_wait(ctx, doc)
         assert doc.isModified() is True
+        _switch_to_property_deck(ctx, doc)
     finally:
         TestingFactory.close_doc(doc)
 
@@ -139,8 +152,10 @@ def test_new_calc_is_unmodified_after_sidebar_open(ctx: Any) -> None:
     doc = _load_visible(ctx, "private:factory/scalc")
     try:
         _hide_sidebar(doc)
+        assert not str(get_document_property(doc, "WriterAgentSessionID", "") or "")
         assert doc.isModified() is False
         _open_sidebar_and_wait(ctx, doc)
         assert doc.isModified() is False
+        _switch_to_property_deck(ctx, doc)
     finally:
         TestingFactory.close_doc(doc)

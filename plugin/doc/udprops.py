@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 @final
 class keep_unmodified:
-    """Restore ``isModified()`` after a session-property write, only when it started clean.
+    """Restore ``isModified()`` after a user-defined property write, only when it started clean.
 
     Adding or removing a user-defined property marks the document modified.
     A file the user already edited stays dirty. A failed ``isModified()`` read counts as modified.

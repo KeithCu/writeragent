@@ -22,7 +22,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import sys
@@ -1087,9 +1086,11 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         plan = plan_session_id(stored_id, stored_url, url, str(uuid.uuid4()))
 
         # Session-id and URL writes mark a clean document modified. Restore
-        # isModified when the file started clean, matching Calc open.
-        keep = keep_unmodified(model) if model is not None else contextlib.nullcontext()
-        with keep:
+        # isModified when the file started clean, matching Calc open. The
+        # stamps reach disk only when the user saves. A saved file with no
+        # stored id gets the same id on the next open because the id is the
+        # hash of its URL.
+        with keep_unmodified(model):
             if plan.fork_from is not None:
                 old_session_id = plan.fork_from
                 fork_to = plan.session_id
@@ -1105,10 +1106,10 @@ class ChatPanelElement(unohelper.Base, XUIElement):
                     # Id write succeeded, or there is no model to stamp.
                     # Memory matches the document from here on. A URL write
                     # failure is an exception inside this try: the new id is
-                    # already assigned and URL write does not finish; the next
-                    # open hits fork_to == session_id and writes
-                    # WriterAgentSessionURL. A failure before this line keeps
-                    # the old id and retries the fork.
+                    # already assigned and URL write does not finish. If the
+                    # document was saved, the next open hits fork_to ==
+                    # session_id and writes WriterAgentSessionURL. A failure
+                    # before this line keeps the old id and retries the fork.
                     session_id = fork_to
                     if model and url:
                         set_document_property(model, "WriterAgentSessionURL", url)

@@ -1547,6 +1547,25 @@ def test_setup_sessions_keeps_an_already_modified_document_modified() -> None:
     assert doc.isModified() is True
 
 
+def test_setup_sessions_forks_a_copied_file_without_dirtying_a_clean_document() -> None:
+    """A copied file restamps id and URL without leaving a clean document modified."""
+    import hashlib
+    from unittest.mock import patch
+
+    old_url = "file:///tmp/original.odt"
+    new_url = "file:///tmp/copy.odt"
+    old_id = hashlib.sha256(old_url.encode("utf-8")).hexdigest()
+    new_id = hashlib.sha256(new_url.encode("utf-8")).hexdigest()
+    doc = _DirtyingChatDoc(url=new_url)
+    doc.props["WriterAgentSessionID"] = old_id
+    doc.props["WriterAgentSessionURL"] = old_url
+    with patch("plugin.chatbot.history_db.fork_doc_chat_history"):
+        _setup_sessions_on_dirtying_doc(doc)
+    assert doc.props["WriterAgentSessionID"] == new_id
+    assert doc.props["WriterAgentSessionURL"] == new_url
+    assert doc.isModified() is False
+
+
 def test_get_real_interface_second_queued_create_keeps_first_panel():
     from unittest.mock import MagicMock, patch
 
