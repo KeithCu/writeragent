@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE, OBLIQUE
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import (
     AS_CHARACTER,
     AT_CHARACTER,
@@ -16,6 +19,7 @@ from com.sun.star.text.TextContentAnchorType import (
     AT_PARAGRAPH,
 )
 
+from plugin.doc.text_helpers import uno_same
 from plugin.doc.visual_helpers import (
     DRAW_GRAPHIC_SERVICE,
     apply_character_properties,
@@ -324,3 +328,38 @@ def test_delete_graphic_page_anchored_uno(ctx: Any, doc: Any) -> None:
     assert delete_graphic(ctx, doc, shape) is False
     assert page.getCount() == count_before
     assert text.getString() == expected_body
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_list_graphic_objects_header_picture_listed_once_uno(ctx: Any, doc: Any) -> None:
+    """A header GraphicObjectShape on a 3-page doc is listed once at its real master slot."""
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    page_style.setPropertyValue("HeaderIsShared", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+
+    shape = doc.createInstance(DRAW_GRAPHIC_SERVICE)
+    size = Size()
+    size.Width, size.Height = 3000, 1000
+    shape.setSize(size)
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    shape.setName("HeaderDrawPic")
+    header_text.insertTextContent(header_text.getStart(), shape, False)
+
+    body = doc.getText()
+    cursor = body.createTextCursor()
+    body.insertString(cursor, "Page 1", False)
+    for num in (2, 3):
+        body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        cursor.setPropertyValue("BreakType", PAGE_BEFORE)
+        body.insertString(cursor, f"Page {num}", False)
+
+    doc.getCurrentController().getViewCursor().jumpToLastPage()
+    assert doc.getDrawPage().getCount() == 3
+
+    items = list_graphic_objects(doc)
+    assert len(items) == 1
+    assert items[0][0] == "HeaderDrawPic"
+    assert items[0].shape_index == 2
+    assert uno_same(items[0][1], shape)

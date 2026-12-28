@@ -482,6 +482,7 @@ def replace_single_range_with_content(
                 duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
                 unplaced_bookmarks=placed.unplaced,
                 missing_pictures=missing_pictures,
+                dropped_datetimes=prepped.dropped_datetimes,
             )
 
         # Shared by search and selection block replaces via html_block_replace.import_block_range_replace:
@@ -1255,6 +1256,7 @@ def replace_xtext_with_html(
         style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
         list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
         duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
+        dropped_datetimes=prepped.dropped_datetimes,
     )
     title = next_agent_edit_undo_title()
     has_table = "<table" in prepared.lower()

@@ -29,7 +29,7 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.beans import PropertyValue
 from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
-from com.sun.star.text.TextContentAnchorType import AT_PAGE
+from com.sun.star.text.TextContentAnchorType import AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import (
@@ -53,6 +53,7 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
+from plugin.writer.record_changes import redline_kinds_covering, redline_spans
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -965,9 +966,9 @@ def _fill_color_paints_line(shape: Any) -> bool:
 
 
 def _text_box_objects(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
-    """``(names, has_struck)`` for a Writer text box: every object anchored in its text or its table cells, then its top-level tables.
+    """``(names, has_struck)`` for a Writer text box or text frame: every object anchored in its text or its table cells, then its top-level tables.
 
-    ``region_shapes`` lists anchored objects only, so the tables come from the box's own enumeration.
+    ``region_shapes`` lists anchored objects only, so the tables come from the frame's own enumeration.
     *has_struck* is True when an anchored object is left out of the names because its deletion is pending.
     """
     tb_text = tb_frame.getText()
@@ -980,7 +981,7 @@ def _text_box_objects(doc: Any, tb_frame: Any) -> tuple[list[str], bool]:
 
 
 def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
-    """True when a table cell inside the Writer text box holds text."""
+    """True when a table cell inside a Writer text box or text frame holds text."""
     tb_text = tb_frame.getText()
     texts = iter_nested_texts(doc, tb_text, TrackedDeletions(doc).state_at(tb_text))
     next(texts)  # the box's own XText comes first; the rest are cells
@@ -988,7 +989,7 @@ def _box_table_holds_text(doc: Any, tb_frame: Any) -> bool:
 
 
 def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
-    """Replace the text of a Writer text box without deleting tables or anchored objects in it.
+    """Replace the text of a Writer text box or text frame without deleting tables or anchored objects in it.
 
     ``setString`` on the whole box removes its tables (``SwXText::setString``,
     sw/source/core/unocore/unotext.cxx, adds a paragraph at each end so the selection covers them)
@@ -1059,6 +1060,13 @@ def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> N
     # a Format redline under the user's author while shape_upsert reports tracked=False.
     # Skip those shapes so Writer text-box runs stay unchanged.
     if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
+        return
+    if shape.getShapeType() == "FrameShape":
+        # A start-to-end cursor on a Writer frame spans any table inside it and restyles
+        # its cells too, so walk only the frame's top-level paragraphs.
+        for el in iter_elements(shape.createEnumeration()):
+            if supports_service(el, "com.sun.star.text.Paragraph"):
+                apply_character_properties(el, **char_props)
         return
     cursor = shape.createTextCursor()
     cursor.gotoStart(False)
@@ -2004,13 +2012,16 @@ def _run_upsert_shape(
 
         has_pos = "x" in kwargs or "y" in kwargs
         has_size = "width" in kwargs or "height" in kwargs
-        is_line = _is_line_shape_type(shape.getShapeType())
+        shape_type = shape.getShapeType()
+        is_line = _is_line_shape_type(shape_type)
+        writer = is_writer(ctx.doc)
+        is_text_frame = shape_type == "FrameShape" and _is_writer_text_frame(shape)
 
-        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape.getShapeType() == "FrameShape":
+        if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape_type == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
-            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame and SwXTextGraphicObject
-            # inherit SwXFrame and are edited through their own tools rather than draw-shape geometry.
-            if uno_read(lambda: bool(shape.supportsService("com.sun.star.text.TextFrame")), False):
+            # (sw/source/core/unocore/unoframe.cxx:3123-3126); SwXTextFrame, SwXTextGraphicObject,
+            # and SwXTextEmbeddedObject inherit SwXFrame and are not draw-shape geometry targets.
+            if is_text_frame:
                 frame_label = old_name or str(shape_idx)
                 return make_tool_error(
                     f"'{frame_label}' is a Writer text frame, not a drawing shape, so shape_upsert cannot move, resize, or rotate it. "
@@ -2027,6 +2038,14 @@ def _run_upsert_shape(
                     "anchor_type, hori_orient, vert_orient).",
                     code="TEXT_GRAPHIC_OBJECT",
                     image_name=old_name or None,
+                )
+            if (has_pos or has_size) and _is_writer_embedded(shape):
+                emb_label = old_name or str(shape_idx)
+                return make_tool_error(
+                    f"'{emb_label}' is a Writer embedded object, not a drawing shape, so shape_upsert cannot move or resize it. "
+                    "Its position is set only through its anchor and orientation.",
+                    code="TEXT_EMBEDDED_OBJECT",
+                    object_name=old_name or None,
                 )
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
@@ -2074,8 +2093,12 @@ def _run_upsert_shape(
             shape_ref = capture_shape_ref(page, actual_idx, shape, shape_idx)
             undo_props = _edit_undo_props(kwargs, shape)
             before_props = {p: _read_undo_prop(shape, p) for p in undo_props}
-            # Writer records text-box text itself, as ordinary frame text.
-            if shape_has_text(shape) and not shape_is_text_box(shape) and any(
+            # Writer records text-box and text-frame text itself, as ordinary frame text.
+            # If snapshot_edit_text runs on a TextFrame, Writer's own undo and restore_edit_text
+            # both run and restore an extra copy of the last paragraph (and snapshot_edit_text
+            # fails with AttributeError on a TextTable, while restore_edit_text drops tables and
+            # anchored objects on Undo).
+            if shape_has_text(shape) and not shape_is_text_box(shape) and not is_text_frame and any(
                 k in kwargs for k in ("text", "text_color", "font_size", "font_name", "bold", "italic", "h_align")
             ):
                 before_text = snapshot_edit_text(shape)
@@ -2107,12 +2130,12 @@ def _run_upsert_shape(
             elif has_pos:
                 shape.setPosition(Point(box_x, box_y))
 
-        writer = is_writer(ctx.doc)
-        tb_frame = (
-            text_box_frame(shape)
-            if (writer and "text" in kwargs and uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True)
-            else None
-        )
+        tb_frame = None
+        if writer and "text" in kwargs:
+            if uno_read(lambda: shape.getPropertyValue("TextBox"), False) is True:
+                tb_frame = text_box_frame(shape)
+            elif is_text_frame:
+                tb_frame = shape
         tb_objects, tb_struck = _text_box_objects(ctx.doc, tb_frame) if tb_frame is not None else ([], False)
         keeping_frame = tb_frame if (tb_objects or tb_struck) else None
         failed_props = _apply_shape_properties(shape, kwargs, preserve_tb_frame=keeping_frame)
@@ -2291,28 +2314,77 @@ def _create_shape_collection(uno_ctx: Any) -> Any:
     return collection
 
 
-def _group_crash_refusal(action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
-    """Refuse to group or ungroup Writer shapes that are, or hold at any depth, a Word text box.
+def _is_markable(shape: Any) -> bool:
+    """True when SdrPageView::IsObjMarkable (svx/source/svdraw/svdpagv.cxx:687) accepts *shape*.
 
-    LibreOffice's undo step for grouping (SwUndoDrawGroup / SwUndoDrawUnGroup,
-    sw/source/core/undo/undraw.cxx) keeps the old shape formats, which still list the boxes'
-    hidden TextFrames. Dropping the step deletes those frames while the document uses them, so
-    LibreOffice crashes when the undo list is next emptied or the document closed (seen on 26.8.3).
-    Locking the undo manager does not avoid it.
+    Hidden shapes are skipped; a group is markable when empty or when any child is markable.
+    """
+    # Media shapes have no Visible property (ImplGetSvxMediaShapePropertyMap, svx/source/unodraw/unoprov.cxx:703).
+    if not uno_read(lambda: shape.getPropertyValue("Visible"), True):
+        return False
+    children = [child for _idx, child in iter_children(shape)] if is_group(shape) else []
+    return not children or any(_is_markable(child) for child in children)
+
+
+def _anchor_without_layout(doc: Any, shape: Any) -> bool:
+    """True when a Writer shape is not connected to an anchor frame.
+
+    SwFmDrawPage::group and SwFmDrawPage::ungroup (sw/source/core/unocore/unodraw.cxx:843,868)
+    both call SwDoc::ChgAnchor (sw/source/core/doc/docfly.cxx:805), which dereferences
+    pOldAnchorFrame without a null check for AT_PARAGRAPH and AT_CHARACTER anchors.
+    Two signals catch the disconnected states: GetCurPageStyle
+    (sw/source/core/unocore/unocrsrhelper.cxx:966-983) returns an empty PageStyleName when
+    the anchor's content node has no layout frame (for example, in an unused page style's
+    header or footer or an unshown left/right/first region), and a shape placed on an
+    Invisible* layer whose anchor is covered by a Delete redline is not connected to the
+    merged frame when tracked changes are hidden (IsAnchoredObjShown,
+    sw/source/core/layout/frmtool.cxx:1347).
+    """
+    if shape.getPropertyValue("AnchorType") not in (AT_PARAGRAPH, AT_CHARACTER):
+        return False
+    anchor = shape.getAnchor()
+    if anchor.getPropertyValue("PageStyleName") == "":
+        return True
+    # Read redlines only for shapes already moved onto an invisible layer.
+    layer = shape.getPropertyValue("LayerName")
+    return layer.startswith("Invisible") and "Delete" in redline_kinds_covering(redline_spans(doc), anchor)
+
+
+def _group_crash_refusal(doc: Any, action: str, addressed: list[tuple[int | str, Any]], **details: Any) -> dict[str, Any] | None:
+    """Refuse to group or ungroup Writer shapes that crash LibreOffice.
+
+    Word text boxes: SwUndoDrawGroup / SwUndoDrawUnGroup (sw/source/core/undo/undraw.cxx) keep
+    the old shape formats, which still list the boxes' hidden TextFrames. Dropping the step
+    deletes those frames while the document uses them, crashing LibreOffice when the undo list
+    is next emptied or the document closed (seen on 26.8.3). Locking undo does not avoid it.
+
+    Disconnected anchors: SwDoc::GroupSelection (sw/source/core/doc/docdraw.cxx:202-207) gives
+    the group the anchor of GetMark(0), and SdrPageView::IsObjMarkable
+    (svx/source/svdraw/svdpagv.cxx:687) skips hidden shapes, so only the anchor of the lowest
+    member LibreOffice can mark is checked here (see _anchor_without_layout).
     """
     boxes = [
         f"{shape_name(box)} ({address})"
         for addr, shape in addressed
         for address, box, _frame in shape_text_boxes(int(addr), shape)
     ]
-    if not boxes:
-        return None
-    return make_tool_error(
-        f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
-        "so move, align or edit the shapes one by one instead.",
-        code="INVALID_PARAM",
-        **details,
-    )
+    if boxes:
+        return make_tool_error(
+            f"Cannot {action} text boxes ({', '.join(boxes)}) because LibreOffice would crash later, "
+            "so move, align or edit the shapes one by one instead.",
+            code="INVALID_PARAM",
+            **details,
+        )
+    markable = [item for item in addressed if _is_markable(item[1])]
+    lowest_addr, lowest_shape = min(markable, key=lambda item: int(item[0]), default=(None, None))
+    if lowest_shape is not None and _anchor_without_layout(doc, lowest_shape):
+        return make_tool_error(
+            f"Cannot {action}: the anchor text of shape {shape_name(lowest_shape)} ({lowest_addr}) is not shown on any page, "
+            "which would crash LibreOffice. Show it first (show tracked changes, unfold the heading, or use the header or footer's page style).",
+            code="INVALID_PARAM",
+            **details,
+        )
+    return None
 
 
 class GroupShapes(_AnyDocumentShapeTool):
@@ -2399,11 +2471,10 @@ class GroupShapes(_AnyDocumentShapeTool):
                 parameter="indices",
             )
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("group", list(zip(addresses, resolved_shapes)), parameter="indices")
-            if refusal is not None:
-                return refusal
             # A group takes one anchor, so members from other places would move there: a body shape
             # would repeat on every page, or a header shape would leave all pages but one.
+            # Check this before _group_crash_refusal so mixed-region errors keep their clearer message
+            # (for example, a first-page header and an unshown default header on a one-page document).
             lookup = WriterHeaderFooterLookup(ctx.doc)
             places = [lookup.region(shape) for shape in resolved_shapes]
             # A place is None for the body. Two page styles each have their own header text.
@@ -2422,6 +2493,9 @@ class GroupShapes(_AnyDocumentShapeTool):
                     code="INVALID_PARAM",
                     parameter="indices",
                 )
+            refusal = _group_crash_refusal(ctx.doc, "group", list(zip(addresses, resolved_shapes)), parameter="indices")
+            if refusal is not None:
+                return refusal
         for shape in resolved_shapes:
             shape_collection.add(shape)
         # Grouping, the group's Name and Writer's connector style changes are one undo step.
@@ -2518,20 +2592,37 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     dup_err = _reject_duplicate_shapes(resolved_indices)
     if dup_err is not None:
         return dup_err
-    # Check Writer pictures before _x_follows_text so inline pictures also point to image_set_properties.
-    pictures = [
-        _child_name(shape) or str(addr)
-        for addr, shape in zip(resolved_indices, shapes)
-        if shape.getShapeType() == "FrameShape" and _is_writer_graphic(shape)
-    ]
-    if pictures:
-        return make_tool_error(
+    # SwXFrame::getPosition throws on every Writer frame subclass (sw/source/core/unocore/unoframe.cxx:3123-3126).
+    # Check before _x_follows_text so inline pictures, frames, and embedded objects also return their own pointer.
+    for pred, code, msg_fmt in (
+        (
+            _is_writer_graphic,
+            "TEXT_GRAPHIC_OBJECT",
             "Writer pictures are not drawing shapes and cannot be aligned or distributed: %s. "
             "Leave them out of indices; place them with image_set_properties "
-            "(images toolset; anchor_type, hori_orient, vert_orient)." % ", ".join(pictures),
-            code="TEXT_GRAPHIC_OBJECT",
-            parameter="indices",
-        )
+            "(images toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_text_frame,
+            "TEXT_FRAME_OBJECT",
+            "Writer text frames are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; place them with frame_set_properties "
+            "(textframes toolset; anchor_type, hori_orient, vert_orient).",
+        ),
+        (
+            _is_writer_embedded,
+            "TEXT_EMBEDDED_OBJECT",
+            "Writer embedded objects are not drawing shapes and cannot be aligned or distributed: %s. "
+            "Leave them out of indices; their position is set only through anchor and orientation.",
+        ),
+    ):
+        found = [
+            _child_name(shape) or str(addr)
+            for addr, shape in zip(resolved_indices, shapes)
+            if shape.getShapeType() == "FrameShape" and pred(shape)
+        ]
+        if found:
+            return make_tool_error(msg_fmt % ", ".join(found), code=code, parameter="indices")
     # An inline shape's X reads 0, not its place on the page, so it would also give the other shapes a wrong edge: refuse before moving any.
     inline = [addr for addr, shape in zip(resolved_indices, shapes) if _x_follows_text(addr, shape)] if moves_x else []
     if inline:
@@ -3095,6 +3186,14 @@ def _is_writer_graphic(shape: Any) -> bool:
     return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
 
 
+def _is_writer_text_frame(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False))
+
+
+def _is_writer_embedded(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextEmbeddedObject"), False))
+
+
 def _child_name(shape: Any) -> str:
     return str(uno_read(lambda: shape.Name, "") or "")
 
@@ -3278,7 +3377,7 @@ class UngroupShape(_AnyDocumentShapeTool):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
         if is_writer(ctx.doc):
-            refusal = _group_crash_refusal("ungroup", [(addr, shape)])
+            refusal = _group_crash_refusal(ctx.doc, "ungroup", [(addr, shape)])
             if refusal is not None:
                 return refusal
         names = [_child_name(child) for _idx, child in iter_children(shape)]

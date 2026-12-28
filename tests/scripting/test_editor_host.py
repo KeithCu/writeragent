@@ -234,6 +234,32 @@ def test_editor_save_timeout_prevents_late_save():
     mock_on_save.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", ["save_script", "delete_script"])
+def test_editor_script_picker_uses_document_from_message_arrival(monkeypatch, kind: str):
+    """A queued picker save or delete uses the document from when the message arrived."""
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    state = launch_mod.EditorSessionState(session_id="s1", mode="run_script", target={"script_name": "S1"})
+    pe.register_session(state)
+    pe.run_script_doc, pe.run_script_doc_url = "docA", "urlA"
+    pe.send = MagicMock()
+
+    def _switch_then_run(fn, *args, **kwargs):
+        pe.end_session("s1", call_closed=True)
+        pe.run_script_doc, pe.run_script_doc_url = "docB", "urlB"
+        fn()
+
+    pe.executor.call.side_effect = _switch_then_run
+    handler = MagicMock()
+    monkeypatch.setattr(launch_mod, "handle_editor_script_message", handler)
+
+    pe._dispatch_incoming({"type": kind, "session_id": "s1", "name": "S1", "request": 7})
+    handler.assert_called_once()
+    assert handler.call_args.kwargs["session_doc"] == "docA"
+    assert handler.call_args.kwargs["session_doc_url"] == "urlA"
+
+
 def test_editor_save_clears_session_dirty():
     """Successful save must set session.dirty to False."""
     pe = PersistentEditor()

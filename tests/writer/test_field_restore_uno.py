@@ -698,6 +698,24 @@ def test_html_edit_with_a_field_still_places_it_uno(ctx: Any, doc: Any) -> None:
         assert "WA-FIELD" not in doc.getText().getString()
 
 
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_invalid_fixed_datetime_warns_on_all_edit_shapes_uno(ctx: Any, doc: Any) -> None:
+    seed_styled_body(doc, [("Standard", f"Line {n} here.") for n in range(1, 21)])
+    bad_dt = "2024-03-24T10:00"
+    field = f'<span title="date" data-fixed="true" data-datetime="{bad_dt}">3/24/24</span>'
+    edits: tuple[dict[str, str], ...] = (
+        {"old_content": "Line 5 here.", "content": f"<p>Date {field}</p>"},
+        {"old_content": "7", "content": f"<b>{field}</b>"},
+        {"old_content": "Line 9", "position": "after", "content": f" <b>{field}</b>"},
+    )
+    for args in edits:
+        res = ApplyDocumentContent().execute(native_writer_tool_context(doc, ctx), target="search", **args)
+        assert res["status"] == "ok", (args, res)
+        warnings = [w for w in res.get("warnings", []) if w["code"] == "FIELD_DATETIME_INVALID"]
+        assert warnings and bad_dt in warnings[0]["message"], (args, res)
+
+
 def _fixed_date_field(doc: Any, month: int, day: int) -> Any:
     """Return a new fixed 2024 date field shown like ``24 December 2024``."""
     field = doc.createInstance("com.sun.star.text.textfield.DateTime")

@@ -3205,6 +3205,89 @@ def test_shape_align_and_distribute_on_writer_picture_point_to_image_set_propert
     rect2.setPosition.assert_not_called()
 
 
+@pytest.mark.parametrize("geom_kwargs", [{"x": 1000}, {"width": 5000}])
+def test_shape_upsert_on_writer_embedded_returns_embedded_object_error(geom_kwargs):
+    emb = MagicMock()
+    emb.Name = "Embed1"
+    emb.getShapeType.return_value = "FrameShape"
+    emb.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextEmbeddedObject"
+    emb.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = emb
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShape().execute(ctx, action="edit", name="Embed1", **geom_kwargs)
+
+    assert res["status"] == "error"
+    assert res["code"] == "TEXT_EMBEDDED_OBJECT"
+    assert res["details"]["object_name"] == "Embed1"
+    emb.getPosition.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("service", "name", "expected_code", "expected_hint"),
+    [
+        ("com.sun.star.text.TextFrame", "Frame1", "TEXT_FRAME_OBJECT", "frame_set_properties"),
+        ("com.sun.star.text.TextEmbeddedObject", "Embed1", "TEXT_EMBEDDED_OBJECT", "anchor and orientation"),
+    ],
+)
+def test_shape_align_and_distribute_on_writer_frame_and_embedded_return_pointer(
+    service, name, expected_code, expected_hint
+):
+    obj = MagicMock()
+    obj.Name = name
+    obj.getShapeType.return_value = "FrameShape"
+    obj.supportsService.side_effect = lambda s: s == service
+    obj.getPosition.side_effect = RuntimeError("position cannot be determined with this method")
+
+    rect1 = MagicMock()
+    rect1.Name = "Rect1"
+    rect1.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    rect2 = MagicMock()
+    rect2.Name = "Rect2"
+    rect2.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+
+    shapes = [obj, rect1, rect2]
+    page = MagicMock()
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda i: shapes[i]
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.shape_is_as_character", side_effect=lambda s: s is obj),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        for alignment in ("left", "top"):
+            res = AlignShapes().execute(ctx, indices=[0, 1], alignment=alignment)
+            assert res["status"] == "error"
+            assert res["code"] == expected_code
+            assert name in res["message"]
+            assert expected_hint in res["message"]
+            assert res["details"]["parameter"] == "indices"
+
+        res_dist = DistributeShapes().execute(ctx, indices=[0, 1, 2], axis="horizontal")
+        assert res_dist["status"] == "error"
+        assert res_dist["code"] == expected_code
+        assert name in res_dist["message"]
+        assert expected_hint in res_dist["message"]
+        assert res_dist["details"]["parameter"] == "indices"
+
+    obj.getPosition.assert_not_called()
+    rect1.setPosition.assert_not_called()
+    rect2.setPosition.assert_not_called()
+
+
 def test_apply_shape_properties_reports_unsupported_props_and_ignores_empty_text():
     class _BareShape:
         def getShapeType(self) -> str:
@@ -3285,3 +3368,94 @@ def test_text_box_objects_includes_non_picture_shapes_and_tables():
 
     assert names == ["Chart1", "Frame1", "Rect1", "Table1"]
     assert struck is True
+
+
+@pytest.mark.parametrize("action", ["group", "ungroup"])
+@pytest.mark.parametrize("anchor_attr", ["AT_PARAGRAPH", "AT_CHARACTER"])
+def test_group_crash_refusal_rejects_unrendered_anchor(action: str, anchor_attr: str) -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    anchor = MagicMock()
+    anchor.getPropertyValue.side_effect = lambda name: "" if name == "PageStyleName" else None
+    shape = MagicMock()
+    shape.getName.return_value = "HdrShape"
+    shape.getPropertyValue.side_effect = lambda name: {
+        "AnchorType": anchor_attr,
+        "LayerName": "Hell",
+        "Visible": True,
+    }.get(name)
+    shape.getAnchor.return_value = anchor
+
+    with (
+        patch.multiple(shapes_mod, AT_PARAGRAPH="AT_PARAGRAPH", AT_CHARACTER="AT_CHARACTER", AT_PAGE="AT_PAGE"),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[]),
+    ):
+        res = shapes_mod._group_crash_refusal(MagicMock(), action, [(0, shape)], parameter="indices")
+
+    assert res is not None
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "shape HdrShape (0)" in res["message"]
+    assert "not shown on any page" in res["message"]
+    assert action in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("anchor_attr", "page_style"),
+    [
+        ("AT_PARAGRAPH", "Standard"),
+        ("AT_CHARACTER", "Standard"),
+        ("AT_PAGE", ""),
+    ],
+)
+def test_group_crash_refusal_allows_rendered_or_at_page_anchor(anchor_attr: str, page_style: str) -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    anchor = MagicMock()
+    anchor.getPropertyValue.side_effect = lambda name: page_style if name == "PageStyleName" else None
+    shape = MagicMock()
+    shape.getName.return_value = "OkShape"
+    shape.getPropertyValue.side_effect = lambda name: {
+        "AnchorType": anchor_attr,
+        "LayerName": "Hell",
+        "Visible": True,
+    }.get(name)
+    shape.getAnchor.return_value = anchor
+
+    with (
+        patch.multiple(shapes_mod, AT_PARAGRAPH="AT_PARAGRAPH", AT_CHARACTER="AT_CHARACTER", AT_PAGE="AT_PAGE"),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[]),
+    ):
+        assert shapes_mod._group_crash_refusal(MagicMock(), "group", [(0, shape)]) is None
+
+
+def test_group_crash_refusal_checks_only_lowest_member_for_anchor() -> None:
+    import plugin.draw.shapes as shapes_mod
+
+    def _shape(name: str, page_style: str, layer: str = "Hell") -> MagicMock:
+        anchor = MagicMock()
+        anchor.getPropertyValue.side_effect = lambda prop: page_style if prop == "PageStyleName" else None
+        shape = MagicMock()
+        shape.getName.return_value = name
+        shape.getPropertyValue.side_effect = lambda prop: {
+            "AnchorType": "AT_CHARACTER",
+            "LayerName": layer,
+            "Visible": True,
+        }.get(prop)
+        shape.getAnchor.return_value = anchor
+        return shape
+
+    visible = _shape("Visible", "Standard")
+    hidden = _shape("Hidden", "", "InvisibleHell")
+
+    with (
+        patch.multiple(shapes_mod, AT_PARAGRAPH="AT_PARAGRAPH", AT_CHARACTER="AT_CHARACTER", AT_PAGE="AT_PAGE"),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[]),
+    ):
+        # Upper member unrendered, lowest visible -> allowed regardless of argument order.
+        assert shapes_mod._group_crash_refusal(MagicMock(), "group", [(1, hidden), (0, visible)]) is None
+        # Lowest member unrendered -> refused regardless of argument order.
+        res = shapes_mod._group_crash_refusal(MagicMock(), "group", [(1, visible), (0, hidden)], parameter="indices")
+
+    assert res is not None
+    assert "shape Hidden (0)" in res["message"]

@@ -29,10 +29,9 @@ from plugin.doc.text_helpers import (
     KeepViewSelection,
     TrackedDeletions,
     enumerable_range,
+    is_writer_layout_copy,
     iter_elements,
     paragraph_cursor,
-    writer_copied_masters,
-    writer_copy_anchor_text,
 )
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
@@ -437,8 +436,7 @@ def _draw_shapes_by_id(model: Any) -> dict[str, list[tuple[str, Any]]]:
             real_name = shape.getName()
             if not real_name:
                 continue
-            anchor_text = writer_copy_anchor_text(shape)
-            if anchor_text is not None and writer_copied_masters(shape, anchor_text, masters_cache):
+            if is_writer_layout_copy(shape, masters_cache):
                 continue
             for key in _xhtml_id_keys(real_name):
                 out.setdefault(key, []).append((real_name, shape))

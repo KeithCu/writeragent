@@ -577,8 +577,7 @@ def iter_open_models(
     child frame; ``getComponentWindow()`` has the same check for a frame with
     no controller. On disposal, this falls back to walking top-level
     ``desktop.getFrames()`` by index and skips frames that raise or have no
-    controller (the already-yielded check handles a mid-walk disposal that the
-    snapshot itself does not produce).
+    controller.
 
     Guards against truthy mock loops.
     Registered scratch documents (see ``plugin.framework.scratch_writer``) are
@@ -595,7 +594,6 @@ def iter_open_models(
     if desktop is None:
         return
 
-    seen: list[Any] = []
     try:
         comps = desktop.getComponents()
         # An empty desktop is [] rather than an error (get_open_documents contract).
@@ -606,7 +604,6 @@ def iter_open_models(
             elem = enum.nextElement()
             model = _usable_open_model(elem, strict=strict, label=label)
             if model is not None:
-                seen.append(model)
                 yield model
     except Exception as e:
         if not is_disposal(e):
@@ -642,7 +639,7 @@ def iter_open_models(
             if raw_model is None:
                 continue
             model = _usable_open_model(raw_model, strict=strict, label=label)
-            if model is not None and not any(uno_same(prev, model) for prev in seen):
+            if model is not None:
                 yield model
 
 

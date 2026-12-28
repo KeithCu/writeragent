@@ -522,7 +522,8 @@ def parse_responses_sync(
                 if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
                     continue
                 args = item.get("arguments")
-                args_str = _arguments_json(args)
+                # Keep raw strings intact so an empty truncated arguments string is not turned into "{}".
+                args_str = args if isinstance(args, str) else _arguments_json(args)
                 tool_calls.append({
                     "id": call_id,
                     "type": "function",
