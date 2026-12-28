@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import importlib
 import os
 import shutil
@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, IO
 
 from plugin.framework import config as config_mod
 from plugin.framework import config_schema
@@ -32,6 +32,14 @@ class CallerHeldTooLong(AssertionError):
     """``speak_text_async`` or ``stop_speech`` held the caller for 0.15 s or more."""
 
 
+class SpeechRunFailed(AssertionError):
+    """Ordinary speech-order failure. *run_folder* is kept until the caller deletes it."""
+
+    def __init__(self, message: str, run_folder: str) -> None:
+        super().__init__(message)
+        self.run_folder = run_folder
+
+
 def isolate_config(run: str) -> None:
     # Subprocess orders skip pytest's session fixture that fills MODULES when
     # plugin/_manifest.py has not been generated.
@@ -43,13 +51,41 @@ def isolate_config(run: str) -> None:
 
 
 def finish_run(run: str, error: BaseException | None) -> None:
-    """Delete *run* after a pass. Keep it on failure and name the path."""
-    if error is None:
+    """Delete *run* after a pass or a 0.15 s caller hold. Keep it on other failures."""
+    if error is None or isinstance(error, CallerHeldTooLong):
         shutil.rmtree(run, ignore_errors=True)
+        if error is not None:
+            raise error
         return
-    if isinstance(error, CallerHeldTooLong) or not isinstance(error, Exception):
+    if not isinstance(error, Exception):
         raise error
-    raise AssertionError(f"{error} (run folder {run})") from error
+    raise SpeechRunFailed(f"{error} (run folder {run})", run) from error
+
+
+def require_expected_failure(
+    run_case: Callable[[], None],
+    *expected: str,
+    wrong: str,
+    missing: str,
+) -> None:
+    """Run *run_case*, require a failure whose text contains every *expected* part.
+
+    A matching failure deletes the run folder named on the error. A wrong
+    message keeps the folder. ``CallerHeldTooLong`` is re-raised so a child
+    can exit 75 and the parent can retry.
+    """
+    try:
+        run_case()
+    except CallerHeldTooLong:
+        raise
+    except AssertionError as exc:
+        text = str(exc)
+        if not all(part in text for part in expected):
+            raise AssertionError(f"{wrong}: {exc}") from exc
+        if isinstance(exc, SpeechRunFailed):
+            shutil.rmtree(exc.run_folder, ignore_errors=True)
+        return
+    raise AssertionError(missing)
 
 
 def invoke(module: str, func: str, *args: Any) -> None:
@@ -71,40 +107,57 @@ def run_jobs(jobs: Sequence[tuple[str, str]], *, timeout: float = _CHILD_TIMEOUT
     retry: list[tuple[str, str]] = []
     failures: list[str] = []
 
-    def _spawn(snippet: str) -> subprocess.Popen[str]:
+    def _spawn(snippet: str) -> tuple[subprocess.Popen[bytes], IO[bytes], IO[bytes]]:
         env = os.environ.copy()
         env["PYTHONPATH"] = _REPO + os.pathsep + env.get("PYTHONPATH", "")
-        return subprocess.Popen(
+        # Files, not pipes: a child that prints more than a pipe holds would block
+        # until the time limit and be reported as timed out.
+        out = tempfile.TemporaryFile()
+        err = tempfile.TemporaryFile()
+        proc = subprocess.Popen(
             [sys.executable, "-c", snippet],
             cwd=_REPO,
             env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            stdout=out,
+            stderr=err,
         )
+        return proc, out, err
+
+    def _read_child(
+        proc: subprocess.Popen[bytes], out: IO[bytes], err: IO[bytes]
+    ) -> tuple[str, str]:
+        proc.wait(timeout=5.0)
+        out.seek(0)
+        err.seek(0)
+        stdout = out.read().decode("utf-8", errors="replace")
+        stderr = err.read().decode("utf-8", errors="replace")
+        out.close()
+        err.close()
+        return stdout, stderr
 
     jobs_by_label = {label: snippet for label, snippet in jobs}
 
     def _drain(queue: list[tuple[str, str]], *, allow_retry: bool, workers: int) -> None:
         waiting = list(queue)
-        running: list[tuple[str, subprocess.Popen[str], float]] = []
+        running: list[tuple[str, subprocess.Popen[bytes], IO[bytes], IO[bytes], float]] = []
         while waiting or running:
             while waiting and len(running) < workers:
                 label, snippet = waiting.pop(0)
-                running.append((label, _spawn(snippet), time.monotonic() + timeout))
-            still: list[tuple[str, subprocess.Popen[str], float]] = []
+                proc, out, err = _spawn(snippet)
+                running.append((label, proc, out, err, time.monotonic() + timeout))
+            still: list[tuple[str, subprocess.Popen[bytes], IO[bytes], IO[bytes], float]] = []
             finished = False
-            for label, proc, deadline in running:
+            for label, proc, out, err, deadline in running:
                 if proc.poll() is None:
                     if time.monotonic() >= deadline:
                         proc.kill()
-                        out, err = proc.communicate(timeout=5.0)
-                        failures.append(f"{label} timed out after {timeout:.0f}s\n{out}\n{err}")
+                        stdout, stderr = _read_child(proc, out, err)
+                        failures.append(f"{label} timed out after {timeout:.0f}s\n{stdout}\n{stderr}")
                         finished = True
                     else:
-                        still.append((label, proc, deadline))
+                        still.append((label, proc, out, err, deadline))
                     continue
-                out, err = proc.communicate(timeout=5.0)
+                stdout, stderr = _read_child(proc, out, err)
                 rc = proc.returncode
                 finished = True
                 if rc == 0:
@@ -112,7 +165,7 @@ def run_jobs(jobs: Sequence[tuple[str, str]], *, timeout: float = _CHILD_TIMEOUT
                 if rc == HELD_EXIT and allow_retry:
                     retry.append((label, jobs_by_label[label]))
                     continue
-                failures.append(f"{label} exited {rc}\n{out}\n{err}")
+                failures.append(f"{label} exited {rc}\n{stdout}\n{stderr}")
             running = still
             if running and not finished:
                 time.sleep(0.05)

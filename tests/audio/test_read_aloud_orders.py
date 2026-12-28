@@ -37,6 +37,7 @@ from tests.harness.speech_orders import (
     finish_run,
     isolate_config,
     live_pids,
+    require_expected_failure,
     restore_env,
     run_jobs,
     snippet,
@@ -314,7 +315,7 @@ def _fixed_plans() -> dict[str, dict[str, Any]]:
         plans[f"kok_{fault}_clip"] = _one_reply(f"kok_{fault}_clip", engine="kokoro", fault=fault)
         plans[f"pip_{fault}"] = _one_reply(f"pip_{fault}", engine="piper", fault=fault)
     for fault in _ENDPOINT_FAULTS:
-        plans[f"end_{fault}"] = _one_reply(f"end_{fault}", engine="endpoint", endpoint_fault=fault, fault=fault)
+        plans[f"end_{fault}"] = _one_reply(f"end_{fault}", engine="endpoint", endpoint_fault=fault)
     plans["stop_long"] = _one_reply(
         "stop_long", engine="system", play_sec=1.5, wait=0.5, end="stop", heard_by="espeak"
     )
@@ -359,6 +360,9 @@ def _fixed_plans() -> dict[str, dict[str, Any]]:
     plans["missing_ffplay"] = _one_reply(
         "missing_ffplay", engine="piper", wait=3.0, missing_players=["ffplay"], heard_by="mpv"
     )
+    plans["missing_espeak"] = _one_reply(
+        "missing_espeak", engine="system", missing_players=["espeak"], heard_by="spd-say"
+    )
     return plans
 
 
@@ -374,6 +378,25 @@ def _heard_players(run: str, prefix: str, text: str) -> set[str]:
         if name.startswith(prefix) or name == text:
             found.add(str(row.get("player") or ""))
     return found
+
+
+def _player_at_work(run: str, player: str, *, hang: bool) -> bool:
+    # A hanging player logs its engine row and never reaches hear_start.
+    want_event = "engine" if hang else "hear_start"
+    want_key = "name" if hang else "player"
+    for row in voicebox.read_log(run):
+        if row.get("event") == want_event and str(row.get(want_key) or "") == player:
+            return True
+    return False
+
+
+def _wait_until_player_at_work(run: str, plan: dict[str, Any], player: str) -> None:
+    hang = str((plan.get("engines") or {}).get(player) or "work") == "hang"
+    deadline = time.monotonic() + 3.0
+    while not _player_at_work(run, player, hang=hang):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{player} was not at work before Stop or the next reply")
+        time.sleep(0.05)
 
 
 def _late_hears(run: str, after: float) -> list[dict[str, Any]]:
@@ -477,6 +500,9 @@ def run_plan(plan: dict[str, Any]) -> None:
                 if wait:
                     time.sleep(wait)
                 ending = reply["end"]
+                wanted = reply.get("heard_by")
+                if wanted and ending in ("stop", "next"):
+                    _wait_until_player_at_work(run, plan, str(wanted))
                 prefix = str(reply.get("prefix") or reply["text"])
                 sentence_mode = bool(reply["sentence_mode"] and reply["engine"] in ("kokoro", "piper"))
                 expected = reply["sentences"] if sentence_mode else [reply["text"]]
@@ -599,8 +625,8 @@ def test_read_aloud_orders() -> None:
     run_jobs(jobs)
 
 
-def test_planted_play_audio_file_plays_twice() -> None:
-    run_seed(3)
+def run_planted_play_twice() -> None:
+    run_named_case("kok_work_clip")
     with planted(
         tts,
         "_play_audio_file",
@@ -613,45 +639,55 @@ def test_planted_play_audio_file_plays_twice() -> None:
         "                        _play_audio_file._wa_replay = False\n"
         "                return True\n",
     ):
-        try:
-            run_seed(3)
-        except AssertionError as exc:
-            if "heard" in str(exc) and "expected" in str(exc):
-                return
-            raise AssertionError(f"playing twice failed the wrong check: {exc}") from exc
-        raise AssertionError("playing each file twice was not noticed")
+        require_expected_failure(
+            lambda: run_named_case("kok_work_clip"),
+            "heard",
+            "expected",
+            wrong="playing twice failed the wrong check",
+            missing="playing each file twice was not noticed",
+        )
 
 
-def test_planted_signal_stop_proc_does_not_kill() -> None:
+def run_planted_stop_does_not_kill() -> None:
     run_named_case("stop_long")
     with planted(tts, "_signal_stop_proc", "        proc.kill()\n", "        pass\n"):
-        try:
-            run_named_case("stop_long")
-        except AssertionError as exc:
-            if "heard after Stop" in str(exc):
-                return
-            raise AssertionError(f"Stop that does not kill failed the wrong check: {exc}") from exc
-        raise AssertionError("Stop that does not kill was not noticed")
+        require_expected_failure(
+            lambda: run_named_case("stop_long"),
+            "heard after Stop",
+            wrong="Stop that does not kill failed the wrong check",
+            missing="Stop that does not kill was not noticed",
+        )
 
 
-def test_planted_run_synth_to_temp_leaves_failed_file() -> None:
-    run_seed(5)
+def run_planted_leaves_failed_file() -> None:
+    run_named_case("pip_raise")
     with planted(
         tts,
         "_run_synth_to_temp",
         "        if not ok:\n            _release_temp(tmp_wav)\n",
         "        if not ok:\n            pass\n",
     ):
-        try:
-            run_seed(5)
-        except AssertionError as exc:
-            if "temp files left" in str(exc):
-                return
-            raise AssertionError(f"a failed synth file left behind failed the wrong check: {exc}") from exc
-        raise AssertionError("a failed synth file left behind was not noticed")
+        require_expected_failure(
+            lambda: run_named_case("pip_raise"),
+            "temp files left",
+            wrong="a failed synth file left behind failed the wrong check",
+            missing="a failed synth file left behind was not noticed",
+        )
 
 
-def _player_heard(run: str) -> list[str]:
+def test_planted_play_audio_file_plays_twice() -> None:
+    run_jobs([("planted plays twice", snippet(_MODULE, "run_planted_play_twice"))])
+
+
+def test_planted_signal_stop_proc_does_not_kill() -> None:
+    run_jobs([("planted stop does not kill", snippet(_MODULE, "run_planted_stop_does_not_kill"))])
+
+
+def test_planted_run_synth_to_temp_leaves_failed_file() -> None:
+    run_jobs([("planted failed synth file", snippet(_MODULE, "run_planted_leaves_failed_file"))])
+
+
+def _names_from_players(run: str) -> list[str]:
     names: list[str] = []
     open_name: str | None = None
     players = {"ffplay", "mpv", "pw-play", "mpg123"}
@@ -688,7 +724,7 @@ def _cut_reply_case() -> None:
         speak_text_async("Cut reply.", on_complete=done.set, provider="endpoint", enabled=True)
         if not done.wait(8.0):
             raise AssertionError("cut reply did not finish")
-        heard = _player_heard(run)
+        heard = _names_from_players(run)
         if heard:
             raise AssertionError(f"cut reply was heard as whole: {heard}")
     except BaseException as exc:
@@ -717,10 +753,9 @@ def test_planted_read_bounded_response_keeps_cut_reply() -> None:
         "    if response.length:\n        raise http.client.IncompleteRead(b\"\".join(chunks), response.length)\n",
         "    if False and response.length:\n        raise http.client.IncompleteRead(b\"\".join(chunks), response.length)\n",
     ):
-        try:
-            _cut_reply_case()
-        except AssertionError as exc:
-            if "cut reply was heard as whole" in str(exc) or "run folder" in str(exc):
-                return
-            raise
-        raise AssertionError("a cut reply treated as whole was not noticed")
+        require_expected_failure(
+            _cut_reply_case,
+            "cut reply was heard as whole",
+            wrong="a cut reply treated as whole failed the wrong check",
+            missing="a cut reply treated as whole was not noticed",
+        )
