@@ -238,8 +238,6 @@ def insert_inline_at_cursor(
     with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
-        if html_import.content_adds_nothing(swapped):
-            return write_report.WriteReport(added_content=False)
         if not html_import.content_needs_html_import(swapped):
             plain = html_import_styles.decode_complete_character_references(swapped)
             if "\xa0" in plain:

@@ -71,7 +71,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
-from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
+from plugin.framework.html_stripper import HTML_TAG_RE, escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.uno_context import create_property_value, supports_service
 from . import (
     field_restore,
@@ -3154,13 +3154,15 @@ def content_needs_html_import(content: str | None) -> bool:
 
 
 _HTML_COMMENT_RE = re.compile(r"<!--(?:(?!-->)[\s\S])*-->")
-_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
 # Tags and attributes whose import adds a paragraph, object, field, or bookmark even
 # when the fragment has no visible text. A lone ``<li>`` is included: StarWriter
-# still opens a list item for it.
+# still opens a list item for it. ``id`` on any element becomes a bookmark
+# (``SwHTMLParser::InsertIDOption``, ``sw/source/filter/html/swhtml.cxx:5160-5177``);
+# ``name`` does so only on ``<a>``.
 _IMPORT_ADDS_MARKUP_RE = re.compile(
     r"<(?:img|table|hr|br|li|math|object|embed|svg|iframe|ruby)\b"
-    r"|<a\b[^>]*\s(?:id|name)\s*="
+    r"|<[A-Za-z][^>]*\sid\s*="
+    r"|<a\b[^>]*\sname\s*="
     r"|<span\b[^>]*\btitle\s*=",
     re.IGNORECASE,
 )
@@ -3173,24 +3175,26 @@ def content_adds_nothing(content: str | None) -> bool:
     StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, and HTML comments,
     but ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) still
     splits the host paragraph. Insert callers skip that import so the document and undo
-    stack stay unchanged. A no-break space, tab, list item, line break, table, picture,
-    field, formula, or bookmark still counts as content. Spaces around a comment stay
-    content: the inline path writes them as text.
+    stack stay unchanged. Comments are removed first so a tag or ``$$`` inside them does
+    not count as content. Remaining prose angle brackets are escaped the same way the
+    import path does, so text such as ``<Client>`` is kept. A no-break space, tab, list
+    item, line break, table, picture, field, formula, or bookmark still counts as content.
+    Spaces around a comment stay content: the inline path writes them as text.
     """
     if not content:
         return True
-    if (
-        _IMPORT_ADDS_MARKUP_RE.search(content)
-        or html_fragment_contains_tex_math(content)
-        or "<math" in content.lower()
-        or "$$" in content
-    ):
-        return False
     without_comments = _HTML_COMMENT_RE.sub("", content)
     if without_comments == "":
         return True
-    without_tags = _HTML_TAG_RE.sub("", without_comments)
-    if without_tags == without_comments:
+    escaped = escape_prose_angle_brackets(without_comments)
+    if (
+        _IMPORT_ADDS_MARKUP_RE.search(escaped)
+        or html_fragment_contains_tex_math(escaped)
+        or "$$" in escaped
+    ):
+        return False
+    without_tags = HTML_TAG_RE.sub("", escaped)
+    if without_tags == escaped:
         return False
     return all(ch in _IGNORABLE_IMPORT_WS for ch in without_tags)
 

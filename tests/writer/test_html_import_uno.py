@@ -9219,7 +9219,7 @@ def test_empty_insert_before_page_break_adds_no_undo_uno(ctx: Any, doc: Any) -> 
     text = doc.getText()
     undo_mgr = doc.getUndoManager()
 
-    for content in ("<p></p>", "<!-- empty -->"):
+    for content in ("<p></p>", "<!-- empty -->", "<!-- costs $$ -->"):
         seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
         target = body_paragraphs(text)[1]
         target.setPropertyValue("BreakType", PAGE_BEFORE)
@@ -9244,6 +9244,43 @@ def test_empty_insert_before_page_break_adds_no_undo_uno(ctx: Any, doc: Any) -> 
         assert kept.getPropertyValue("PageDescName") == "First Page"
         assert kept.getPropertyValue("PageNumberOffset") == 3
         assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+
+@native_test
+@with_native_doc("writer")
+def test_angle_bracket_text_and_id_anchor_are_not_dropped_uno(ctx: Any, doc: Any) -> None:
+    """Angle-bracket prose and an id bookmark are written; they are not treated as empty inserts."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    doc.setPropertyValue("RecordChanges", False)
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    res = tool.execute(tctx, target="search", old_content="Target word", content="<b><Client></b>")
+    assert res.get("status") == "ok", res
+    assert "<Client>" in body_paragraphs(text)[1].getString()
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    para = body_paragraphs(text)[1]
+    sel = text.createTextCursorByRange(para.getStart())
+    sel.goRight(len("Target "), False)
+    sel.goRight(len("word"), True)
+    doc.getCurrentController().select(sel)
+    res = tool.execute(tctx, target="selection", content="<Client>")
+    assert res.get("status") == "ok", res
+    assert "<Client>" in body_paragraphs(text)[1].getString()
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    clear_bookmarks(doc)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Target word",
+        position="before",
+        content='<span id="bm1"></span>',
+    )
+    assert res.get("status") == "ok", res
+    assert doc.getBookmarks().hasByName("bm1")
 
 
 @native_test

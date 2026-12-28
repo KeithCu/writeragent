@@ -137,9 +137,9 @@ project does not turn it on for these tests.
   style). With Track Changes off, inline markup at the start of a paragraph (including
   an empty paragraph) also keeps direct `BreakType`, `PageDescName`, and
   `PageNumberOffset` values, while block inserts that add a paragraph still move them
-  onto the first added block. An insert whose content adds nothing (`<p></p>` or an
-  HTML comment) returns before import, so it does not split the host paragraph or add
-  an undo step.
+  onto the first added block. An insert before or after a paragraph, or at a caret
+  inside text, whose content adds nothing (`<p></p>` or an HTML comment) returns
+  before import, so it does not split the host paragraph or add an undo step.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

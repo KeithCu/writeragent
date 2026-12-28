@@ -2258,7 +2258,7 @@ def test_empty_insert_before_list_clause_adds_no_undo_uno(ctx, doc):
     list_id = before["ListId"]
     style = before["NumberingStyleName"]
 
-    for content in ("<p></p>", "<!-- empty -->"):
+    for content in ("<p></p>", "<!-- empty -->", "<!-- costs $$ -->"):
         undo_mgr.clear()
         res = tool.execute(
             tctx, target="search", old_content="Beta clause", position="before", content=content

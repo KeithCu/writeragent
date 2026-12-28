@@ -1851,6 +1851,16 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         ("  <!-- c -->  ", False),
         ("<p>Hello</p>", False),
         ('<span title="page-number"/>', False),
+        ("<Client>", False),
+        ("<PARTY A>", False),
+        ("<john@example.com>", False),
+        ("<p><Client></p>", False),
+        ("<b><Client></b>", False),
+        ('<span id="bm"></span>', False),
+        ('<p id="bm"></p>', False),
+        ('<h2 id="bm"></h2>', False),
+        ("<!-- costs $$ -->", True),
+        ("<!-- <br> -->", True),
     ],
 )
 def test_content_adds_nothing(content: str, adds_nothing: bool) -> None:
