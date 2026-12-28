@@ -2488,6 +2488,57 @@ def test_speak_local_reports_failure_and_falls_back_to_system(
         tts.stop_speech()
 
 
+def test_nothing_can_speak_shows_one_final_message() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None), \
+             patch("sys.platform", "linux"), \
+             patch("plugin.audio.tts_service.shutil.which", return_value=None):
+            tts._speak_local("kokoro", "Hello.", voice="af_sky", speed=1.0, on_status=statuses.append, utt=utt)
+        assert statuses == ["Couldn't read this aloud: no working speech program. See Settings → Speech."]
+    finally:
+        tts.stop_speech()
+
+
+def test_download_fallback_and_no_os_speech_shows_one_message() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    utt.note_download_failed("kokoro")
+    utt.note_os_fallback("Couldn't download Kokoro; using OS speech")
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None), \
+             patch("sys.platform", "linux"), \
+             patch("plugin.audio.tts_service.shutil.which", return_value=None):
+            tts._speak_local("kokoro", "Hello.", voice="af_sky", speed=1.0, on_status=statuses.append, utt=utt)
+        assert statuses == ["Couldn't read this aloud: no working speech program. See Settings → Speech."]
+    finally:
+        tts.stop_speech()
+
+
+def test_os_speech_success_still_reports_the_fallback() -> None:
+    statuses: list[str] = []
+    utt = tts._begin_utterance(on_status=statuses.append)
+    mock_proc = MagicMock()
+    mock_proc.communicate.return_value = ("", "")
+    mock_proc.returncode = 0
+    try:
+        with patch.object(tts, "configured_venv_python", return_value="/venv/bin/python"), \
+             patch.object(tts, "_prepare_kokoro_misaki", return_value=True), \
+             patch.object(tts, "_kokoro_audio_file", return_value=None), \
+             patch("sys.platform", "linux"), \
+             patch("plugin.audio.tts_service.shutil.which", side_effect=lambda cmd: "/usr/bin/espeak" if cmd == "espeak" else None), \
+             patch("plugin.audio.tts_service._popen_for_speech", return_value=mock_proc):
+            tts._speak_local("kokoro", "Hello.", voice="af_sky", speed=1.0, on_status=statuses.append, utt=utt)
+        assert statuses == ["Kokoro didn't work; using OS speech"]
+    finally:
+        tts.stop_speech()
+
+
 def test_tell_once_suppresses_ordinary_after_final() -> None:
     statuses: list[str] = []
     utt = tts._begin_utterance(on_status=statuses.append)

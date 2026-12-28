@@ -117,6 +117,8 @@ class Utterance:
         self._download_replaced: bool = False
         self._told: set[str] = set()
         self._final_told: bool = False
+        # Held until OS speech actually speaks, so a silent reply shows only the final line.
+        self._os_fallback: str | None = None
         self.closed: bool = False
 
     def tell_once(self, text: str, *, final: bool = False) -> None:
@@ -131,6 +133,27 @@ class Utterance:
                 self._final_told = True
             on_status = self.on_status
         notify_tts_status(text, on_status, final=final)
+
+    def note_os_fallback(self, text: str) -> None:
+        """Remember a fallback line until OS speech succeeds for this reply."""
+        with _speech_lock:
+            if self.closed or is_cancelled(self.scope) or self._final_told:
+                return
+            if self._os_fallback is None:
+                self._os_fallback = text
+
+    def tell_os_fallback(self) -> None:
+        """Show the remembered fallback line once OS speech has spoken."""
+        with _speech_lock:
+            text = self._os_fallback
+            self._os_fallback = None
+        if text:
+            self.tell_once(text)
+
+    def drop_os_fallback(self) -> None:
+        """Forget a fallback line when OS speech could not speak."""
+        with _speech_lock:
+            self._os_fallback = None
 
     def note_download_failed(self, key: str) -> None:
         with _speech_lock:
@@ -843,18 +866,18 @@ def _speak_spd_say(text: str, speed: float, cancel: SendCancellation) -> bool:
     return True
 
 
-def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
-    """Speak text using built-in OS speech synthesis utilities."""
+def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> bool:
+    """Speak text using built-in OS speech synthesis utilities. True when a command spoke."""
     cancel = utt.scope
     temp_txt: str | None = None
+    spoken = False
     try:
-        spoken = False
         had_utility = False
 
         if sys.platform in ("darwin", "win32"):
             temp_txt = _new_speech_temp(".txt", cancel)
             if temp_txt is None:
-                return
+                return False
             with open(temp_txt, "w", encoding="utf-8") as handle:
                 handle.write(text)
             had_utility = True
@@ -892,12 +915,22 @@ def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
         if not spoken and not is_cancelled(cancel):
             if not had_utility:
                 log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
+            utt.drop_os_fallback()
             utt.tell_once(
                 _("Couldn't read this aloud: no working speech program. See Settings → Speech."),
                 final=True,
             )
+        return spoken
     finally:
         _release_temp(temp_txt)
+
+
+def _speak_system_after_fallback(text: str, speed: float, utt: Utterance) -> None:
+    """Fall back to OS speech and show the pending fallback line only when that speech works."""
+    if _speak_system(text, speed=speed, utt=utt):
+        utt.tell_os_fallback()
+    else:
+        utt.drop_os_fallback()
 
 
 def _notify_kokoro_g2p_fallback(
@@ -1214,7 +1247,7 @@ def _kokoro_audio_file(
 
 
 def _note_engine_failed(utt: Utterance, provider: str) -> None:
-    """Stop retrying the local engine for this reply and inform the user once unless a download failure went unreplaced."""
+    """Stop retrying the local engine for this reply and remember the fallback line unless a download failure went unreplaced."""
     utt.engine_failed = True
     if utt.download_failed_without_replacement():
         return
@@ -1223,12 +1256,12 @@ def _note_engine_failed(utt: Utterance, provider: str) -> None:
         if provider == "kokoro"
         else _("Piper didn't work; using OS speech")
     )
-    utt.tell_once(msg)
+    utt.note_os_fallback(msg)
 
 
 def _tell_no_player(utt: Utterance) -> None:
-    """Report once that no audio player could play a synthesized clip."""
-    utt.tell_once(_("No audio player could play the voice; using OS speech"))
+    """Remember that no audio player could play a synthesized clip until OS speech works."""
+    utt.note_os_fallback(_("No audio player could play the voice; using OS speech"))
 
 
 def _wav_played_or_blocked(wav_path: str | None, utt: Utterance) -> bool:
@@ -1318,7 +1351,7 @@ def _speak_local(
     if not py_exe:
         _warn_no_venv(engine)
         _note_engine_failed(utt, provider)
-        _speak_system(text, speed=speed, utt=utt)
+        _speak_system_after_fallback(text, speed, utt)
         return
     if provider == "kokoro":
         lang = kokoro_g2p_lang(text, voice)
@@ -1340,7 +1373,7 @@ def _speak_local(
             )
         else:
             log.warning("Piper synthesis failed for voice %s; falling back to OS speech", voice)
-    _speak_system(text, speed=speed, utt=utt)
+    _speak_system_after_fallback(text, speed, utt)
 
 
 def _synthesize_sentence_clip(
@@ -1394,7 +1427,7 @@ def _play_ready_queue(
                 if not played and not is_cancelled(cancel):
                     if clip.path:
                         _tell_no_player(utt)
-                    _speak_system(clip.text, speed=speed, utt=utt)
+                    _speak_system_after_fallback(clip.text, speed, utt)
             finally:
                 _release_temp(clip.path)
     finally:

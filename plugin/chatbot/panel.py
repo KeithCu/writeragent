@@ -361,6 +361,7 @@ class SendButtonListener(BaseActionListener):
     _acp_backend: Any
     _acp_backend_id: str | None
     _acp_turn_session: Any
+    _mcp_off_notice_shown: bool
     _approval_event: Any
     slash_popup: Any
     _skip_agent_undo_after: bool
@@ -446,6 +447,7 @@ class SendButtonListener(BaseActionListener):
         self._acp_backend = None
         self._acp_backend_id = None
         self._acp_turn_session = None
+        self._mcp_off_notice_shown = False
         self._button_mnemonics: dict[str, str] = {}
         # Session I/O handles for the tool-loop interpreter (not FSM control state).
         # The queue, stripper, and document model live on ``_turn``.
@@ -1855,6 +1857,8 @@ class ClearButtonListener(BaseActionListener):
         # shows the Chat session, so identity is the check, not the mode name.
         if sl._acp_backend is not None and self.session is sl._acp_turn_session:
             sl._acp_backend.forget_session()
+        if self.session is sl.session:
+            sl._mcp_off_notice_shown = False
 
         greeting = self.greeting
         if not greeting:

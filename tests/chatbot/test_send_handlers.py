@@ -35,6 +35,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.cached_uno_services = None
         self._acp_backend = None
         self._acp_backend_id = None
+        self._mcp_off_notice_shown = False
         self.frame = None
         self.responses = []
         self.thinking_flags = []
@@ -134,7 +135,9 @@ def test_agent_backend_prompt_omits_mcp_when_server_stopped():
         patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
     ):
         notice_panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
-    assert any("MCP" in text for text in notice_panel.responses)
+        notice_panel._do_send_via_agent_backend("again", MagicMock(), "writer")
+    mcp_notices = [text for text in notice_panel.responses if "MCP" in text]
+    assert len(mcp_notices) == 1
 
     running_panel = DummyChatbotPanel()
     with (
@@ -687,6 +690,7 @@ def test_acp_approval_default_and_dead_turn():
             self.session = None
             self._acp_backend = None
             self._acp_backend_id = None
+            self._mcp_off_notice_shown = False
             self.ctx = mock.MagicMock()
             self.frame = mock.MagicMock()
         def _append_response(self, *args, **kwargs):
@@ -736,6 +740,7 @@ def test_acp_approval_auto_approve_when_configured():
             self.session = None
             self._acp_backend = None
             self._acp_backend_id = None
+            self._mcp_off_notice_shown = False
             self.ctx = mock.MagicMock()
             self.frame = mock.MagicMock()
         def _append_response(self, *args, **kwargs):
