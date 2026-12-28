@@ -10,7 +10,7 @@ from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.doc.undo import Undo
 from plugin.draw.bridge import _is_slide_sorter, _settle_view_switch
 from plugin.framework.errors import CalcError
-from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.framework.uno_context import create_property_value, enum_has_more, execute_dispatch
 from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, execute_calc_tool, native_writer_tool_context, with_native_doc
@@ -105,6 +105,19 @@ def _end_calc_cell_entry(doc):
     controller.select(sheet.getCellRangeByName("A1"))
 
 
+def _calc_cursor(controller):
+    """0-based (column, row) from getViewData (ScViewData::WriteUserData)."""
+    sheet = controller.getActiveSheet()
+    fields = str(controller.getViewData()).split(";")
+    field = fields[3 + int(sheet.getRangeAddress().Sheet)]
+    parts = field.replace("+", "/").split("/")
+    return int(parts[0]), int(parts[1])
+
+
+def _goto_cell(ctx, controller, address):
+    execute_dispatch(ctx, controller, ".uno:GoToCell", (create_property_value("ToPoint", address),))
+
+
 def _writer_paragraphs(doc):
     enum = doc.getText().createEnumeration()
     paragraphs = []
@@ -144,19 +157,37 @@ def test_document_undo_redo_refuse_while_user_types_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc")
+@with_native_doc("calc", hidden=False)
 def test_document_undo_keeps_calc_selection_uno(ctx, doc):
     """document_undo of a write to F9 leaves the user's B5 selection in place."""
     sheet = doc.getCurrentController().getActiveSheet()
     written = execute_calc_tool(doc, ctx, "write_range", {"range": ["F9"], "values": [["agent"]]})
     assert written.get("status") == "ok", written
     controller = doc.getCurrentController()
-    controller.select(sheet.getCellRangeByName("B5"))
+    _goto_cell(ctx, controller, "B5")
     undone = execute_calc_tool(doc, ctx, "document_undo", {})
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert sheet.getCellRangeByName("F9").getString() == ""
     addr = controller.getSelection().getRangeAddress()
     assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 4, 1, 4)
+    execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
+    assert _calc_cursor(controller) == (1, 5)
+
+
+@native_test
+@with_native_doc("calc", hidden=False)
+def test_document_undo_keeps_calc_range_cursor_uno(ctx, doc):
+    """document_undo leaves a B2:B6 fill cursor on B3, not the range start."""
+    controller = doc.getCurrentController()
+    _goto_cell(ctx, controller, "$B$2:$B$6")
+    execute_dispatch(ctx, controller, ".uno:JumpToNextCell")
+    written = execute_calc_tool(doc, ctx, "write_range", {"range": ["F9"], "values": [["agent"]]})
+    assert written.get("status") == "ok", written
+    undone = execute_calc_tool(doc, ctx, "document_undo", {})
+    assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
+    addr = controller.getSelection().getRangeAddress()
+    assert (addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow) == (1, 1, 1, 5)
+    assert _calc_cursor(controller) == (1, 2)
 
 
 @native_test

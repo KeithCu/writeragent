@@ -30,6 +30,7 @@ from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
+from plugin.framework.uno_context import create_property_value, execute_dispatch, get_ctx, supports_service
 from plugin.framework.uno_listeners import BaseStatusListener
 
 log = logging.getLogger(__name__)
@@ -106,8 +107,26 @@ def sheet_is_rtl(sheet: Any) -> bool:
     return sheet.TableLayout == 1
 
 
+def _calc_view_cursor(controller: Any, sheet: Any) -> tuple[int, int] | None:
+    """Return the 0-based ``(column, row)`` cursor on *sheet*, or None.
+
+    UNO has no cursor property. ``getViewData`` is ``ScViewData::WriteUserData``
+    (``sc/source/ui/view/viewdata.cxx``): semicolon fields, then one field per
+    sheet whose first two numbers are the cursor. The separator is ``/``, or
+    ``+`` once a row number is large.
+    """
+
+    def _read() -> tuple[int, int]:
+        fields = str(controller.getViewData()).split(";")
+        field = fields[3 + int(sheet.getRangeAddress().Sheet)]
+        parts = field.replace("+", "/").split("/")
+        return int(parts[0]), int(parts[1])
+
+    return uno_read(_read, None)
+
+
 class PreserveCalcView:
-    """Restore the controller's active sheet and selection when leaving the block.
+    """Restore the controller's active sheet, selection, and cursor when leaving the block.
 
     Implemented as a class rather than ``@contextmanager`` so pyuno exceptions
     propagating out of the body are never wrapped in ``RuntimeException``.
@@ -119,6 +138,7 @@ class PreserveCalcView:
     _controller: Any
     _sheet: Any
     _selection: Any
+    _cursor: tuple[int, int] | None
 
     def __init__(self, doc: Any, *, when: Callable[[], bool] | None = None) -> None:
         self._doc = doc
@@ -126,6 +146,7 @@ class PreserveCalcView:
         self._controller = None
         self._sheet = None
         self._selection = None
+        self._cursor = None
 
     def __enter__(self) -> PreserveCalcView:
         ctrl = uno_read(lambda: self._doc.getCurrentController(), None)
@@ -135,6 +156,8 @@ class PreserveCalcView:
             # getActiveSheet/getSelection; resolve the attributes inside the lambdas.
             self._sheet = uno_read(lambda: ctrl.getActiveSheet(), None)
             self._selection = uno_read(lambda: ctrl.getSelection(), None)
+            if self._sheet is not None:
+                self._cursor = _calc_view_cursor(ctrl, self._sheet)
         return self
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
@@ -148,7 +171,32 @@ class PreserveCalcView:
         if self._sheet is not None:
             best_effort(lambda: ctrl.setActiveSheet(self._sheet), "restore active sheet")
         if self._selection is not None:
-            best_effort(lambda: ctrl.select(self._selection), "restore selection")
+            best_effort(self._restore_selection, "restore selection")
+
+    def _restore_selection(self) -> None:
+        ctrl = self._controller
+        selection = self._selection
+        ctrl.select(selection)
+        # ``ScTabViewObj::select`` marks the range (``sc/source/ui/unoobj/viewuno.cxx``),
+        # so a plain cell comes back as a one-cell mark and Enter stays on that cell
+        # (``ScTabView::MoveCursorEnter``, ``sc/source/ui/view/tabview3.cxx``). An empty
+        # ``SheetCellRanges`` unmarks and leaves the cursor. A range restore puts the
+        # cursor on the range start; ``.uno:JumpToMark`` moves it and keeps the mark
+        # (``SID_JUMPTOMARK``, ``sc/source/ui/view/tabvwsh3.cxx``). Shape selections
+        # stay as ``select`` left them.
+        if supports_service(selection, "com.sun.star.sheet.SheetCell"):
+            ctrl.select(self._doc.createInstance("com.sun.star.sheet.SheetCellRanges"))
+        elif self._cursor is not None and (
+            supports_service(selection, "com.sun.star.sheet.SheetCellRange")
+            or supports_service(selection, "com.sun.star.sheet.SheetCellRanges")
+        ):
+            col, row = self._cursor
+            execute_dispatch(
+                get_ctx(),
+                ctrl,
+                ".uno:JumpToMark",
+                (create_property_value("Bookmark", format_address(col, row)),),
+            )
 
 
 class _FeatureEnabled(BaseStatusListener):
@@ -160,18 +208,45 @@ class _FeatureEnabled(BaseStatusListener):
         self.enabled = bool(Event.IsEnabled)
 
 
+def _calc_command_enabled(uno_ctx: Any, frame: Any, command: str) -> bool:
+    """True when *command* is enabled on *frame*.
+
+    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
+    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
+    calls ``QueryState`` and delivers ``statusChanged`` synchronously
+    (``sfx2/source/control/unoctitm.cxx``).
+    """
+    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
+    url.Complete = command
+    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.URLTransformer", uno_ctx
+    )
+    parsed, url = transformer.parseStrict(url)
+    if not parsed:
+        return False
+    dispatch = frame.queryDispatch(url, "", 0)
+    if dispatch is None:
+        return False
+    listener = _FeatureEnabled()
+    dispatch.addStatusListener(listener, url)
+    try:
+        return listener.enabled
+    finally:
+        dispatch.removeStatusListener(listener, url)
+
+
 def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
     """Raise for a step that would end the cell entry the user is typing.
 
     LibreOffice has no property for an open cell entry. ``.uno:InsertMode``
-    (``SID_ATTR_INSERT``) is enabled only while ``ScEditShell`` has an edit
-    view; ``ScEditShell::GetState`` disables every slot when
-    ``!rViewData.HasEditView`` (``sc/source/ui/view/editsh.cxx``).
-    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
-    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
-    calls ``QueryState`` and delivers ``statusChanged`` synchronously
-    (``sfx2/source/control/unoctitm.cxx``). No controller or no dispatch means
-    nobody is typing.
+    (``SID_ATTR_INSERT``) is enabled while ``ScEditShell`` has an edit view on
+    the active pane. Pointing into another frozen pane makes that pane active,
+    so ``InsertMode`` reads disabled while the formula is still open
+    (``ScEditShell::GetState``, ``sc/source/ui/view/editsh.cxx``). In formula
+    mode ``GetState`` disables every slot and re-enables ``SID_TOGGLE_REL``,
+    and ``SelectAll`` stays off. Typing is ``InsertMode`` on, or
+    ``ToggleRelative`` on while ``SelectAll`` is off. No controller or no
+    frame means nobody is typing.
     """
     ctrl = uno_read(lambda: doc.getCurrentController(), None)
     if ctrl is None:
@@ -180,24 +255,10 @@ def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
     if frame is None:
         return
 
-    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
-    url.Complete = ".uno:InsertMode"
-    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
-        "com.sun.star.util.URLTransformer", uno_ctx
+    typing = _calc_command_enabled(uno_ctx, frame, ".uno:InsertMode") or (
+        _calc_command_enabled(uno_ctx, frame, ".uno:ToggleRelative")
+        and not _calc_command_enabled(uno_ctx, frame, ".uno:SelectAll")
     )
-    parsed, url = transformer.parseStrict(url)
-    if not parsed:
-        return
-    dispatch = frame.queryDispatch(url, "", 0)
-    if dispatch is None:
-        return
-
-    listener = _FeatureEnabled()
-    dispatch.addStatusListener(listener, url)
-    try:
-        typing = listener.enabled
-    finally:
-        dispatch.removeStatusListener(listener, url)
     if typing:
         raise CalcError(
             _("The user is typing in a cell. Nothing was changed; try again in a moment."),

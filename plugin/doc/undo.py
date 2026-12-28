@@ -107,32 +107,28 @@ def _step_undo_manager(
     kwargs: dict[str, Any],
 ) -> dict[str, Any]:
     steps = _undo_steps(kwargs)
-    calc_doc = is_calc(ctx.doc)
-    preserve_calc_view: Any = None
-    if calc_doc:
+    guard: AbstractContextManager[Any] = nullcontext()
+    if is_calc(ctx.doc):
         # lazy: only Calc needs the cell-entry check and view restore.
         from plugin.calc.calc_utils import PreserveCalcView, refuse_while_user_types
 
-        preserve_calc_view = PreserveCalcView
         # Undo ends a cell entry and can crash LibreOffice 26.8. Call this before
         # the try: the except below returns make_tool_error(str(e)) and would drop
         # USER_IS_TYPING.
         refuse_while_user_types(ctx.ctx, ctx.doc)
+        # LibreOffice puts the cursor on the undone change; restore the user's cell.
+        guard = PreserveCalcView(ctx.doc)
     try:
         um = ctx.doc.getUndoManager()
         count = 0
         possible_fn = um.isRedoPossible if action_key == "redone" else um.isUndoPossible
         step_fn = um.redo if action_key == "redone" else um.undo
-        guard: AbstractContextManager[Any] = nullcontext()
         if is_impress(ctx.doc):
             # lazy: weight, only Impress needs the draw bridge.
             from plugin.draw.bridge import SlideSorterGuard
 
             tool = "document_redo" if action_key == "redone" else "document_undo"
             guard = SlideSorterGuard(ctx.doc, f"{tool}: could not restore the Slide Sorter page")
-        elif preserve_calc_view is not None:
-            # LibreOffice puts the cursor on the undone change; restore the user's cell.
-            guard = preserve_calc_view(ctx.doc)
         elif is_writer(ctx.doc):
             # LibreOffice puts the cursor on the undone change; restore the user's caret.
             guard = KeepViewSelection(ctx.doc.getCurrentController())

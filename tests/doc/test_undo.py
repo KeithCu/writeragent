@@ -292,10 +292,7 @@ def test_undo_without_undo_manager_reports_error():
     from types import SimpleNamespace
     from plugin.doc.undo import Undo
 
-    doc = MagicMock()
-    doc.supportsService.return_value = False
-    doc.getUndoManager.side_effect = AttributeError("no undo manager")
-    res = Undo().execute(SimpleNamespace(doc=doc))
+    res = Undo().execute(SimpleNamespace(doc=object()))
     assert res["status"] == "error"
     assert res["code"] == "TOOL_EXECUTION_ERROR"
 
