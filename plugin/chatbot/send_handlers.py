@@ -280,6 +280,13 @@ class SendHandlersMixin:
                 # here on the way out would drop the turn while chunks are
                 # still landing.
                 abort_turn(self._panel)
+                # A paint error ends the drain while the agent can still ask
+                # for permission. Cancelling this send answers that request
+                # and later ones, so the worker does not hold the LLM lane.
+                if handler_type == "agent" and status == "error":
+                    scope = self._panel._send_cancellation
+                    if scope is not None:
+                        scope.cancel()
                 if on_finished is not None:
                     on_finished()
 
@@ -455,6 +462,9 @@ class SendHandlersMixin:
         backend_id = normalize_backend_id(get_config("agent_backend.backend_id"))
         # normalize_backend_id always yields a known id; adapters are missing only when not installed.
         adapter = self._retained_agent_backend(backend_id)
+        # Clear compares this object with the transcript it wipes, so a Clear
+        # on Web Research or Librarian does not drop the Chat agent's session.
+        self._panel._acp_turn_session = turn_session
         if not adapter.is_available(self._panel.ctx):
             label = adapter.display_name or backend_id
             _handle_early_error(ValueError(_("[Agent backend '{0}' is not available. Check Settings (path, install).]").format(label)))
