@@ -209,6 +209,96 @@ def test_conditional_formatting_refused_on_protected_sheet_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("calc")
+def test_conditional_formatting_inline_refused_when_another_sheet_is_protected_uno(ctx, doc):
+    sheets = doc.getSheets()
+    open_sheet = sheets.getByIndex(0)
+    target = [f"{open_sheet.getName()}.E1:E3"]
+    sheets.insertNewByName("Locked", 1)
+    locked = sheets.getByName("Locked")
+    locked.protect("")
+    try:
+        res_color = _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": target, "operator": "GREATER", "formula1": "5", "bg_color": "#112233"},
+        )
+        assert res_color.get("status") == "error" and res_color.get("code") == "CELLS_PROTECTED", res_color
+        assert "Locked" in res_color.get("message", ""), res_color
+        assert "Good" in res_color.get("message", "") and "Bad" in res_color.get("message", ""), res_color
+        cell_styles = doc.getStyleFamilies().getByName("CellStyles")
+        assert not cell_styles.hasByName("WA CF bg #112233")
+
+        res_style = _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": target, "operator": "GREATER", "formula1": "5", "style": "Good"},
+        )
+        assert res_style.get("status") == "ok", res_style
+        rules = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": target}).get("rules", [])
+        assert len(rules) == 1 and rules[0].get("style") == "Good", rules
+    finally:
+        locked.unprotect("")
+        assert open_sheet.isProtected() is False
+
+
+@native_test
+@with_native_doc("calc")
+def test_conditional_formatting_inline_reuses_existing_style_when_another_sheet_is_protected_uno(ctx, doc):
+    sheets = doc.getSheets()
+    open_sheet = sheets.getByIndex(0)
+    open_name = str(open_sheet.getName())
+    sheets.insertNewByName("Locked", 1)
+    locked = sheets.getByName("Locked")
+    res_seed = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": [f"{open_name}.A1:A3"], "operator": "GREATER", "formula1": "5", "bg_color": "#112233"},
+    )
+    assert res_seed.get("status") == "ok", res_seed
+    assert res_seed.get("style") == "WA CF bg #112233"
+    locked.protect("")
+    try:
+        res_reuse = _execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": [f"{open_name}.B1:B3"], "operator": "GREATER", "formula1": "5", "bg_color": "#112233"},
+        )
+        assert res_reuse.get("status") == "ok", res_reuse
+        assert res_reuse.get("style") == "WA CF bg #112233"
+        assert res_reuse.get("style_created") is False
+        rules = _execute_calc_tool(doc, ctx, "conditional_formatting_list", {"range": [f"{open_name}.B1:B3"]}).get("rules", [])
+        assert len(rules) == 1, rules
+    finally:
+        locked.unprotect("")
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_inline_rewrites_empty_not_bold_style_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:A3").setDataArray(((1.0,), (2.0,), (3.0,)))
+    sheet.getCellRangeByName("A1:A3").CharWeight = FontWeight.BOLD
+    cell_styles = doc.getStyleFamilies().getByName("CellStyles")
+    empty = doc.createInstance("com.sun.star.style.CellStyle")
+    cell_styles.insertByName("WA CF not bold", empty)
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A1:A3"], "operator": "GREATER", "formula1": "0", "bold": False},
+    )
+    assert res.get("status") == "ok", res
+    st = cell_styles.getByName("WA CF not bold")
+    assert st.getPropertyState("CharWeight").value == "DIRECT_VALUE"
+
+
+@native_test
 def test_conditional_formatting_inline_clears_theme_colors_xlsx_uno(ctx):
     """Inline conditional formatting clears inherited Default theme colours so saved <dxfs> keeps RGB."""
     with tempfile.TemporaryDirectory() as tmp_dir:
