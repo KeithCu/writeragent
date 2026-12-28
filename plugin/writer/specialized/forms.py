@@ -40,6 +40,7 @@ from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
 from ..write_report import WriteReport, attach_write_report
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_shape_insert_undo, edit_with_property_undo, write_object_value
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
@@ -797,6 +798,10 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             return self._tool_error(f"Form generation failed: {e}")
 
     def _process_form_content(self, ctx: Any, content: str) -> dict[str, Any]:
+        with track_tool_undo(ctx.doc):
+            return self._process_form_content_body(ctx, content)
+
+    def _process_form_content_body(self, ctx: Any, content: str) -> dict[str, Any]:
         doc = ctx.doc
         parts = re.split(r"(\{FIELD:[^\}]+\})", content)
 

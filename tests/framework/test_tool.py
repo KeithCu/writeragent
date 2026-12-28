@@ -1841,6 +1841,12 @@ def test_execute_bypass_thread_guard_allows_background_thread() -> None:
         def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
+        def detects_mutation(self, arguments=None):
+            return False
+
+        def is_async(self):
+            return False
+
         def execute(self, ctx, **kwargs):
             calls.append("execute")
             return {"status": "ok"}
@@ -1889,6 +1895,9 @@ def _guard_probe_registry():
 
         def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
+
+        def detects_mutation(self, arguments=None):
+            return False
 
         def is_async(self):
             return False

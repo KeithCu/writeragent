@@ -1393,8 +1393,12 @@ def _make_history(direction: int) -> ObjAction:
         if not available:
             return None
         steps = min(rng.choice((1, 2, 3)), available)
+        args: dict[str, Any] = {"steps": steps}
+        if direction < 0:
+            # The harness checks undo mechanics, not ownership.
+            args["user_asked"] = True
         return Call(
-            args={"steps": steps},
+            args=args,
             allowed=Allow(),
             landed=lambda before, after: after["_state"][depth] == before["_state"][depth] - steps,
             history_steps=direction * steps,

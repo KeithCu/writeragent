@@ -46,7 +46,8 @@ from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
-from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
+from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call, tracks_tool_undo
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.specialized_catalog import InnerToolCall
 
 
@@ -187,7 +188,10 @@ class SmolToolAdapter(SmolTool):
                 _spec_log.debug("SmolToolAdapter executing sync tool '%s' on main thread", self.name)
                 # functools.partial keeps tool kwargs out of main.call's timeout/bound_scope
                 # parameters; execute_args / positional-only ctx on ToolBase.execute_safe avoid ctx collisions.
-                result = main.call(functools.partial(runner, *call_args, **call_kw))
+                call = functools.partial(runner, *call_args, **call_kw)
+                if tracks_tool_undo(tool, ctx, self.name, kwargs):
+                    call = track_tool_undo(ctx.doc)(call)
+                result = main.call(call)
             # Like ToolRegistry.execute: say which arguments were dropped instead of ignoring them silently.
             if prepared.ignored and isinstance(result, dict):
                 result.setdefault("ignored_parameters", prepared.ignored)

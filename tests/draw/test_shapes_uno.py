@@ -3574,7 +3574,7 @@ def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
     moved = upsert.execute(tctx, action="edit", page=0, name="ToMove", x=9000, y=6000)
     assert moved.get("status") == "ok", moved
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
 
     names = [settled_shape(page, i).Name for i in range(page.getCount())]
@@ -6036,7 +6036,7 @@ def test_impress_text_box_edit_keeps_autogrow_and_undo_uno(ctx, doc):
     assert shape.getPropertyValue("TextAutoGrowHeight") is True
     assert shape.getSize().Height > before_h, f"expected height > {before_h}, got {shape.getSize().Height}"
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getString() == "One line"
     assert shape.getSize().Height == before_h, f"expected Undo height {before_h}, got {shape.getSize().Height}"
@@ -6098,7 +6098,7 @@ def test_impress_text_box_edit_undo_keeps_min_height_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getPropertyValue("TextMinimumFrameHeight") == 100
     shape.setString("x")
@@ -6138,7 +6138,7 @@ def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     after_pos = shape.getPosition()
     assert (after_pos.X, after_pos.Y) == (before_pos.X, before_pos.Y), (

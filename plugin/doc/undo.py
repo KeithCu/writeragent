@@ -6,15 +6,17 @@
 """Undo/redo tools for all document types via XUndoManager.
 
 With review mode off, these tools are the agent's only way to roll back its own bad edit;
-otherwise only the user's Ctrl+Z can. The undo stack is SHARED with the user's manual edits,
-so the descriptions steer the model to undo only its own last action and to tell the user."""
+otherwise only the user's Ctrl+Z can. The undo stack is SHARED with the user's manual edits.
+``document_undo`` undoes only the agent's own steps unless ``user_asked`` is set; ``document_redo``
+still walks the shared redo list."""
 
 from __future__ import annotations
 
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.compound_undo import commit_or_rollback
+from plugin.doc.agent_undo import remember_tool_undo_after, tool_undo_record
+from plugin.doc.compound_undo import commit_or_rollback, undo_titles
 from plugin.doc.text_helpers import KeepViewSelection
 from plugin.framework.doc_type import is_calc, is_impress, is_writer
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, reraise_if_disposed
@@ -101,12 +103,41 @@ def _undo_steps(kwargs: dict[str, Any]) -> int:
     return max(1, min(kwargs.get("steps") or 1, 10))
 
 
+_UNDO_USER_EDIT = (
+    "The document changed after your last recorded edit, maybe by the user, so nothing was undone. "
+    "Fix your edit with another edit, or ask the user."
+)
+_UNDO_NO_OWN_STEPS = (
+    "None of the steps on the undo list are known to be yours, so nothing was undone. "
+    "Fix your edit with another edit, or ask the user."
+)
+
+
+def _own_undo_limit(ctx: ToolContext, requested: int) -> tuple[int, dict[str, Any] | None]:
+    """How many steps ``document_undo`` may take, or an UNDO_USER_EDIT error.
+
+    Undo goes on only when the current titles equal the remembered list, and
+    at most as many steps as are the agent's. A missing record uses a
+    different sentence from a title mismatch, so the model is not told the
+    user edited when no agent step is remembered.
+    """
+    record = tool_undo_record(ctx.doc)
+    current = undo_titles(ctx.doc)
+    if record is None or record[1] <= 0:
+        return 0, make_tool_error(_UNDO_NO_OWN_STEPS, code="UNDO_USER_EDIT")
+    if current is None or current != record[0]:
+        return 0, make_tool_error(_UNDO_USER_EDIT, code="UNDO_USER_EDIT")
+    return min(requested, record[1]), None
+
+
 def _step_undo_manager(
     ctx: ToolContext,
     action_key: str,
     kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    steps = _undo_steps(kwargs)
+    requested = _undo_steps(kwargs)
+    steps = requested
+    own_undo = action_key == "undone" and not kwargs.get("user_asked")
     guard: AbstractContextManager[Any] = nullcontext()
     if is_calc(ctx.doc):
         # lazy: only Calc needs the cell-entry check and view restore.
@@ -118,6 +149,10 @@ def _step_undo_manager(
         refuse_while_user_types(ctx.ctx, ctx.doc)
         # LibreOffice puts the cursor on the undone change; restore the user's cell.
         guard = PreserveCalcView(ctx.doc)
+    if own_undo:
+        steps, refused = _own_undo_limit(ctx, requested)
+        if refused is not None:
+            return refused
     try:
         um = ctx.doc.getUndoManager()
         count = 0
@@ -139,6 +174,8 @@ def _step_undo_manager(
                 if action_key == "undone" and is_resolve_undo_title(um.getCurrentUndoActionTitle()):
                     # Undoing a Reject would put a rejected agent change back as pending. tracking_manage
                     # dispatches the native command too, so its own resolve carries the same title.
+                    if own_undo and count:
+                        remember_tool_undo_after(ctx.doc, count)
                     return make_tool_error(
                         "The next undo step is an Accept or Reject of a tracked change (the user's, or one "
                         "made through tracking_manage), so it was not undone. Ask the user before changing "
@@ -148,9 +185,28 @@ def _step_undo_manager(
                     )
                 step_fn()
                 count += 1
-        return {"status": "ok", action_key: count, "can_undo": um.isUndoPossible(), "can_redo": um.isRedoPossible()}
+        if own_undo:
+            remember_tool_undo_after(ctx.doc, count)
+        elif action_key == "redone" and count:
+            # Redo puts steps back that this record no longer owns, so the next
+            # undo must not treat the restored list as the agent's.
+            remember_tool_undo_after(ctx.doc, None)
+        result: dict[str, Any] = {
+            "status": "ok",
+            action_key: count,
+            "can_undo": um.isUndoPossible(),
+            "can_redo": um.isRedoPossible(),
+        }
+        if own_undo and steps < requested:
+            result["message"] = (
+                f"Undid {count} step(s); only {steps} of the requested {requested} "
+                "were your edits."
+            )
+        return result
     except Exception as e:
         reraise_if_disposed(e)
+        if own_undo:
+            remember_tool_undo_after(ctx.doc, None)
         return make_tool_error(str(e))
 
 
@@ -159,12 +215,21 @@ class Undo(ToolBase):
 
     name: str | None = "document_undo"
     description: str = (
-        "Undo the last change(s) in the document (all document types). CAUTION: the undo stack "
-        "interleaves YOUR edits with the user's own edits — call this only immediately after an "
-        "edit of yours went wrong, undo exactly the steps you caused, and tell the user what you "
-        "undid. Result reports undone plus can_undo/can_redo."
+        "Undo the last change(s) you made in the document (all document types). Only your own "
+        "edits are undone; if the user changed the document afterwards, nothing is undone unless "
+        "user_asked is true. Result reports undone plus can_undo/can_redo."
     )
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."}}, "required": []}
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."},
+            "user_asked": {
+                "type": "boolean",
+                "description": "Set to true only when the user asked to undo their own change.",
+            },
+        },
+        "required": [],
+    }
     uno_services: list[str] | None = None
     is_mutation: bool | None = True
     _action_key: str = "undone"
@@ -178,8 +243,8 @@ class Redo(Undo):
 
     name: str | None = "document_redo"
     description: str = (
-        "Redo the last undone change(s) in the document (all document types). Same caution as "
-        "document_undo: the stack is shared with the user's edits — redo only what you yourself just "
+        "Redo the last undone change(s) in the document (all document types). The redo list is "
+        "emptied by any later edit, including the user's — redo only what you yourself just "
         "undid, and tell the user."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"steps": {"type": "integer", "description": "Number of steps to redo (default: 1)."}}, "required": []}
