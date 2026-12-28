@@ -10,7 +10,7 @@ This is the fuzzer for edits in Writer, Calc, Impress and Draw. It makes changes
 | `undo` | Is it one undo step, and does Undo bring the old document back? |
 | `refused` | If the tool said no, did it leave the document alone and give a specific error code? |
 
-The round trips of [Word files](word-files-round-trip.md) and [Excel files](excel-files-round-trip.md) are the simpler relative: they write the same content back, so nothing at all may change. [Compute fuzzing](compute-fuzzing.md) covers the compute service, which has no document.
+The round trips of [Word files](word-files-round-trip.md) and [Excel files](excel-files-round-trip.md) are the simpler relative: they write the same content back, so nothing at all may change. [Compute fuzzing](compute-fuzzing.md) covers the compute service, which has no document. [Chat and script editor fuzzing](chat-and-editor-fuzzing.md) covers the sidebar and the script window.
 
 ## How it works
 

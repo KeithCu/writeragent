@@ -2,7 +2,7 @@
 
 This is the fuzzer for the [compute service](../../compute_service/README.md), the server that runs `=PY()` cells. It does many things to the service at the same time, in thousands of different orders, and checks that every sheet still ends up right.
 
-[Document fuzzing](document-fuzzing.md) needs luck only for *what* it does. Here the bugs are in the *when*: a reset that lands between two cells, a worker that dies while a sheet is being recalculated, a row deleted while its result is on the way. So most of these tests don't leave the order to the operating system. They choose it, and a seed brings the same order back. One recalculation of a sheet is a *pass* in the code and in the names below.
+[Document fuzzing](document-fuzzing.md) needs luck only for *what* it does. Here the bugs are in the *when*: a reset that lands between two cells, a worker that dies while a sheet is being recalculated, a row deleted while its result is on the way. So most of these tests don't leave the order to the operating system. They choose it, and a seed brings the same order back. One recalculation of a sheet is a *pass* in the code and in the names below. [Chat and script editor fuzzing](chat-and-editor-fuzzing.md) uses the same scheduler for the sidebar, the main-thread queue and the script window.
 
 | Part | What it does | Service |
 |---|---|---|
