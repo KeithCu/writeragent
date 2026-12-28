@@ -12,6 +12,9 @@ from typing import Any
 
 import uno  # noqa: F401
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontUnderline import SINGLE
+from com.sun.star.style.CaseMap import SMALLCAPS
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -1122,3 +1125,131 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert body.getString() == "New", repr(body.getString())
     undo_mgr.undo()
     assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]
+
+
+_OWN_LOOK = {
+    "CharFontName": "DejaVu Sans",
+    "CharHeight": 15.0,
+    "CharColor": 0xFF0000,
+    "CharHighlight": 0xFFFF00,
+    "CharCaseMap": SMALLCAPS,
+    "CharUnderline": SINGLE,
+    "CharPosture": ITALIC,
+}
+
+
+def _apply_own_look(rng: Any) -> None:
+    for name, value in _OWN_LOOK.items():
+        rng.setPropertyValue(name, value)
+
+
+def _word_look(doc: Any, word: str) -> dict[str, Any]:
+    rng = find_first(doc, word)
+    assert rng is not None, word
+    return {name: rng.getPropertyValue(name) for name in (*_OWN_LOOK, "CharWeight")}
+
+
+def _assert_kept_look(look: dict[str, Any], *, bold: bool, label: str) -> None:
+    assert look["CharFontName"] == "DejaVu Sans", f"{label}: {look}"
+    assert float(look["CharHeight"]) == 15.0, f"{label}: {look}"
+    assert int(look["CharColor"]) == 0xFF0000, f"{label}: {look}"
+    assert int(look["CharHighlight"]) == 0xFFFF00, f"{label}: {look}"
+    assert int(look["CharCaseMap"]) == SMALLCAPS, f"{label}: {look}"
+    assert int(look["CharUnderline"]) == SINGLE, f"{label}: {look}"
+    assert look["CharPosture"] == ITALIC, f"{label}: {look}"
+    if bold:
+        assert float(look["CharWeight"]) >= 150.0, f"{label}: {look}"
+    else:
+        assert float(look["CharWeight"]) == 100.0, f"{label}: {look}"
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_keeps_deleted_word_look_uno(ctx: Any, doc: Any) -> None:
+    """Bolding a formatted word keeps its underline, italic, colour, size, font, highlight and small caps."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+    text = doc.getText()
+
+    def _seed(paragraph: str, span: str) -> None:
+        reset_body(doc, ctx, paragraph)
+        rng = find_first(doc, span)
+        assert rng is not None, span
+        _apply_own_look(rng)
+        undo_mgr.clear()
+
+    # A word that is a run of its own, then the first and last word of a longer run.
+    for paragraph, span, word in (
+        ("Amount due: $500 today", "$500", "$500"),
+        ("Amount due: five hundred today", "five hundred", "five"),
+        ("Amount due: five hundred today", "five hundred", "hundred"),
+    ):
+        label = f"{span}/{word}"
+        _seed(paragraph, span)
+        before_amount = _word_look(doc, "Amount")
+        res = tool.execute(tctx, target="search", old_content=word, content=f"<b>{word}</b>")
+        assert res.get("status") == "ok", f"{label}: {res}"
+        assert text.getString() == paragraph, f"{label}: {text.getString()!r}"
+        _assert_kept_look(_word_look(doc, word), bold=True, label=label)
+        after_amount = _word_look(doc, "Amount")
+        assert after_amount["CharWeight"] == before_amount["CharWeight"], f"{label}: {after_amount}"
+        assert int(after_amount["CharColor"]) == int(before_amount["CharColor"]), f"{label}: {after_amount}"
+        assert int(after_amount["CharUnderline"]) == int(before_amount["CharUnderline"]), f"{label}: {after_amount}"
+        undo_mgr.undo()
+        assert text.getString() == paragraph, f"{label} undo: {text.getString()!r}"
+        _assert_kept_look(_word_look(doc, word), bold=False, label=f"{label} undo")
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: Any, doc: Any) -> None:
+    """HTML old_content does not restore bold; new HTML colour and weight win; a plain neighbour stays plain."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    reset_body(doc, ctx, "say two now")
+    two = find_first(doc, "two")
+    two.setPropertyValue("CharWeight", 150.0)
+    res = tool.execute(tctx, target="search", old_content="<b>two</b>", content="<i>two</i>")
+    assert res.get("status") == "ok", res
+    look = _word_look(doc, "two")
+    assert look["CharPosture"] == ITALIC, look
+    assert float(look["CharWeight"]) == 100.0, look
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="color:#0000ff">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    assert int(find_first(doc, "$500").getPropertyValue("CharColor")) == 0x0000FF
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharWeight", 150.0)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="font-weight:normal">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    assert float(find_first(doc, "$500").getPropertyValue("CharWeight")) == 100.0
+
+    reset_body(doc, ctx, "plain red next")
+    red = find_first(doc, "red")
+    red.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="plain", content="<b>plain</b>")
+    assert res.get("status") == "ok", res
+    plain = find_first(doc, "plain")
+    assert float(plain.getPropertyValue("CharWeight")) >= 150.0
+    assert int(plain.getPropertyValue("CharColor")) != 0xFF0000
+    assert text.getString() == "plain red next"
+    assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
+    assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0

@@ -1355,10 +1355,10 @@ def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """Direct ``Char*`` properties shared across every text run in *rng*, plus start language.
 
-    Uses the same intersection rule as ``_surviving_neighbor_char_props`` for inline
-    replaces that delete an entire paragraph (leaving no surviving neighbour to sample):
-    paragraph-wide overrides like direct Calibri 11 survive, while run-local bold or
-    italic covering only part of the deleted text is dropped.
+    Uses the same intersection rule as ``_surviving_neighbor_char_props``. Inline
+    replaces start the new text from this shared look of the deleted range, so a
+    word that is its own run keeps its underline, colour, size and font. Run-local
+    bold or italic covering only part of the deleted text is dropped.
     """
     span = enumerable_range(rng)
     shared: dict[str, Any] | None = None
@@ -1405,6 +1405,48 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
     for k, v in language_at_start(cursor).items():
         shared.setdefault(k, v)
     return _drop_orphan_color_flags(shared)
+
+
+# Direct look that belongs to the replaced run. Font, size, colour, highlight,
+# background, shading and small caps always come from the deleted text. Bold,
+# italic, underline and strikethrough come from it only when old_content was plain.
+_DELETED_OWN_LOOK = (
+    "CharFont",
+    "CharHeight",
+    "CharColor",
+    "CharBack",
+    "CharHighlight",
+    "CharCaseMap",
+    "CharComplexColor",
+    "CharTransparence",
+    "CharShading",
+)
+_DELETED_EMPHASIS_LOOK = (
+    "CharUnderline",
+    "CharWordMode",
+    "CharWeight",
+    "CharPosture",
+    "CharStrikeout",
+)
+
+
+def keep_deleted_inline_char_props(
+    neighbor_keep: Mapping[str, Any],
+    deleted_keep: Mapping[str, Any],
+    *,
+    keep_emphasis: bool,
+) -> dict[str, Any]:
+    """Neighbour look, with the deleted range's own character look written over it.
+
+    Properties the new HTML sets stay on the imported runs; this dict is only
+    applied where the import left a property at its default. *keep_emphasis*
+    is false when ``old_content`` had HTML tags, so ``<b>two</b>`` to
+    ``<i>two</i>`` stays italic rather than bold-italic.
+    """
+    prefixes = _DELETED_OWN_LOOK + (_DELETED_EMPHASIS_LOOK if keep_emphasis else ())
+    kept = {k: v for k, v in neighbor_keep.items() if not k.startswith(prefixes)}
+    kept.update({k: v for k, v in deleted_keep.items() if k.startswith(prefixes)})
+    return kept
 
 
 def _char_style_fonts(model: Any, style_name: str, names: Sequence[str]) -> set[str]:
@@ -1494,9 +1536,12 @@ class IsolateInlineImportCursor:
     cursor expands to the surrounding word or URL (``SwDoc::ResetAttrs``,
     ``sw/source/core/doc/docfmt.cxx:280-325``), so a 2-char non-collapsed selection is reset
     to the surviving neighbour's direct look instead, applied to un-overridden imported runs,
-    and both markers are removed afterward. When the deletion emptied the whole paragraph,
-    *deleted_keep* supplies the uniform direct look captured before clearing and no markers
-    are inserted. Implemented as a class rather than ``@contextmanager`` because generator
+    and both markers are removed afterward. *deleted_keep* is the uniform direct look of
+    the deleted range: a partial-paragraph replace writes its own character look over the
+    neighbour intersection, and a deletion that emptied the whole paragraph uses it alone
+    with no markers. *keep_deleted_emphasis* is false when ``old_content`` had HTML tags,
+    so bold, italic, underline and strikethrough then stay with the neighbour rule.
+    Implemented as a class rather than ``@contextmanager`` because generator
     context managers rewrite PyUNO exceptions via ``exc.__traceback__``
     (``docs/framework/exception-policy.md``, enforced by
     ``test_no_generator_contextmanager_in_uno_packages``).
@@ -1509,11 +1554,13 @@ class IsolateInlineImportCursor:
         cursor: Any,
         *,
         deleted_keep: Mapping[str, Any] | None = None,
+        keep_deleted_emphasis: bool = True,
     ) -> None:
         self._model = model
         self._text_obj = text_obj
         self._cursor = cursor
         self._deleted_keep = deleted_keep
+        self._keep_deleted_emphasis = keep_deleted_emphasis
         self._mode = "noop"
         self._keep: Mapping[str, Any] = {}
         self._left_anchor: Any = None
@@ -1537,6 +1584,12 @@ class IsolateInlineImportCursor:
             return self
         self._mode = "bracket"
         self._keep = _surviving_neighbor_char_props(self._text_obj, self._cursor)
+        if self._deleted_keep is not None:
+            self._keep = keep_deleted_inline_char_props(
+                self._keep,
+                self._deleted_keep,
+                keep_emphasis=self._keep_deleted_emphasis,
+            )
         self._left_anchor = insert_start_anchor(self._text_obj, self._cursor)
         self._text_obj.insertString(self._cursor, "\u200b\u200b", False)
         span = self._text_obj.createTextCursorByRange(self._cursor.getEnd())

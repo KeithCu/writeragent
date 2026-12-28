@@ -396,6 +396,9 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
+    # True when the search needle itself had HTML tags, so the HTML replace
+    # does not restore the deleted run's bold, italic, underline or strikeout.
+    old_content_has_markup: bool = False
     # How many soft hyphens old_content starts / ends with; search itself ignores them.
     soft_hyphen_lead: int = 0
     soft_hyphen_trail: int = 0
@@ -1237,6 +1240,7 @@ class ApplyDocumentContent(ToolBase):
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
+                       old_content_has_markup: bool = False,
                        value_cells: list[tuple[Any, CellValueBackup]] | None = None,
                        refresh: TableFormulaRefresh | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
@@ -1313,6 +1317,7 @@ class ApplyDocumentContent(ToolBase):
                     content,
                     ctx.ctx,
                     break_error_code=break_error_code,
+                    old_content_has_markup=old_content_has_markup,
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
@@ -1967,6 +1972,7 @@ class ApplyDocumentContent(ToolBase):
             override=override,
             anchor=anchor,
             old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
+            old_content_has_markup=bool(old_raw) and html_import.content_has_markup(old_raw),
         )
 
     def _dispatch_edit(
@@ -2039,7 +2045,8 @@ class ApplyDocumentContent(ToolBase):
                             content=params.content, ctx=ctx,
                             track_reviewable=params.track_reviewable, override=params.override, batch=True,
                             plain=params.plain, report=report, old_text=params.old_text,
-                            has_table=params.has_table, value_cells=value_cells,
+                            has_table=params.has_table, old_content_has_markup=params.old_content_has_markup,
+                            value_cells=value_cells,
                             refresh=refresh)
                         link_reports.extend(reports)
                         count += 1
@@ -2473,7 +2480,8 @@ class ApplyDocumentContent(ToolBase):
                 old_text=params.old_text,
                 fix_outline=params.anchor is None,
                 break_error_code="OBJECT_IN_ANCHOR_RANGE" if params.anchor is not None else "OBJECT_IN_REPLACE_RANGE",
-                has_table=params.has_table)
+                has_table=params.has_table,
+                old_content_has_markup=params.old_content_has_markup)
         if params.anchor is not None:
             resp = build_search_replace_response(
                 1,
