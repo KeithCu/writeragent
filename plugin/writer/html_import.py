@@ -1930,7 +1930,8 @@ def _capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
     ``RES_BREAK`` and ``RES_PAGEDESC`` items (``BREAK_CHECK_PROPS``) are captured even for an
     empty paragraph, which an empty import such as ``<p></p>`` (or the empty paragraph opened
     for a bold-start target) would otherwise lose; keep, split, and numbering attributes are
-    captured only for non-empty paragraphs.
+    captured only for non-empty paragraphs because a block insert fills an empty target, so its
+    first block should keep them.
     """
     if (
         not cursor.isStartOfParagraph()
@@ -1976,12 +1977,14 @@ def _restore_split_start_attrs(
     value the imported content brought itself is left alone.
 
     Direct break and page-style properties (``BREAK_CHECK_PROPS``) are restored on the target
-    paragraph only when no block was added before *tail* (inline markup or an empty import such
-    as ``<p></p>``), because a block insert that adds a paragraph moves the break onto the first
-    added block.
+    paragraph only when no paragraph was added before *tail* (inline markup or an empty import
+    such as ``<p></p>``), because an insert that adds a paragraph moves the break onto the first
+    added paragraph.
     """
-    added_block = text_obj.compareRegionStarts(first, tail.getStart()) != 0
-    if clear_first and added_block:
+    span = text_obj.createTextCursorByRange(first.getStart())
+    span.gotoRange(tail.getStart(), True)
+    added_paragraph = not within_one_paragraph(span)
+    if clear_first and added_paragraph:
         first_para = paragraph_at(text_obj, first)
         if first_para is not None:
             for name in _SPLIT_KEEP_PROPS:
@@ -2021,7 +2024,7 @@ def _restore_split_start_attrs(
         for name in _SPLIT_KEEP_PROPS:
             if name in saved:
                 tail_para.setPropertyValue(name, saved[name])
-        if not added_block:
+        if not added_paragraph:
             breaks = {name: saved[name] for name in BREAK_CHECK_PROPS if name in saved}
             if breaks:
                 set_para_props(tail_para, breaks)
@@ -2689,6 +2692,8 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     split_saved = _capture_split_start_attrs(model, cursor)
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
+    if split_saved:
+        _restore_split_start_attrs(model, text, cursor, tail, split_saved, clear_first=False)
     if text.compareRegionStarts(cursor.getStart(), tail.getStart()) != 0:
         # A range mark collapsed into an emptied paragraph (e.g. the window selection
         # KeepViewSelection holds) or a floating picture added by the import makes
@@ -2705,8 +2710,6 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
                     model=model,
                     first_imported=cursor,
                 )
-    if split_saved:
-        _restore_split_start_attrs(model, text, tail, tail, split_saved, clear_first=False)
     inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):

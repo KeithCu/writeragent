@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for HTML import ruby write (apply_content)."""
 
+import base64
 import http.server
 import os
 import re
@@ -8783,6 +8784,30 @@ def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any
         assert [p.getString() for p in after] == ["Before", "Intro", "Target", "After"]
         assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE
         assert after[2].getPropertyValue("BreakType") == BREAK_NONE
+
+    # Inline markup that LibreOffice splits into its own paragraph (floated image or anchor)
+    # moves PAGE_BEFORE onto the new paragraph without duplicating it on the target.
+    png_b64 = base64.b64encode(Path(logo_32_path()).read_bytes()).decode("ascii")
+    for label, html, expected_texts in (
+        (
+            "floated_img",
+            f'<img src="data:image/png;base64,{png_b64}" align="left">',
+            ["Before", "", "Target", "After"],
+        ),
+        (
+            "anchor_leadin",
+            '<a name="x"></a><b>x</b> ',
+            ["Before", "x", " Target", "After"],
+        ),
+    ):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=html)
+        assert res["status"] == "ok", (label, res)
+        after = body_paragraphs(text)
+        assert [p.getString() for p in after] == expected_texts, label
+        assert after[1].getPropertyValue("BreakType") == PAGE_BEFORE, label
+        assert after[2].getPropertyValue("BreakType") == BREAK_NONE, label
 
 
 @native_test
