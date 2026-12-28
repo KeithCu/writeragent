@@ -341,6 +341,13 @@ def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], 
         return record_write(doc, uno_ctx, apply)
 
 
+def _with_zeroed_totals(exc: ToolExecutionError, zeroed: list[str]) -> ToolExecutionError:
+    """*exc* with the *zeroed* Word-total warnings added to its message, or *exc* itself when there are none."""
+    if not zeroed:
+        return exc
+    return ToolExecutionError("%s %s" % (exc.message, " ".join(zeroed)), code=exc.code, details=exc.details)
+
+
 def _hosted_in_band(table: Any, axis_arg: str, idx: int) -> list[str]:
     """Nested table names hosted in the row/column about to be deleted.
 
@@ -1132,14 +1139,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 except (RollbackFailedError, UndoContextLeakError):
                     raise
                 except ToolExecutionError as exc:
-                    zeroed = warnings_after_refused_band_delete(formula_state)
-                    if zeroed:
-                        raise ToolExecutionError(
-                            "%s %s" % (exc.message, " ".join(zeroed)),
-                            code=exc.code,
-                            details=exc.details,
-                        ) from exc
-                    raise
+                    raise _with_zeroed_totals(exc, warnings_after_refused_band_delete(formula_state))
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1231,9 +1231,10 @@ class TableMergeCells(ToolWriterTableBase):
         # are never recorded as tracked changes; this is not wrapped in record_write.
         # mergeRange returns False on a DDE table or an old-model table whose block LibreOffice rejects.
         # Bind writes other tables' formulas, so group that with the merge as one Ctrl+Z step.
+        rewrote = False
         try:
             with UndoStepOrRollback(ctx.doc, _("WriterAgent: Merge cells")):
-                bind_other_table_formulas(ctx.doc, name)
+                rewrote = bind_other_table_formulas(ctx.doc, name)
                 if not (cursor.gotoCellByName(last, True) and cursor.mergeRange()):
                     raise ToolExecutionError(
                         "LibreOffice could not merge %s:%s in table '%s'. "
@@ -1241,7 +1242,8 @@ class TableMergeCells(ToolWriterTableBase):
                         % (first, last, name)
                     )
         except ToolExecutionError as exc:
-            return format_error_payload(exc)
+            # Refresh only after a formula write: a refresh turns Word currency totals into 0 by itself.
+            return format_error_payload(_with_zeroed_totals(exc, zero_guard.warnings(refresh=rewrote)))
         # After mergeRange the cursor sits on the merged box, so getRangeName() is its name.
         result = _writer_grid_ok(table, name, merged_cell=str(cursor.getRangeName()))
         flag_untracked(
@@ -1312,8 +1314,11 @@ class TableSplitCell(ToolWriterTableBase):
         # records the new rows and Reject All removes them; SwTable::SplitCol (tblrwcl.cxx) records
         # nothing. A legacy old-model table splits rows through OldSplitRow (tblrwcl.cxx), which also
         # records nothing, but UNO does not expose the table model, so such a split is reported tracked.
+        rewrote = False
+
         def _split() -> None:
-            bind_other_table_formulas(ctx.doc, name)
+            nonlocal rewrote
+            rewrote = bind_other_table_formulas(ctx.doc, name)
             if not cursor.splitRange(parts - 1, direction == "rows"):
                 raise ToolExecutionError(
                     "LibreOffice could not split cell %s in table '%s'. "
@@ -1324,7 +1329,8 @@ class TableSplitCell(ToolWriterTableBase):
         try:
             _split_unused, recorded = record_write(ctx.doc, resolve_uno_context(ctx), _split)
         except ToolExecutionError as exc:
-            return format_error_payload(exc)
+            # Refresh only after a formula write: a refresh turns Word currency totals into 0 by itself.
+            return format_error_payload(_with_zeroed_totals(exc, zero_guard.warnings(refresh=rewrote)))
         result = _writer_grid_ok(table, name, cell=cell_name, direction=direction, parts=parts)
         if recorded and direction == "rows":
             flag_tracked(result)

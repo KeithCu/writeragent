@@ -3,7 +3,12 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO tests for Writer table grid and parent-nesting helpers."""
+import os
+import tempfile
+
+import uno
 from plugin.doc.text_helpers import held_redlines, normalize_linebreaks
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.tables import (
@@ -843,3 +848,61 @@ def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
     assert covered_protected is False, covered_protected
     assert res_mp["status"] == "ok", res_mp
     assert rows_mp == 4, rows_mp
+
+
+_DDE_TABLE_FODT = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+    ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+    ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"'
+    ' office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">'
+    '<office:body><office:text><text:p>Lead</text:p><table:table table:name="Src">'
+    '<office:dde-source office:name="lnk" office:dde-application="soffice" office:dde-topic="none.ods"'
+    ' office:dde-item="Sheet1.A1:B3" office:automatic-update="false"/>'
+    '<table:table-column table:number-columns-repeated="2"/>'
+    + '<table:table-row><table:table-cell><text:p>10</text:p></table:table-cell>'
+      '<table:table-cell><text:p>20</text:p></table:table-cell></table:table-row>' * 3
+    + '</table:table><text:p>End</text:p></office:text></office:body></office:document>'
+)
+
+
+@native_test(nightly=True)
+def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
+    """LibreOffice refuses to merge, split, or delete a row of a DDE table; the error names a Word total the formula write zeroed, and nothing is refreshed when no formula was written."""
+    fd, path = tempfile.mkstemp(suffix=".fodt")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(_DDE_TABLE_FODT)
+    try:
+        doc = get_desktop(ctx).loadComponentFromURL(
+            uno.systemPathToFileUrl(path), "_blank", 0, (create_property_value("Hidden", True),)
+        )
+    finally:
+        os.unlink(path)
+    try:
+        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+        ops = (
+            ("Merge", lambda: TableMergeCells().execute(tool_ctx, name="Src", cell_range="A1:B1")),
+            ("Split", lambda: TableSplitCell().execute(tool_ctx, name="Src", cell="A1", direction="rows", parts=2)),
+            ("Delete", lambda: ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="Src", index=0)),
+        )
+
+        def _refuse(name, op, native_formula, auto_update):
+            doc.createInstance("com.sun.star.document.Settings").FieldAutoUpdate = auto_update
+            totals = insert_named_table(doc, name, 4, 2, {"B2": "USD 1,200.00", "B3": "USD 300.50"})
+            if native_formula:
+                totals.getCellByName("A4").setFormula("sum <Src.B1:B3>")
+            _insert_table_formula_field(doc, totals, "B4", "sum (<B2:B3>)", "$1,500.50")
+            return op(), totals.getCellByName("B4").getString()
+
+        # No formula refers to Src yet, so a refusal must not refresh fields.
+        for label, op in ops:
+            res, shown = run_on_vcl_main(ctx, lambda: _refuse("Plain" + label, op, False, True))
+            assert res["status"] == "error" and "now 0" not in res["message"], (label, res)
+            assert shown == "$1,500.50", (label, shown)
+
+        for label, op in ops:
+            res, shown = run_on_vcl_main(ctx, lambda: _refuse("Mixed" + label, op, True, False))
+            assert res["status"] == "error" and shown == "0", (label, res, shown)
+            assert "Mixed" + label in res["message"] and "$1,500.50" in res["message"], (label, res)
+    finally:
+        doc.close(True)

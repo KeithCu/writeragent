@@ -725,11 +725,12 @@ def test_bind_other_table_formulas_rewrites_only_referring_native_cells() -> Non
         [],
         field_auto_update=False,
     )
-    bind_other_table_formulas(doc, "Src")
+    assert bind_other_table_formulas(doc, "Src") is True
     assert other_set_calls == ["sum <Src.B2:B4>"]
     assert src_set_calls == []
     assert unrelated_set_calls == []
     fields.refresh.assert_not_called()
+    assert bind_other_table_formulas(doc, "Nobody") is False
 
 
 def test_protected_merge_covers_band_detects_covered_protected_row() -> None:

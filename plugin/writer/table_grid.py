@@ -1037,7 +1037,7 @@ def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
             yield table_name, cell_name, cell, formula, True, field
 
 
-def bind_other_table_formulas(doc: Any, edited_table: str) -> None:
+def bind_other_table_formulas(doc: Any, edited_table: str) -> bool:
     """Write other tables' native formulas that refer to *edited_table* back via ``setFormula``.
 
     ``SwDoc::InsertRow``, ``InsertCol``, ``DeleteRowCol``, ``MergeTable``, and
@@ -1056,6 +1056,9 @@ def bind_other_table_formulas(doc: Any, edited_table: str) -> None:
     off: ``setFormula`` recalculates that table, and when the total's shown text
     is out of date ``ChgTextToNum`` erases it and inserts the new one as a
     tracked insertion (``sw/source/core/table/swtable.cxx``).
+    Returns True when a formula was written. ``setFormula`` marks fields dirty and
+    Undo does not restore a Word total it turned into 0, so a caller whose edit
+    LibreOffice then refuses still has to report the zeroed totals.
     """
     rewritten: list[tuple[str, str, str]] = []
     for table_name, cell_name, _cell, formula, word_field, _field in _iter_formulas_referring_to(doc, edited_table):
@@ -1065,6 +1068,7 @@ def bind_other_table_formulas(doc: Any, edited_table: str) -> None:
     if rewritten:
         with record_changes(doc, False):
             _write_native_formulas(doc, rewritten)
+    return bool(rewritten)
 
 
 def _write_native_formulas(doc: Any, formulas: list[tuple[str, str, str]]) -> None:
