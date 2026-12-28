@@ -646,13 +646,38 @@ def test_store_script_reports_user_script_error():
             "[Doc] foo",
             "x",
             attach_to_document=False,
-            dialog_title="t",
             doc_success_msg="%s",
             user_success_msg="%s",
         )
 
     assert ret is False
     mock_set_text.assert_called_once_with(lbl_ctrl, err_msg)
+
+
+def test_store_script_overwrite_no_saves_nothing():
+    inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
+    inst._ctx = MagicMock()
+    inst._doc = None
+    inst._dlg = MagicMock()
+
+    with (
+        patch.object(ui, "get_user_scripts", return_value={"Mine": "x"}),
+        patch.object(ui, "product_display_name", return_value="LibrePy"),
+        patch.object(ui, "ask_yes_no", return_value=False) as mock_ask,
+        patch.object(ui, "save_user_script") as mock_save,
+    ):
+        ret = inst._store_script(
+            "Mine",
+            "y",
+            attach_to_document=False,
+            doc_success_msg="%s",
+            user_success_msg="%s",
+        )
+
+    assert ret is False
+    mock_save.assert_not_called()
+    mock_ask.assert_called_once()
+    assert mock_ask.call_args.args[1] == "LibrePy"
 
 
 def _setup_dialog_and_listeners(doc=None, code="result = 1"):

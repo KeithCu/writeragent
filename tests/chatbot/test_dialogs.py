@@ -46,6 +46,8 @@ def test_ask_yes_no_returns_true_only_for_yes():
         assert ask_yes_no(ctx, "LibrePy", "Delete the script Mine?") is True
         box.execute.return_value = 3
         assert ask_yes_no(ctx, "LibrePy", "Delete the script Mine?") is False
+        box.execute.return_value = 1
+        assert ask_yes_no(ctx, "LibrePy", "Delete the script Mine?") is False
 
     title = ctx.getServiceManager.return_value.createInstanceWithContext.return_value.createMessageBox.call_args[0][3]
     assert title == "LibrePy"
@@ -56,7 +58,7 @@ def test_dialog_labels_have_no_backslash_n():
     import xml.etree.ElementTree as ET
 
     dialogs = Path(__file__).resolve().parents[2] / "extension" / "Dialogs"
-    for path in sorted(dialogs.glob("*.xdl")):
+    for path in sorted(dialogs.glob("*.xdl*")):
         root = ET.parse(path).getroot()
         for elem in root.iter():
             for attr, value in elem.attrib.items():

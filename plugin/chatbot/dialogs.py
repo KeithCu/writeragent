@@ -199,7 +199,7 @@ def ask_yes_no(ctx: Any, title: str, message: str) -> bool:
         if window is None:
             return False
         result = _execute_message_box(ctx, window, _BOX_QUERYBOX, _BOX_BUTTONS_YES_NO, title, message)
-        return result in (_BOX_RESULT_OK, _BOX_RESULT_YES)
+        return result == _BOX_RESULT_YES
     except Exception:
         log.exception("Yes/No dialog failed")
         return False

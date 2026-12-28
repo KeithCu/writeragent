@@ -39,7 +39,6 @@ from plugin.chatbot.dialogs import (
     load_writeragent_dialog_detail,
     msgbox,
     set_control_text,
-    show_approval_dialog,
 )
 from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
@@ -325,7 +324,6 @@ class NativePythonScriptDialog:
         code: str,
         *,
         attach_to_document: bool,
-        dialog_title: str,
         doc_success_msg: str,
         user_success_msg: str,
     ) -> bool:
@@ -345,7 +343,7 @@ class NativePythonScriptDialog:
             prompt = _("A script named '{0}' already exists in My Scripts. Overwrite?").format(name)
             display = name
             success = user_success_msg % name
-        if exists and not show_approval_dialog(ctx, prompt, dialog_title):
+        if exists and not ask_yes_no(ctx, product_display_name(ctx), prompt):
             return False
         if attach_to_document and doc is not None:
             err = save_document_script(doc, name, code)
@@ -490,7 +488,6 @@ class NativePythonScriptDialog:
                     name,
                     t,
                     attach_to_document=attach_to_document,
-                    dialog_title=_("Save Script As"),
                     doc_success_msg=_("Script '%s' saved to this document."),
                     user_success_msg=_("Script '%s' saved to My Scripts."),
                 )
@@ -545,7 +542,6 @@ class NativePythonScriptDialog:
                     name,
                     starter_code,
                     attach_to_document=attach_to_document,
-                    dialog_title=_("New Script"),
                     doc_success_msg=_("Script '%s' created in this document."),
                     user_success_msg=_("Script '%s' created in My Scripts."),
                 ):

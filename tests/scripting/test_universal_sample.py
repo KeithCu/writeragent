@@ -159,3 +159,14 @@ def test_librepy_keeps_user_edited_universal_sample(monkeypatch):
     custom = 'print("my own script")'
     config = config_schema.validate({"saved_python_scripts": {"Universal Sample": custom}})
     assert config["saved_python_scripts"]["Universal Sample"] == custom
+
+
+def test_writeragent_replaces_unedited_librepy_universal_sample():
+    from plugin.framework.config_schema import (
+        validate,
+        _DEFAULT_PYTHON_SCRIPTS,
+        _LIBREPY_UNIVERSAL_SAMPLE,
+    )
+
+    config = validate({"saved_python_scripts": {"Universal Sample": _LIBREPY_UNIVERSAL_SAMPLE}})
+    assert config["saved_python_scripts"]["Universal Sample"] == _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]

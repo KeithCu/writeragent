@@ -277,8 +277,9 @@ _DEFAULT_PYTHON_SCRIPTS = {
 }
 
 # LibrePy omits WriterAgent document tools and may have no NumPy, so its first
-# sample uses only the standard library. Writer and Calc insert the table;
-# Draw and Impress cannot insert a plain result, so the same rows are printed.
+# sample uses only the standard library. Writer and Calc insert the table.
+# Draw and Impress cannot insert a plain result, so the same rows are printed:
+# the built-in dialog shows those rows, and Monaco shows how many lines were printed.
 _LIBREPY_UNIVERSAL_SAMPLE = textwrap.dedent("""\
     # A few numbers and their squares.
     result = [["n", "square"]]
@@ -289,7 +290,10 @@ _LIBREPY_UNIVERSAL_SAMPLE = textwrap.dedent("""\
 
 
 def _librepy_bundle() -> bool:
-    """True when this tree is the LibrePy OXT (``writeragent_api`` is omitted)."""
+    """True when ``writeragent_api`` is omitted, which is LibrePy and also LibreHarper.
+
+    LibreHarper never shows the scripts.
+    """
     return not os.path.isfile(os.path.join(get_plugin_dir(), "scripting", "writeragent_api.py"))
 
 
@@ -299,6 +303,7 @@ def default_python_scripts() -> dict[str, str]:
     if _librepy_bundle():
         scripts["Universal Sample"] = _LIBREPY_UNIVERSAL_SAMPLE
     return scripts
+
 
 # Shipped Universal Sample used these tokens; replace the whole script, not a
 # substring patch, so Monaco shows the one-line-call version.
@@ -569,8 +574,10 @@ def validate(data: dict[str, Any]) -> dict[str, Any]:
             curr = saved_scripts["Universal Sample"]
             if any(marker in curr for marker in _LEGACY_UNIVERSAL_SAMPLE_MARKERS):
                 saved_scripts["Universal Sample"] = shipped_sample
-            elif _librepy_bundle() and curr == _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]:
-                # LibrePy replaces the WriterAgent Universal Sample while the stored text is still that sample.
+            elif curr in (_DEFAULT_PYTHON_SCRIPTS["Universal Sample"], _LIBREPY_UNIVERSAL_SAMPLE):
+                # LibrePy and WriterAgent share writeragent.json, and WriterAgent's
+                # sample cannot run in LibrePy, so an unedited sample from either
+                # product becomes this product's own.
                 saved_scripts["Universal Sample"] = shipped_sample
 
     # 5. Endpoint normalization
