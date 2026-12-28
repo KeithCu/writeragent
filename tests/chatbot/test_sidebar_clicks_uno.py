@@ -450,8 +450,8 @@ def _write_state(state_file: Path | None, payload: dict[str, Any]) -> None:
     os.replace(tmp, state_file)
 
 
-def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], bool, float, Path | None]:
-    """Run one deterministic click session. Returns ``(problems, hung, elapsed_s, fail_path)``."""
+def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], bool]:
+    """Run one deterministic click session. Returns ``(problems, hung)``."""
     global _calc_doc, _calc_controls, _writer_controls
     assert _session is not None
     assert _writer_doc is not None and _writer_controls is not None
@@ -685,7 +685,7 @@ def _run_one_session(ctx: Any, seed: int, out_dir: Path) -> tuple[list[str], boo
             f"OK ({elapsed:.1f}s)",
             flush=True,
         )
-    return problems, hung, elapsed, fail_path
+    return problems, hung
 
 
 @setup
@@ -747,7 +747,7 @@ def test_sidebar_clicks(ctx: Any) -> None:
     seed = int(seed_raw) if seed_raw else random.SystemRandom().randrange(1, 2**31)
 
     if state_file is None:
-        problems, _hung, _elapsed, _fail_path = _run_one_session(ctx, seed, out_dir)
+        problems, _hung = _run_one_session(ctx, seed, out_dir)
         assert not problems, f"seed={seed} failed: {problems}"
         return
 
@@ -760,7 +760,6 @@ def test_sidebar_clicks(ctx: Any) -> None:
     sessions_run = 0
     sessions_failed = 0
     tries_done = start_try
-    needs_restart = False
 
     while True:
         if replay_tries > 0:
@@ -774,35 +773,27 @@ def test_sidebar_clicks(ctx: Any) -> None:
             {
                 "status": "running",
                 "seed": current_seed,
-                "tries_done": tries_done,
                 "sessions_run": sessions_run,
                 "sessions_failed": sessions_failed,
                 "debug_log_offset": _debug_log_size(),
-                "needs_restart": False,
-                "next_seed": current_seed if replay_tries > 0 else current_seed + 1,
             },
         )
-        problems, hung, _elapsed, fail_path = _run_one_session(ctx, current_seed, out_dir)
+        problems, hung = _run_one_session(ctx, current_seed, out_dir)
         sessions_run += 1
         tries_done += 1
         if problems:
             sessions_failed += 1
-        next_seed = current_seed if replay_tries > 0 else current_seed + 1
-        needs_restart = hung
         _write_state(
             state_file,
             {
                 "status": "done_session",
                 "seed": current_seed,
-                "tries_done": tries_done,
                 "sessions_run": sessions_run,
                 "sessions_failed": sessions_failed,
                 "last_problems": problems,
-                "last_fail_path": str(fail_path) if fail_path else None,
-                "needs_restart": needs_restart,
-                "next_seed": next_seed,
             },
         )
-        if needs_restart:
+        if hung:
             break
-        current_seed = next_seed
+        if replay_tries == 0:
+            current_seed += 1

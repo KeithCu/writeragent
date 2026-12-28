@@ -374,6 +374,19 @@ def test_clear_and_closed_calc_handled_cleanly() -> None:
     }
     assert check_session(closed_calc) == []
 
+    for field, leaked_value in (
+        ("stored_rows", [{"role": "system", "content": "Calc system prompt"}, {"role": "user", "content": "Q-C1"}]),
+        ("shown_text", "You: Q-C1"),
+        ("doc_text", "E-C1-0-0"),
+    ):
+        leaked = copy.deepcopy(closed_calc)
+        leaked["final_state"]["C"][field] = leaked_value
+        problems = check_session(leaked)
+        assert any(
+            "check4(C)" in p and "replacement holds word(s) of the closed document" in p
+            for p in problems
+        ), f"expected check4(C) closed-doc leak for {field}, got {problems}"
+
 
 def test_check2_detects_question_that_never_reached_model() -> None:
     rec = _good_record()

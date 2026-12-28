@@ -34,7 +34,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.lo_kill import kill as kill_pids, office_pids  # noqa: E402
-from scripts.lo_paths import find as find_lo_bin  # noqa: E402
+from scripts.lo_paths import find_lo_python  # noqa: E402
 from scripts.lo_profile import seed_tree  # noqa: E402
 
 DEFAULT_OUT_DIR = Path("build/sidebar-fuzz")
@@ -141,12 +141,13 @@ def _prepare_isolated_profile(home_dir: Path, repo_root: Path) -> Path:
 def capture_screenshot(dest: Path) -> str | None:
     """Capture the current X11 root window to *dest*, returning its path or None."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.which("import") is not None:
-        proc = subprocess.run(["import", "-window", "root", str(dest)], check=False, timeout=15)
-        if proc.returncode == 0 and dest.is_file():
-            return str(dest)
-    if shutil.which("scrot") is not None:
-        proc = subprocess.run(["scrot", str(dest)], check=False, timeout=15)
+    for cmd in (["import", "-window", "root", str(dest)], ["scrot", str(dest)]):
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            proc = subprocess.run(cmd, check=False, timeout=15)
+        except subprocess.TimeoutExpired:
+            continue
         if proc.returncode == 0 and dest.is_file():
             return str(dest)
     return None
@@ -213,7 +214,7 @@ def _run_runner_batch(
     replay_tries: int,
     tries_done: int,
     session_timeout: float,
-) -> tuple[int | None, bool, list[str]]:
+) -> tuple[int, bool, list[str]]:
     """Run one LibreOffice testing_runner batch until it exits or a session hangs.
 
     Reads the stdout pipe unbuffered with ``os.read`` after ``select`` so
@@ -285,33 +286,34 @@ def _run_runner_batch(
                         break
                     _consume_line(bytes(buf[:nl]))
                     del buf[: nl + 1]
-            else:
-                if proc.poll() is not None:
-                    if buf:
-                        _consume_line(bytes(buf))
-                        buf.clear()
-                    break
-                if time.monotonic() - last_activity > session_timeout:
-                    timed_out = True
-                    # Kill the whole runner process group so lo_paths.py's child
-                    # testing_runner process does not outlive the wrapper; soffice
-                    # runs in its own session so the hung window stays up for screenshot.
+            elif proc.poll() is not None:
+                if buf:
+                    _consume_line(bytes(buf))
+                    buf.clear()
+                break
+            if time.monotonic() - last_activity > session_timeout:
+                timed_out = True
+                # Kill the whole runner process group so lo_paths.py's child
+                # testing_runner process does not outlive the wrapper; soffice
+                # runs in its own session so the hung window stays up for screenshot.
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
                     try:
-                        os.killpg(proc.pid, signal.SIGTERM)
+                        os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                        proc.wait(timeout=5)
-                    break
+                    proc.wait(timeout=5)
+                break
     finally:
         proc.stdout.close()
-    return proc.poll(), timed_out, list(tail)
+    # Wait for the exit status rather than polling: EOF on the pipe often
+    # arrives before the child is reaped, so poll() can still return None.
+    return proc.wait(), timed_out, list(tail)
 
 
 def _run_in_xvfb(args: argparse.Namespace) -> int:
@@ -365,26 +367,17 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                 session_timeout=SESSION_HANG_TIMEOUT_SEC,
             )
             state = _read_state(state_file)
-            status = state.get("status")
+            # "done_session" means every started session finished; "running" means one was cut short.
+            finished = state.get("status") == "done_session"
+            batch_run = int(state.get("sessions_run") or 0)
+            batch_fail = int(state.get("sessions_failed") or 0)
 
-            if status == "done_session":
-                _stop_home_office(home_dir)
-                batch_run = int(state.get("sessions_run") or 0)
-                batch_fail = int(state.get("sessions_failed") or 0)
-                total_run += batch_run
-                total_failed += batch_fail
-                tries_done = int(state.get("tries_done") or (tries_done + batch_run))
-                current_seed = int(state.get("next_seed") or (current_seed if replay_tries > 0 else current_seed + 1))
-                if not state.get("needs_restart") and (replay_tries > 0 and tries_done >= replay_tries):
-                    break
-                if not state.get("needs_restart") and replay_tries == 0 and time.time() >= deadline:
-                    break
-            else:
+            if not finished or timed_out or exit_code != 0:
                 # Take the screenshot before stopping soffice so a hung window is captured.
                 failed_seed = int(state.get("seed") or current_seed)
                 debug_offset = int(state.get("debug_log_offset") or 0)
                 reason = (
-                    f"session hung for >{SESSION_HANG_TIMEOUT_SEC:.0f}s (LibreOffice restarted)"
+                    f"runner hung for >{SESSION_HANG_TIMEOUT_SEC:.0f}s (LibreOffice restarted)"
                     if timed_out
                     else f"test runner exited unexpectedly (exit={exit_code})"
                 )
@@ -397,19 +390,21 @@ def _run_in_xvfb(args: argparse.Namespace) -> int:
                     record=None,
                     runner_tail=runner_tail,
                 )
-                _stop_home_office(home_dir)
                 print(f"SIDEBAR_FUZZ seed={failed_seed} CRASH/HANG ({reason}) -> {fail_path}", flush=True)
-                # Preserve sessions already completed earlier in this batch before counting the crash.
-                batch_run = int(state.get("sessions_run") or 0)
-                batch_fail = int(state.get("sessions_failed") or 0)
-                total_run += batch_run + 1
-                total_failed += batch_fail + 1
-                if state.get("tries_done") is not None:
-                    tries_done = int(state["tries_done"]) + 1
-                else:
-                    tries_done += batch_run + 1
-                if replay_tries == 0:
-                    current_seed = failed_seed + 1
+                if not finished:
+                    batch_run += 1
+                    batch_fail += 1
+                elif not state["last_problems"]:
+                    # The last session passed but LibreOffice failed right after it. A last
+                    # session that already failed is in sessions_failed.
+                    batch_fail += 1
+            _stop_home_office(home_dir)
+
+            total_run += batch_run
+            total_failed += batch_fail
+            tries_done += batch_run
+            if replay_tries == 0:
+                current_seed += batch_run
     finally:
         _stop_home_office(home_dir)
         state_file.unlink(missing_ok=True)
@@ -458,7 +453,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_missing_tools_message(missing), file=sys.stderr)
         return 1
 
-    lo_python = args.lo_python or str(find_lo_bin("lo-python") or "")
+    lo_python = args.lo_python or str(find_lo_python() or "")
     if not lo_python:
         print("sidebar-fuzz: LibreOffice Python not found (pass --lo-python or install LibreOffice)", file=sys.stderr)
         return 1

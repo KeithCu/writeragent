@@ -585,7 +585,9 @@ def _check_no_cross_doc_leaks(
     final_state: dict[str, dict[str, Any]],
     problems: list[str],
 ) -> None:
-    """Check 4: neither document, chat, nor request holds a word of the other document's."""
+    """Check 4: neither document, chat, nor request holds a word of the other document's,
+    and a replacement opened after closing a document holds none of the closed document's words.
+    """
     for doc in ("W", "C"):
         other = "C" if doc == "W" else "W"
         other_re = DOC_WORD_RE[other]
@@ -602,6 +604,16 @@ def _check_no_cross_doc_leaks(
                 if row_hits:
                     problems.append(f"check4({doc}): stored chat contains {other} word(s): {row_hits[:5]}")
                     break
+            if state.get("closed"):
+                own_re = DOC_WORD_RE[doc]
+                closed_hits = own_re.findall(str(state.get("doc_text") or ""))
+                closed_hits.extend(own_re.findall(str(state.get("shown_text") or "")))
+                for row in state.get("stored_rows") or []:
+                    closed_hits.extend(own_re.findall(_message_text(row.get("content"))))
+                if closed_hits:
+                    problems.append(
+                        f"check4({doc}): replacement holds word(s) of the closed document: {closed_hits[:5]}"
+                    )
 
     for idx, req in enumerate(requests):
         doc = str(req.get("doc") or "")

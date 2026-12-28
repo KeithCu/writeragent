@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -18,6 +19,17 @@ from typing import Any
 import pytest
 
 from scripts import sidebar_fuzz as sf
+
+
+class _FakeWM:
+    def terminate(self) -> None:
+        pass
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+    def kill(self) -> None:
+        pass
 
 
 def test_missing_tools_and_one_line_install_message() -> None:
@@ -62,16 +74,6 @@ def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
     events: list[str] = []
     batch_starts: list[int] = []
 
-    class _FakeWM:
-        def terminate(self) -> None:
-            pass
-
-        def wait(self, timeout: float | None = None) -> int:
-            return 0
-
-        def kill(self) -> None:
-            pass
-
     monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: _FakeWM())
     monkeypatch.setattr(sf.time, "sleep", lambda _s: None)
     monkeypatch.setattr(sf, "_stop_home_office", lambda _home: events.append("stop"))
@@ -94,12 +96,9 @@ def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
                     {
                         "status": "running",
                         "seed": seed,
-                        "tries_done": tries_done + 4,
                         "sessions_run": 4,
                         "sessions_failed": 2,
                         "debug_log_offset": 0,
-                        "needs_restart": False,
-                        "next_seed": seed,
                     }
                 ),
                 encoding="utf-8",
@@ -111,11 +110,9 @@ def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
                 {
                     "status": "done_session",
                     "seed": seed,
-                    "tries_done": replay_tries,
                     "sessions_run": remaining,
                     "sessions_failed": 0,
-                    "needs_restart": False,
-                    "next_seed": seed,
+                    "last_problems": [],
                 }
             ),
             encoding="utf-8",
@@ -145,6 +142,143 @@ def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
     data = json.loads(artifacts[0].read_text(encoding="utf-8"))
     assert "test runner exited unexpectedly (exit=1)" in data["problems"][0]
     assert data["runner_tail"] == ["Traceback (most recent call last):", "RuntimeError: calibration failed"]
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "timed_out", "last_problems", "sessions_failed", "expected_out", "expected_rc", "expected_artifacts"),
+    [
+        (0, False, [], 0, "0/2 failed", 0, 0),
+        (1, False, [], 0, "1/2 failed", 1, 1),
+        (-15, True, [], 0, "1/2 failed", 1, 1),
+        (1, False, ["check1(C): hung"], 1, "1/2 failed", 1, 1),
+    ],
+)
+def test_run_in_xvfb_counts_post_session_crash_or_hang(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    exit_code: int,
+    timed_out: bool,
+    last_problems: list[str],
+    sessions_failed: int,
+    expected_out: str,
+    expected_rc: int,
+    expected_artifacts: int,
+) -> None:
+    monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: _FakeWM())
+    monkeypatch.setattr(sf.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sf, "_stop_home_office", lambda _home: None)
+    monkeypatch.setattr(sf, "capture_screenshot", lambda _dest: None)
+
+    def fake_batch(*, state_file: Path, seed: int, **_kw: Any) -> tuple[int, bool, list[str]]:
+        state_file.write_text(
+            json.dumps(
+                {
+                    "status": "done_session",
+                    "seed": seed,
+                    "sessions_run": 2,
+                    "sessions_failed": sessions_failed,
+                    "last_problems": last_problems,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return exit_code, timed_out, []
+
+    monkeypatch.setattr(sf, "_run_runner_batch", fake_batch)
+    args = argparse.Namespace(
+        out_dir=tmp_path,
+        replay=7,
+        replay_tries=2,
+        seed=None,
+        minutes=1.0,
+        lo_python="x",
+    )
+    rc = sf._run_in_xvfb(args)
+    out = capsys.readouterr().out
+
+    assert rc == expected_rc
+    assert expected_out in out
+    assert len(list(tmp_path.glob("fail-seed-7-*.json"))) == expected_artifacts
+
+
+def test_run_runner_batch_waits_for_exit_status_after_eof(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+    fake_proc = SimpleNamespace(
+        pid=999999,
+        stdout=os.fdopen(r_fd, "rb"),
+        poll=lambda: None,
+        wait=lambda timeout=None: 0,
+    )
+    monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    code, timed_out, _tail = sf._run_runner_batch(
+        lo_python="py",
+        env={},
+        out_dir=tmp_path,
+        state_file=tmp_path / "state.json",
+        seed=1,
+        deadline=sf.time.time() + 60,
+        replay_tries=0,
+        tries_done=0,
+        session_timeout=10.0,
+    )
+    assert code == 0
+    assert timed_out is False
+
+
+def test_run_runner_batch_enforces_inactivity_limit_while_printing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, b"soffice warning: noisy stderr\n")
+    os.close(w_fd)
+    fake_proc = SimpleNamespace(
+        pid=999999,
+        stdout=os.fdopen(r_fd, "rb"),
+        poll=lambda: None,
+        wait=lambda timeout=None: -15,
+    )
+    monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: fake_proc)
+    monkeypatch.setattr(sf.select, "select", lambda rlist, _w, _e, _t: (rlist, [], []))
+    monkeypatch.setattr(sf.os, "killpg", lambda _pid, _sig: None)
+    _code, timed_out, tail = sf._run_runner_batch(
+        lo_python="py",
+        env={},
+        out_dir=tmp_path,
+        state_file=tmp_path / "state.json",
+        seed=1,
+        deadline=sf.time.time() + 60,
+        replay_tries=0,
+        tries_done=0,
+        session_timeout=-1.0,
+    )
+    assert timed_out is True
+    assert "soffice warning: noisy stderr" in tail
+
+
+def test_save_failure_artifact_writes_json_when_screenshot_times_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sf.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def raise_timeout(cmd: list[str], **_kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd, 15)
+
+    monkeypatch.setattr(sf.subprocess, "run", raise_timeout)
+    json_path = sf.save_failure_artifact(
+        tmp_path,
+        seed=99,
+        actions=[],
+        problems=["runner hung"],
+        debug_log="",
+        record=None,
+    )
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    assert data["problems"] == ["runner hung"]
+    assert data["screenshot"] is None
 
 
 def test_run_runner_batch_flushes_multiline_chunk_immediately(
@@ -260,6 +394,15 @@ def test_main_prints_one_line_when_tools_missing(monkeypatch: pytest.MonkeyPatch
     lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.strip()]
     assert len(lines) == 1
     assert "xvfb-run" in lines[0] and "xdotool" in lines[0]
+
+
+def test_main_reports_missing_lo_python(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sf.sys, "platform", "linux")
+    monkeypatch.setattr(sf, "missing_tools", lambda: [])
+    monkeypatch.setattr(sf, "find_lo_python", lambda: None)
+    rc = sf.main([])
+    assert rc == 1
+    assert "LibreOffice Python not found" in capsys.readouterr().err
 
 
 def test_main_rejects_non_linux(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

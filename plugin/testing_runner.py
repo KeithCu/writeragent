@@ -1162,11 +1162,7 @@ def _select_shard_paths(rel_paths: list[str], shard: int) -> list[str]:
 def _filter_names_uno_file(filters: Sequence[str], filename: str) -> bool:
     """True when a CLI filter explicitly names *filename* or its stem."""
     stem = Path(filename).stem
-    for token in filters:
-        norm = token.replace("\\", "/")
-        if filename in norm or stem in norm:
-            return True
-    return False
+    return any(stem in token for token in filters)
 
 
 def discover_uno_files(
