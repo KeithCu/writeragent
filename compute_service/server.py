@@ -871,6 +871,12 @@ def _handle_execute(
     # Resolved per request (shutdown can replace the pool); after validation so a bad request does not start workers.
     run_execute = get_execute()
     result_payload = run_execute(code=code, data_json=parts.data_json, session_id=session_id, init_script=init_script, req_id=req_id, deadline=admission.deadline, calc_settings=parts.calc_settings)
+    alarm_sec = result_payload.pop("alarm_sec", None)
+    budget = admission.deadline.budget_sec
+    # Collabora keeps a 200 as the cell's result. With session_reset the 200 stays: coolwsd passes that
+    # flag on only from a 200, and it makes every cell run again anyway.
+    if alarm_sec is not None and alarm_sec < budget and result_payload.get("code") == ec.EXECUTION_TIMEOUT and not result_payload.get("session_reset"):
+        return _error(start_response, ec.TIMEOUT_AFTER_QUEUE, f"The compute service was busy: this cell waited {budget - alarm_sec:.0f} s and had only {alarm_sec} s left to run.", req_id=req_id)
     return _send_execution_result(start_response, result_payload, req_id)
 
 

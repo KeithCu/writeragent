@@ -358,7 +358,9 @@ class FormulaProcessPool(BaseProcessPool):
         if expect_namespace:
             payload["expect_namespace"] = True
         host_timeout = child_alarm + HOST_IPC_READ_GRACE_SEC
-        return leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
+        result = leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
+        result["alarm_sec"] = child_alarm
+        return result
 
     def _finalize_session(
         self,

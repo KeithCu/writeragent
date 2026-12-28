@@ -17,6 +17,9 @@ def _code(name: str, status: str) -> str:
     return name
 
 
+# 504: the cell started late because of the queue and ran out of time. A later try may work.
+TIMEOUT_AFTER_QUEUE = _code("TIMEOUT_AFTER_QUEUE", "504 Gateway Timeout")
+
 # 200: route default (execute/vision 200, reset 500 via error_status).
 EXECUTION_TIMEOUT = _code("EXECUTION_TIMEOUT", "200 OK")
 REQUEST_NOT_SERIALIZABLE = _code("REQUEST_NOT_SERIALIZABLE", "200 OK")
