@@ -840,3 +840,36 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
         assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
         grp_a_fmt.addNew.assert_not_called()
         grp_b_fmt.addNew.assert_not_called()
+
+
+def test_conditional_formatting_add_leaves_partial_special_format():
+    """A data bar that covers more than the add range must stay in place."""
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    ctx = SimpleNamespace(doc=doc)
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = True
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = _cf_addr(1, 2, 1, 3)  # B3:B4
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    bar = MagicMock()
+    bar.ID = 1
+    bar.getCount.return_value = 1
+    bar_entry = MagicMock()
+    bar_entry.getType.return_value = 2  # ConditionEntryType.DATABAR
+    bar.getByIndex.return_value = bar_entry
+    bar.getPropertyValue.return_value.getRangeAddresses.return_value = [_cf_addr(1, 0, 1, 5)]  # B1:B6
+    bar.getPropertyValue.return_value.queryIntersection.return_value.getCount.return_value = 1
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [bar]
+    cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
+
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+    tool = calc_tool("conditional_formatting_add")
+    with patch("plugin.calc.conditional.CalcBridge", return_value=bridge):
+        res = tool.execute_safe(ctx, range=["B3:B4"], operator="LESS", formula1="2", style="Bad")
+    assert res["status"] == "ok"
+    cell_range.setPropertyValue.assert_not_called()
+    cell_range.setPropertyToDefault.assert_not_called()

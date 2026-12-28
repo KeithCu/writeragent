@@ -578,8 +578,11 @@ def test_conditional_formatting_overlapping_rules_not_hidden_or_deleted_uno(ctx,
             "conditional_formatting_add",
             {"range": ["D1:D6"], "operator": "EQUAL", "formula1": "7", "style": "Warning"},
         )
-        assert res_add_p3.get("status") == "error" and res_add_p3.get("code") == "INVALID_PARAM", res_add_p3
-        assert len(_touching_sheet_formats(loaded_sheet, "D1:D6")) == 2
+        # Color scale + classic on the same range as another classic: keep both formats and add beside them.
+        assert res_add_p3.get("status") == "ok", res_add_p3
+        p3_formats = _touching_sheet_formats(loaded_sheet, "D1:D6")
+        assert len(p3_formats) == 2
+        assert any(int(fmt.getByIndex(0).getType()) == 1 for fmt in p3_formats)
 
 
 @native_test
@@ -768,3 +771,47 @@ def test_conditional_formatting_add_stale_and_mixed_ranges_uno(ctx, doc):
     covered_cells = sum((a.EndColumn - a.StartColumn + 1) * (a.EndRow - a.StartRow + 1) for a in e_inter.getRangeAddresses())
     assert covered_cells == 6, e_range.getRangeAddressesAsString()
     assert len(e_range.getRangeAddresses()) == 1, e_range.getRangeAddressesAsString()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_add_keeps_data_bar_color_scale_icon_set_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    # ConditionEntryType: 1 = COLORSCALE, 2 = DATABAR, 3 = ICONSET.
+    cases = (("G1:G4", 1), ("H1:H4", 2), ("I1:I4", 3))
+    for range_name, entry_type in cases:
+        _create_sheet_format(doc, sheet, range_name, entry_type)
+    _create_sheet_format(doc, sheet, "B1:B6", 2)
+
+    with reloaded_as(ctx, doc, ".ods", "calc8") as loaded:
+        loaded_sheet = loaded.getSheets().getByIndex(0)
+        for range_name, entry_type in cases:
+            res = _execute_calc_tool(
+                loaded,
+                ctx,
+                "conditional_formatting_add",
+                {"range": [range_name], "operator": "GREATER", "formula1": "1", "style": "Good"},
+            )
+            assert res.get("status") == "ok", res
+            touching = _touching_sheet_formats(loaded_sheet, range_name)
+            assert len(touching) == 1
+            types = [int(touching[0].getByIndex(i).getType()) for i in range(touching[0].getCount())]
+            assert entry_type in types and 0 in types, types
+            assert loaded_sheet.getCellRangeByName(range_name).getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE"
+            loaded.getUndoManager().undo()
+            restored = _touching_sheet_formats(loaded_sheet, range_name)
+            assert len(restored) == 1 and int(restored[0].getByIndex(0).getType()) == entry_type
+            assert restored[0].getCount() == 1
+
+        before = _touching_sheet_formats(loaded_sheet, "B1:B6")
+        assert len(before) == 1 and int(before[0].getByIndex(0).getType()) == 2
+        res = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["B3:B4"], "operator": "LESS", "formula1": "2", "style": "Bad"},
+        )
+        assert res.get("status") == "ok", res
+        after = _touching_sheet_formats(loaded_sheet, "B1:B6")
+        assert len(after) == 1 and int(after[0].getByIndex(0).getType()) == 2
+        assert after[0].getCount() == 1

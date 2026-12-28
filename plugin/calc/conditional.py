@@ -56,6 +56,23 @@ _OPS: list[str] = [
     "DUPLICATE",
     "NOT_DUPLICATE",
 ]
+# com.sun.star.sheet.ConditionEntryType.CONDITION and ConditionFormatOperator
+# (offapi/com/sun/star/sheet/ConditionEntryType.idl, ConditionFormatOperator.idl).
+# Sheet-level entries use these codes; TableConditionalFormat uses ConditionOperator2.
+_CF_TYPE_CONDITION = 0
+_SHEET_OPS: dict[str, int] = {
+    "EQUAL": 0,
+    "LESS": 1,
+    "GREATER": 2,
+    "LESS_EQUAL": 3,
+    "GREATER_EQUAL": 4,
+    "NOT_EQUAL": 5,
+    "BETWEEN": 6,
+    "NOT_BETWEEN": 7,
+    "DUPLICATE": 8,
+    "NOT_DUPLICATE": 9,
+    "FORMULA": 24,
+}
 
 
 def _entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
@@ -223,6 +240,261 @@ def _multiple_formats_message(range_str: str, action: str) -> str:
         f"Multiple conditional formats cover {range_str}; cannot {action}. "
         "Clear the range first or edit the rules in Format \u25b8 Conditional \u25b8 Manage."
     )
+
+
+def _format_has_special_entry(fmt: Any) -> bool:
+    """True when *fmt* holds a non-classic entry (color scale, data bar, icon set, or date).
+
+    ``ConditionEntryType.CONDITION`` is 0. LibreOffice 26.8 reports imported
+    2-stop and 3-stop color scales as ``COLORSCALE2`` (5) and ``COLORSCALE3`` (6)
+    (``offapi/com/sun/star/sheet/ConditionEntryType.idl``).
+    """
+    return any(int(fmt.getByIndex(i).getType()) != _CF_TYPE_CONDITION for i in range(fmt.getCount()))
+
+
+def _format_range_equals(fmt: Any, cell_range: Any) -> bool:
+    """True when *fmt* applies to exactly the same rectangle as *cell_range*."""
+    addrs = fmt.getPropertyValue("Range").getRangeAddresses()
+    if len(addrs) != 1:
+        return False
+    addr = cell_range.getRangeAddress()
+    other = addrs[0]
+    return (
+        int(other.Sheet) == int(addr.Sheet)
+        and int(other.StartColumn) == int(addr.StartColumn)
+        and int(other.StartRow) == int(addr.StartRow)
+        and int(other.EndColumn) == int(addr.EndColumn)
+        and int(other.EndRow) == int(addr.EndRow)
+    )
+
+
+def _live_sheet_formats(cell_range: Any) -> list[Any]:
+    """Sheet-level formats on cells that still carry ``ATTR_CONDITIONAL``.
+
+    ``sheet.ConditionalFormats`` can keep a stale row after a partial clear
+    (``handleOneRange``, ``sc/source/core/tool/rangelst.cxx:551``).
+    """
+    if cell_range.getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE":
+        return []
+    return _sheet_formats_on(cell_range)
+
+
+def _special_format_add_plan(cell_range: Any) -> str | None:
+    """How ``conditional_formatting_add`` should treat special formats on *cell_range*.
+
+    ``None`` means no live color scale, data bar, or icon set. ``"append"`` means
+    every live format covers exactly this range, so a classic entry can be added
+    beside the special format. ``"leave"`` means the ranges differ, and writing
+    ``ConditionalFormat`` would strip the special format
+    (``sc/source/ui/unoobj/cellsuno.cxx:2233-2240``).
+    """
+    live = _live_sheet_formats(cell_range)
+    if not any(_format_has_special_entry(fmt) for fmt in live):
+        return None
+    if live and all(_format_range_equals(fmt, cell_range) for fmt in live):
+        return "append"
+    return "leave"
+
+
+def _kept_special_message(range_str: str) -> str:
+    return _(
+        "{range} already has a data bar, color scale, or icon set that cannot "
+        "be kept together with a new rule on this range. The existing format was left unchanged."
+    ).format(range=range_str)
+
+
+def _formula_to_native(doc: Any, text: str, addr: Any) -> str:
+    """Print *text* in the document grammar ``ScConditionEntryObj`` compiles.
+
+    ``ScConditionEntryObj::setPropertyValue`` uses ``GetDocument().GetGrammar()``
+    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``), unlike the range
+    ``ConditionalFormat`` setter which compiles API grammar.
+    """
+    if not text:
+        return text
+    api = doc.createInstance("com.sun.star.sheet.FormulaParser")
+    api.CompileEnglish = True
+    api.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+    native = doc.createInstance("com.sun.star.sheet.FormulaParser")
+    native.CompileEnglish = False
+    native.FormulaConvention = 0
+    tokens = api.parseFormula(text, addr)
+    return str(native.printFormula(tokens, addr))
+
+
+def _classic_entry_count(fmt: Any) -> int:
+    return sum(1 for i in range(fmt.getCount()) if int(fmt.getByIndex(i).getType()) == _CF_TYPE_CONDITION)
+
+
+def _snapshot_nested(entry: Any, prop: str, *, with_color: bool) -> list[tuple[Any, ...]]:
+    items = entry.getPropertyValue(prop)
+    if with_color:
+        return [(int(item.getType()), str(item.getFormula()), int(item.getColor())) for item in items]
+    return [(int(item.getType()), str(item.getFormula())) for item in items]
+
+
+def _restore_nested(entry: Any, prop: str, nested: list[tuple[Any, ...]]) -> None:
+    """Write *nested* onto the live entry objects ``createEntry`` already allocated.
+
+    PyUNO cannot pass those sequences back through ``setPropertyValue``
+    (tdf#171950), and ``IconSetEntries`` on an empty icon set crashes
+    LibreOffice 26.8, so the live objects are edited in place.
+    """
+    items = entry.getPropertyValue(prop)
+    for item, values in zip(items, nested):
+        item.setType(values[0])
+        item.setFormula(values[1])
+        if len(values) == 3:
+            item.setColor(values[2])
+
+
+def _snapshot_format_entries(fmt: Any) -> list[tuple[int, Any]]:
+    """Copy sheet-level entries so Undo can rebuild the format after ``removeByID``."""
+    out: list[tuple[int, Any]] = []
+    for idx in range(fmt.getCount()):
+        entry = fmt.getByIndex(idx)
+        entry_type = int(entry.getType())
+        info = entry.getPropertySetInfo()
+        if info.hasPropertyByName("ColorScaleEntries"):
+            out.append((entry_type, _snapshot_nested(entry, "ColorScaleEntries", with_color=True)))
+        elif info.hasPropertyByName("DataBarEntries"):
+            props = {
+                name: entry.getPropertyValue(name)
+                for name in (
+                    "ShowValue",
+                    "AxisPosition",
+                    "UseGradient",
+                    "Color",
+                    "AxisColor",
+                    "UseNegativeColor",
+                    "NegativeColor",
+                    "MinimumLength",
+                    "MaximumLength",
+                )
+            }
+            out.append((entry_type, (props, _snapshot_nested(entry, "DataBarEntries", with_color=False))))
+        elif info.hasPropertyByName("IconSetEntries"):
+            props = {name: entry.getPropertyValue(name) for name in ("ShowValue", "Reverse", "Icons")}
+            out.append((entry_type, (props, _snapshot_nested(entry, "IconSetEntries", with_color=False))))
+        elif info.hasPropertyByName("Operator"):
+            out.append((
+                entry_type,
+                {
+                    "Operator": int(entry.getPropertyValue("Operator")),
+                    "Formula1": str(entry.getPropertyValue("Formula1") or ""),
+                    "Formula2": str(entry.getPropertyValue("Formula2") or ""),
+                    "StyleName": str(entry.getPropertyValue("StyleName") or ""),
+                },
+            ))
+        else:
+            out.append((entry_type, int(entry.getPropertyValue("DateType"))))
+    return out
+
+
+def _restore_format_entries(fmt: Any, snapshot: list[tuple[int, Any]]) -> None:
+    """Recreate *snapshot* on an empty sheet-level format."""
+    for pos, (entry_type, payload) in enumerate(snapshot):
+        fmt.createEntry(entry_type, pos)
+        entry = fmt.getByIndex(pos)
+        info = entry.getPropertySetInfo()
+        if info.hasPropertyByName("ColorScaleEntries"):
+            _restore_nested(entry, "ColorScaleEntries", payload)
+        elif info.hasPropertyByName("DataBarEntries"):
+            props, nested = payload
+            for name, value in props.items():
+                if value is not None:
+                    entry.setPropertyValue(name, value)
+            _restore_nested(entry, "DataBarEntries", nested)
+        elif info.hasPropertyByName("IconSetEntries"):
+            props, nested = payload
+            for name, value in props.items():
+                entry.setPropertyValue(name, value)
+            _restore_nested(entry, "IconSetEntries", nested)
+        elif info.hasPropertyByName("Operator"):
+            for name, value in payload.items():
+                if name == "Formula2":
+                    if value not in ("", "0"):
+                        entry.setPropertyValue(name, value)
+                elif name == "Operator" or value != "":
+                    entry.setPropertyValue(name, value)
+        else:
+            entry.setPropertyValue("DateType", payload)
+
+
+def _formats_on_range(sheet: Any, cell_range: Any) -> list[Any]:
+    addr = cell_range.getRangeAddress()
+    return [
+        fmt
+        for fmt in sheet.ConditionalFormats.getConditionalFormats()
+        if fmt.getPropertyValue("Range").queryIntersection(addr).getCount()
+        and _format_range_equals(fmt, cell_range)
+    ]
+
+
+def _replace_range_formats(doc: Any, cell_range: Any, snapshots: list[list[tuple[int, Any]]]) -> None:
+    """Replace every format on *cell_range* with *snapshots*, keeping special entries."""
+    sheet = cell_range.getSpreadsheet()
+    for fmt in list(_formats_on_range(sheet, cell_range)):
+        sheet.ConditionalFormats.removeByID(int(fmt.ID))
+    ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    ranges.addRangeAddress(cell_range.getRangeAddress(), False)
+    for snapshot in snapshots:
+        cf_id = sheet.ConditionalFormats.createByRange(ranges)
+        fmt = next(cf for cf in sheet.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_id))
+        _restore_format_entries(fmt, snapshot)
+
+
+def _append_classic_beside_special(
+    doc: Any,
+    cell_range: Any,
+    operator: str,
+    formula1: str,
+    formula2: str,
+    style: str,
+    title: str,
+) -> int:
+    """Add a classic entry to the lowest-ID live format covering *cell_range*.
+
+    The range ``ConditionalFormat`` setter deletes every format on the range
+    (``sc/source/ui/unoobj/cellsuno.cxx:2233-2240``), so this mutates the already
+    attached sheet-level format instead. ``createEntry`` records no undo
+    (``condformatuno.cxx:466``), and ``removeByIndex`` rejects every valid index
+    (``condformatuno.cxx:507``), so Undo rebuilds the prior entries with
+    ``removeByID`` and ``createByRange``.
+    """
+    live = sorted(_live_sheet_formats(cell_range), key=lambda fmt: int(fmt.ID))
+    fmt = live[0]
+    before = [_snapshot_format_entries(item) for item in live]
+    sheet_op = _SHEET_OPS[operator]
+    range_addr = cell_range.getRangeAddress()
+    addr = make_cell_address(range_addr.Sheet, range_addr.StartColumn, range_addr.StartRow)
+    native1 = _formula_to_native(doc, formula1, addr)
+    native2 = _formula_to_native(doc, formula2, addr)
+
+    def _write_entry(target: Any) -> None:
+        pos = int(target.getCount())
+        target.createEntry(_CF_TYPE_CONDITION, pos)
+        entry = target.getByIndex(pos)
+        entry.setPropertyValue("Operator", sheet_op)
+        if native1:
+            entry.setPropertyValue("Formula1", native1)
+        if native2:
+            entry.setPropertyValue("Formula2", native2)
+        entry.setPropertyValue("StyleName", style)
+
+    with UndoStepOrRollback(doc, title):
+        _write_entry(fmt)
+        after = [_snapshot_format_entries(item) for item in sorted(_live_sheet_formats(cell_range), key=lambda item: int(item.ID))]
+        um = uno_read(lambda: doc.getUndoManager(), None)
+        if um is not None:
+            add_undo_action(
+                um,
+                title,
+                lambda: _replace_range_formats(doc, cell_range, before),
+                lambda: _replace_range_formats(doc, cell_range, after),
+            )
+    restored = sorted(_live_sheet_formats(cell_range), key=lambda item: int(item.ID))
+    return _classic_entry_count(restored[0])
 
 
 def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
@@ -483,10 +755,13 @@ class AddConditionalFormat(ToolCalcConditionalBase):
         # refuses any protected sheet regardless of cell lock.
         cell_range = bridge.resolve_range_or_address(range_str)
         check_editable(ctx.doc, cell_range=cell_range, allow_unlocked=False)
+        special_plan = _special_format_add_plan(cell_range)
+        if special_plan == "leave":
+            return make_tool_ok(range=range_str, message=_kept_special_message(range_str))
         formats = _ensure_table_conditional_format(ctx, cell_range)
         mixed = formats.getCount() == 0 and cell_range.getPropertyState("ConditionalFormat").value != "DEFAULT_VALUE"
         group_writes: list[tuple[Any, Any]] = []
-        if mixed:
+        if special_plan is None and mixed:
             grouped = _collect_mixed_format_groups(ctx, cell_range)
             if grouped is None:
                 return self._tool_error(_multiple_formats_message(range_str, "add a rule without overwriting them"), code="INVALID_PARAM")
@@ -498,7 +773,7 @@ class AddConditionalFormat(ToolCalcConditionalBase):
                     code="INVALID_PARAM",
                 )
         # Refuse before creating any inline style so nothing is overwritten or orphaned.
-        elif len(_sheet_formats_covering(cell_range)) > 1:
+        elif special_plan is None and len(_sheet_formats_covering(cell_range)) > 1:
             return self._tool_error(_multiple_formats_message(range_str, "add a rule without overwriting them"), code="INVALID_PARAM")
         ra = cell_range.getRangeAddress()
         addr = make_cell_address(ra.Sheet, ra.StartColumn, ra.StartRow)
@@ -543,6 +818,21 @@ class AddConditionalFormat(ToolCalcConditionalBase):
 
         formula1 = to_api(ctx.doc, formula1, addr)
         formula2 = to_api(ctx.doc, formula2, addr)
+
+        if special_plan == "append":
+            rule_count = _append_classic_beside_special(
+                ctx.doc,
+                cell_range,
+                operator,
+                formula1,
+                formula2,
+                resolved_style,
+                _("WriterAgent: Add conditional format"),
+            )
+            log.info("Conditional format added to %s.", range_str.upper())
+            if inline:
+                return make_tool_ok(range=range_str, rule_count=rule_count, style=resolved_style, style_created=created)
+            return make_tool_ok(range=range_str, rule_count=rule_count)
 
         props = [
             create_property_value("Operator", idx),
