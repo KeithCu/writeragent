@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.doc import visual_helpers
+from plugin.doc import text_helpers, visual_helpers
 from plugin.framework.doc_type import (
     CALC_DOCUMENT_SERVICE,
     DRAW_DOCUMENT_SERVICE,
@@ -395,6 +395,45 @@ def test_list_graphic_objects_writer_adds_draw_page_pictures():
     msg = str(exc_info.value)
     assert "shape_upsert" in msg
     assert "shape_delete" in msg
+
+
+def test_list_graphic_objects_writer_skips_layout_copies():
+    header = MagicMock()
+    header.getImplementationName.return_value = "SwXHeadFootText"
+
+    def _shape(name: str, anchor_type: str = "AT_PARAGRAPH"):
+        s = MagicMock()
+        s.getName.return_value = name
+        s.getShapeType.return_value = visual_helpers.DRAW_GRAPHIC_SERVICE
+        s.supportsService.side_effect = lambda svc: svc == visual_helpers.DRAW_GRAPHIC_SERVICE
+        s.getPropertyValue.side_effect = lambda prop: SimpleNamespace(value=anchor_type) if prop == "AnchorType" else None
+        s.getAnchor.return_value.getText.return_value = header
+        return s
+
+    copy_1, copy_2, master = _shape("Logo"), _shape("Logo"), _shape("Logo")
+    twin_a_copy, twin_a, twin_b_copy, twin_b = _shape("Twin"), _shape("Twin"), _shape("Twin"), _shape("Twin")
+    doc = FakeWriterDoc({}, draw_page=FakeDrawPage([copy_1, copy_2, master, twin_a_copy, twin_a, twin_b_copy, twin_b]))
+
+    with (
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", return_value=[master, twin_a, twin_b]) as anchored,
+    ):
+        items = visual_helpers.list_graphic_objects(doc)
+        assert [(item[0], item.shape_index) for item in items] == [
+            ("Logo", 2),
+            ("Twin", 4),
+            ("Twin", 6),
+        ]
+        assert [item[1] for item in items] == [master, twin_a, twin_b]
+        assert anchored.call_count == 1
+
+    # A failed anchor walk fails open and keeps every slot.
+    with (
+        patch.object(text_helpers, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(text_helpers, "anchored_shapes", side_effect=RuntimeError("boom")),
+    ):
+        kept = visual_helpers.list_graphic_objects(doc)
+        assert [item.shape_index for item in kept] == [0, 1, 2, 3, 4, 5, 6]
 
 
 def test_list_graphic_objects_reads_all_draw_pages():

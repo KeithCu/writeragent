@@ -591,3 +591,45 @@ def test_host_rpc_model_sends_tool_parameter_schemas():
     assert fn["name"] == "reply_to_user"
     assert "parameters" in fn
     assert "answer" in fn["parameters"]["properties"]
+
+
+def test_run_turn_refuses_cut_off_reply_to_user_via_host_rpc(monkeypatch: pytest.MonkeyPatch):
+    from plugin.ppt_master.venv.runner import ReplyToUserTool, run_turn
+
+    replies = iter([
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "reply_to_user", "arguments": '{"answer": "<p>Slide 1 is do'},
+                }
+            ],
+            "finish_reason": "length",
+        },
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {"name": "reply_to_user", "arguments": '{"answer": "<p>Short.</p>"}'},
+                }
+            ],
+            "finish_reason": "tool_calls",
+        },
+    ])
+    monkeypatch.setenv("PPT_MASTER_DATA_ROOT", "/tmp/ppt-master-scripted")
+    with (
+        patch("plugin.ppt_master.venv.runner.load_skill_context", return_value={"ok": True, "block": "skill"}),
+        patch("plugin.ppt_master.venv.runner._build_tools", return_value=[ReplyToUserTool()]),
+        patch("plugin.ppt_master.venv.model.rpc_llm", side_effect=lambda **_kw: next(replies)),
+        patch("plugin.ppt_master.venv.runner.emit_worker_event"),
+        patch("plugin.ppt_master.venv.runner._build_instructions", return_value="i"),
+    ):
+        result = run_turn({"query": "q", "max_steps": 12, "max_tokens": 16384})
+
+    assert result == {"status": "ok", "result": "<p>Short.</p>"}

@@ -2360,3 +2360,33 @@ def test_tool_registry_execute_read_only_target_passes_arguments_to_detects_muta
     assert ok_res == {"status": "ok", "mode": "read"}
     assert blocked_res["status"] == "error"
     assert blocked_res["code"] == "READ_ONLY_TARGET"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_code"),
+    [("disposed", "DOCUMENT_DISPOSED"), ("thread", "TOOL_REGISTRY_ERROR")],
+)
+def test_tool_registry_execute_converts_listener_boundary_to_tool_error(kind: str, expected_code: str) -> None:
+    from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
+    from plugin.framework.uno_listeners import ListenerBoundary
+
+    class _BoundaryTool(ToolBase):
+        name = "boundary_tool"
+        description = "Raises ListenerBoundary."
+        parameters = {"type": "object", "properties": {}}
+        requires_document = False
+
+        def execute(self, ctx, **kwargs):
+            raise ListenerBoundary(kind, RuntimeError(f"boundary {kind}"))
+
+    reg = ToolRegistry(services=None)
+    reg.register(_BoundaryTool())
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services=None, caller="mcp")
+
+    with patch("plugin.framework.tool.main.call", side_effect=lambda fn: fn()):
+        res = reg.execute("boundary_tool", ctx)
+
+    assert res["status"] == "error"
+    assert res["code"] == expected_code
+    assert res["details"]["error_type"] == "ListenerBoundary"
+    assert res["details"]["original_error"] == f"boundary {kind}"

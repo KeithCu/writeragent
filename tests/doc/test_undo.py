@@ -295,3 +295,102 @@ def test_undo_without_undo_manager_reports_error():
     res = Undo().execute(SimpleNamespace(doc=object()))
     assert res["status"] == "error"
     assert res["code"] == "TOOL_EXECUTION_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "count_key", "method_name"),
+    [
+        ("Undo", "undone", "undo"),
+        ("Redo", "redone", "redo"),
+    ],
+)
+def test_undo_redo_guard_slide_sorter_once_per_call(tool_name, count_key, method_name):
+    import plugin.doc.undo as undo_mod
+
+    prev_page = object()
+    events: list[str] = []
+    um = MagicMock()
+    um.isUndoPossible.side_effect = [True, True, False, False]
+    um.isRedoPossible.side_effect = [True, True, False, False]
+    um.getCurrentUndoActionTitle.return_value = "Insert slide"
+    getattr(um, method_name).side_effect = lambda: events.append(method_name)
+    ctx = MagicMock()
+    ctx.doc.getUndoManager.return_value = um
+
+    with (
+        patch("plugin.doc.undo.is_impress", return_value=True),
+        patch(
+            "plugin.draw.bridge.show_first_slide_in_sorter",
+            side_effect=lambda _d, *, only_on_last=False: (events.append("hop"), prev_page)[1],
+        ) as show_first,
+        patch(
+            "plugin.draw.bridge.restore_slide_in_sorter",
+            side_effect=lambda _d, _p: events.append("restore"),
+        ) as restore_sorter,
+    ):
+        res = getattr(undo_mod, tool_name)().execute(ctx, steps=3)
+
+    assert res["status"] == "ok" and res[count_key] == 2
+    assert events == ["hop", method_name, method_name, "restore"]
+    show_first.assert_called_once_with(ctx.doc, only_on_last=False)
+    restore_sorter.assert_called_once_with(ctx.doc, prev_page)
+
+
+def test_undo_restores_slide_sorter_on_later_resolve_stop_and_error():
+    from plugin.doc.undo import Undo
+    from plugin.framework.errors import DocumentDisposedError
+
+    prev_page = object()
+    ctx = MagicMock()
+    um = MagicMock()
+    um.isUndoPossible.return_value = True
+    um.getCurrentUndoActionTitle.side_effect = ["Insert slide", "Reject change: 1 change"]
+    ctx.doc.getUndoManager.return_value = um
+
+    with (
+        patch("plugin.doc.undo.is_impress", return_value=True),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
+        patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
+    ):
+        res = Undo().execute(ctx, steps=3)
+    assert res["status"] == "error" and res["code"] == "UNDO_USER_REVIEW"
+    assert res["undone"] == 1
+    restore_sorter.assert_called_once_with(ctx.doc, prev_page)
+
+    um.getCurrentUndoActionTitle.side_effect = None
+    um.getCurrentUndoActionTitle.return_value = "Insert slide"
+    um.undo.side_effect = RuntimeError("undo boom")
+    with (
+        patch("plugin.doc.undo.is_impress", return_value=True),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
+        patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
+    ):
+        res = Undo().execute(ctx, steps=1)
+    assert res["status"] == "error" and "undo boom" in res["message"]
+    restore_sorter.assert_called_once_with(ctx.doc, prev_page)
+
+    um.undo.side_effect = DocumentDisposedError("gone")
+    with (
+        patch("plugin.doc.undo.is_impress", return_value=True),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter", return_value=prev_page),
+        patch("plugin.draw.bridge.restore_slide_in_sorter") as restore_sorter,
+        pytest.raises(DocumentDisposedError),
+    ):
+        Undo().execute(ctx, steps=1)
+    restore_sorter.assert_not_called()
+
+
+def test_undo_skips_slide_sorter_guard_for_non_impress():
+    from plugin.doc.undo import Undo
+
+    ctx = MagicMock()
+    um = MagicMock()
+    ctx.doc.getUndoManager.return_value = um
+    um.isUndoPossible.return_value = True
+    um.getCurrentUndoActionTitle.return_value = "Typing: x"
+    with (
+        patch("plugin.doc.undo.is_impress", return_value=False),
+        patch("plugin.draw.bridge.show_first_slide_in_sorter") as show_first,
+    ):
+        assert Undo().execute(ctx, steps=1)["undone"] == 1
+    show_first.assert_not_called()

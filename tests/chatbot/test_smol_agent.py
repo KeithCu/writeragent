@@ -1963,3 +1963,184 @@ def test_smol_tool_adapter_forward_preserves_ctx_timeout_and_bound_scope(is_asyn
         "status": "ok",
         "args": {"ctx": "user-ctx", "timeout": 42, "bound_scope": "user-scope"},
     }
+
+
+def _make_cutoff_test_tool(name: str, seen: list[tuple[str, dict[str, object]]]):
+    from plugin.framework.tool import ToolBase, ToolContext
+
+    class _EditTool(ToolBase):
+        description = "Mutates document."
+        parameters = {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+                "content": {"type": "string"},
+            },
+        }
+
+        def detects_mutation(self) -> bool:
+            return True
+
+        def execute(self, ctx: ToolContext, **kwargs):
+            del ctx
+            seen.append((name, dict(kwargs)))
+            return {"status": "ok", **kwargs}
+
+    _EditTool.name = name
+    return _EditTool()
+
+
+def _run_cutoff_step(
+    tool_calls: list[dict[str, object]],
+    finish_reason: str,
+    *,
+    tools: list[object] | None = None,
+    final_answer_tool_name: str = "final_answer",
+):
+    from plugin.chatbot.smol_agent import InnerCallRecorder, WriterAgentToolCallingAgent
+    from plugin.doc.specialized_catalog import InnerToolCall
+    from plugin.framework.tool import ToolContext
+
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    client.request_with_tools.return_value = {
+        "content": "",
+        "tool_calls": tool_calls,
+        "finish_reason": finish_reason,
+        "usage": {},
+    }
+    ctx = MagicMock(spec=ToolContext)
+    ctx.doc_type = "writer"
+    ctx.caller = None
+    ctx.read_only_target = False
+    calls: list[InnerToolCall] = []
+    seen: list[tuple[str, dict[str, object]]] = []
+    raw_tools = tools if tools is not None else [_make_cutoff_test_tool("edit_doc", seen)]
+    agent = WriterAgentToolCallingAgent(
+        tools=[InnerCallRecorder(tool, ctx, calls) for tool in raw_tools],  # type: ignore[arg-type]
+        model=WriterAgentSmolModel(client, max_tokens=256),
+        final_answer_tool_name=final_answer_tool_name,
+    )
+    step = ActionStep(step_number=1, timing=Timing(start_time=time.time()))
+    return agent, step, seen, calls
+
+
+def _tool_call_dict(call_id: str, name: str, raw_args: str) -> dict[str, object]:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": raw_args},
+    }
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "raw_args"),
+    [
+        ("length", '{"target": "full_document", "content": "Clause 1'),
+        ("length", ""),
+        ("content_filter", '{"target": "full_document", "content": "Clause 1'),
+    ],
+)
+def test_subagent_refuses_cut_off_tool_call(finish_reason: str, raw_args: str) -> None:
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_CODE, TOOL_CALL_CUT_OFF_MESSAGE
+
+    agent, step, seen, calls = _run_cutoff_step(
+        [_tool_call_dict("call_cut", "edit_doc", raw_args)],
+        finish_reason,
+    )
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == f"Tool 'edit_doc' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
+    assert seen == []
+    assert len(calls) == 1
+    assert calls[0].name == "edit_doc"
+    assert calls[0].mutating is False
+    assert calls[0].result["status"] == "error"
+    assert calls[0].result["code"] == TOOL_CALL_CUT_OFF_CODE
+
+
+def test_subagent_runs_complete_call_before_cut_off_last_call() -> None:
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_CODE, TOOL_CALL_CUT_OFF_MESSAGE
+
+    agent, step, seen, calls = _run_cutoff_step(
+        [
+            _tool_call_dict("call_ok", "edit_doc", '{"content": "first"}'),
+            _tool_call_dict("call_cut", "edit_doc", '{"content": "second'),
+        ],
+        "length",
+    )
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        pytest.raises(AgentToolExecutionError) as exc_info,
+    ):
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == f"Tool 'edit_doc' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
+    assert seen == [("edit_doc", {"content": "first"})]
+    assert len(calls) == 2
+    assert calls[0].result == {"status": "ok", "content": "first"}
+    assert calls[0].mutating is True
+    assert calls[1].result["code"] == TOOL_CALL_CUT_OFF_CODE
+    assert calls[1].mutating is False
+    assert step.observations is not None
+    assert "Call 1 (edit_doc) ran:" in step.observations
+    assert "Call 2 (edit_doc) failed;" in step.observations
+
+
+def test_subagent_cut_off_last_call_with_duplicate_id() -> None:
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_CODE, TOOL_CALL_CUT_OFF_MESSAGE
+
+    seen: list[tuple[str, dict[str, object]]] = []
+    agent, step, _, calls = _run_cutoff_step(
+        [
+            _tool_call_dict("x", "edit_doc", '{"content": "A"}'),
+            _tool_call_dict("y", "other_edit", '{"content": "B"}'),
+            _tool_call_dict("x", "edit_doc", '{"content": "C cut'),
+        ],
+        "length",
+        tools=[_make_cutoff_test_tool("edit_doc", seen), _make_cutoff_test_tool("other_edit", seen)],
+    )
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        pytest.raises(AgentToolExecutionError) as exc_info,
+    ):
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == f"Tool 'edit_doc' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
+    assert seen == []
+    assert [(c.name, c.result["code"]) for c in calls] == [
+        ("edit_doc", TOOL_CALL_CUT_OFF_CODE),
+        ("other_edit", "TOOL_EXECUTION_ERROR"),
+    ]
+
+
+def test_subagent_refuses_cut_off_finish_tool_without_finishing() -> None:
+    from plugin.chatbot.tool_loop_state import TOOL_CALL_CUT_OFF_MESSAGE
+    from plugin.writer.specialized_base import SpecializedWorkflowFinished
+
+    agent, step, _, calls = _run_cutoff_step(
+        [_tool_call_dict("call_cut_finish", "workflow_finished", '{"answer": "half')],
+        "length",
+        tools=[SpecializedWorkflowFinished()],
+        final_answer_tool_name="workflow_finished",
+    )
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        list(agent._step_stream(step))
+
+    assert str(exc_info.value) == f"Tool 'workflow_finished' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
+    assert calls == []
+
+
+def test_subagent_still_runs_complete_or_non_truncated_calls() -> None:
+    from plugin.chatbot.tool_loop_state import is_cut_off_tool_args
+
+    agent, step, seen, _ = _run_cutoff_step(
+        [_tool_call_dict("call_1", "edit_doc", '{"content": "done"}')],
+        "length",
+    )
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        list(agent._step_stream(step))
+
+    assert seen == [("edit_doc", {"content": "done"})]
+    assert is_cut_off_tool_args("tool_calls", '{"content": "ok",}') is False
