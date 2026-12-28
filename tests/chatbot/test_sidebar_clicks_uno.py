@@ -160,7 +160,9 @@ def _probe_ask_click(query: Any, x: int, y: int, *, defocus_ctrl: Any) -> bool:
     """Click ``(x, y)``, type one letter, and return True if it lands in *query*."""
     set_control_text(query, "")
     # Move focus off *query* before clicking so a miss onto a non-focusable
-    # gap or disabled button cannot inherit focus from a prior probe.
+    # gap or disabled button cannot inherit focus from a prior probe. Send is
+    # the target because it stays enabled at idle; setFocus() does nothing on a
+    # disabled control (vcl/source/window/mouse.cxx, Window::ImplGrabFocus).
     defocus_ctrl.setFocus()
     time.sleep(0.05)
     _click_point(x, y)
@@ -287,13 +289,13 @@ def _open_and_adopt_calc(
 
 def _close_calc_via_uno(ctx: Any, calc_doc: Any, writer_doc: Any) -> None:
     """Close Calc with ``.uno:CloseDoc`` (no save prompt), then focus Writer."""
+    calc_frame = calc_doc.getCurrentController().getFrame()
+    smgr = ctx.getServiceManager()
+    helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
     # framework/source/dispatch/closedispatcher.cxx ignores saveChanges and only
     # reads SynchronMode, while SfxObjectShell::PrepareClose (sfx2/source/doc/
     # objxtor.cxx:591) prompts synchronously whenever IsModified() is true.
     calc_doc.setModified(False)
-    calc_frame = calc_doc.getCurrentController().getFrame()
-    smgr = ctx.getServiceManager()
-    helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", ctx)
     helper.executeDispatch(calc_frame, ".uno:CloseDoc", "", 0, ())
 
     deadline = time.monotonic() + 15.0
