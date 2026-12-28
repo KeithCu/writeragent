@@ -30,8 +30,6 @@ from unittest.mock import patch
 from plugin.audio import stt_service
 from plugin.chatbot import compaction
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, SLASH_LOCAL, STOP_BANNER, ChatSession
-from plugin.framework.client.auth import AuthError
-from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.chatbot.compaction import CompactResult, estimate_tokens, tool_schema_tokens
 from plugin.chatbot.panel import ClearButtonListener, SendButtonListener, StopButtonListener
 from plugin.chatbot.panel_events import PanelEventsController
@@ -41,6 +39,8 @@ from plugin.doc.peer_message import PeerPendingTurn, peer_queue, schedule_peer_t
 from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
 from plugin.framework.async_stream import set_drain_scheduler_override
 from plugin.framework.client import model_fetcher
+from plugin.framework.client.auth import AuthError
+from plugin.framework.errors import NetworkError, ToolExecutionError
 from plugin.framework.queue_executor import MainThread, Policy, main
 from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation
 from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
@@ -568,7 +568,7 @@ class FakeLlmClient:
         if kind == 1:
             raise NetworkError("HTTP Error 500: server error")
         if kind == 2:
-            raise TimeoutError("model timed out")
+            raise NetworkError("Request Timed Out.")
         if kind == 3:
             raise AuthError("invalid api key", provider="sim")
         if kind == 4:
@@ -838,9 +838,6 @@ class _FailingHistory:
                 return
         self.rows.append({"role": "user", "content": content})
 
-    def get_messages(self) -> list[dict[str, Any]]:
-        return [dict(row) for row in self.rows]
-
     def replace_messages(self, messages: list[dict[str, Any]]) -> None:
         self._before_write()
         self.rows = [dict(msg) for msg in messages]
@@ -849,13 +846,15 @@ class _FailingHistory:
 def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rewrite 3 in 10 calls into a malformed shape the loop has to survive."""
     out: list[dict[str, Any]] = []
+    # Ids repeated from an earlier reply are left out: with_ids_and_names
+    # (plugin/chatbot/tool_loop_state.py) makes ids unique only within one reply.
     prev_id: str | None = None
     for call in tool_calls:
         mutated = dict(call)
-        func = dict(mutated.get("function") or {})
+        func = dict(call["function"])
         mutated["function"] = func
         if world.sched.choose(10, "odd_call") < 3:
-            kind = world.sched.choose(10, "odd_call_kind")
+            kind = world.sched.choose(9, "odd_call_kind")
             if kind == 0:
                 func["name"] = "no_such_tool"
             elif kind == 1:
@@ -871,12 +870,7 @@ def _odd_tool_calls(world: ChatWorld, tool_calls: list[dict[str, Any]]) -> list[
             elif kind == 6:
                 func["arguments"] = ["text"] if world.sched.choose(2, "odd_args_shape") == 0 else 12
             elif kind == 7:
-                raw = func.get("arguments")
-                parsed = json.loads(raw) if isinstance(raw, str) and raw else {}
-                if not isinstance(parsed, dict):
-                    parsed = {}
-                parsed["extra"] = "x"
-                func["arguments"] = json.dumps(parsed)
+                func["arguments"] = json.dumps({**json.loads(func["arguments"]), "extra": "x"})
             else:
                 mutated.pop("type", None)
         out.append(mutated)
@@ -2316,10 +2310,12 @@ SCENARIOS: dict[str, _ScenarioSpec] = {
     "auto_two": _ScenarioSpec(real_compaction=True, letters=("A", "B"), actors=(_compaction_actor("A"), _compaction_actor("B"))),
     "fail_one": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A"),)),
     "fail_two": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, letters=("A", "B"), actors=(_person_actor("A"), _person_actor("B"))),
-    "fail_web": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, mode_a="web_research", actors=(_person_actor("A"),)),
+    # Web mode runs web_research directly without a model reply, so tool, odd-call, and model faults never fire.
+    "fail_web": _ScenarioSpec(failing_history=True, mode_a="web_research", actors=(_person_actor("A"),)),
     "fail_voice": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", voice=True),)),
     "fail_compact": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, actors=(_person_actor("A", compact=True),)),
-    "fail_approval": _ScenarioSpec(failing_history=True, failing_tools=True, odd_calls=True, failing_model=True, approval=True, force_web_tool=True, actors=(_person_actor("A", approval=True),)),
+    # Forced web calls never reach doc_edit or fetch_insert, so failing_tools would do nothing.
+    "fail_approval": _ScenarioSpec(failing_history=True, odd_calls=True, failing_model=True, approval=True, force_web_tool=True, actors=(_person_actor("A", approval=True),)),
 }
 
 

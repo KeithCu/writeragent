@@ -5,9 +5,12 @@
 
 """Random thread-order runs of chat with history, tool, and model faults.
 
-The same sidebar scenarios as the quiet-order tests run with a pretend
-history database, failing ``doc_edit`` / ``fetch_insert`` calls, malformed
-tool calls, and model errors. The simulator checks still apply.
+``fail_one``, ``fail_two``, ``fail_voice``, and ``fail_compact`` run with a
+pretend history database, failing ``doc_edit`` / ``fetch_insert`` calls,
+malformed tool calls, and model errors. ``fail_web`` is Web Research plus
+history faults: that mode runs ``web_research`` without a model reply.
+``fail_approval`` forces ``web_research`` (or a malformed call), so it
+covers history, odd calls, and model errors. The simulator checks still apply.
 """
 
 from __future__ import annotations

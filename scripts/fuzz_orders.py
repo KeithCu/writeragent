@@ -15,9 +15,9 @@ across ``spawn`` worker processes:
    runs) until the time budget expires or Ctrl+C arrives.
 
 ``python scripts/fuzz_orders.py chat`` takes turns between every ``test_*_orders``
-scenario in the main-thread, chat, chat-mode, and compaction test files, with new
-seeds. One order in four runs with line switching; one in ten also uses
-``early_jump=0.03``.
+scenario in the main-thread, chat, chat-mode, compaction, and chat-failure test
+files, with new seeds. One order in four runs with line switching; one in ten
+also uses ``early_jump=0.03``.
 
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
 and normalized message) are saved once under the suite folder. Compute failures are
