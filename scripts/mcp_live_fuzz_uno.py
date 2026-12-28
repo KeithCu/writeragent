@@ -83,7 +83,7 @@ def _writer_dump(doc: Any) -> str:
 
 
 def _calc_dump(doc: Any) -> str:
-    """Dump non-empty cells as ``Sheet1.A3:text``, plus notes and shape names.
+    """Dump non-empty cells as ``Sheet1.A3:text``, plus notes and chart names.
 
     Empty cells are left out so the start/end comparison does not depend on
     how far the used area grew. Addresses are absolute: ``gotoStartOfUsedArea``
@@ -111,9 +111,14 @@ def _calc_dump(doc: Any) -> str:
                     note = str(annotation.getString() or "")
                     if note:
                         parts.append("NOTE:" + note)
-        draw = sheet.getDrawPage()
-        for didx in range(draw.getCount()):
-            parts.append("SHAPE:" + str(draw.getByIndex(didx).Name))
+        # chart_upsert names the chart with addNewByName; that name is the OLE
+        # persist name, and the shape's Name property can be empty
+        # (sc/source/ui/unoobj/chartuno.cxx addNewByName,
+        # svx/source/svdraw/svdoole2.cxx SdrOle2Obj constructor,
+        # svx/source/unodraw/unoshape.cxx SDRATTR_OBJECTNAME).
+        charts = sheet.getCharts()
+        for chart_name in charts.getElementNames():
+            parts.append("CHART:" + str(chart_name))
     return "\n".join(parts)
 
 
@@ -153,6 +158,7 @@ class Helper:
         self.ctx = ctx
         self.desktop = _desktop(ctx)
         self.docs: dict[str, Any] = {}
+        self.uids: dict[str, str] = {}
 
     def ping(self) -> dict[str, Any]:
         # Touch the desktop so a frozen office fails this call.
@@ -185,12 +191,14 @@ class Helper:
             # the start" mean the prepared document, including the Writer anchor.
             doc.getUndoManager().clear()
             self.docs[spec["id"]] = doc
+            uid = str(doc.RuntimeUID)
+            self.uids[spec["id"]] = uid
             created.append(
                 {
                     "id": spec["id"],
                     "kind": kind,
                     "title": title,
-                    "uid": str(doc.RuntimeUID),
+                    "uid": uid,
                     "url": url,
                     "anchor": spec.get("anchor") or "",
                     "user_line": user_line,
@@ -220,7 +228,7 @@ class Helper:
         planned_uids: set[str] = set()
         for doc_id, doc in list(self.docs.items()):
             try:
-                planned_uids.add(str(doc.RuntimeUID))
+                planned_uids.add(self.uids[doc_id])
                 out.append(
                     {
                         "id": doc_id,
@@ -328,26 +336,32 @@ class Helper:
                 except Exception:
                     pass
             self.docs.pop(doc_id, None)
+            self.uids.pop(doc_id, None)
         return {"ok": True}
 
     def refresh_open(self) -> dict[str, Any]:
-        """Drop documents the user closed from the outside."""
+        """Drop documents the user closed from the outside.
+
+        A closed Writer document throws from RuntimeUID
+        (``sw/source/uibase/uno/unotxdoc.cxx`` ``ThrowIfInvalid``), so this
+        compares the uid saved at ``create_docs`` with the uids still open.
+        """
         live: dict[str, Any] = {}
-        errors: dict[str, str] = {}
+        live_uids: dict[str, str] = {}
         open_uids: set[str] = set()
         for model in self._open_models():
             try:
                 open_uids.add(str(model.RuntimeUID))
-            except Exception as exc:
-                errors["desktop"] = str(exc)
+            except Exception:
+                continue
         for doc_id, doc in self.docs.items():
-            try:
-                if str(doc.RuntimeUID) in open_uids:
-                    live[doc_id] = doc
-            except Exception as exc:
-                errors[doc_id] = str(exc)
+            uid = self.uids[doc_id]
+            if uid in open_uids:
+                live[doc_id] = doc
+                live_uids[doc_id] = uid
         self.docs = live
-        return {"ok": True, "open": list(live), "errors": errors}
+        self.uids = live_uids
+        return {"ok": True, "open": list(live)}
 
 
 def main() -> int:

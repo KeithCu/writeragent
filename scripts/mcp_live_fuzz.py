@@ -76,6 +76,15 @@ def _count(text: str, name: str) -> int:
     return text.count(name)
 
 
+def _added_count(doc: dict[str, Any], name: str) -> int | None:
+    """How many times *name* was added after the start dump. None if unread."""
+    end = doc["end"]
+    if end is None:
+        return None
+    start = doc["start"] or ""
+    return max(0, _count(end, name) - _count(start, name))
+
+
 def _writer_first_line(dump: str) -> str:
     return dump.splitlines()[0] if dump else ""
 
@@ -110,6 +119,7 @@ def check_session(record: dict[str, Any]) -> list[str]:
         problems.append("MCP server did not answer at the end")
 
     replaced_ok = {call["replaces"] for call in record["calls"] if call["ok"] and call["replaces"]}
+    unread_open = any((not doc["closed"]) and doc["end"] is None for doc in record["docs"])
 
     for call in record["calls"]:
         name = call["name"]
@@ -117,29 +127,37 @@ def check_session(record: dict[str, Any]) -> list[str]:
             continue
         target = call["doc"]
         named = call["named"]
-        counts = {
-            doc_id: _count(doc["end"], name)
-            for doc_id, doc in docs.items()
-            if not doc["closed"]
-        }
+        target_doc = docs[target]
+        counts: dict[str, int] = {}
+        for doc_id, doc in docs.items():
+            if doc["closed"]:
+                continue
+            added = _added_count(doc, name)
+            if added is None:
+                continue
+            counts[doc_id] = added
         in_target = counts[target] if target in counts else 0
         holders = [doc_id for doc_id, n in counts.items() if n]
-        if named and any(doc_id != target and counts[doc_id] for doc_id in counts):
+        others_unread = any(
+            doc_id != target and (not doc["closed"]) and doc["end"] is None
+            for doc_id, doc in docs.items()
+        )
+        named_elsewhere = any(doc_id != target and counts[doc_id] for doc_id in counts)
+        if named and (not others_unread) and named_elsewhere:
             problems.append("edit %s is in another document" % name)
-        if (not named) and len(holders) > 1:
+        if (not named) and (not unread_open) and len(holders) > 1:
             problems.append("edit %s is in another document" % name)
-        if named and in_target > 1:
+        if named and target_doc["end"] is not None and in_target > 1:
             problems.append("edit %s is in its document twice" % name)
-        if (not named) and any(counts[doc_id] > 1 for doc_id in holders):
+        if (not named) and (not unread_open) and any(counts[doc_id] > 1 for doc_id in holders):
             problems.append("edit %s is in its document twice" % name)
-        target_doc = docs[target]
         unknown = call["timeout"] or call["disconnected"]
         if named:
-            if target_doc["closed"] or target_doc["relaxed"]:
+            if target_doc["closed"] or target_doc["relaxed"] or target_doc["end"] is None:
                 continue
             present = in_target
         else:
-            if any_relaxed_or_closed:
+            if any_relaxed_or_closed or unread_open:
                 continue
             present = sum(counts.values())
         expected = 0 if name in replaced_ok else 1
@@ -150,8 +168,12 @@ def check_session(record: dict[str, Any]) -> list[str]:
         replaced = call["replaces"]
         if call["ok"] and replaced:
             if named:
+                if target_doc["end"] is None:
+                    continue
                 replaced_left = _count(target_doc["end"], replaced)
             else:
+                if unread_open:
+                    continue
                 replaced_left = sum(
                     _count(doc["end"], replaced) for doc in docs.values() if not doc["closed"]
                 )
@@ -164,6 +186,8 @@ def check_session(record: dict[str, Any]) -> list[str]:
             problems.append("user window was not found: %s" % action["doc"])
         if action["kind"] == "xdotool_timeout":
             problems.append("xdotool timed out")
+        if action["kind"] == "dialog" and action["opened"] and not action["closed"]:
+            problems.append("dialog did not close: %s" % action["dialog"])
         if action["kind"] != "type":
             continue
         typed_by_doc.setdefault(action["doc"], []).append(action["text"])
@@ -173,6 +197,8 @@ def check_session(record: dict[str, Any]) -> list[str]:
         if doc["closed"] or doc["relaxed"]:
             continue
         end = doc["end"]
+        if end is None:
+            continue
         if typed not in end or end.count(typed) != 1:
             problems.append("user text %s is missing or split" % name)
         if doc["kind"] == "calc":
@@ -184,7 +210,7 @@ def check_session(record: dict[str, Any]) -> list[str]:
         if doc["kind"] == "writer" and not doc["closed"] and not doc["relaxed"]:
             words = typed_by_doc[doc["id"]] if doc["id"] in typed_by_doc else []
             expected_line = _expected_user_line(doc["user_line"], words)
-            if words and _writer_first_line(doc["end"]) != expected_line:
+            if words and doc["end"] is not None and _writer_first_line(doc["end"]) != expected_line:
                 problems.append("user text is not in its place in %s" % doc["id"])
         if doc["closed"]:
             if not doc["user_closed"]:
@@ -194,6 +220,8 @@ def check_session(record: dict[str, Any]) -> list[str]:
             problems.append("document %s could not be read: %s" % (doc["id"], doc["error"]))
         if doc["relaxed"]:
             continue
+        if doc["end"] is None or doc["after_undo"] is None:
+            continue
         prev = doc["end"]
         user_texts = [
             action["text"]
@@ -202,6 +230,8 @@ def check_session(record: dict[str, Any]) -> list[str]:
         ]
         for step in doc["undo_steps"]:
             after = step["after"]
+            if after is None:
+                break
             owners: set[str] = set()
             for token, owner in authors.items():
                 if token in prev and token not in after:
@@ -446,17 +476,14 @@ def _xdotool(env: dict[str, str], *args: str) -> None:
 
 
 def _find_window(env: dict[str, str], title: str) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["xdotool", "search", "--name", title],
-            env=env,
-            check=False,
-            timeout=XDOTOOL_TIMEOUT_SEC,
-            capture_output=True,
-            text=True,
-        )
-    except subprocess.TimeoutExpired:
-        return None
+    proc = subprocess.run(
+        ["xdotool", "search", "--name", title],
+        env=env,
+        check=False,
+        timeout=XDOTOOL_TIMEOUT_SEC,
+        capture_output=True,
+        text=True,
+    )
     ids = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
     return ids[-1] if ids else None
 
@@ -675,8 +702,6 @@ class Session:
                         owned = self.body_names.get((agent_idx, doc["id"])) or []
                         if replaces in owned:
                             owned.remove(replaces)
-                        if replaces in self.authors:
-                            self.authors.pop(replaces, None)
             if doc["kind"] == "calc":
                 row += 2
 
@@ -813,10 +838,15 @@ class Session:
         row = 0
         sheet = ""
         if doc["kind"] == "writer":
-            # User line is the first paragraph: Home, End, space, word. No Return,
-            # so a later agent insert at the end cannot glue onto the typed text.
+            # User line is the first paragraph. Home, then ctrl+Down and Left
+            # to the end of that paragraph: End is .uno:GoToEndOfLine and stops
+            # at a wrap, while ctrl+Down is .uno:GoToNextPara on Linux
+            # (officecfg/registry/data/org/openoffice/Office/Accelerators.xcu
+            # DOWN_MOD1) and Left steps back. No Return, so a later agent
+            # insert at the end cannot glue onto the typed text.
             _xdotool(self.env, "key", "--clearmodifiers", "ctrl+Home")
-            _xdotool(self.env, "key", "--clearmodifiers", "End")
+            _xdotool(self.env, "key", "--clearmodifiers", "ctrl+Down")
+            _xdotool(self.env, "key", "--clearmodifiers", "Left")
             typed = " " + word
             pause_at = rng.randrange(1, max(2, len(typed)))
             _xdotool(self.env, "type", "--delay", delay, "--clearmodifiers", typed[:pause_at])
@@ -848,16 +878,6 @@ class Session:
             }
         )
 
-    def _wait_dialog_cycle(self, doc: dict[str, Any]) -> None:
-        title = doc["title"]
-        _wait_until(lambda: _active_window_name(self.env) != title, DIALOG_WAIT_SEC)
-        _wait_until(
-            lambda: _find_window(self.env, title) is not None
-            and _active_window_name(self.env) == title
-            or _find_window(self.env, title) is None,
-            DIALOG_WAIT_SEC,
-        )
-
     def _user_save(self, doc: dict[str, Any]) -> None:
         # Save on a document without a file opens Save As
         # (sfx2/source/doc/guisaveas.cxx CheckStateForSave) and leaves it open.
@@ -877,10 +897,18 @@ class Session:
             _xdotool(self.env, "key", "--clearmodifiers", "alt+f")
             time.sleep(0.1)
             _xdotool(self.env, "key", "--clearmodifiers", "i")
-        _wait_until(lambda: _active_window_name(self.env) != doc["title"], DIALOG_WAIT_SEC)
+        opened = _wait_until(lambda: _active_window_name(self.env) != doc["title"], DIALOG_WAIT_SEC)
         _xdotool(self.env, "key", "--clearmodifiers", "Escape")
-        self._wait_dialog_cycle(doc)
-        self._record_user({"kind": "dialog", "doc": doc["id"], "dialog": which})
+        closed = _wait_until(lambda: _active_window_name(self.env) == doc["title"], DIALOG_WAIT_SEC)
+        self._record_user(
+            {
+                "kind": "dialog",
+                "doc": doc["id"],
+                "dialog": which,
+                "opened": opened,
+                "closed": closed,
+            }
+        )
 
     def _user_close(self, doc: dict[str, Any]) -> None:
         live = [item for item in self.docs if not item.get("closed")]
@@ -949,10 +977,10 @@ def _empty_doc_fields(doc: dict[str, Any]) -> None:
     doc.setdefault("error", "")
     doc.setdefault("extra", False)
     doc.setdefault("start", "")
-    doc.setdefault("end", "")
+    doc.setdefault("end", None)
     doc.setdefault("user_line", "")
     doc.setdefault("undo_steps", [])
-    doc.setdefault("after_undo", "")
+    doc.setdefault("after_undo", None)
     doc.setdefault("undo_count", 0)
     doc.setdefault("saved", bool(doc.get("url")))
 
@@ -969,15 +997,21 @@ def _merge_snapshot(
         snap = by_id.get(doc["id"])
         if snap is None:
             doc["closed"] = True
-            doc[field] = ""
+            if field == "end":
+                doc["end"] = None
             continue
         if snap.get("error"):
             doc["error"] = snap["error"]
-        doc[field] = snap.get("text") or ""
+            # A dump that failed was never read; empty text would look like lost edits.
+            doc[field] = None if field == "end" else (snap.get("text") or "")
+        else:
+            doc[field] = snap.get("text") or ""
         if field == "end" and snap.get("closed"):
             doc["closed"] = True
     extra_docs: list[dict[str, Any]] = []
     for item in extras:
+        err = item.get("error") or ""
+        text = item.get("text") or ""
         extra_docs.append(
             {
                 "id": item["id"],
@@ -986,12 +1020,12 @@ def _merge_snapshot(
                 "user_closed": False,
                 "relaxed": False,
                 "extra": True,
-                "error": item.get("error") or "",
-                "start": item.get("text") or "" if field == "start" else "",
-                "end": item.get("text") or "" if field == "end" else "",
+                "error": err,
+                "start": text if field == "start" else "",
+                "end": (None if err else text) if field == "end" else None,
                 "user_line": "",
                 "undo_steps": [],
-                "after_undo": "",
+                "after_undo": None,
                 "undo_count": 0,
                 "saved": False,
             }
@@ -1115,9 +1149,7 @@ def run_session(
         user_thread.join()
         ping_thread.join()
 
-        refreshed = uno.request({"op": "refresh_open"}, timeout=10)
-        for doc_id, err in (refreshed.get("errors") or {}).items():
-            session.thread_errors.append("document %s refresh failed: %s" % (doc_id, err))
+        uno.request({"op": "refresh_open"}, timeout=10)
         end = uno.request({"op": "snapshot"}, timeout=15)
         end_extras = _merge_snapshot(session.docs, end.get("docs") or [], field="end")
         extras = []
@@ -1130,7 +1162,7 @@ def run_session(
         for item in extra_start.values():
             if item["id"] not in end_ids:
                 gone = dict(item)
-                gone["end"] = ""
+                gone["end"] = None
                 gone["closed"] = True
                 extras.append(gone)
 
@@ -1139,14 +1171,18 @@ def run_session(
         for doc in session.docs:
             if doc.get("closed"):
                 doc["undo_steps"] = []
-                doc["after_undo"] = ""
+                doc["after_undo"] = None
                 doc["undo_count"] = 0
                 continue
             info = undo_by_id.get(doc["id"]) or {}
             if info.get("error"):
                 doc["error"] = info["error"]
+                doc["undo_steps"] = []
+                doc["after_undo"] = None
+                doc["undo_count"] = 0
+                continue
             doc["undo_steps"] = [{"after": step["after"]} for step in info.get("steps") or []]
-            doc["after_undo"] = info.get("after") or ""
+            doc["after_undo"] = info.get("after")
             doc["undo_count"] = int(info.get("undo_count") or 0)
 
         health = McpClient(base_url)
@@ -1176,13 +1212,12 @@ def run_session(
             home_dir=home_dir,
             server_ok=server_ok,
         )
-        problems = []
+        problems = ["session crashed: %s" % exc]
         try:
             if record["docs"]:
-                problems = check_session(record)
+                problems.extend(check_session(record))
         except Exception:
-            problems = []
-        problems.append("session crashed: %s" % exc)
+            pass
         return record, problems
 
 

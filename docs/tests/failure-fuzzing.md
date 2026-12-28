@@ -62,7 +62,7 @@ One to three real Writer and Calc documents are open. Two or three agents edit t
 Each agent's edit and each word of the user has a name that occurs nowhere else. At the end of a session:
 
 - each edit is in its document once and in no other one, and only if its answer said ok;
-- the user's words are whole and where they were typed: the first Writer paragraph is the user's line, and Calc dumps name each non-empty cell (`Sheet1.A3:…`);
+- the user's words are whole and where they were typed: the first Writer paragraph is the user's line, and Calc dumps name each non-empty cell (`Sheet1.A3:…`) and each chart (`CHART:name`);
 - each Undo step takes back the work of one author, and after the last step the document is as it was at the start;
 - LibreOffice was never busy for more than three seconds, and the server still answers.
 

@@ -6,13 +6,23 @@
 
 from __future__ import annotations
 
+import random
 import socket
 import subprocess
 import sys
 import threading
+import types
+from pathlib import Path
 from typing import Any
 
-from scripts.mcp_live_fuzz import UnoPipe, _http_json, check_session
+from scripts.mcp_live_fuzz import (
+    Session,
+    UnoPipe,
+    _find_window,
+    _http_json,
+    check_session,
+    run_session,
+)
 
 
 def _call(name: str | None, **kw: Any) -> dict[str, Any]:
@@ -446,3 +456,460 @@ def test_http_json_reports_a_dropped_connection() -> None:
     finally:
         thread.join()
         server.close()
+
+
+def _load_uno_helper() -> Any:
+    # The helper imports NoConnectException at module level; pytest's uno mock
+    # does not provide com.sun.star.connection.
+    if "com.sun.star.connection" not in sys.modules:
+        conn = types.ModuleType("com.sun.star.connection")
+        conn.NoConnectException = type("NoConnectException", (Exception,), {})
+        sys.modules["com.sun.star.connection"] = conn
+    import scripts.mcp_live_fuzz_uno as helper
+
+    return helper
+
+
+def test_refresh_open_drops_a_closed_document_without_reading_it() -> None:
+    helper_mod = _load_uno_helper()
+
+    class _Open:
+        RuntimeUID = "uid-d0"
+
+    class _Disposed:
+        @property
+        def RuntimeUID(self) -> str:
+            raise RuntimeError("DisposedException")
+
+    helper = helper_mod.Helper.__new__(helper_mod.Helper)
+    helper.docs = {"d0": _Open(), "d1": _Disposed()}
+    helper.uids = {"d0": "uid-d0", "d1": "uid-d1"}
+    helper._open_models = lambda: [helper.docs["d0"]]
+    reply = helper.refresh_open()
+    assert reply["open"] == ["d0"]
+    assert list(helper.docs) == ["d0"]
+    assert "errors" not in reply
+
+
+def test_calc_dump_lists_chart_names() -> None:
+    helper_mod = _load_uno_helper()
+
+    class _Addr:
+        StartRow = 0
+        EndRow = 0
+        StartColumn = 0
+        EndColumn = 0
+
+    class _Cursor:
+        def gotoStartOfUsedArea(self, _flag: bool) -> None:
+            return None
+
+        def gotoEndOfUsedArea(self, _flag: bool) -> None:
+            return None
+
+        def getRangeAddress(self) -> _Addr:
+            return _Addr()
+
+    class _Cell:
+        def getString(self) -> str:
+            return ""
+
+        def getAnnotation(self) -> None:
+            return None
+
+    class _Sheet:
+        def getName(self) -> str:
+            return "Sheet1"
+
+        def createCursor(self) -> _Cursor:
+            return _Cursor()
+
+        def getCellByPosition(self, _col: int, _row: int) -> _Cell:
+            return _Cell()
+
+        def getCharts(self) -> Any:
+            return types.SimpleNamespace(getElementNames=lambda: ("b0aa",))
+
+        def getDrawPage(self) -> Any:
+            shape = types.SimpleNamespace(Name="")
+            return types.SimpleNamespace(getCount=lambda: 1, getByIndex=lambda _idx: shape)
+
+    class _Sheets:
+        def getCount(self) -> int:
+            return 1
+
+        def getByIndex(self, _idx: int) -> _Sheet:
+            return _Sheet()
+
+    dump = helper_mod._calc_dump(types.SimpleNamespace(getSheets=lambda: _Sheets()))
+    assert "CHART:b0aa" in dump.splitlines()
+    record = _good_record()
+    record["calls"] = [_call("b0aa", tool="chart_upsert", doc="d1")]
+    record["authors"] = {"b0aa": "agent0", "u5az": "user"}
+    record["docs"][1]["end"] = dump
+    record["docs"][1]["undo_steps"] = [{"after": "SHEET:Sheet1\n"}]
+    record["docs"][1]["after_undo"] = "SHEET:Sheet1\n"
+    record["docs"][1]["undo_count"] = 1
+    record["docs"][0]["end"] = "USERd0 u5az xyz\nANCHORd0\n"
+    record["docs"][0]["undo_steps"] = [{"after": "USERd0\nANCHORd0\n"}]
+    record["docs"][0]["undo_count"] = 1
+    assert check_session(record) == []
+
+
+def test_check_session_reports_only_a_failed_dump() -> None:
+    record = _good_record()
+    record["docs"][0]["end"] = None
+    record["docs"][0]["after_undo"] = None
+    record["docs"][0]["error"] = "dump failed"
+    record["docs"][0]["undo_steps"] = []
+    problems = check_session(record)
+    assert problems == ["document d0 could not be read: dump failed"]
+
+
+def test_check_session_skips_unread_end_after_a_crash_record() -> None:
+    record = _good_record()
+    for doc in record["docs"]:
+        doc["end"] = None
+        doc["after_undo"] = None
+        doc["undo_steps"] = []
+    problems = check_session(record)
+    assert not any("not in its document once" in item for item in problems)
+    assert not any("missing or split" in item for item in problems)
+    assert not any("not as it was at the start" in item for item in problems)
+
+
+class _FakeUno:
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.created: list[dict[str, Any]] = []
+        self.snaps = 0
+
+    def request(self, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        op = payload["op"]
+        if op == "create_docs":
+            self.created = []
+            for spec in payload["docs"]:
+                item = dict(spec)
+                item["uid"] = "uid-" + spec["id"]
+                item["url"] = spec.get("save_path") or ""
+                item["saved"] = bool(spec.get("save_path"))
+                self.created.append(item)
+            return {"ok": True, "docs": [dict(item) for item in self.created]}
+        if op == "snapshot":
+            self.snaps += 1
+            if self.mode == "dead" and self.snaps > 1:
+                raise RuntimeError("UNO helper pipe is dead")
+            docs = []
+            for item in self.created:
+                text = (
+                    "USER%s\nANCHOR%s\n" % (item["id"], item["id"])
+                    if item["kind"] == "writer"
+                    else "SHEET:Sheet1\n"
+                )
+                entry: dict[str, Any] = {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "text": text,
+                    "undo_count": 0,
+                    "closed": False,
+                    "extra": False,
+                }
+                if self.mode == "dump" and self.snaps > 1 and item["id"] == self.created[0]["id"]:
+                    entry["text"] = ""
+                    entry["error"] = "dump failed"
+                docs.append(entry)
+            return {"ok": True, "docs": docs}
+        if op == "refresh_open":
+            return {"ok": True, "open": [item["id"] for item in self.created]}
+        if op == "undo_all":
+            docs = []
+            for item in self.created:
+                text = (
+                    "USER%s\nANCHOR%s\n" % (item["id"], item["id"])
+                    if item["kind"] == "writer"
+                    else "SHEET:Sheet1\n"
+                )
+                docs.append(
+                    {
+                        "id": item["id"],
+                        "undo_count": 0,
+                        "steps": [],
+                        "after": text,
+                        "closed": False,
+                    }
+                )
+            return {"ok": True, "docs": docs}
+        if op == "quit":
+            return {"ok": True, "quit": True}
+        raise RuntimeError("unexpected op %s" % op)
+
+
+def test_run_session_puts_crash_first_and_skips_unread_ends(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "SESSION_SEC", 0)
+    monkeypatch.setattr(fuzz, "office_pids_for_home", lambda _home: [1])
+    monkeypatch.setattr(fuzz.McpClient, "health", lambda self, timeout: True)
+    monkeypatch.setattr(fuzz.Session, "run_agent", lambda self, idx, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "run_user", lambda self, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "ping_loop", lambda self, deadline: None)
+    _record, problems = run_session(
+        seed=1,
+        env={},
+        uno=_FakeUno("dead"),
+        base_url="http://127.0.0.1:1",
+        files_dir=tmp_path / "docs",
+        home_dir=tmp_path / "home",
+    )
+    assert problems[0].startswith("session crashed:")
+    assert not any("not in its document once" in item for item in problems)
+    assert not any("missing or split" in item for item in problems)
+    assert not any("not as it was at the start" in item for item in problems)
+
+
+def test_run_session_failed_dump_reports_only_the_read_error(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "SESSION_SEC", 0)
+    monkeypatch.setattr(fuzz, "office_pids_for_home", lambda _home: [1])
+    monkeypatch.setattr(fuzz.McpClient, "health", lambda self, timeout: True)
+    monkeypatch.setattr(fuzz.Session, "run_agent", lambda self, idx, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "run_user", lambda self, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "ping_loop", lambda self, deadline: None)
+    uno = _FakeUno("dump")
+    record, problems = run_session(
+        seed=1,
+        env={},
+        uno=uno,
+        base_url="http://127.0.0.1:1",
+        files_dir=tmp_path / "docs",
+        home_dir=tmp_path / "home",
+    )
+    failed_id = uno.created[0]["id"]
+    failed = next(doc for doc in record["docs"] if doc["id"] == failed_id)
+    assert failed["end"] is None
+    assert "document %s could not be read: dump failed" % failed_id in problems
+    assert not any("not in its document once" in item for item in problems)
+    assert not any("missing or split" in item for item in problems)
+    assert not any("not as it was at the start" in item for item in problems)
+
+
+def test_replace_keeps_the_old_name_in_authors(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    session = Session(env={}, uno=None, base_url="http://x", allow_undo=False)
+    session.docs = [
+        {
+            "id": "d0",
+            "kind": "writer",
+            "title": "T",
+            "uid": "u0",
+            "url": "",
+            "anchor": "ANCHORd0",
+            "closed": False,
+        }
+    ]
+    session.body_names[(0, "d0")] = ["b1aa"]
+    session.authors["b1aa"] = "agent0"
+
+    class _FakeClient:
+        def __init__(self, _base: str) -> None:
+            return None
+
+        def initialize(self, timeout: float) -> None:
+            return None
+
+        def call(
+            self,
+            tool: str,
+            arguments: dict[str, Any],
+            *,
+            document_url: str | None,
+            timeout: float,
+        ) -> tuple[dict[str, Any], float]:
+            return {"status": "ok"}, 0.01
+
+    monkeypatch.setattr(fuzz, "McpClient", _FakeClient)
+    monkeypatch.setattr(session, "_pick_doc", lambda rng, kind=None: session.docs[0])
+    monkeypatch.setattr(session, "_target", lambda rng, doc: ("u0", None))
+    monkeypatch.setattr(
+        session,
+        "_plan_call",
+        lambda rng, doc, agent_idx, name, col, block_col, row: (
+            "apply_content",
+            {"content": [name], "target": "search", "old_content": "b1aa"},
+            True,
+            "b1aa",
+            True,
+        ),
+    )
+    monkeypatch.setattr(fuzz.time, "sleep", lambda _seconds: None)
+    ticks = {"n": 0}
+
+    def _mono() -> float:
+        ticks["n"] += 1
+        return 0.0 if ticks["n"] < 8 else 100.0
+
+    monkeypatch.setattr(fuzz.time, "monotonic", _mono)
+    session.run_agent(0, 1.0, random.Random(0))
+    assert "b1aa" in session.authors
+    assert any(name != "b1aa" for name in session.authors)
+
+
+def test_check_session_undo_sees_a_replaced_edit() -> None:
+    record = _good_record()
+    record["authors"] = {"b1aa": "agent0", "b2cc": "agent0", "u5az": "user"}
+    record["calls"] = [
+        _call("b1aa"),
+        _call("b2cc", replaces="b1aa"),
+        record["calls"][1],
+    ]
+    record["docs"][0]["end"] = "USERd0 u5az xyz\nANCHORd0\nb2cc\n"
+    record["docs"][0]["undo_steps"] = [
+        {"after": "USERd0 u5az xyz\nANCHORd0\nb1aa\n"},
+        {"after": "USERd0\nANCHORd0\n"},
+    ]
+    record["docs"][0]["undo_count"] = 3
+    problems = check_session(record)
+    assert any("more than one author" in item for item in problems)
+
+
+def test_check_session_ignores_a_leftover_name_in_the_startup_window() -> None:
+    record = _good_record()
+    record["docs"].append(
+        _doc(
+            "other0",
+            extra=True,
+            start="b17q\n",
+            end="b17q\n",
+            user_line="",
+            undo_steps=[],
+            after_undo="",
+        )
+    )
+    assert check_session(record) == []
+
+
+def test_check_session_flags_a_dialog_that_did_not_close() -> None:
+    record = _good_record()
+    record["user"].append(
+        {"kind": "dialog", "doc": "d0", "dialog": "find", "opened": True, "closed": False}
+    )
+    problems = check_session(record)
+    assert any("dialog did not close" in item for item in problems)
+
+
+def test_user_dialog_records_opened_and_closed(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    keys: list[str] = []
+    waits: list[float] = []
+    active = {"name": "T"}
+
+    def fake_xdotool(_env: dict[str, str], *args: str) -> None:
+        if args and args[0] == "key":
+            keys.append(args[-1])
+            if args[-1] == "ctrl+h":
+                active["name"] = "Find"
+            if args[-1] == "Escape":
+                active["name"] = "T"
+
+    def fake_wait(predicate: Any, timeout: float) -> bool:
+        waits.append(timeout)
+        return bool(predicate())
+
+    monkeypatch.setattr(fuzz, "_xdotool", fake_xdotool)
+    monkeypatch.setattr(fuzz, "_active_window_name", lambda _env: active["name"])
+    monkeypatch.setattr(fuzz, "_wait_until", fake_wait)
+    session = Session(env={}, uno=None, base_url="", allow_undo=False)
+    session.docs = [{"id": "d0", "title": "T", "kind": "writer"}]
+    rng = random.Random(0)
+    monkeypatch.setattr(rng, "choice", lambda _seq: "find")
+    session._user_dialog(session.docs[0], rng)
+    assert session.user == [
+        {"kind": "dialog", "doc": "d0", "dialog": "find", "opened": True, "closed": True}
+    ]
+    assert len(waits) == 2
+    assert keys == ["ctrl+h", "Escape"]
+
+
+def test_user_dialog_records_a_dialog_that_stayed_open(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    active = {"name": "T"}
+
+    def fake_xdotool(_env: dict[str, str], *args: str) -> None:
+        if args and args[-1] == "ctrl+h":
+            active["name"] = "Find"
+
+    monkeypatch.setattr(fuzz, "_xdotool", fake_xdotool)
+    monkeypatch.setattr(fuzz, "_active_window_name", lambda _env: active["name"])
+    monkeypatch.setattr(fuzz, "_wait_until", lambda predicate, timeout: bool(predicate()))
+    session = Session(env={}, uno=None, base_url="", allow_undo=False)
+    session.docs = [{"id": "d0", "title": "T", "kind": "writer"}]
+    rng = random.Random(0)
+    monkeypatch.setattr(rng, "choice", lambda _seq: "find")
+    session._user_dialog(session.docs[0], rng)
+    assert session.user[0]["opened"] is True
+    assert session.user[0]["closed"] is False
+
+
+def test_find_window_lets_an_xdotool_timeout_raise(monkeypatch: Any) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="xdotool", timeout=5)
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    raised = False
+    try:
+        _find_window({}, "T")
+    except subprocess.TimeoutExpired:
+        raised = True
+    assert raised
+
+
+def test_user_close_does_not_treat_an_xdotool_timeout_as_gone(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="xdotool", timeout=5)
+
+    monkeypatch.setattr(fuzz, "_xdotool", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(fuzz, "_find_window", boom)
+    monkeypatch.setattr(fuzz, "_active_window_name", lambda _env: "B")
+    monkeypatch.setattr(fuzz, "_wait_until", lambda predicate, timeout: bool(predicate()))
+    session = Session(env={}, uno=None, base_url="", allow_undo=False)
+    session.docs = [
+        {"id": "d0", "title": "A", "closed": False},
+        {"id": "d1", "title": "B", "closed": False},
+    ]
+    raised = False
+    try:
+        session._user_close(session.docs[1])
+    except subprocess.TimeoutExpired:
+        raised = True
+    assert raised
+    assert session.docs[1].get("closed") is False
+    assert session.docs[1].get("user_closed") is not True
+    assert session.user == []
+
+
+def test_user_close_marks_the_document_when_the_window_is_gone(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "_xdotool", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(fuzz, "_find_window", lambda _env, _title: None)
+    monkeypatch.setattr(fuzz, "_active_window_name", lambda _env: "")
+    monkeypatch.setattr(fuzz, "_wait_until", lambda predicate, timeout: bool(predicate()))
+    session = Session(env={}, uno=None, base_url="", allow_undo=False)
+    session.docs = [
+        {"id": "d0", "title": "A", "closed": False},
+        {"id": "d1", "title": "B", "closed": False},
+    ]
+    session._user_close(session.docs[1])
+    assert session.docs[1]["closed"] is True
+    assert session.docs[1]["user_closed"] is True
+    assert session.user == [{"kind": "close", "doc": "d1", "gone": True}]
