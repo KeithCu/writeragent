@@ -22,8 +22,7 @@ import pytest
 
 from plugin.chatbot.chat_sidebar_mode import CHAT_MODE_BRAINSTORMING, CHAT_MODE_LIBRARIAN, CHAT_MODE_PPT_MASTER, CHAT_MODE_WRITING_PLAN, SidebarMode, require_sidebar_mode
 from plugin.chatbot import smol_agent
-from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger
-from plugin.contrib.smolagents.monitoring import LogLevel
+from plugin.chatbot.smol_agent import SmolAgentExecutor
 from plugin.framework.errors import NetworkError
 from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.tool import ToolBase, ToolContext
@@ -33,18 +32,9 @@ _DEFAULT_ORDERS = 100
 _MAX_TOOL_ROUNDS = 6
 _TOOL_NAMES = ("look", "edit", "fetch")
 _SIDE_MODES: tuple[SidebarMode | None, ...] = (None, require_sidebar_mode(CHAT_MODE_BRAINSTORMING), require_sidebar_mode(CHAT_MODE_WRITING_PLAN), require_sidebar_mode(CHAT_MODE_PPT_MASTER), require_sidebar_mode(CHAT_MODE_LIBRARIAN))
-_EXAMPLES_FOR_MODE = {None: "deep_research", CHAT_MODE_BRAINSTORMING: "brainstorming", CHAT_MODE_WRITING_PLAN: "writing_plan", CHAT_MODE_PPT_MASTER: "ppt-master", CHAT_MODE_LIBRARIAN: "librarian"}
 _MODEL_KINDS = ("one_tool", "two_tools", "reply", "reply_leave", "plain", "nothing", "network", "unknown_tool", "no_name", "cutoff_json", "empty_args", "list_args", "dup_id", "json_block", "length")
 _LAST_KINDS = ("text", "nothing", "error")
 _TOOL_FAILS = ("raise", "error_dict", "none", "string", "odd_dict")
-
-
-class _QuietLogger(StepConsoleLogger):
-    """Drop the per-step console dump so 100 orders stay inside the time budget."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.level = LogLevel.OFF
 
 
 class _Doc:
@@ -68,7 +58,7 @@ class _OrderState:
         self.tool_runs_after_stop = 0
         self.last_kind: str | None = None
         self.last_reply: str | None = None
-        self.doc = _Doc()
+        self.last_reply_status = "ok"
 
     def begin_call(self) -> None:
         self.call_n += 1
@@ -105,9 +95,8 @@ class _EditTool(ToolBase):
         self._state = state
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> Any:
-        del ctx
         text = str(kwargs.get("text", "edit"))
-        self._state.doc.edits.append(text)
+        ctx.doc.edits.append(text)
         return _tool_outcome(self._state, "edit", text)
 
 
@@ -164,9 +153,8 @@ class _FakeLlmClient:
     """Stand-in for ``LlmClient``: each request is one seeded misbehaviour."""
 
     def __init__(self, config: dict[str, Any], ctx: Any, cancel: SendCancellation | None = None, **_kwargs: Any) -> None:
-        del ctx
+        del ctx, cancel
         self.config = config
-        self._cancel = cancel
         self.state: _OrderState | None = None
         self.mode: SidebarMode | None = None
 
@@ -216,6 +204,8 @@ def _model_turn(state: _OrderState, mode: SidebarMode | None) -> dict[str, Any]:
     if kind == "reply" or kind == "reply_leave":
         answer, args = _reply_args(mode, rng, leave=(kind == "reply_leave"))
         state.last_reply = answer
+        # PPT-Master has leave_status but no leave_flag, so the leave status applies only when the flag was sent.
+        state.last_reply_status = mode.leave_status if mode is not None and mode.leave_flag in args else "ok"
         return {"content": "", "tool_calls": [_tool_call(call_id, "reply_to_user", json.dumps(args))], "finish_reason": "tool_calls", "usage": {}}
     if kind == "one_tool":
         name = rng.choice(_TOOL_NAMES)
@@ -252,12 +242,6 @@ def _args_for(name: str, rng: random.Random) -> dict[str, str]:
     return {"url": token}
 
 
-def _examples_key(mode: SidebarMode | None) -> str:
-    if mode is None:
-        return _EXAMPLES_FOR_MODE[None]
-    return _EXAMPLES_FOR_MODE[mode.key]
-
-
 def run_sub_agent_order(run: OrderRun) -> dict[str, Any]:
     """Run one seeded ``run_smol_side_turn`` and apply the five checks."""
     rng = random.Random(run.seed)
@@ -265,17 +249,19 @@ def run_sub_agent_order(run: OrderRun) -> dict[str, Any]:
     cancel = SendCancellation()
     stop_at = rng.randint(1, 7) if rng.random() < 0.5 else None
     state = _OrderState(rng, cancel, stop_at)
-    ctx = ToolContext(doc=state.doc, ctx=None, doc_type="writer", services=None, caller="chatbot", send_cancellation=cancel)
+    doc = _Doc()
+    ctx = ToolContext(doc=doc, ctx=None, doc_type="writer", services=None, caller="chatbot", send_cancellation=cancel)
     tools: list[ToolBase] = [_LookTool(state), _EditTool(state), _FetchTool(state)]
 
     run.record(f"mode={None if mode is None else mode.key} stop_at={stop_at}")
+    log_disable = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
         out = _run_turn(ctx, tools, mode, state)
     finally:
-        logging.disable(logging.NOTSET)
+        logging.disable(log_disable)
 
-    run.record(f"status={out.get('status') if isinstance(out, dict) else type(out).__name__} asks={state.model_asks} last={state.last_kind}")
+    run.record(f"status={out.get('status') if isinstance(out, dict) else type(out).__name__} asks={state.model_asks} last={state.last_kind} edits={doc.edits}")
     _check_order(out, state)
     return out
 
@@ -284,6 +270,7 @@ def _run_turn(ctx: ToolContext, tools: list[ToolBase], mode: SidebarMode | None,
     librarian = mode is not None and mode.key == CHAT_MODE_LIBRARIAN
 
     def _client(config: dict[str, Any], uno_ctx: Any, cancel: SendCancellation | None = None, **kwargs: Any) -> _FakeLlmClient:
+        assert cancel is state.cancel
         client = _FakeLlmClient(config, uno_ctx, cancel=cancel, **kwargs)
         client.state = state
         client.mode = mode
@@ -296,7 +283,7 @@ def _run_turn(ctx: ToolContext, tools: list[ToolBase], mode: SidebarMode | None,
             return 256
         raise AssertionError(key)
 
-    with patch("plugin.chatbot.smol_agent.LlmClient", side_effect=_client), patch("plugin.chatbot.smol_agent.get_api_config", return_value={"model": "test/local"}), patch("plugin.chatbot.smol_agent.get_config", side_effect=_config), patch("plugin.chatbot.smol_agent.StepConsoleLogger", _QuietLogger):
+    with patch("plugin.chatbot.smol_agent.LlmClient", side_effect=_client), patch("plugin.chatbot.smol_agent.get_api_config", return_value={"model": "test/local"}), patch("plugin.chatbot.smol_agent.get_config", side_effect=_config):
         try:
             out = smol_agent.run_smol_side_turn(
                 ctx,
@@ -304,7 +291,7 @@ def _run_turn(ctx: ToolContext, tools: list[ToolBase], mode: SidebarMode | None,
                 history_text="earlier",
                 tools=tools,
                 instructions="Use the tools, then reply.",
-                examples_key=_examples_key(mode),
+                examples_key="deep_research" if mode is None else mode.key,
                 mode=mode,
                 status_message="Working...",
                 stop_message="Stopped by user.",
@@ -318,27 +305,19 @@ def _run_turn(ctx: ToolContext, tools: list[ToolBase], mode: SidebarMode | None,
 
 
 def _check_order(out: Any, state: _OrderState) -> None:
-    # 1. The turn comes back, never raises, and gives a dict with a status.
+    # 1. The turn comes back, never raises, and gives a dict with a status. A hang is left to the pytest timeout.
     assert isinstance(out, dict), f"turn returned {type(out).__name__}"
     assert "status" in out, f"turn dict has no status: {out!r}"
 
-    stopped = state.stopped_at is not None
-    answer_already = stopped and state.last_reply is not None and out.get("status") != "error" and str(out.get("result") or "") == state.last_reply
-
-    # 2. After Stop no tool runs, the model isn't asked again, and the code is USER_STOPPED,
-    # unless the answer was already there.
-    if stopped:
+    # 2. After Stop no tool runs, the model isn't asked again, and the code is USER_STOPPED.
+    # Stop always lands before the answer here, so the plan's exception is not needed.
+    if state.stopped_at is not None:
         assert state.tool_runs_after_stop == 0, "tool ran after Stop"
         assert state.model_asks_after_stop == 0, "model was asked again after Stop"
-        if not answer_already:
-            assert out.get("code") == "USER_STOPPED", f"Stop returned {out!r}"
-
-    # 3. When the last model message was reply_to_user, its answer is the result, unchanged.
-    if state.last_reply is not None and out.get("status") != "error":
-        if state.last_reply.strip():
-            assert out.get("result") == state.last_reply, f"reply {state.last_reply!r} became {out!r}"
-        else:
-            assert isinstance(out.get("result"), str) and str(out.get("result")).strip()
+        assert out.get("code") == "USER_STOPPED", f"Stop returned {out!r}"
+    # 3. When the last model message was reply_to_user, its answer and status are the result, unchanged.
+    elif state.last_reply is not None:
+        assert (out["status"], out.get("result")) == (state.last_reply_status, state.last_reply), f"reply {state.last_reply!r} became {out!r}"
 
     # 4. An error has a message, and a result that isn't an error has text.
     if out.get("status") == "error":
@@ -352,7 +331,7 @@ def _check_order(out: Any, state: _OrderState) -> None:
 
 
 def _run_orders(orders: int | tuple[int, ...] | list[int], *, respect_env: bool = False) -> None:
-    run_orders(run_sub_agent_order, orders, respect_env=respect_env, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV, replay=".venv/bin/python -m pytest tests/chatbot/test_sub_agent_orders.py::test_sub_agent_orders")
+    run_orders(run_sub_agent_order, orders, respect_env=respect_env, seed_env=CHAT_SEED_ENV, orders_env=CHAT_ORDERS_ENV)
 
 
 def test_sub_agent_orders() -> None:
@@ -361,7 +340,7 @@ def test_sub_agent_orders() -> None:
 
 def test_planted_abort_if_stopped_never_stops() -> None:
     with planted(SmolAgentExecutor, "_abort_if_stopped", '    if is_cancelled(self.ctx.send_cancellation):\n        agent.interrupt()\n        raise ToolExecutionError("Task stopped by user.", code="USER_STOPPED")', "    return"):
-        with pytest.raises(OrderFailure, match="after Stop|USER_STOPPED|asked again|Stop returned"):
+        with pytest.raises(OrderFailure, match="after Stop|Stop returned"):
             _run_orders(10)
 
 
