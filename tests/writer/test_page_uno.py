@@ -840,12 +840,12 @@ def test_replace_footer_failed_second_match_drops_the_first_review_record(ctx, d
     footer.setString("a Page b Page c")
     sessions = []
 
-    def fail_second(session, *args):
+    def fail_second(session, *args, **kwargs):
         sessions.append(session)
         if len(sessions) == 2:
             assert session.changes, "the first match recorded nothing"
             raise RuntimeError("second write failed")
-        return record_preserve_replace(session, *args)
+        return record_preserve_replace(session, *args, **kwargs)
 
     with (
         unittest.mock.patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True),
@@ -1654,6 +1654,83 @@ def test_replace_header_table_cell_text_uno(ctx, doc):
     assert table.getCellByName("B1").getString() == "Draft"
     para_text, _table = _header_paragraph_and_table(header)
     assert para_text == "Draft", para_text
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_skips_locked_and_value_cells_uno(ctx, doc):
+    """all_matches edits a header paragraph and a nested-table host cell, and skips locked cells."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    header.setString("placeholder")
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    number = tbl.getCellByName("A2")
+    number.setValue(1200.0)
+    needle = number.getString()
+    header_para = header.createEnumeration().nextElement()
+    header_para.setString(needle)
+    host = tbl.getCellByName("A1")
+    host.setString("%s host" % needle)
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    host_end = host.createTextCursor()
+    host_end.gotoEnd(False)
+    host.insertTextContent(host_end, inner, False)
+    inner.getCellByName("A1").setString("inner")
+    protected = tbl.getCellByName("B1")
+    protected.setString(needle)
+    protected.setPropertyValue("IsProtected", True)
+    tbl.getCellByName("B2").setString("keep")
+
+    tool = PageReplaceHeaderFooterText()
+    tctx = writer_services_tool_context(doc, ctx)
+    res = tool.execute(
+        tctx, style=style_name, region="header", old_content=needle, content="Final", all_matches=True
+    )
+    assert res["status"] == "ok" and res["replaced_count"] == 2, res
+    assert res.get("message"), res
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Final", para_text
+    assert table.getCellByName("A1").getString().startswith("Final host")
+    nested = None
+    cell_enum = table.getCellByName("A1").createEnumeration()
+    while enum_has_more(cell_enum):
+        el = cell_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            nested = el
+    assert nested is not None
+    assert nested.getCellByName("A1").getString() == "inner"
+    assert table.getCellByName("B1").getString() == needle
+    assert table.getCellByName("A2").getString() == needle
+    assert table.getCellByName("A2").getValue() == 1200.0
+    assert table.getCellByName("B2").getString() == "keep"
+    header_tables = 0
+    header_enum = header.createEnumeration()
+    while enum_has_more(header_enum):
+        el = header_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            header_tables += 1
+    assert header_tables == 1
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == needle, para_text
+    assert table.getCellByName("A1").getString().startswith("%s host" % needle)
+    nested = None
+    cell_enum = table.getCellByName("A1").createEnumeration()
+    while enum_has_more(cell_enum):
+        el = cell_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            nested = el
+    assert nested is not None
+    assert nested.getCellByName("A1").getString() == "inner"
+    assert table.getCellByName("B1").getString() == needle
+    assert table.getCellByName("A2").getValue() == 1200.0
 
 
 @native_test

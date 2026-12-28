@@ -650,7 +650,7 @@ def test_region_graphics_report_counts_and_skips():
 def fake_cursor_replace(monkeypatch):
     """The fake cursors have no portions for the real replace; record the write on the cursor."""
 
-    def replace(_session, _doc, cursor, text, _review):
+    def replace(_session, _doc, cursor, text, _review, **_kwargs):
         cursor.setString(text)
         return write_report.FORMATTING_KEPT
 
@@ -660,11 +660,12 @@ def fake_cursor_replace(monkeypatch):
 class _ReplaceCursor:
     """goRight cursor over a portion-index string. ``\\x01`` is one field step."""
 
-    def __init__(self, hay, pos=0):
+    def __init__(self, hay, pos=0, text=None):
         self.hay = hay
         self.pos = pos
         self.anchor = pos
         self.written = None
+        self.text = text
 
     def goRight(self, count, expand):
         count = int(count)
@@ -687,6 +688,9 @@ class _ReplaceCursor:
     def setString(self, value):
         self.written = value
 
+    def getText(self):
+        return self.text
+
     def getStart(self):
         return ("start", self.anchor)
 
@@ -707,7 +711,9 @@ def _replace_doc(portions, shapes=(), hay=""):
     for portion in portions:
         portion.getText.return_value = text_obj
     text_obj.createEnumeration.side_effect = lambda: _enum_of([_paragraph(portions)])
-    text_obj.createTextCursorByRange.side_effect = lambda rng: _ReplaceCursor(hay, rng if isinstance(rng, int) else 0)
+    text_obj.createTextCursorByRange.side_effect = lambda rng: _ReplaceCursor(
+        hay, rng if isinstance(rng, int) else 0, text_obj
+    )
     doc, _style = _page_style_doc(text_obj, shapes=shapes)
     return doc, text_obj
 
@@ -717,7 +723,7 @@ def _cursors_for(text_obj, hay):
     seen = []
 
     def make(rng):
-        cursor = _ReplaceCursor(hay, rng if isinstance(rng, int) else 0)
+        cursor = _ReplaceCursor(hay, rng if isinstance(rng, int) else 0, text_obj)
         seen.append(cursor)
         return cursor
 
@@ -848,6 +854,7 @@ def test_replace_header_footer_refused_write_is_not_reported_as_written():
     doc, text_obj = _replace_doc([_text_portion("Annex")], hay="Annex")
     failing_cursor = MagicMock()
     failing_cursor.getString.return_value = "Annex"
+    failing_cursor.getText.return_value = text_obj
     failing_cursor.setString.side_effect = RuntimeError("write boom")
     text_obj.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
     um = doc.getUndoManager.return_value
@@ -1484,6 +1491,7 @@ def test_replace_header_footer_codes():
     doc3, text_obj3 = _replace_doc([_text_portion("Annex")], hay="Annex")
     failing_cursor = MagicMock()
     failing_cursor.getString.return_value = "Annex"
+    failing_cursor.getText.return_value = text_obj3
     failing_cursor.setString.side_effect = RuntimeError("write boom")
     text_obj3.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
     um3 = doc3.getUndoManager.return_value

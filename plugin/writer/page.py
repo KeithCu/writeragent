@@ -64,7 +64,12 @@ from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_re
 from .surgical_replace import record_preserve_replace
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
-from .edit_locks import raise_if_pending_changes_untracked
+from .edit_locks import (
+    EditLock,
+    append_locked_matches_note,
+    is_value_or_formula_cell,
+    raise_if_pending_changes_untracked,
+)
 from .table_protection import edit_lock
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
@@ -1481,9 +1486,11 @@ def _grow_cursor(cursor: Any, offset: int, length: int) -> bool:
     return True
 
 
-def _cursor_for_match(text_obj: Any, portion: Any, offset: int, length: int) -> Any | None:
+def _cursor_for_match(portion: Any, offset: int, length: int) -> Any | None:
     """Collapsed cursor grown to the match. None when goRight cannot land there."""
-    cursor = uno_read(lambda: text_obj.createTextCursorByRange(portion.getStart()), None)
+    # SwXTextPortion::getText returns the parent XText the portion was built with
+    # (sw/source/core/unocore/unoport.cxx:143).
+    cursor = uno_read(lambda: portion.getText().createTextCursorByRange(portion.getStart()), None)
     if cursor is None or not uno_read(lambda: _grow_cursor(cursor, offset, length), False):
         return None
     return cursor
@@ -1517,8 +1524,7 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
         for cursor in cursors:
             # A cell match lives on the cell's XText. SwXText::ComparePositions
             # (sw/source/core/unocore/unotext.cxx) throws when a range is not in this text.
-            match_text = uno_read(cursor.getText, None)
-            if match_text is not None and _anchor_point_in_match(match_text, anchor, cursor):
+            if _anchor_point_in_match(cursor.getText(), anchor, cursor):
                 return shape_name(shape)
     return None
 
@@ -1549,7 +1555,12 @@ def _apply_match_cursors(
 
     def mutate() -> None:
         for cursor in reversed(cursors):
-            report.note_formatting(record_preserve_replace(session, doc, cursor, new_text, session.enabled))
+            # A match never leaves one paragraph, so it cannot span a nested table in the host cell.
+            report.note_formatting(
+                record_preserve_replace(
+                    session, doc, cursor, new_text, session.enabled, allow_host_cell=True
+                )
+            )
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
@@ -1704,15 +1715,11 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             chosen = [hits[occurrence]]
 
         cursors: list[Any] = []
+        locks: list[EditLock] = []
         for portion, offset in chosen:
-            # Header cursors cannot enter a cell (go_right in text_helpers.py stops at a table),
-            # so the match is selected on the portion's own XText.
-            match_text = uno_read(portion.getText, None)
-            if match_text is None:
-                return self._tool_error(
-                    "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
-                )
-            cursor = _cursor_for_match(match_text, portion, offset, len(old_content))
+            # A header cursor steps past a table, never into a cell (`SwUnoCursor::IsSelOvr`,
+            # `sw/source/core/unocore/unocrsr.cxx`), so the match is selected on the portion's own XText.
+            cursor = _cursor_for_match(portion, offset, len(old_content))
             if cursor is None:
                 return self._tool_error(
                     "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
@@ -1725,11 +1732,28 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                     "The match for '%s' did not line up with the text (a field or control may sit inside it). "
                     "Nothing was changed." % old_content
                 )
-            if not uno_same(match_text, text_obj) and (
-                lock := edit_lock(doc, cursor, replacing=True)
-            ) is not None:
-                return self._tool_error(lock.message, code=lock.code)
+            match_text = cursor.getText()
+            if not uno_same(match_text, text_obj):
+                lock = edit_lock(doc, cursor, replacing=True)
+                if lock is None and is_value_or_formula_cell(match_text):
+                    # An in-place text replace leaves the stored number or formula, so an .odt
+                    # reload would restore the old value. table_set_cell rewrites those cells.
+                    cell_name = str(match_text.CellName)
+                    table_name = str(cursor.getPropertyValue("TextTable").getName())
+                    subject = "%s of table '%s'" % (cell_name, table_name)
+                    lock = EditLock(
+                        "VALUE_OR_FORMULA_CELL",
+                        subject,
+                        "Cell %s holds a number or formula, so replacing the displayed text would leave "
+                        "the stored value unchanged. Nothing was changed. Use table_set_cell to edit "
+                        "number and formula cells." % subject,
+                    )
+                if lock is not None:
+                    locks.append(lock)
+                    continue
             cursors.append(cursor)
+        if not cursors:
+            return self._tool_error(locks[0].message, code=locks[0].code)
 
         blocked = _character_anchor_in_matches(doc, text_obj, cursors)
         if blocked:
@@ -1758,8 +1782,13 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             result["warning"] = notes[0]
         if formatting == write_report.FORMATTING_UNCHANGED:
             result.update(replaced_count=0, message=write_report.NO_CHANGE_MESSAGE)
+            append_locked_matches_note(result, locks)
             return result
+        if locks:
+            # append_locked_matches_note only appends; Track Changes off leaves this result without a message.
+            result["message"] = "Replaced %d match(es)." % len(cursors)
         write_report.apply_formatting_outcome(result, formatting)
+        append_locked_matches_note(result, locks)
         if recording:
             flag_tracked(result)
         return result
