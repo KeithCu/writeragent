@@ -303,17 +303,19 @@ def _ensure_notebook_import_styles(doc: Any) -> str | None:
 
 
 def output_para_style(doc: Any) -> str | None:
-    """Style name for cell stdout: Preformatted Text, or a created fallback.
+    """Style name for cell stdout: WriterAgent Notebook Output.
 
-    ``_is_next_cell_boundary`` treats non-empty Text Body as the next cell.
-    When Preformatted Text is missing, force a distinct output style so clear_cell_output does not stop at Text Body and stack stdout.
+    The notebook style follows Text Body, so Enter at the end of an output
+    paragraph starts a normal paragraph. ``_is_next_cell_boundary`` already
+    treats non-empty Text Body as the next cell, so a re-run keeps that note.
+    Preformatted Text follows itself, and a document may use it for other
+    text, so this path does not change that built-in style. If the notebook
+    style cannot be created, fall back to Preformatted Text: stdout left as
+    Text Body is a cell boundary, and a re-run would stack the old stdout.
     """
-    resolved = resolve_para_style(doc, _STYLE_OUTPUT)
-    if resolved:
-        return resolved
     para_styles = _get_para_styles(doc)
     if para_styles is None:
-        return None
+        return resolve_para_style(doc, _STYLE_OUTPUT)
     parent_body = resolve_para_style(doc, _STYLE_BODY) or _STYLE_BODY
     no_lang = _no_spellcheck_locale()
     # FontPitch.FIXED (1): stay monospace if Liberation Mono is not installed.
@@ -328,7 +330,18 @@ def output_para_style(doc: Any) -> str | None:
             **_locale_props(no_lang),
         },
     )
-    return resolve_para_style(doc, STYLE_NOTEBOOK_OUT)
+    resolved = resolve_para_style(doc, STYLE_NOTEBOOK_OUT)
+    if resolved:
+        follow = resolve_para_style(doc, _STYLE_BODY)
+        if follow:
+            # Keep FollowStyle on Text Body even when the style already exists,
+            # or Enter after output stays in the output style and a re-run deletes the note.
+            def _set_follow() -> None:
+                para_styles.getByName(resolved).setPropertyValue("FollowStyle", follow)
+
+            best_effort(_set_follow, "notebook import could not set output FollowStyle")
+        return resolved
+    return resolve_para_style(doc, _STYLE_OUTPUT)
 
 
 # ---------------------------------------------------------------------------
@@ -1631,6 +1644,15 @@ def _import_cells(
                             _append_body_paragraph(doc, display, output_style, lead_break=True)
                     else:
                         _append_paragraph_break_at_end(doc)
+                        # PARAGRAPH_BREAK at the end of an output paragraph
+                        # applies FollowStyle (Text Body). Restyle so the image
+                        # paragraph stays output and a re-run still clears it.
+                        if output_style:
+                            cursor = _cursor_at_end(doc.getText())
+                            best_effort(
+                                lambda: cursor.setPropertyValue("ParaStyleName", output_style),
+                                "notebook import could not style output image paragraph",
+                            )
                         mime, b64 = payload
                         raw = _decode_notebook_image(b64)
                         if raw and _insert_image_in_flow(doc, raw=raw, mime=mime, images_before=stats["images"], title=OUTPUT_IMAGE_TITLE, ctx=ctx, field_w=field_w):

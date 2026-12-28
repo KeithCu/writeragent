@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.notebook.cell_registry import cell_id_to_hex, load_registry
 from plugin.notebook.form_lookup import find_control_shape_by_name
 from plugin.notebook.layout import IMAGE_OMITTED_TEXT, OUTPUT_IMAGE_TITLE
@@ -1068,6 +1068,115 @@ def test_failed_run_image_writes_omitted_placeholder_cleared_on_rerun(ctx, doc):
         assert doc.getGraphicObjects().getCount() == 1
         assert not any(IMAGE_OMITTED_TEXT in t for _s, t in _paragraphs(doc)), (
             f"omitted placeholder survived rerun: {_paragraphs(doc)!r}"
+        )
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+def _two_print_cells_ipynb_path() -> Path:
+    payload = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
+        "cells": [
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": "print('WA_NB_CELL_ONE')\n",
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": "print('WA_NB_CELL_TWO')\n",
+            },
+        ],
+    }
+    handle = tempfile.NamedTemporaryFile(suffix=".ipynb", delete=False, mode="w", encoding="utf-8")
+    with handle as fh:
+        json.dump(payload, fh)
+    return Path(handle.name)
+
+
+def _empty_paragraph_count(doc) -> int:
+    return sum(1 for _style, text in _paragraphs(doc) if not text.strip())
+
+
+def _insert_note_after_output(ctx, doc, output_text: str, note: str) -> None:
+    """Place the view at the end of *output_text* and insert *note* the way Enter does."""
+    text = doc.getText()
+    enum = text.createEnumeration()
+    found = None
+    while enum_has_more(enum):
+        para = enum.nextElement()
+        if output_text in str(para.getString() or ""):
+            found = para
+            break
+    assert found is not None, f"output {output_text!r} missing: {_paragraphs(doc)!r}"
+    vc = doc.getCurrentController().getViewCursor()
+    vc.gotoRange(found.getEnd(), False)
+    execute_dispatch(ctx, doc.getCurrentController(), ".uno:InsertPara")
+    vc = doc.getCurrentController().getViewCursor()
+    text.insertString(vc, note, False)
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_keeps_notes_typed_after_output(ctx, doc):
+    """Enter after an output starts Text Body, so Run All keeps the note and replaces stdout."""
+    from plugin.notebook.notebook_runner import run_all_for_doc
+
+    ipynb = _two_print_cells_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+
+        def _exec(_ctx, _doc, code):
+            if "WA_NB_CELL_ONE" in code:
+                return {"status": "ok", "stdout": "WA_NB_CELL_ONE\n", "result": None}
+            return {"status": "ok", "stdout": "WA_NB_CELL_TWO\n", "result": None}
+
+        with (
+            patch("plugin.notebook.notebook_runner.msgbox", lambda *_a, **_k: None),
+            patch("plugin.notebook.notebook_runner.execute_code", side_effect=_exec),
+        ):
+            first = run_all_for_doc(ctx, doc)
+            assert first is not None and first.status == "ok"
+            _insert_note_after_output(ctx, doc, "WA_NB_CELL_TWO", "My conclusion.")
+            _insert_note_after_output(ctx, doc, "WA_NB_CELL_ONE", "Note under first.")
+            second = run_all_for_doc(ctx, doc)
+            assert second is not None and second.status == "ok"
+
+        body = doc.getText().getString() or ""
+        paras = _paragraphs(doc)
+        assert body.count("My conclusion.") == 1, f"last-cell note lost or duplicated: {paras!r}"
+        assert body.count("Note under first.") == 1, f"first-cell note lost or duplicated: {paras!r}"
+        assert body.count("WA_NB_CELL_ONE") == 1, f"first output stacked: {paras!r}"
+        assert body.count("WA_NB_CELL_TWO") == 1, f"second output stacked: {paras!r}"
+        empties_after_second = _empty_paragraph_count(doc)
+
+        with (
+            patch("plugin.notebook.notebook_runner.msgbox", lambda *_a, **_k: None),
+            patch("plugin.notebook.notebook_runner.execute_code", side_effect=_exec),
+        ):
+            third = run_all_for_doc(ctx, doc)
+            assert third is not None and third.status == "ok"
+
+        body = doc.getText().getString() or ""
+        paras = _paragraphs(doc)
+        assert body.count("My conclusion.") == 1, f"third run lost last-cell note: {paras!r}"
+        assert body.count("Note under first.") == 1, f"third run lost first-cell note: {paras!r}"
+        assert body.count("WA_NB_CELL_ONE") == 1, f"third run stacked first output: {paras!r}"
+        assert body.count("WA_NB_CELL_TWO") == 1, f"third run stacked second output: {paras!r}"
+        empties_after_third = _empty_paragraph_count(doc)
+        assert empties_after_third == empties_after_second, (
+            f"empty paragraphs accumulated: second={empties_after_second} third={empties_after_third} paras={paras!r}"
         )
     finally:
         try:
