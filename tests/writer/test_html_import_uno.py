@@ -9212,6 +9212,42 @@ def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any
 
 @native_test
 @with_native_doc("writer")
+def test_empty_insert_before_page_break_adds_no_undo_uno(ctx: Any, doc: Any) -> None:
+    """Empty <p></p> or a comment before a page break leaves the break and adds no undo step."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    for content in ("<p></p>", "<!-- empty -->"):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("BreakType", PAGE_BEFORE)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
+        assert res["status"] == "ok", (content, res)
+        kept = body_paragraphs(text)[1]
+        assert kept.getString() == "Target"
+        assert kept.getPropertyValue("BreakType") == PAGE_BEFORE
+        assert kept.getPropertyState("BreakType").value == "DIRECT_VALUE"
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("PageDescName", "First Page")
+        target.setPropertyValue("PageNumberOffset", 3)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
+        assert res["status"] == "ok", (content, res)
+        kept = body_paragraphs(text)[1]
+        assert kept.getString() == "Target"
+        assert kept.getPropertyValue("PageDescName") == "First Page"
+        assert kept.getPropertyValue("PageNumberOffset") == 3
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+
+@native_test
+@with_native_doc("writer")
 def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
     text_body.setPropertyValue("ParaLeftMargin", 600)

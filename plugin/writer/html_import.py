@@ -2056,11 +2056,11 @@ def capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
     (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3134-3163``, ``:3205-3206``) copy these
     items to the new preceding node and reset or clear them on the original node. Direct
     ``RES_BREAK`` and ``RES_PAGEDESC`` items (``BREAK_CHECK_PROPS``) are captured only when
-    Track Changes is not recording, including for an empty paragraph, which an empty import
-    such as ``<p></p>`` (or the empty paragraph opened for a bold-start target) would otherwise
-    lose; keep, split, and numbering attributes are captured for non-empty paragraphs in both
-    recording states because a block insert fills an empty target, so its first block should
-    keep them.
+    Track Changes is not recording, including for an empty paragraph, which an import that
+    adds no paragraph (inline markup, or the empty paragraph opened for a bold-start target)
+    would otherwise lose; keep, split, and numbering attributes are captured for non-empty
+    paragraphs in both recording states because a block insert fills an empty target, so its
+    first block should keep them.
     """
     if not cursor.isStartOfParagraph() or not cursor.isCollapsed():
         return {}
@@ -2102,9 +2102,8 @@ def restore_split_start_attrs(
     value that differs from the target's is left alone.
 
     Direct break and page-style properties (``BREAK_CHECK_PROPS``) are restored on the target
-    paragraph only when no paragraph was added before *tail* (inline markup or an empty import
-    such as ``<p></p>``), because an insert that adds a paragraph moves the break onto the first
-    added paragraph.
+    paragraph only when no paragraph was added before *tail* (inline markup), because an insert
+    that adds a paragraph moves the break onto the first added paragraph.
     """
     span = text_obj.createTextCursorByRange(first.getStart())
     span.gotoRange(tail.getStart(), True)
@@ -2261,6 +2260,9 @@ def insert_mixed_or_plain_html(
 ) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
+    Content that adds nothing (``<p></p>``, an HTML comment, empty wrappers) returns
+    immediately so StarWriter never splits the host paragraph.
+
     data-lo-style, data-lo-list*, and data-lo-para paragraph styling is applied via UNO after
     import when *apply_styles* is True (``full_document``, ``beginning``/``end`` after absorb
     prep, caret and before/after block inserts, and whole-paragraph ``selection``/``search``
@@ -2274,6 +2276,8 @@ def insert_mixed_or_plain_html(
     New headings take their style's font size, not the one at the insert point.
     Returns the WriteReport for this import.
     """
+    if content_adds_nothing(unescaped_content):
+        return write_report.WriteReport(added_content=False)
     prepped = prep_import_html(
         unescaped_content,
         model,
@@ -2806,6 +2810,9 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
         if edge:
             text.insertString(cursor, edge, False)
         return []
+    # A comment-only fragment adds no text, but CallParser still splits the host paragraph.
+    if content_adds_nothing(inline_html):
+        return []
     # The HTML import drops whitespace at the edges of a fragment, so "<b>muito</b> " would lose
     # its trailing space and fuse with the next word. Put horizontal edge whitespace in as text;
     # runs containing CR/LF are dropped as the HTML filter did, avoiding line breaks or splits.
@@ -3144,6 +3151,48 @@ def content_needs_html_import(content: str | None) -> bool:
     object while plain-text guards (such as TOC entries) still accept it.
     """
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
+
+
+_HTML_COMMENT_RE = re.compile(r"<!--(?:(?!-->)[\s\S])*-->")
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+# Tags and attributes whose import adds a paragraph, object, field, or bookmark even
+# when the fragment has no visible text. A lone ``<li>`` is included: StarWriter
+# still opens a list item for it.
+_IMPORT_ADDS_MARKUP_RE = re.compile(
+    r"<(?:img|table|hr|br|li|math|object|embed|svg|iframe|ruby)\b"
+    r"|<a\b[^>]*\s(?:id|name)\s*="
+    r"|<span\b[^>]*\btitle\s*=",
+    re.IGNORECASE,
+)
+_IGNORABLE_IMPORT_WS = frozenset(" \r\n\f\v")
+
+
+def content_adds_nothing(content: str | None) -> bool:
+    """Return True when importing *content* would add no text, paragraph, object, or bookmark.
+
+    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, and HTML comments,
+    but ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) still
+    splits the host paragraph. Insert callers skip that import so the document and undo
+    stack stay unchanged. A no-break space, tab, list item, line break, table, picture,
+    field, formula, or bookmark still counts as content. Spaces around a comment stay
+    content: the inline path writes them as text.
+    """
+    if not content:
+        return True
+    if (
+        _IMPORT_ADDS_MARKUP_RE.search(content)
+        or html_fragment_contains_tex_math(content)
+        or "<math" in content.lower()
+        or "$$" in content
+    ):
+        return False
+    without_comments = _HTML_COMMENT_RE.sub("", content)
+    if without_comments == "":
+        return True
+    without_tags = _HTML_TAG_RE.sub("", without_comments)
+    if without_tags == without_comments:
+        return False
+    return all(ch in _IGNORABLE_IMPORT_WS for ch in without_tags)
 
 
 _PLAIN_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>", re.IGNORECASE)

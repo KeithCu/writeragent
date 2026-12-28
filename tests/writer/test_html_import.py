@@ -1827,6 +1827,46 @@ def test_inject_leading_block_guard(body: str, keep_list: bool, expected: bool) 
         assert res is None
 
 
+@pytest.mark.parametrize(
+    ("content", "adds_nothing"),
+    [
+        ("", True),
+        ("<p></p>", True),
+        ("<!-- empty -->", True),
+        ("<p><!-- x --></p>", True),
+        ("<p> </p>", True),
+        ("<p></p><p></p>", True),
+        ("<div></div>", True),
+        ("<h1></h1>", True),
+        ('<p data-lo-style="Heading 1"></p>', True),
+        ("<p>&nbsp;</p>", False),
+        ("<p>\xa0</p>", False),
+        ("<p>\t</p>", False),
+        ("<p><br></p>", False),
+        ("<hr>", False),
+        ("<li></li>", False),
+        ('<a id="bm"></a>', False),
+        ("<p><img src='x'></p>", False),
+        ("$$x$$", False),
+        ("  <!-- c -->  ", False),
+        ("<p>Hello</p>", False),
+        ('<span title="page-number"/>', False),
+    ],
+)
+def test_content_adds_nothing(content: str, adds_nothing: bool) -> None:
+    assert html_import.content_adds_nothing(content) is adds_nothing
+
+
+def test_insert_mixed_or_plain_html_skips_content_that_adds_nothing() -> None:
+    cursor = MagicMock()
+    with patch.object(html_import, "insert_html_fragment_at_cursor") as mock_insert:
+        report = html_import.insert_mixed_or_plain_html(
+            MagicMock(), MagicMock(), cursor, "<p></p>"
+        )
+    assert report.added_content is False
+    mock_insert.assert_not_called()
+
+
 def test_mark_link_styles_tags_only_non_default_styled_links() -> None:
     html_in = (
         '<p>'

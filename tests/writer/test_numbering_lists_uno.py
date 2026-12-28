@@ -2239,3 +2239,33 @@ def test_word_redlined_cross_item_list_read_and_writeback_uno(ctx):
         after_by_text = {p["text"]: p for p in _iter_paras(doc)}
         for key in ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossAAlpha crossB", "Beta one", "Beta two"):
             assert after_by_text[key]["ListId"] == shared_id, after_by_text[key]
+
+
+@native_test
+@with_native_doc("writer")
+def test_empty_insert_before_list_clause_adds_no_undo_uno(ctx, doc):
+    """Empty <p></p> or a comment before a list clause leaves numbering and adds no undo step."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed = tool.execute(
+        tctx,
+        target="full_document",
+        content="<ol><li>Alpha clause</li><li>Beta clause</li><li>Gamma clause</li></ol>",
+    )
+    assert seed.get("status") == "ok", seed
+    undo_mgr = doc.getUndoManager()
+    before = _para(doc, "Beta clause")
+    list_id = before["ListId"]
+    style = before["NumberingStyleName"]
+
+    for content in ("<p></p>", "<!-- empty -->"):
+        undo_mgr.clear()
+        res = tool.execute(
+            tctx, target="search", old_content="Beta clause", position="before", content=content
+        )
+        assert res.get("status") == "ok", (content, res)
+        after = _para(doc, "Beta clause")
+        _assert_list_item(after, level=0, label="2.", list_id=list_id, style=style)
+        _assert_list_item(_para(doc, "Alpha clause"), level=0, label="1.", list_id=list_id, style=style)
+        _assert_list_item(_para(doc, "Gamma clause"), level=0, label="3.", list_id=list_id, style=style)
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
