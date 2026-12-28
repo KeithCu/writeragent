@@ -5481,6 +5481,23 @@ def test_writer_text_box_edit_warns_about_caption_in_table_cell_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_writer_text_box_edit_warns_when_empty_text_removes_object_uno(ctx, doc):
+    """Clearing the caption deletes an object anchored to that paragraph, and the result warns."""
+    shape, text = _writer_caption_box(doc, "Old caption")
+    rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    rect.Name = "BoxRect"
+    rect.setSize(Size(800, 400))
+    rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    text.insertTextContent(text.getStart(), rect, False)
+
+    _edit_caption_box(ctx, doc, "", warnings=["Updating the text box removed objects inside it: BoxRect."])
+
+    assert shape.getString() == ""
+    assert _named_draw_shapes(doc, "BoxRect") == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_writer_text_box_edit_keeps_pending_deleted_picture_uno(ctx, doc):
     """A picture whose deletion is still pending stays, so rejecting the deletion can bring it back."""
     _shape, text = _writer_caption_box(doc, "Old caption")
