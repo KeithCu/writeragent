@@ -34,7 +34,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name, split_sheet_prefix
+from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args, refuse_while_user_types
@@ -109,18 +109,6 @@ def opt_color(kwargs: dict[str, Any], key: str) -> tuple[int | None, str | None]
     if parsed is None:
         return None, f"Invalid {key}: '{raw}'"
     return parsed, None
-
-
-def _sheet_prefix_for_clip(range_name: str, resolved: Any) -> str:
-    """A prefix already on range_name wins; an unqualified name (an A1 range or a named range) takes the sheet of the resolved range.
-
-    quote_sheet_name quotes it like every other tool address, in Calc's dot form,
-    so split_sheet_prefix reads it back (apostrophes doubled).
-    """
-    sheet = split_sheet_prefix(range_name)[0]
-    if not sheet:
-        sheet = resolved.getSpreadsheet().getName()
-    return quote_sheet_name(sheet) + "."
 
 
 def _manipulator_context(ctx: ToolContext, range_arg: Any) -> tuple[CalcBridge, CellManipulator, list[Any]]:
@@ -235,7 +223,9 @@ def _preview_if_large(bridge: CalcBridge, range_name: str) -> dict[str, Any] | N
         preview_cols = min(cols, _DISTINCT_PEEK_MAX_COLUMNS)
         local = format_range(sc, sr, sc + preview_cols - 1, sr + preview_rows - 1)
 
-        prefix = _sheet_prefix_for_clip(range_name, cell_range)
+        # Quote the resolved sheet so a dotted name such as v1.2 stays that sheet
+        # when the preview range is parsed again.
+        prefix = quote_sheet_name(cell_range.getSpreadsheet().getName()) + "."
         preview_range = f"{prefix}{local}"
 
         return {
