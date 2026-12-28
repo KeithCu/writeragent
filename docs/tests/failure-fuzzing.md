@@ -20,7 +20,9 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
 
-A tenth part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
+| Agent backends | the sidebar's Send, Stop, Clear and close, `ACPBackend`, `ACPConnection` with its threads | the outside agent (Hermes, Claude Code and so on), its process and pipes, the permission box | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
+
+One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
 ## How it works
 
@@ -30,15 +32,18 @@ A tenth part, the MCP port taken by another program while the server starts, sto
 
 **One pretend speech engine.** Kokoro, Piper and faster-whisper are Python packages, so a venv with a few pretend modules is enough to run our real worker scripts. The players and system voices are small programs on the `PATH`. They all ask one module what to do in this run: work, be slow, hang, raise, crash, exit, print junk, or write nothing, an empty file or half a file. The endpoint is a small server with faults of its own, such as 401, 429 or a cut reply. The "sound" is a text file with the names of the sentences, so the log of the players shows what was heard, in which order, and when it stopped. See [speech engine orders](speech-engine-orders.md).
 
+**The pretend agent** for the agent backends runs on the scheduler too, with its pipes, so its seeds repeat exactly. It is slow, silent, crashes, cuts a line in two, sends junk, asks for permission at a bad moment, or goes on after Stop. Meanwhile the person stops, clears, sends the next message at once, changes the backend, the model or the document's address, or closes the sidebar. Every answer holds the name of its question, so text in the wrong place is easy to find. In some orders the permission box stays open longer than the silence limit.
+
 ## Running it
 
-Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` doesn't include them. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech tests, a failed seed prints the command that repeats it. The variables for more seeds are in [compute service fuzzing](compute-fuzzing.md#extending-it). The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` includes neither. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 ## What is checked
 
 - **Nothing runs twice.** Each script and each tool call counts its runs outside the process that may die. An outside tool can send a mail, so a repeated call matters more than a lost one.
 - **The outcome is honest.** "OK" means it ran once and the answer is its own. If a tool may have run but its answer was lost, the error must say so. "Busy" means it didn't run.
 - **There is always an end**: a result, or an error with a message, within a set time.
+- **Nothing is allowed without the user.** An agent gets "allow" only after a Yes in the box for that very request.
 - **Stop works** within a fraction of a second, also in a retry wait or a stalled reply.
 - **It recovers.** When the failures end, the next call works, without a visit to Settings.
 - **Nothing is left over**: no process, temp file, lock or request.
@@ -63,6 +68,7 @@ On December 28, 2026, with the rough versions:
 | Chat with a failing history | 360 orders |
 | Chat with failing tools and odd calls | 750 orders |
 | Sub-agents | 1,600 turns |
+| Agent backends | 25,000 orders, most of them with trial fixes, and 44 with a real process and real pipes |
 
 The Python child, the MCP server, the retries, the recorder and the port handling held up. Some of what the rest found, as a record of what this is good for:
 
@@ -70,8 +76,9 @@ The Python child, the MCP server, the retries, the recorder and the port handlin
 - One sentence that crashed harper-ls came back forever, and the ones behind it were never checked.
 - A download that broke off counted as whole, so a picture lost its lower part.
 - A history that couldn't be written broke the chat in the middle of a turn.
-
-All four are fixed.
+- After Clear, an outside agent still knew the cleared chat.
+- A permission box left open for ten minutes ended the turn, and the Yes did nothing.
+- An agent that failed halfway took the text it had already written with it.
 
 Most false alarms came from the pretend side: a Stop that wasn't wired up as the app does it, a reply marked as replaced when none followed, a model that streamed text and then reported none.
 
@@ -82,12 +89,16 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **The engines themselves**, and how they sound.
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **The tunnel** of the MCP server.
+- **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
+- **An agent's edits.** They come through the MCP server, which has its own orders. The two never run together.
 - **Failures in a real LibreOffice.** Only the Harper case was tried there.
 
 ## Ideas for later
 
 ### Open
 
+- `[eng M few]` Let the pretend agent edit through the real MCP server during its turn, and press Stop in the middle. An agent that ignores Stop has up to 3 seconds before it is killed.
+- `[feature S few]` Tell the user when an agent was replaced after a crash, or got a new session because the document was saved under a new name. It no longer knows the chat above.
 - `[eng S few]` Run the Harper case in LibreOffice over several checking passes. The test saw only the first pass, so what Writer does after a restart isn't confirmed.
 - `[eng S few]` When the MCP port is taken as LibreOffice starts, the server stays off and no message appears. Try again a little later, or show a message.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
