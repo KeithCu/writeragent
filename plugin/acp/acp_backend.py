@@ -39,6 +39,7 @@ from plugin.framework import config as _config
 from plugin.framework.config import get_api_key_for_endpoint, get_current_endpoint
 from plugin.framework.stream_batch import StreamQueueKind
 from plugin.framework.errors import format_error_payload
+from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.worker_pool import run_in_background
 from plugin.version import EXTENSION_VERSION
@@ -158,10 +159,6 @@ def _session_cwd(document_url: str | None) -> str:
     return os.path.expanduser("~")
 
 
-_LIMIT_STOP_STATUS = {
-    "max_tokens": "Stopped: maximum tokens",
-    "max_turn_requests": "Stopped: turn request limit",
-}
 # session/prompt dies after this long with no accepted stdout line.
 _PROMPT_IDLE_SEC = 600
 _INITIALIZE_TIMEOUT_SEC = 15
@@ -531,6 +528,8 @@ class ACPBackend(AgentBackend):
         self._model_choices: _ModelChoices = _ModelChoices()
         self._session_model: str | None = None
         self._model_warn_key: tuple[str, str] | None = None
+        # Shown at the top of the next answer.
+        self._model_notice: str = ""
         self._load_config()
 
     def _resolve_binary(self, path_setting: str, args_str: str) -> str | None:
@@ -699,6 +698,7 @@ class ACPBackend(AgentBackend):
 
             # Pass only the extra variables. ACPConnection.start merges them over os.environ.
             conn = ACPConnection(cmd_line=cmd_line, env=self.get_env_vars() or None)
+            conn.waiting_for_user = lambda: bool(self._pending_permissions)
             with self._state_lock:
                 self._conn = conn
                 self._ready = False
@@ -767,7 +767,8 @@ class ACPBackend(AgentBackend):
         """Open an ACP session for this document, or keep the one it already has.
 
         The same document URL reuses ``sessionId``. A different URL, including
-        the first save, starts another session on this process.
+        the first save, starts another session on this process. Clear drops
+        ``sessionId`` so the next prompt starts a new session on this process.
         """
         from plugin.framework.config import get_config
         from plugin.framework.config_schema import as_bool
@@ -840,6 +841,8 @@ class ACPBackend(AgentBackend):
 
         wanted = str(get_config("agent_backend.model") or "").strip()
         if not wanted:
+            # A notice from a previous setting must not open the next answer.
+            self._model_notice = ""
             return
         with self._state_lock:
             if self._slot_lost_locked(conn):
@@ -849,6 +852,9 @@ class ACPBackend(AgentBackend):
             applied = self._session_model
             if self._model_warn_key == (session_id, wanted):
                 return
+        # Same-setting retry keeps a notice that Stop left unshown. Any other
+        # path drops it so a later offered model does not inherit the old text.
+        self._model_notice = ""
 
         pick = _model_selection(choices, wanted)
         if pick is None:
@@ -861,6 +867,7 @@ class ACPBackend(AgentBackend):
                 if not self._slot_lost_locked(conn):
                     # Warn once per (session_id, wanted) rather than repeating on every send.
                     self._model_warn_key = (session_id, wanted)
+                    self._model_notice = _("[{0} does not offer the model '{1}' and keeps its current one.]").format(self.display_name, wanted)
             return
 
         method, params, chosen = pick
@@ -890,6 +897,7 @@ class ACPBackend(AgentBackend):
                     # Remember the failure for this session so a rejected or
                     # timed-out switch does not stall every subsequent send.
                     self._model_warn_key = (session_id, wanted)
+                    self._model_notice = _("[{0} could not switch to the model '{1}' and keeps its current one.]").format(self.display_name, wanted)
             return
 
         with self._state_lock:
@@ -1086,6 +1094,15 @@ class ACPBackend(AgentBackend):
         self._pending_permissions.clear()
         return pending
 
+    def forget_session(self) -> None:
+        """Start the next prompt in a new session, on the same process.
+
+        Clear calls this: the CLI keeps the conversation, so an empty chat
+        would otherwise go on with what the user cleared.
+        """
+        with self._state_lock:
+            self._session_id = None
+
     def _clear_slot_locked(self, conn: ACPConnection | None) -> None:
         """Forget ``conn`` and its session. Caller holds ``_state_lock``.
 
@@ -1254,6 +1271,9 @@ class ACPBackend(AgentBackend):
                     return
 
                 queue.put((StreamQueueKind.STATUS, f"Sending to {self.display_name}..."))
+                if self._model_notice:
+                    queue.put((StreamQueueKind.CHUNK, f"{self._model_notice}\n\n"))
+                    self._model_notice = ""
 
                 prompt_blocks, included_manual = self._build_prompt_blocks(user_message=user_message, document_context=document_context, system_prompt=system_prompt, document_url=document_url, include_system=not self._session_prompted)
 
@@ -1284,9 +1304,13 @@ class ACPBackend(AgentBackend):
                     self._finish_stopped(queue)
                 except ACPTimeoutError:
                     # No accepted stdout for the idle window. The CLI is wedged.
-                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
-                    if not self._user_stopped():
+                    # Drop before the ERROR item: the UI can cancel this send
+                    # as soon as it sees that item, and a later drop would then
+                    # skip the wedged child because this send looks stopped.
+                    stopped = self._user_stopped()
+                    if not stopped:
                         self._drop_connection()
+                    self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} prompt timed out")))
                 except Exception as e:
                     # When cancel grace killed this conn, the slot was cleared (self._conn is not conn).
                     # A new send may have already prepared or started. Calling shutdown() or reporting
@@ -1340,9 +1364,10 @@ class ACPBackend(AgentBackend):
         if stop_reason == "refusal":
             queue.put((StreamQueueKind.ERROR, format_error_payload(RuntimeError(f"{self.display_name} refused the prompt."))))
             return
-        limit = _LIMIT_STOP_STATUS.get(stop_reason)
-        if limit:
-            queue.put((StreamQueueKind.STATUS, limit))
+        if stop_reason == "max_tokens":
+            queue.put((StreamQueueKind.CHUNK, "\n" + _("[The agent stopped at its token limit. The answer may be incomplete.]") + "\n"))
+        elif stop_reason == "max_turn_requests":
+            queue.put((StreamQueueKind.CHUNK, "\n" + _("[The agent stopped at its request limit. The answer may be incomplete.]") + "\n"))
         queue.put((StreamQueueKind.STREAM_DONE, None))
 
     def stop(self) -> None:

@@ -360,6 +360,7 @@ class SendButtonListener(BaseActionListener):
     audio_wav_path: str | None
     _acp_backend: Any
     _acp_backend_id: str | None
+    _acp_turn_session: Any
     _approval_event: Any
     slash_popup: Any
     _skip_agent_undo_after: bool
@@ -444,6 +445,7 @@ class SendButtonListener(BaseActionListener):
         # The CLI for this sidebar. Stop uses the cancel scope.
         self._acp_backend = None
         self._acp_backend_id = None
+        self._acp_turn_session = None
         self._button_mnemonics: dict[str, str] = {}
         # Session I/O handles for the tool-loop interpreter (not FSM control state).
         # The queue, stripper, and document model live on ``_turn``.
@@ -1849,6 +1851,10 @@ class ClearButtonListener(BaseActionListener):
         # the stale topic with an empty history.
         sl._mode_topic = ""
         self.session.clear()
+        # Web Research and Librarian Clear a different transcript; Image still
+        # shows the Chat session, so identity is the check, not the mode name.
+        if sl._acp_backend is not None and self.session is sl._acp_turn_session:
+            sl._acp_backend.forget_session()
 
         greeting = self.greeting
         if not greeting:
