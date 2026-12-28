@@ -45,7 +45,12 @@ from plugin.framework.scratch_writer import (
 from plugin.framework.uno_context import get_desktop, get_service_manager, uno_same
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import EMPTY, FORMULA, TEXT, PreserveCalcView
-from plugin.calc.manipulator import CellManipulator, check_editable, range_has_locked_cell
+from plugin.calc.manipulator import (
+    CellManipulator,
+    check_editable,
+    range_has_locked_cell,
+    reset_logical_format_for_plain_number,
+)
 import plugin.writer.html_import as html_import
 from plugin.writer.html_import_styles import normalize_character_references
 
@@ -497,6 +502,7 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                     target_cell = cell if row_offset == 0 else sheet.getCellByPosition(addr.Column, addr.Row + row_offset)
                     wanted = look if row_offset == 0 else other_cells_look
                     _write_paragraph_into_cell(doc, target_cell, para, wanted)
+                    reset_logical_format_for_plain_number(doc, target_cell, para.getString())
             return replaced
 
         cols, rows = _paste_footprint(elements)
@@ -582,6 +588,9 @@ def insert_cell_html_rich(doc: Any, uno_ctx: Any, cell_address: str, html: str) 
                 step = "restore cell look"
                 # Only the anchor cell: the paste does not report which other cells got text.
                 _restore_cell_look(cell, look, kept)
+                # Restore puts a prior BOOLEAN format back; a plain number then shows TRUE.
+                if elements and not is_text_table(elements[0]):
+                    reset_logical_format_for_plain_number(doc, cell, elements[0].getString())
                 if merged:
                     step = "restore merged ranges"
                     _restore_merged_ranges(sheet, merged)

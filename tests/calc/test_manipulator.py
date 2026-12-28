@@ -399,16 +399,22 @@ def test_classify_write_cell_boolean():
     assert w.data == 1.0
     assert w.formula == ""
     assert w.kind == "number"
+    assert w.input_category == "boolean"
 
     w_f = manipulator._classify_write_cell(False, None, None)
     assert w_f.data == 0.0
     assert w_f.formula == ""
     assert w_f.kind == "number"
+    assert w_f.input_category == "boolean"
 
     w_str = manipulator._classify_write_cell("True", None, None)
     assert w_str.data == "True"
     assert w_str.formula == ""
     assert w_str.kind == "text"
+
+    w_num = manipulator._classify_write_cell(1, None, None)
+    assert w_num.kind == "number"
+    assert w_num.input_category is None
 
 
 def test_classify_write_cell_matrix():

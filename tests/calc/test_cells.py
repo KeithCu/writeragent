@@ -1072,7 +1072,7 @@ def _commit_text_write(sheet: MagicMock, doc: MagicMock, values: list[Any], end:
 
 
 def test_commit_restores_text_cells_with_one_write_per_key():
-    """S29 pre-marks ordinary text cells with @ and restores prior keys in one SheetCellRanges write each."""
+    """S29 pre-marks ordinary text cells with @ and restores prior keys, batched by current key."""
     sheet = MagicMock()
     sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     cell_range = sheet.getCellRangeByPosition.return_value
@@ -1086,21 +1086,25 @@ def test_commit_restores_text_cells_with_one_write_per_key():
 
     _commit_text_write(sheet, doc, ["08/05/2026", "1,234", "50%", "$5"], (1, 1))
 
-    assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 3
-    pre_addrs, pre_merge = containers[0].addRangeAddresses.call_args.args
-    assert pre_merge is False
-    assert sorted((a.StartColumn, a.StartRow) for a in pre_addrs) == [(0, 0), (0, 1), (1, 0), (1, 1)]
-    containers[0].setPropertyValue.assert_called_once_with("NumberFormat", 100)
+    # Mixed current keys split the @ mark; restore still writes one group per prior key
+    # because this mock keeps reporting those same keys after the text commit.
+    assert doc.createInstance.call_args_list == [call("com.sun.star.sheet.SheetCellRanges")] * 4
+    premarked: list[tuple[int, int]] = []
     written: dict[int, list[tuple[int, int]]] = {}
-    for container in containers[1:]:
+    for container in containers:
         container.addRangeAddresses.assert_called_once()
         addrs, merge = container.addRangeAddresses.call_args.args
         assert merge is False
         container.setPropertyValue.assert_called_once()
         prop, key = container.setPropertyValue.call_args.args
         assert prop == "NumberFormat"
-        written[key] = sorted((a.StartColumn, a.StartRow) for a in addrs)
+        cells = sorted((a.StartColumn, a.StartRow) for a in addrs)
         assert all((a.EndColumn, a.EndRow) == (a.StartColumn, a.StartRow) and a.Sheet == 0 for a in addrs)
+        if key == 100:
+            premarked.extend(cells)
+        else:
+            written[key] = cells
+    assert sorted(premarked) == [(0, 0), (0, 1), (1, 0), (1, 1)]
     assert written == {37: [(0, 0), (0, 1)], 41: [(1, 0), (1, 1)]}
     per_cell = sheet.getCellByPosition.return_value
     assert not any(c.args and c.args[0] == "NumberFormat" for c in per_cell.setPropertyValue.call_args_list)
@@ -1252,14 +1256,15 @@ def test_commit_skips_restore_when_format_read_fails():
     assert not any(c.args and c.args[0] == "NumberFormat" for c in per_cell.setPropertyValue.call_args_list)
 
 
-def test_commit_skips_format_read_without_text_or_temporal_cells():
-    """A pure float write never reads formats or restores anything."""
+def test_commit_reads_format_keys_for_float_writes():
+    """A float write reads format keys so a BOOLEAN cell can be set back to General."""
     sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     doc = MagicMock()
 
     _commit_text_write(sheet, doc, [1.0, 2.0], (1, 0))
 
-    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_not_called()
+    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_called()
     doc.createInstance.assert_not_called()
 
 

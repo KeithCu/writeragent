@@ -879,3 +879,19 @@ def test_insert_html_array_footprint_and_one_cell_array_uno(ctx, doc):
     assert one.get("status") == "ok", one
     assert not str(sheet.getCellRangeByName("J1").getFormula()).startswith("{=")
     assert "Total" in sheet.getCellRangeByName("J1").getString()
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_number_over_boolean_shows_the_number_uno(ctx, doc):
+    """<b>184</b> over a TRUE cell must show 184, not TRUE."""
+    sheet = doc.getSheets().getByIndex(0)
+    seed = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+    assert seed.get("status") == "ok", seed
+    cell = sheet.getCellByPosition(0, 0)
+    assert cell.getString() == "TRUE", cell.getString()
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": "<b>184</b>"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    assert cell.getValue() == 184.0, cell.getValue()
+    assert cell.getString() == "184", cell.getString()
