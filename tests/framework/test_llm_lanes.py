@@ -430,3 +430,79 @@ def test_llm_request_lane_status_callback_holder_then_own_hold() -> None:
                 _LLM_REQUEST_LOCK.release()
             except RuntimeError:
                 pass
+
+
+def test_lane_hold_pause_lets_another_caller_in() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, llm_request_lane, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    other_got = threading.Event()
+    hold.acquire()
+    try:
+        assert hold.pause() is True
+        assert not _LLM_REQUEST_LOCK.locked()
+
+        def other() -> None:
+            with llm_request_lane(timeout=1.0):
+                other_got.set()
+
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        assert other_got.is_set()
+        hold.close()
+        assert not _LLM_REQUEST_LOCK.locked()
+    finally:
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_lane_hold_close_after_pause_does_not_release_foreign_holder() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, llm_request_lane, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    foreign_holding = threading.Event()
+    release_foreign = threading.Event()
+    hold.acquire()
+    assert hold.pause() is True
+
+    def foreign() -> None:
+        with llm_request_lane(timeout=1.0):
+            foreign_holding.set()
+            release_foreign.wait(2.0)
+
+    t = threading.Thread(target=foreign)
+    t.start()
+    try:
+        assert foreign_holding.wait(timeout=2.0)
+        hold.close()
+        assert _LLM_REQUEST_LOCK.locked()
+    finally:
+        release_foreign.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_lane_hold_resume_retakes_after_pause() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    hold.acquire()
+    try:
+        assert hold.pause() is True
+        hold.resume()
+        assert _LLM_REQUEST_LOCK.locked()
+    finally:
+        hold.close()
+        assert not _LLM_REQUEST_LOCK.locked()

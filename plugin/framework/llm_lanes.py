@@ -6,6 +6,8 @@
 """LLM request lane and concurrency gates.
 
 Serializes HTTP requests to local or concurrency-limited LLM providers.
+``LlmRequestLaneHold`` can drop that lock while a send waits for the user
+and take it again afterwards.
 """
 
 from __future__ import annotations
@@ -36,21 +38,17 @@ _GRAMMAR_INFLIGHT_COUNT = 0
 _LLM_LANE_POLL_SEC = 0.25
 
 
-@contextmanager
-def llm_request_lane(timeout: float | None = None, status_callback: Callable[[str], None] | None = None, resume_status: str | None = None) -> Generator[None, None, None]:
-    """Serialize LLM requests when callers choose to opt in.
-
-    A single global lock exists for single-slot local servers (like Ollama or llama.cpp)
-    that can only process one request at a time process-wide.
+def _acquire_llm_request_lock(timeout: float | None, status_callback: Callable[[str], None] | None, resume_status: str | None) -> None:
+    """Take ``_LLM_REQUEST_LOCK``. The caller must release it.
 
     `status_callback` must not block, marshal (`main.call`/`main.run`/`main.post`),
     or take a lock another thread can hold while waiting on this lane (this
     lane's lock, or SolarMutex via marshalling). Short leaf locks such as a
     queue's mutex are fine. Waiting text runs after a failed acquire, while this
     call does not hold the lock (another thread may). Resume text runs after
-    this call has acquired the lock and before `yield`; it means the request is
-    starting. The lock is not reentrant, so acquiring it from the callback
-    deadlocks. Callers only enqueue a status item or log.
+    this call has acquired the lock; it means the request is starting. The lock
+    is not reentrant, so acquiring it from the callback deadlocks. Callers only
+    enqueue a status item or log.
     """
     wait_seconds: float = config.get_config("request_timeout") if timeout is None else timeout
 
@@ -72,12 +70,93 @@ def llm_request_lane(timeout: float | None = None, status_callback: Callable[[st
             notified_status = True
 
     try:
-        # Run resume callback inside try so exceptions do not leak the acquired lock.
+        # Run resume callback before returning so exceptions do not leak the acquired lock.
         if notified_status and status_callback is not None:
             status_callback(resume_status or "")
+    except Exception:
+        _LLM_REQUEST_LOCK.release()
+        raise
+
+
+@contextmanager
+def llm_request_lane(timeout: float | None = None, status_callback: Callable[[str], None] | None = None, resume_status: str | None = None) -> Generator[None, None, None]:
+    """Serialize LLM requests when callers choose to opt in.
+
+    A single global lock exists for single-slot local servers (like Ollama or llama.cpp)
+    that can only process one request at a time process-wide.
+    """
+    _acquire_llm_request_lock(timeout, status_callback, resume_status)
+    try:
         yield
     finally:
         _LLM_REQUEST_LOCK.release()
+
+
+class LlmRequestLaneHold:
+    """One send's hold on the process-wide LLM lane.
+
+    ``pause`` drops the lock so another document can chat while this send waits
+    for the user. ``resume`` takes it again. ``close`` releases only if this
+    hold still owns the lock, so a pause cannot free a later caller's hold.
+    The drain thread may pause; resume waits off the UI thread. The worker
+    that opened the hold closes it.
+    """
+
+    def __init__(self, timeout: float | None = None, status_callback: Callable[[str], None] | None = None, resume_status: str | None = None) -> None:
+        self._timeout: float | None = timeout
+        self._status_callback: Callable[[str], None] | None = status_callback
+        self._resume_status: str | None = resume_status
+        self._mu: threading.Lock = threading.Lock()
+        self._owned: bool = False
+        self._closed: bool = False
+
+    def __enter__(self) -> LlmRequestLaneHold:
+        self.acquire()
+        return self
+
+    def __exit__(self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: object) -> None:
+        self.close()
+
+    def acquire(self) -> None:
+        """Take the lane for this hold. Same wait rules as ``llm_request_lane``."""
+        _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status)
+        with self._mu:
+            if self._closed:
+                _LLM_REQUEST_LOCK.release()
+                return
+            self._owned = True
+
+    def pause(self) -> bool:
+        """Release the lane while this send waits for the user.
+
+        Returns True when this hold owned the lock and released it.
+        """
+        with self._mu:
+            if not self._owned:
+                return False
+            self._owned = False
+            _LLM_REQUEST_LOCK.release()
+            return True
+
+    def resume(self) -> None:
+        """Retake the lane after the user answers, unless this hold is already closed."""
+        with self._mu:
+            if self._closed or self._owned:
+                return
+        _acquire_llm_request_lock(self._timeout, self._status_callback, self._resume_status)
+        with self._mu:
+            if self._closed or self._owned:
+                _LLM_REQUEST_LOCK.release()
+                return
+            self._owned = True
+
+    def close(self) -> None:
+        """Drop this hold. A paused hold leaves the lane with whoever has it now."""
+        with self._mu:
+            self._closed = True
+            if self._owned:
+                self._owned = False
+                _LLM_REQUEST_LOCK.release()
 
 
 @contextmanager

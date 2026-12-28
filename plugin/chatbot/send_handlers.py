@@ -29,7 +29,8 @@ from plugin.framework.config import get_config
 from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE, as_bool
 from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
-from plugin.framework.llm_lanes import llm_request_lane
+from plugin.framework.llm_lanes import LlmRequestLaneHold
+from plugin.framework.worker_pool import run_in_background
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
@@ -480,6 +481,13 @@ class SendHandlersMixin:
         # run_agent is chatbot-send-handler; do not classify the document here.
         core_dirs = get_core_directives_for_type(doc_type_str)
 
+        def status_cb(t: str) -> None:
+            turn.put((StreamQueueKind.STATUS, t))
+
+        # Held for the ACP turn. The approval callback pauses it while the
+        # permission box is open so another document can use the lane.
+        lane_hold = LlmRequestLaneHold(status_callback=status_cb, resume_status=_("Thinking..."))
+
         def run_agent() -> None:
             try:
                 # Pass mcp_url only when the MCP server is running; a dead server omits MCP from the prompt.
@@ -506,9 +514,7 @@ class SendHandlersMixin:
                 if extra:
                     lean_system_prompt += "\n\n" + extra
 
-                def status_cb(t: str) -> None:
-                    turn.put((StreamQueueKind.STATUS, t))
-                with llm_request_lane(status_callback=status_cb, resume_status=_("Thinking...")):
+                with lane_hold:
                     adapter.send(queue=turn, user_message=query_text, document_context=doc_context, document_url=document_url, system_prompt=lean_system_prompt, mcp_url=mcp_url, cancel=cancel_scope)
             except BlockingWaitStopped:
                 turn.put((StreamQueueKind.STOPPED,))
@@ -522,9 +528,16 @@ class SendHandlersMixin:
             tool_name = item[2] if len(item) > 2 else ""
             request_id = item[4] if len(item) > 4 else None
 
+            def submit(approved: bool) -> None:
+                if request_id is not None:
+                    best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+
             # Option to auto-approve tools from external agents
             prompt_for_permission = as_bool(get_config("agent_backend.prompt_for_permission"))
-
+            # Pause only when this callback will actually wait on the user.
+            paused = False
+            if (not self._panel.stop_requested) and prompt_for_permission:
+                paused = lane_hold.pause()
             if self._panel.stop_requested:
                 approved = False
             elif not prompt_for_permission:
@@ -536,8 +549,18 @@ class SendHandlersMixin:
                     log.error("Error showing approval dialog: %s", e)
                     approved = False
 
-            if request_id is not None:
-                best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+            # Retake off the drain thread: resume can wait for another
+            # document's chat, and the drain runs on the UI thread.
+            if paused and not self._panel.stop_requested:
+                def resume_then_submit() -> None:
+                    try:
+                        lane_hold.resume()
+                    finally:
+                        submit(approved)
+
+                run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+                return
+            submit(approved)
 
         self._run_unified_worker_drain_loop(drain_q, run_agent, "agent", on_approval_callback=on_approval_required, on_finished=self._finalize_terminal_ready)
 
