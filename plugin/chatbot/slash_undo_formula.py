@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 import plugin.framework.config as config
 from plugin.framework.errors import (
-    CalcError,
     format_error_for_display,
     format_error_message,
     reraise_if_disposed,
@@ -72,26 +71,12 @@ def _header_row_text(header_range: Any) -> str:
     return " | ".join(parts)
 
 
-def _check_formula_cell_editable(model: Any, cell: Any) -> str | None:
-    """Return user-facing error text when *cell* cannot be edited, else None."""
-    # Lazy: UNO-free boundary (manipulator imports UNO constants).
-    from plugin.calc.manipulator import check_editable, not_editable_user_text
-
-    try:
-        check_editable(model, cell_range=cell)
-    except CalcError as exc:
-        msg = not_editable_user_text(exc)
-        if msg is not None:
-            return msg
-        raise
-    return None
-
-
 def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, Any]:
     """Return (prompt, target_cell_address, cell) for the active Calc cell."""
-    # Lazy: UNO-free boundary (calc_utils/address_utils import UNO helpers).
+    # Lazy: UNO-free boundary (calc_utils/address_utils/manipulator import UNO helpers).
     from plugin.calc.address_utils import format_address, format_range
     from plugin.calc.calc_utils import selection_top_left_cell
+    from plugin.calc.manipulator import not_editable_reason
 
     view = model.CurrentController
     sheet = view.ActiveSheet
@@ -99,7 +84,7 @@ def build_slash_formula_prompt(model: Any, description: str) -> tuple[str, str, 
     cell = selection_top_left_cell(view, sheet)
     if cell is None:
         raise SlashFormulaPromptError(_("Select a cell first."))
-    not_editable = _check_formula_cell_editable(model, cell)
+    not_editable = not_editable_reason(model, cell_range=cell)
     if not_editable is not None:
         raise SlashFormulaPromptError(not_editable)
     addr = cell.getCellAddress()
@@ -143,8 +128,9 @@ def insert_slash_formula_on_main(
     target_addr: str,
     chunks: list[str],
 ) -> None:
-    # Lazy: UNO-free boundary (formula_dialect/doc undo import UNO helpers).
+    # Lazy: UNO-free boundary (formula_dialect/manipulator/doc undo import UNO helpers).
     from plugin.calc.formula_dialect import to_api
+    from plugin.calc.manipulator import not_editable_reason
     from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
     from plugin.doc.compound_undo import commit_or_rollback, undo_unavailable_user_text
 
@@ -154,19 +140,21 @@ def insert_slash_formula_on_main(
         host.append_output("\n" + formula + "\n")
         return
 
-    not_editable = _check_formula_cell_editable(model, cell)
-    if not_editable is not None:
-        assign_send_outcome(host, "error")
-        host.append_output("\n" + not_editable + "\n")
-        return
-
-    formula = to_api(model, formula, cell.getCellAddress())
-    record_agent_turn_before(model)
-
-    def mutate() -> None:
-        cell.setFormula(formula)
-
     try:
+        # The sheet can become protected while the model streams, and setFormula ignores
+        # cell protection (ScDocFunc::SetCellText, sc/source/ui/docshell/docfunc.cxx).
+        not_editable = not_editable_reason(model, cell_range=cell)
+        if not_editable is not None:
+            assign_send_outcome(host, "error")
+            host.append_output("\n" + not_editable + "\n")
+            return
+
+        formula = to_api(model, formula, cell.getCellAddress())
+        record_agent_turn_before(model)
+
+        def mutate() -> None:
+            cell.setFormula(formula)
+
         outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate, what="this formula insert")
         outcome.raise_failure()
     except Exception as exc:

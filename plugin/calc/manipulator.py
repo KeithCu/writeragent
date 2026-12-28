@@ -1213,6 +1213,18 @@ def not_editable_user_text(exc: BaseException) -> str | None:
     return None
 
 
+def not_editable_reason(doc: Any, *, cell_range: Any = None) -> str | None:
+    """Return user-facing refusal text when *doc* or *cell_range* is not editable, else None."""
+    try:
+        check_editable(doc, cell_range=cell_range)
+    except CalcError as exc:
+        msg = not_editable_user_text(exc)
+        if msg is not None:
+            return msg
+        raise
+    return None
+
+
 def _number_format_keys(sheet: Any, start: tuple[int, int], end: tuple[int, int]) -> dict[tuple[int, int], int]:
     """Prior NumberFormat key of every cell in the inclusive box, one read per format group.
 

@@ -434,3 +434,33 @@ def test_slash_formula_allows_unlocked_cell_on_protected_sheet():
 
     assert not send_outcome_is_error(host)
     assert cell.getFormula() == "=SUM(B2;B2)"
+
+
+def test_insert_slash_formula_on_main_reraises_disposed_from_editability_check():
+    from plugin.framework.errors import DocumentDisposedError
+
+    class DisposedException(Exception):
+        pass
+
+    model = MagicMock()
+    model.isReadonly.side_effect = DisposedException("SfxBaseModel disposed")
+    cell = MagicMock()
+    host = MagicMock()
+    after_calls: list[object] = []
+
+    with (
+        patch("plugin.doc.agent_undo.record_agent_turn_before") as before,
+        patch("plugin.doc.agent_undo.record_agent_turn_after", side_effect=after_calls.append),
+    ):
+        with pytest.raises(DocumentDisposedError):
+            insert_slash_formula_on_main(
+                host,
+                model=model,
+                cell=cell,
+                target_addr="A1",
+                chunks=["=SUM(A1:A2)"],
+            )
+
+    before.assert_not_called()
+    assert after_calls == []
+    cell.setFormula.assert_not_called()
