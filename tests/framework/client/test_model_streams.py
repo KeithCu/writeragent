@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import json
 import threading
 import time
@@ -506,53 +505,6 @@ def _exercise_stop_mode(
         client.close_connection()
 
 
-# Known LlmClient bugs; seeds that hit them are skipped via run_orders(..., skip=...)
-# without loosening any check:
-# 1. LlmClient._run_streaming_loop (consume -> iterate_sse): a chunked stream cut
-#    inside a trailing HTTP chunk after finish_reason arrived raises IncompleteRead
-#    instead of completing.
-# 2. LlmHttpTransport.close: on Connection: close, http.client.HTTPConnection.getresponse
-#    detaches conn.sock = None onto response.fp, so client.stop() cannot wake readline().
-#    Stop mode therefore skips post-header cuts on Connection: close.
-# 3. LlmHttpTransport.close vs consume -> iterate_sse -> http.client.HTTPResponse.readline
-#    or _peek_chunked: conn.close() clears response.fp = None concurrently while the
-#    worker wakes on a line end, chunk border, or chunk-size line and calls _close_conn
-#    or fp.peek, raising AttributeError ("'NoneType' object has no attribute 'close'"
-#    or "'peek'") as NetworkError instead of returning "stop".
-# 4. LlmClient.request_with_tools: Stop after finish_reason="tool_calls" (before
-#    trailing bytes) only clears tool_calls when last_finish_reason == "stop".
-# Pass WRITERAGENT_STREAM_SEED=<n> to replay any skipped seed.
-
-
-def _hits_known_cut_bug(plan: WirePlan) -> bool:
-    assert plan.cut_byte is not None
-    return plan.framing == "chunked" and plan.cut_in_http_chunk and plan.cut_byte >= plan.finish_line_end
-
-
-def _hits_known_stop_bug(plan: WirePlan) -> bool:
-    assert plan.cut_byte is not None
-    cut = plan.cut_byte
-    if cut < plan.header_end:
-        return False
-    if plan.framing == "close":
-        return True
-    if plan.framing == "chunked" and (not plan.cut_in_http_chunk or plan.cut_in_chunk_size_line):
-        return True
-    if plan.framing == "content_length" and (cut == plan.header_end or plan.wire_bytes[cut - 1] == ord("\n")):
-        return True
-    if plan.reply.tool_calls and cut >= plan.finish_line_end:
-        return True
-    return False
-
-
-def _skip_cut_seed(mode: str) -> Callable[[int], bool]:
-    return lambda seed: _hits_known_cut_bug(build_wire_plan(seed, mode=mode))
-
-
-def _skip_stop_seed(seed: int) -> bool:
-    return _hits_known_stop_bug(build_wire_plan(seed, mode="stop"))
-
-
 def _run_stream_orders(
     seeds: int,
     *,
@@ -560,7 +512,6 @@ def _run_stream_orders(
     respect_env: bool = True,
     force_split_emoji: bool = False,
     force_repeat_tool_id: bool = False,
-    skip: Callable[[int], bool] | None = None,
 ) -> None:
     run_orders(
         lambda run: _run_one_seed(
@@ -573,7 +524,6 @@ def _run_stream_orders(
         respect_env=respect_env,
         seed_env=STREAM_SEED_ENV,
         orders_env=STREAM_ORDERS_ENV,
-        skip=skip,
     )
 
 
@@ -603,11 +553,11 @@ def test_model_streams_whole() -> None:
 
 
 def test_model_streams_cut() -> None:
-    _run_stream_orders(150, mode="cut", skip=_skip_cut_seed("cut"))
+    _run_stream_orders(150, mode="cut")
 
 
 def test_model_streams_cut_late() -> None:
-    _run_stream_orders(150, mode="cut_late", skip=_skip_cut_seed("cut_late"))
+    _run_stream_orders(150, mode="cut_late")
 
 
 def test_model_streams_reset() -> None:
@@ -615,7 +565,7 @@ def test_model_streams_reset() -> None:
 
 
 def test_model_streams_stop() -> None:
-    _run_stream_orders(150, mode="stop", skip=_skip_stop_seed)
+    _run_stream_orders(150, mode="stop")
 
 
 def test_planted_truncated_stream_without_done_or_finish_reason() -> None:
@@ -626,7 +576,7 @@ def test_planted_truncated_stream_without_done_or_finish_reason() -> None:
         "pass",
     ):
         with pytest.raises(OrderFailure, match="looked finished"):
-            _run_stream_orders(10, mode="cut", respect_env=False, skip=_skip_cut_seed("cut"))
+            _run_stream_orders(10, mode="cut", respect_env=False)
 
 
 def test_planted_think_tag_splitter_flush_dropped() -> None:
@@ -665,4 +615,4 @@ def test_planted_repeated_tool_call_id_appended() -> None:
 def test_planted_stream_retry_removed() -> None:
     with planted(LlmHttpTransport, "stream", "fatal=budget.emitted_any,", "fatal=True,"):
         with pytest.raises(OrderFailure, match="without retrying"):
-            _run_stream_orders(40, mode="cut", respect_env=False, skip=_skip_cut_seed("cut"))
+            _run_stream_orders(40, mode="cut", respect_env=False)

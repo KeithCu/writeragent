@@ -82,6 +82,7 @@ class HostRpcModel(Model):
                 "role": result.get("role", "assistant"),
                 "content": content,
                 "tool_calls": result.get("tool_calls"),
+                "finish_reason": result.get("finish_reason"),
             },
             raw=result,
             token_usage=token_usage,

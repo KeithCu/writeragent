@@ -619,7 +619,14 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
     h5_i5 = sheet.getCellRangeByName("H5:I5")
     h5_i5.merge(True)
     sheet.getCellRangeByName("H5").setString("lockedmerge")
-    sheet.getCellRangeByName("H4").setPropertyValue("CellProtection", unlocked)
+    h4 = sheet.getCellRangeByName("H4")
+    h4.setString("keep")
+    h4.setPropertyValue("CellProtection", unlocked)
+
+    # Estimated 2x3 footprint unlocked; real pasted width of the staggered colspan table reaches column L (locked).
+    j4 = sheet.getCellRangeByName("J4")
+    j4.setString("keep")
+    sheet.getCellRangeByName("J4:K6").setPropertyValue("CellProtection", unlocked)
 
     last_row = sheet.getRows().getCount()
     sheet.getCellByPosition(2, last_row - 1).setPropertyValue("CellProtection", unlocked)
@@ -707,13 +714,30 @@ def test_insert_cell_html_protected_sheet_keeps_unlocked_and_merged_uno(ctx, doc
         d15_portions = [(p.getString(), p.getPropertyValue("CharColor")) for p in _cell_portions(d15)]
         assert d15_portions == [("\U0001F600" * 4, 0xFF0000), (" t", -1)], d15_portions
 
-        # A table pasted over a locked merged range must not unmerge it.
+        # A table or multi-paragraph paste reaching a locked range refuses with CELLS_PROTECTED
+        # without clearing the unlocked anchor or unmerging the locked cells.
         r_locked = _execute_calc_tool(
             doc, ctx, "insert_html", {"cell": "H4", "html": "<table><tr><td>h1</td><td>h2</td></tr></table>"}
         )
-        assert r_locked.get("status") == "ok", r_locked
+        assert r_locked.get("status") == "error" and r_locked.get("code") == "CELLS_PROTECTED", r_locked
+        assert "$H$4:$I$5" in r_locked.get("message", ""), r_locked
+        assert h4.getString() == "keep"
         assert h5_i5.getIsMerged() is True
         assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
+
+        r_para_locked = _execute_calc_tool(
+            doc, ctx, "insert_html", {"cell": "H4", "html": "<p>one</p><p>two</p>"}
+        )
+        assert r_para_locked.get("status") == "error" and r_para_locked.get("code") == "CELLS_PROTECTED", r_para_locked
+        assert h4.getString() == "keep"
+        assert h5_i5.getIsMerged() is True
+        assert sheet.getCellRangeByName("H5").getString() == "lockedmerge"
+
+        # A staggered colspan table whose real range exceeds the 2x3 estimate is caught after paste without clearing J4.
+        staggered = "<table><tr><td colspan=2>a</td><td>b</td></tr><tr><td>c</td><td colspan=2>d</td></tr></table>"
+        r_over = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J4", "html": staggered})
+        assert r_over.get("status") == "error" and r_over.get("code") == "CELLS_PROTECTED", r_over
+        assert j4.getString() == "keep"
 
         # Clamped footprint at the last row succeeds without IndexOutOfBoundsException.
         r_edge = _execute_calc_tool(doc, ctx, "insert_html", {"cell": f"C{last_row}", "html": "<p>a</p><p>b</p>"})
@@ -794,3 +818,12 @@ def test_insert_cell_html_keeps_merged_cells_uno(ctx, doc):
         doc, ctx, "insert_html", {"cell": "XFD5", "html": "<table><tr><td>h1</td><td>h2</td></tr></table>"}
     )
     assert r_last_col.get("status") == "ok", r_last_col
+
+    # Unprotected paste cutting through an array formula fails and keeps the anchor text.
+    sheet.getCellRangeByName("O5").setString("keep")
+    sheet.getCellRangeByName("O6:P7").setArrayFormula("=1+1")
+    r_arr = _execute_calc_tool(
+        doc, ctx, "insert_html", {"cell": "O5", "html": "<table><tr><td>a</td><td>b</td></tr></table>"}
+    )
+    assert r_arr.get("status") == "error", r_arr
+    assert sheet.getCellRangeByName("O5").getString() == "keep"
