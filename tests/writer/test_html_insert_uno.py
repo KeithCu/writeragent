@@ -12,8 +12,11 @@ from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
+from com.sun.star.style.CaseMap import SMALLCAPS
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
@@ -30,7 +33,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.doc.text_helpers import is_text_table, iter_elements
+from plugin.doc.text_helpers import is_text_table, iter_elements, reset_direct_char_formatting
 from plugin.writer import html_insert, image_placeholders as ip
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
@@ -1671,3 +1674,125 @@ def test_end_insert_paragraph_and_table_matches_two_calls_uno(ctx: Any) -> None:
                 cur.setPropertyValue("NumberingStyleName", numbering)
             html_insert.insert_html_after_paragraph(doc, ctx, text, cur, para + table, apply_styles=True)
             assert tail_state(doc) == ("Text body", ""), (style, numbering, tail_state(doc))
+
+
+@native_test
+@with_native_doc("writer")
+def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc: Any) -> None:
+    """Partial-paragraph selection HTML replace uses the same deleted-look overlay as search replace."""
+    own_look = {
+        "CharFontName": "DejaVu Sans",
+        "CharHeight": 15.0,
+        "CharColor": 0xFF0000,
+        "CharHighlight": 0xFFFF00,
+        "CharCaseMap": SMALLCAPS,
+        "CharUnderline": SINGLE,
+        "CharPosture": ITALIC,
+    }
+
+    def _word_look(word: str) -> dict[str, Any]:
+        rng = find_first(doc, word)
+        assert rng is not None, word
+        return {name: rng.getPropertyValue(name) for name in (*own_look, "CharWeight")}
+
+    def _assert_kept(look: dict[str, Any], *, bold: bool, label: str) -> None:
+        assert look["CharFontName"] == "DejaVu Sans", f"{label}: {look}"
+        assert float(look["CharHeight"]) == 15.0, f"{label}: {look}"
+        assert int(look["CharColor"]) == 0xFF0000, f"{label}: {look}"
+        assert int(look["CharHighlight"]) == 0xFFFF00, f"{label}: {look}"
+        assert int(look["CharCaseMap"]) == SMALLCAPS, f"{label}: {look}"
+        assert int(look["CharUnderline"]) == SINGLE, f"{label}: {look}"
+        assert look["CharPosture"] == ITALIC, f"{label}: {look}"
+        if bold:
+            assert float(look["CharWeight"]) >= 150.0, f"{label}: {look}"
+        else:
+            assert float(look["CharWeight"]) == 100.0, f"{label}: {look}"
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    controller = doc.getCurrentController()
+    undo_mgr = doc.getUndoManager()
+    text = doc.getText()
+
+    def _reset_plain(paragraph: str) -> None:
+        reset_body(doc, ctx, paragraph)
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        reset_direct_char_formatting(cur, {})
+
+    # Run of its own, first word of a longer run, and last word of a longer run.
+    for paragraph, span, word in (
+        ("Amount due: $500 today", "$500", "$500"),
+        ("Amount due: five hundred today", "five hundred", "five"),
+        ("Amount due: five hundred today", "five hundred", "hundred"),
+    ):
+        label = f"{span}/{word}"
+        _reset_plain(paragraph)
+        rng = find_first(doc, span)
+        assert rng is not None, span
+        for name, value in own_look.items():
+            rng.setPropertyValue(name, value)
+        undo_mgr.clear()
+        before_amount = _word_look("Amount")
+        controller.select(find_first(doc, word))
+        res = tool.execute(tctx, target="selection", content=f"<b>{word}</b>")
+        assert res.get("status") == "ok", f"{label}: {res}"
+        assert text.getString() == paragraph, f"{label}: {text.getString()!r}"
+        _assert_kept(_word_look(word), bold=True, label=label)
+        after_amount = _word_look("Amount")
+        assert after_amount["CharWeight"] == before_amount["CharWeight"], label
+        assert int(after_amount["CharColor"]) == int(before_amount["CharColor"]), label
+        assert int(after_amount["CharUnderline"]) == int(before_amount["CharUnderline"]), label
+        undo_mgr.undo()
+        assert text.getString() == paragraph, f"{label} undo: {text.getString()!r}"
+        _assert_kept(_word_look(word), bold=False, label=f"{label} undo")
+
+    # Mixed deleted fonts keep the paragraph/neighbour font and size.
+    _reset_plain("The Seller shall pay now")
+    para = find_first(doc, "The Seller shall pay now")
+    para.setPropertyValue("CharFontName", "DejaVu Sans")
+    para.setPropertyValue("CharHeight", 11.0)
+    find_first(doc, "Seller").setPropertyValue("CharFontName", "Liberation Serif")
+    controller.select(find_first(doc, "Seller shall"))
+    res = tool.execute(tctx, target="selection", content="<b>Buyer must</b>")
+    assert res.get("status") == "ok", res
+    buyer = find_first(doc, "Buyer must")
+    assert buyer.getPropertyValue("CharFontName") == "DejaVu Sans"
+    assert float(buyer.getPropertyValue("CharHeight")) == 11.0
+    assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
+
+    # New HTML colour and weight still win over the deleted look.
+    _reset_plain("Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    paid.setPropertyValue("CharUnderline", SINGLE)
+    controller.select(paid)
+    res = tool.execute(tctx, target="selection", content='<span style="color:#0000ff">$500</span>')
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert int(paid.getPropertyValue("CharColor")) == 0x0000FF
+    assert int(paid.getPropertyValue("CharUnderline")) == SINGLE
+
+    _reset_plain("Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharWeight", 150.0)
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    controller.select(paid)
+    res = tool.execute(tctx, target="selection", content='<span style="font-weight:normal">$500</span>')
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert float(paid.getPropertyValue("CharWeight")) == 100.0
+    assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+    # Plain text next to a differently formatted run does not pick up the neighbour's colour.
+    _reset_plain("plain red next")
+    find_first(doc, "red").setPropertyValue("CharColor", 0xFF0000)
+    controller.select(find_first(doc, "plain"))
+    res = tool.execute(tctx, target="selection", content="<b>plain</b>")
+    assert res.get("status") == "ok", res
+    plain = find_first(doc, "plain")
+    assert float(plain.getPropertyValue("CharWeight")) >= 150.0
+    assert int(plain.getPropertyValue("CharColor")) != 0xFF0000
+    assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
+    assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0
