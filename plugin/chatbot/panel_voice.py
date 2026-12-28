@@ -797,6 +797,7 @@ class PanelVoiceController:
                             speech_gen = self._speech_gen
 
                             last_tts_status: str | None = None
+                            tts_status_final = False
 
                             def _disable_stop() -> None:
                                 if speech_gen != self._speech_gen:
@@ -812,29 +813,42 @@ class PanelVoiceController:
                                             self._panel._set_status(hands_free_status_text())
                                     else:
                                         set_model_enabled(self._panel.stop_control, False, "disable stop after speech")
-                                        # Restore only while this speech's last line is still showing.
+                                        # Restore only while this speech's last line is still showing
+                                        # and was not marked final (e.g. no working speech program).
                                         # A failed send, Record error, or Clear may already have replaced it.
-                                        if last_tts_status is not None and self._panel.status_control:
+                                        if not tts_status_final and last_tts_status is not None and self._panel.status_control:
                                             if self._panel.status_control.getText() == last_tts_status:
                                                 self._panel._set_status(_(prior_status))
 
-                            def _apply_tts_status(message: str) -> None:
-                                nonlocal last_tts_status
-                                if not self._panel_gone():
-                                    last_tts_status = message
-                                    self._panel._set_status(message)
+                            def _apply_tts_status(message: str, is_final: bool = False) -> None:
+                                nonlocal last_tts_status, tts_status_final
+                                if self._panel_gone():
+                                    return
+                                if tts_status_final and not is_final:
+                                    return
+                                if is_final:
+                                    tts_status_final = True
+                                last_tts_status = message
+                                self._panel._set_status(message)
 
-                            def _on_tts_status(message: str) -> None:
+                            def _post_tts_status(message: str, is_final: bool) -> None:
                                 # Speech runs on a worker; the status control is a UNO widget.
                                 try:
-                                    self._panel.queue_executor.post(_apply_tts_status, message)
+                                    self._panel.queue_executor.post(_apply_tts_status, message, is_final)
                                 except Exception:
                                     log.debug("TTS status post failed", exc_info=True)
+
+                            class _SidebarTtsStatus:
+                                def __call__(self, message: str) -> None:
+                                    _post_tts_status(message, False)
+
+                                def final(self, message: str) -> None:
+                                    _post_tts_status(message, True)
 
                             speak_text_async(
                                 content_to_speak,
                                 on_complete=lambda: self._panel.queue_executor.post(_disable_stop),
-                                on_status=_on_tts_status,
+                                on_status=_SidebarTtsStatus(),
                                 # Sentence breaks use BreakIterator on this UI
                                 # thread. The audio worker only receives the list.
                                 ctx=self._panel.ctx,
