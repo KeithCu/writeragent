@@ -291,7 +291,8 @@ class PageSetWatermark(ToolWriterPageBase):
     }
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        # LibreOffice stores CR and CRLF line endings in watermark text as LF, so compare and
+        # LibreOffice stores CR and CRLF line endings in watermark text as LF
+        # (SvxUnoTextRangeBase::setString, editeng/source/uno/unotext.cxx), so compare and
         # match inactive copies against the normalized form.
         text = kwargs["text"].replace("\r\n", "\n").replace("\r", "\n")
 

@@ -3206,7 +3206,7 @@ def test_shape_align_and_distribute_on_writer_picture_point_to_image_set_propert
 
 
 @pytest.mark.parametrize("geom_kwargs", [{"x": 1000}, {"width": 5000}])
-def test_shape_upsert_on_writer_embedded_points_to_embedded_insert(geom_kwargs):
+def test_shape_upsert_on_writer_embedded_returns_embedded_object_error(geom_kwargs):
     emb = MagicMock()
     emb.Name = "Embed1"
     emb.getShapeType.return_value = "FrameShape"
@@ -3229,7 +3229,6 @@ def test_shape_upsert_on_writer_embedded_points_to_embedded_insert(geom_kwargs):
 
     assert res["status"] == "error"
     assert res["code"] == "TEXT_EMBEDDED_OBJECT"
-    assert "embedded_insert" in res["message"]
     assert res["details"]["object_name"] == "Embed1"
     emb.getPosition.assert_not_called()
 

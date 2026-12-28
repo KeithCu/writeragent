@@ -2032,8 +2032,7 @@ def _run_upsert_shape(
                 emb_label = old_name or str(shape_idx)
                 return make_tool_error(
                     f"'{emb_label}' is a Writer embedded object, not a drawing shape, so shape_upsert cannot move or resize it. "
-                    "Its position is set only through its anchor and orientation; use embedded_insert "
-                    "(embedded toolset; width/height in 1/100 mm) when inserting a new spreadsheet.",
+                    "Its position is set only through its anchor and orientation.",
                     code="TEXT_EMBEDDED_OBJECT",
                     object_name=old_name or None,
                 )
