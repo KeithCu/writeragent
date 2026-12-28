@@ -85,6 +85,7 @@ from . import (
     xhtml_style_postprocess,
 )
 from .edit_locks import (
+    BREAK_CHECK_PROPS,
     CROSSREF_BOOKMARK_PREFIXES,
     TD_PARA_STYLE,
     direct_page_break,
@@ -1920,28 +1921,32 @@ _SPLIT_KEEP_PROPS = ("ParaKeepTogether", "ParaSplit")
 def _capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
     """Capture target attributes that ``SwHTMLParser::CallParser`` moves off offset 0.
 
-    Returns ``{}`` when not at a collapsed start of a non-empty paragraph (an empty target is
-    filled rather than inserted before), or while Track Changes is recording (this path does not
-    alter tracked-change behavior). ``SwHTMLParser::CallParser``
+    Returns ``{}`` when not at a collapsed start of a paragraph, or while Track Changes is
+    recording (this path does not alter tracked-change behavior). ``SwHTMLParser::CallParser``
     (``sw/source/filter/html/swhtml.cxx:571-574``) splits the target node twice at the insert
     point. ``SwTextNode::SplitContentNode`` and ``SwTextNode::MakeNewTextNode``
-    (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3148-3163``, ``:3205-3206``) copy these
-    items to the new preceding node and reset or clear them on the original node.
+    (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3134-3163``, ``:3205-3206``) copy these
+    items to the new preceding node and reset or clear them on the original node. Direct
+    ``RES_BREAK`` and ``RES_PAGEDESC`` items (``BREAK_CHECK_PROPS``) are captured even for an
+    empty paragraph, which an empty import such as ``<p></p>`` (or the empty paragraph opened
+    for a bold-start target) would otherwise lose; keep, split, and numbering attributes are
+    captured only for non-empty paragraphs because a block insert fills an empty target, so its
+    first block should keep them.
     """
     if (
         not cursor.isStartOfParagraph()
         or not cursor.isCollapsed()
-        or cursor.isEndOfParagraph()
         or record_changes.is_recording_changes(model)
     ):
         return {}
     para = next(iter_elements(cursor.createEnumeration()), None)
     target = para if para is not None else cursor
-    saved: dict[str, Any] = {
-        name: bool(target.getPropertyValue(name))
-        for name in _SPLIT_KEEP_PROPS
-        if target.getPropertyState(name).value == "DIRECT_VALUE"
-    }
+    saved = direct_para_values(target, BREAK_CHECK_PROPS)
+    if cursor.isEndOfParagraph():
+        return saved
+    for name in _SPLIT_KEEP_PROPS:
+        if target.getPropertyState(name).value == "DIRECT_VALUE":
+            saved[name] = bool(target.getPropertyValue(name))
     fmt = numbering_format(cursor)
     if fmt.get("NumberingIsNumber") is False:
         saved["NumberingIsNumber"] = False
@@ -1970,8 +1975,16 @@ def _restore_split_start_attrs(
     keep-lines-together overrides stay on the target paragraph instead of moving to the first
     added block. Each clear checks that the first block still matches the saved value so a
     value the imported content brought itself is left alone.
+
+    Direct break and page-style properties (``BREAK_CHECK_PROPS``) are restored on the target
+    paragraph only when no paragraph was added before *tail* (inline markup or an empty import
+    such as ``<p></p>``), because an insert that adds a paragraph moves the break onto the first
+    added paragraph.
     """
-    if clear_first and text_obj.compareRegionStarts(first, tail.getStart()) != 0:
+    span = text_obj.createTextCursorByRange(first.getStart())
+    span.gotoRange(tail.getStart(), True)
+    added_paragraph = not within_one_paragraph(span)
+    if clear_first and added_paragraph:
         first_para = paragraph_at(text_obj, first)
         if first_para is not None:
             for name in _SPLIT_KEEP_PROPS:
@@ -2011,6 +2024,10 @@ def _restore_split_start_attrs(
         for name in _SPLIT_KEEP_PROPS:
             if name in saved:
                 tail_para.setPropertyValue(name, saved[name])
+        if not added_paragraph:
+            breaks = {name: saved[name] for name in BREAK_CHECK_PROPS if name in saved}
+            if breaks:
+                set_para_props(tail_para, breaks)
         restore_numbering(tail_para, saved)
 
 
@@ -2682,7 +2699,7 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
     tail = _parked_cursor(cursor)
     missing_pictures = insert_html_fragment_at_cursor(cursor, core, wrap=False, model=model)
     if split_saved:
-        _restore_split_start_attrs(model, text, tail, tail, split_saved, clear_first=False)
+        _restore_split_start_attrs(model, text, cursor, tail, split_saved, clear_first=False)
     if text.compareRegionStarts(cursor.getStart(), tail.getStart()) != 0:
         # A range mark collapsed into an emptied paragraph (e.g. the window selection
         # KeepViewSelection holds) or a floating picture added by the import makes
