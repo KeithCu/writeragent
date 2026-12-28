@@ -2895,3 +2895,11 @@ def test_char_value_compares_by_identity(name, value, expected):
     from plugin.doc.text_helpers import char_value_compares_by_identity
 
     assert char_value_compares_by_identity(name, value) is expected
+
+
+def test_writer_layout_master_returns_shape_when_not_a_copy():
+    from plugin.doc.text_helpers import writer_layout_master
+
+    shape = MagicMock()
+    shape.getPropertyValue.side_effect = KeyError("AnchorType")
+    assert writer_layout_master(shape, []) is shape

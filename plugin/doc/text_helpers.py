@@ -2560,3 +2560,17 @@ def is_writer_layout_copy(shape: Any, cache: list[tuple[Any, list[Any]]]) -> boo
     """True when *shape* is a Writer ``SwDrawVirtObj`` per-page layout copy."""
     anchor_text = writer_copy_anchor_text(shape)
     return anchor_text is not None and bool(writer_copied_masters(shape, anchor_text, cache))
+
+
+def writer_layout_master(shape: Any, cache: list[tuple[Any, list[Any]]]) -> Any:
+    """Return the real shape when *shape* is a Writer layout copy, else *shape*.
+
+    Header, footer, and repeated heading-row pictures appear as ``SwDrawVirtObj``
+    copies on ``SwFmDrawPage``. Reading ``Graphic`` on a copy crashes LibreOffice
+    (``SvxGraphicObject::getPropertyValueImpl`` casts it to ``SdrGrafObj``,
+    ``svx/source/unodraw/unoshap2.cxx:1432``).
+    """
+    if not is_writer_layout_copy(shape, cache):
+        return shape
+    anchor_text = writer_copy_anchor_text(shape)
+    return writer_copied_masters(shape, anchor_text, cache)[0]
