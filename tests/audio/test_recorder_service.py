@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -128,6 +129,20 @@ def test_signal_recording_stop_write_failure_while_alive_raises():
 
     with pytest.raises(RuntimeError, match="Failed to signal recording subprocess"):
         _recording_child(proc).signal_stop()
+
+
+def test_signal_recording_stop_einval_while_poll_still_running():
+    """Windows reports a closed stdin as EINVAL while poll() is still None.
+
+    CPython subprocess.Popen._stdin_write maps that closed-pipe write to
+    EINVAL, the same race BrokenPipeError covers on POSIX.
+    """
+    proc = MagicMock()
+    proc.poll.return_value = None
+    proc.stdin = MagicMock()
+    proc.stdin.write.side_effect = OSError(errno.EINVAL, "Invalid argument")
+
+    _recording_child(proc).signal_stop()
 
 
 def test_signal_stop_broken_pipe_leaves_crash_to_monitor_and_finish():
