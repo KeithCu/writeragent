@@ -9,10 +9,12 @@ from __future__ import annotations
 import json
 import selectors
 import socket
+import sys
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -30,6 +32,7 @@ def _start_server(
     listener_threads: int = 8,
     semaphore: threading.Semaphore | None = None,
     settings_override: dict[str, Any] | None = None,
+    execute_fn: Any = None,
 ) -> tuple[WSGIDualStackServer, int, threading.Thread]:
     opts: dict[str, Any] = {"log_level": "DEBUG", "api_key": ""}
     opts.update(settings_override or {})
@@ -37,7 +40,7 @@ def _start_server(
     def _exec(code: str, **kwargs: Any) -> dict[str, Any]:
         return {"status": "ok", "result": 1, "id": kwargs.get("req_id")}
 
-    app = create_wsgi_app(ComputeSettings(**opts), execute_fn=_exec, semaphore=semaphore)
+    app = create_wsgi_app(ComputeSettings(**opts), execute_fn=execute_fn or _exec, semaphore=semaphore)
     server = WSGIDualStackServer("127.0.0.1", 0, listener_threads=listener_threads)
     server.set_app(app)
     t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -429,4 +432,74 @@ def test_queue_full_on_dispatch_closes_connection() -> None:
             server.executor._pending = 0
         a.close()
         b.close()
+        server.server_close()
+
+
+def test_queued_request_gets_its_whole_body_read_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that waited for a listener thread longer than the body limit still runs: its body was there all along."""
+    import compute_service.server as cs_server
+
+    monkeypatch.setattr(cs_server, "REQUEST_READ_TIMEOUT_SEC", 0.2)
+    entered, release = threading.Event(), threading.Event()
+
+    def _exec(code: str, **kwargs: Any) -> dict[str, Any]:
+        entered.set()
+        assert release.wait(5.0)
+        return {"status": "ok", "result": 1, "id": kwargs.get("req_id")}
+
+    with _server(listener_threads=1, execute_fn=_exec) as (_s, port), _client(port) as first, _client(port) as second:
+        first.sock.sendall(_execute("first"))
+        assert entered.wait(5.0)
+        second.sock.sendall(_execute("second"))
+        time.sleep(0.5)
+        release.set()
+        assert first.read_response()[1] == 200
+        _ver, status, _hdrs, body = second.read_response()
+        assert (status, json.loads(body).get("id")) == (200, "second")
+
+
+def test_health_answers_while_every_listener_waits() -> None:
+    """Requests that wait for a permit hold every listener thread; /health has its own, also next to a stalled one."""
+    with _server(listener_threads=2, semaphore=threading.Semaphore(0)) as (server, port):
+        socks = [socket.create_connection(("127.0.0.1", port)) for _ in range(4)]
+        try:
+            for n, sock in enumerate(socks[:3]):
+                sock.sendall(_execute(f"wait-{n}", timeout_ms=3000))
+            deadline = time.monotonic() + 2.0
+            while server.executor._pending < 3 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert server.executor._pending == 3
+            socks[3].sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # never finishes its headers
+            with _client(port) as h:
+                h.sock.sendall(_HEALTH)
+                assert h.read_response(timeout=1.0)[1] == 200
+        finally:
+            for sock in socks:
+                sock.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the listen backlog limit differs per system")
+def test_burst_of_connections_waits_in_the_listen_backlog() -> None:
+    """300 connections that arrive before the accept thread gets to them are all served, none dropped by the kernel."""
+    if int(Path("/proc/sys/net/core/somaxconn").read_text()) < 300:
+        pytest.skip("net.core.somaxconn is below 300")
+    server = WSGIDualStackServer("127.0.0.1", 0, listener_threads=8)
+    server.set_app(create_wsgi_app(ComputeSettings(), execute_fn=lambda **_kw: {"status": "ok", "result": 1}))
+    socks: list[socket.socket] = []
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    try:
+        for _ in range(300):
+            socks.append(socket.create_connection(("127.0.0.1", server.server_port), timeout=0.5))
+        for sock in socks:
+            sock.sendall(_execute("burst"))
+        t.start()
+        for sock in socks:
+            sock.settimeout(10.0)
+            assert sock.recv(64).startswith(b"HTTP/1.1 200")
+    finally:
+        for sock in socks:
+            sock.close()
+        if t.ident is not None:
+            server.shutdown()
+            t.join(timeout=3.0)
         server.server_close()

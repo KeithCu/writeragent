@@ -259,7 +259,7 @@ def _drain_body_before_error(environ: dict[str, Any], max_bytes: int = 1024 * 10
         except OSError:
             conn = None  # A timeout that cannot be read cannot be restored, so it is left alone.
         read = getattr(stream, "read1", None) or stream.read
-        deadline = min(time.monotonic() + 1.0, _accept_clock(rc.accept_time) + REQUEST_READ_TIMEOUT_SEC)
+        deadline = time.monotonic() + min(1.0, REQUEST_READ_TIMEOUT_SEC)
         try:
             while done < cap and (budget := deadline - time.monotonic()) > 0:
                 if conn is not None:
@@ -378,8 +378,8 @@ def _read_request_body(environ: dict[str, Any], settings: ComputeSettings, start
     Shared with plugin.mcp_server.server.read_json_body: chunked transfer is 400 and
     unread, a bad Content-Length is 400, declared length above
     settings.max_body_bytes is 413. This reader also requires a positive
-    Content-Length and stops at the accept-clock deadline
-    (REQUEST_READ_TIMEOUT_SEC).
+    Content-Length and stops REQUEST_READ_TIMEOUT_SEC after the read began,
+    not after accept: a request can wait longer than that for a listener.
     """
     rc = request_conn(environ)
     cached = rc.raw_body
@@ -412,7 +412,7 @@ def _read_request_body(environ: dict[str, Any], settings: ComputeSettings, start
         return None, _error(start_response, code, msg)
 
     conn = rc.connection
-    read_deadline = _accept_clock(rc.accept_time) + REQUEST_READ_TIMEOUT_SEC
+    read_deadline = time.monotonic() + REQUEST_READ_TIMEOUT_SEC
 
     chunks: list[bytes] = []
     bytes_read = 0
@@ -1034,8 +1034,8 @@ def create_wsgi_app(
     the current pool.
 
     Execute (isolated or sticky), session reset, vision, and ``/v1/session/sync``
-    share one semaphore of ``admission_permits`` (listeners minus two, so
-    ``GET /health`` always has a listener). Long-polling ``/v1/session/results``
+    share one semaphore of ``admission_permits``; ``GET /health`` has a thread
+    of its own, so it answers while all listeners wait. Long-polling ``/v1/session/results``
     uses its own ``poll_semaphore`` (default ``results_poll_permits``) so
     waiting polls never starve syncs or executes. Execute and vision wait until
     the clamped ``timeout_ms`` (the pool default when it is omitted); session

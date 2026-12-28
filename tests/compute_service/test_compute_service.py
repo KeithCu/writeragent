@@ -30,7 +30,7 @@ from compute_service.json_egress import normalize_execute_response, sanitize_for
 from tests.compute_service.multipart_encode import encode_multipart_vision
 from compute_service.server import create_wsgi_app
 from compute_service.vision import shutdown_vision_pool
-from compute_service.wsgi_server import REQUEST_READ_TIMEOUT_SEC, request_conn
+from compute_service.wsgi_server import request_conn
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.managed_subprocess import kill_process_tree
 
@@ -3041,9 +3041,12 @@ def test_malformed_client_mode_is_ignored() -> None:
     assert seen == [None] * 4
 
 
-def test_slow_body_drip_is_408() -> None:
+def test_slow_body_drip_is_408(monkeypatch: pytest.MonkeyPatch) -> None:
     """A slow body drip respects the total body deadline and returns HTTP 408."""
+    import compute_service.server as cs_server
     from compute_service.server import _read_request_body
+
+    monkeypatch.setattr(cs_server, "REQUEST_READ_TIMEOUT_SEC", 0.15)
 
     class _Drip:
         def read1(self, _n: int) -> bytes:
@@ -3060,7 +3063,6 @@ def test_slow_body_drip_is_408() -> None:
         statuses.append(status)
 
     environ = {"CONTENT_LENGTH": "100000", "wsgi.input": _Drip()}
-    request_conn(environ).accept_time = time.monotonic() - REQUEST_READ_TIMEOUT_SEC + 0.15
     started = time.monotonic()
     body, err = _read_request_body(environ, ComputeSettings(), start_response)
     assert time.monotonic() - started < 2.0
