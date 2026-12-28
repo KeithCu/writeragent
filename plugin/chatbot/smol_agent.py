@@ -464,15 +464,7 @@ def call_tool_unvalidated(
 ) -> Any:
     """Substitute state variables and invoke *tool* without schema validation."""
     resolved_args = agent._substitute_state_variables(arguments)
-    # parse_json_if_needed leaves cut-off JSON as a string when finish_reason is
-    # tool_calls or stop, and passing that string on would write it into the document.
-    # Leading whitespace is ignored so a newline or space before the brace still refuses.
-    if isinstance(resolved_args, str) and resolved_args.lstrip().startswith(("{", "[")):
-        agent.on_call_not_run(ToolCall(tool_name, resolved_args, ""), "its arguments aren't valid JSON")
-        raise AgentToolExecutionError(
-            f"Tool '{tool_name}' did not run because its arguments aren't valid JSON.",
-            agent.logger,
-        )
+    agent.refuse_leftover_json_tool_arguments(tool_name, resolved_args)
     try:
         if isinstance(resolved_args, dict):
             return tool(**resolved_args, sanitize_inputs_outputs=True)

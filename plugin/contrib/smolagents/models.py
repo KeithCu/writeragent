@@ -150,7 +150,7 @@ class ChatMessage:
         if data.get("tool_calls"):
             tool_calls = [
                 ChatMessageToolCall(
-                    function=ChatMessageToolCallFunction(**tc["function"]), id=tc["id"], type=tc["type"]
+                    function=ChatMessageToolCallFunction(**tc["function"]), id=tc.get("id", ""), type=tc["type"]
                 )
                 for tc in data["tool_calls"]
             ]
@@ -195,7 +195,7 @@ def _coerce_tool_call(tool_call: Any) -> ChatMessageToolCall:
             arguments=tool_call_dict["function"]["arguments"],
             name=tool_call_dict["function"]["name"],
         ),
-        id=tool_call_dict["id"],
+        id=tool_call_dict.get("id", ""),
         type=tool_call_dict["type"],
     )
 

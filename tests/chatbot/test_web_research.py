@@ -404,6 +404,33 @@ def test_web_research_agent_accepts_urls_array_when_parallel_flag_off(monkeypatc
         agent.execute_tool_call("visit_webpage", {"urls": ["https://err.test/1"]})
 
 
+def test_web_research_execute_tool_call_refuses_leftover_json_arguments():
+    from plugin.contrib.smolagents.tools import Tool
+    from plugin.contrib.smolagents.utils import AgentToolExecutionError
+
+    class _SearchTool(Tool):
+        name = "web_search"
+        description = "search"
+        inputs = {"query": {"type": "string", "description": "q"}}
+        output_type = "string"
+        skip_forward_signature_validation = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.seen: list[str] = []
+
+        def forward(self, query: str) -> str:
+            self.seen.append(query)
+            return query
+
+    tool = _SearchTool()
+    agent = WebResearchToolCallingAgent(tools=[tool], model=MagicMock())
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        agent.execute_tool_call("web_search", '{"query": "half of the cla')
+    assert str(exc_info.value) == "Tool 'web_search' did not run because its arguments aren't valid JSON."
+    assert tool.seen == []
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [("https://example.com/a/", "Read: example.com..."), ("https://www.bbc.co.uk/news", "Read: bbc.co.uk...")],

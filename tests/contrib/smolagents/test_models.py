@@ -39,6 +39,22 @@ def test_get_tool_json_schema_normalizes_nullable_scalars():
     assert "nullable" not in params["properties"]["source_image"]
 
 
+def test_from_dict_tool_call_without_id_does_not_raise():
+    from plugin.contrib.smolagents.models import ChatMessage
+
+    msg = ChatMessage.from_dict(
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"type": "function", "function": {"name": "echo", "arguments": "{}"}}],
+        }
+    )
+    assert msg.tool_calls is not None
+    assert len(msg.tool_calls) == 1
+    assert msg.tool_calls[0].function.name == "echo"
+    assert msg.tool_calls[0].id == ""
+
+
 def test_tool_call_observation_json_for_dict_and_list():
     from plugin.contrib.smolagents.agents import ToolCallingAgent, ToolOutput
     from plugin.contrib.smolagents.memory import ActionStep

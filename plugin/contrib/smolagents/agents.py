@@ -1235,6 +1235,19 @@ class ToolCallingAgent(MultiStepAgent):
             }
         return arguments
 
+    def refuse_leftover_json_tool_arguments(self, tool_name: str, arguments: object) -> None:
+        """Refuse a leftover JSON object or array string so a cut-off argument is not a single tool input.
+
+        parse_json_if_needed leaves that text in place when finish_reason is tool_calls or stop.
+        Leading whitespace is ignored so a newline or space before the brace still refuses.
+        """
+        if isinstance(arguments, str) and arguments.lstrip().startswith(("{", "[")):
+            self.on_call_not_run(ToolCall(tool_name, arguments, ""), "its arguments aren't valid JSON")
+            raise AgentToolExecutionError(
+                f"Tool '{tool_name}' did not run because its arguments aren't valid JSON.",
+                self.logger,
+            )
+
     def execute_tool_call(self, tool_name: str, arguments: dict[str, str] | str) -> Any:
         """
         Execute a tool or managed agent with the provided arguments.
@@ -1255,6 +1268,7 @@ class ToolCallingAgent(MultiStepAgent):
         # Get the tool and substitute state variables in arguments
         tool = available_tools[tool_name]
         arguments = self._substitute_state_variables(arguments)
+        self.refuse_leftover_json_tool_arguments(tool_name, arguments)
         is_managed_agent = tool_name in self.managed_agents
 
         try:

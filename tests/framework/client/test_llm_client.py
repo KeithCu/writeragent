@@ -777,6 +777,7 @@ def test_stream_debug_log_redacts_split_tool_call_arguments(caplog):
     assert LOG_REDACT_SECRET_PLACEHOLDER in msg
 
 
+@pytest.mark.parametrize("finish_reason", ("length", "content_filter"))
 @pytest.mark.parametrize(
     "native_tool_calls",
     (
@@ -784,8 +785,8 @@ def test_stream_debug_log_redacts_split_tool_call_arguments(caplog):
         [{"id": "", "type": "function", "function": {"name": "", "arguments": "{}"}}],
     ),
 )
-def test_sync_length_truncated_hermes_markup_is_not_a_tool_call(monkeypatch, native_tool_calls):
-    """A length-truncated reply with unclosed <tool_call> markup must not be parsed into a tool call."""
+def test_sync_truncated_hermes_markup_is_not_a_tool_call(monkeypatch, native_tool_calls, finish_reason):
+    """A truncated reply with unclosed <tool_call> markup must not be parsed into a tool call."""
     config = {"endpoint": "http://127.0.0.1:5000", "model": "test-model", "request_timeout": 60}
     client = LlmClient(config, MagicMock())
     message: dict[str, object] = {
@@ -801,14 +802,14 @@ def test_sync_length_truncated_hermes_markup_is_not_a_tool_call(monkeypatch, nat
             "choices": [
                 {
                     "message": message,
-                    "finish_reason": "length",
+                    "finish_reason": finish_reason,
                 }
             ]
         },
     )
     result = client.request_with_tools([{"role": "user", "content": "hi"}], max_tokens=100, stream=False)
     assert result["tool_calls"] is None
-    assert result["finish_reason"] == "length"
+    assert result["finish_reason"] == finish_reason
     assert "<tool_call>" in result["content"]
 
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from plugin.contrib.smolagents.agents import ToolCallingAgent, ToolOutput
 from plugin.contrib.smolagents.memory import ActionStep
 from plugin.contrib.smolagents.models import (
@@ -85,6 +87,18 @@ def test_none_tool_call_id_still_runs() -> None:
     assert tool.seen == ["ok"]
     assert [item.output for item in tool_outs] == ["ok"]
     assert isinstance(tool_outs[0].id, str) and tool_outs[0].id.strip()
+
+
+@pytest.mark.parametrize("raw_args", ['{"text": "Hello wor', '\n{"text": "Hello wor'])
+def test_execute_tool_call_refuses_leftover_json_arguments(raw_args: str) -> None:
+    from plugin.contrib.smolagents.utils import AgentToolExecutionError
+
+    tool = _EchoTool()
+    agent = ToolCallingAgent(tools=[tool], model=MagicMock(), verbosity_level=LogLevel.OFF)
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        agent.execute_tool_call("echo", raw_args)
+    assert str(exc_info.value) == "Tool 'echo' did not run because its arguments aren't valid JSON."
+    assert tool.seen == []
 
 
 def test_provide_final_answer_error_is_plain_text() -> None:

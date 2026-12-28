@@ -1310,9 +1310,9 @@ class LlmClient:
         # reason to "stop" and drops all tool_calls (partial deltas as well as
         # complete calls from finish_reason="tool_calls" or "length") because
         # no tool may run after Stop. The text fallback is skipped on Stop and
-        # on finish_reason="length" because the Hermes parser (returned for any
-        # model id) accepts an unclosed <tool_call> and repairs truncated JSON,
-        # which would turn stopped or cut-off text into a tool call.
+        # on finish_reason="length" or "content_filter" because the Hermes parser
+        # (returned for any model id) accepts an unclosed <tool_call> and repairs
+        # truncated JSON, which would turn stopped or cut-off text into a tool call.
         request_cancelled = self._stop_latched(cancel)
         # Coalesce before the stop->tool_calls remap and the parser gate so an
         # all-phantom list becomes None. The stream debug log also runs on the
@@ -1334,7 +1334,7 @@ class LlmClient:
                 log.debug("Stripped leaked chat-template control tokens from model content. original=%r cleaned=%r", content, cleaned)
                 content = cleaned
 
-        if not request_cancelled and not tool_calls and content and last_finish_reason != "length":
+        if not request_cancelled and not tool_calls and content and last_finish_reason not in ("length", "content_filter"):
             from plugin.contrib.tool_call_parsers import get_parser_for_model
 
             parser = get_parser_for_model(requested_model)
