@@ -157,6 +157,7 @@ def test_subscribe_mcp_events():
 
     bus.subscribe.assert_any_call("mcp:request", controller._on_mcp_request, weak=True)
     bus.subscribe.assert_any_call("mcp:result", controller._on_mcp_result, weak=True)
+    bus.subscribe.assert_any_call("http:server_failed", controller._on_http_server_failed, weak=True)
 
 
 def test_independent_ui_restore_for_clear():
@@ -287,6 +288,87 @@ def test_http_server_status():
 
         controller._on_http_server_stopped()
         assert any("MCP server stopped" in s for s in panel._set_status_calls)
+
+
+def _subscribe_with_mcp_module(monkeypatch, last_start_failure):
+    import plugin.mcp_server as mcp_mod
+
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+    bus = MagicMock()
+    tools = MagicMock()
+    tools.services = SimpleNamespace(events=bus)
+    mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
+    mod._last_start_failure = last_start_failure
+    monkeypatch.setattr(mcp_mod, "_current_module", mod)
+    with (
+        patch("plugin.app.get_tools", return_value=tools),
+        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+    ):
+        controller.subscribe_mcp_events()
+    return panel
+
+
+def test_subscribe_after_mcp_start_failure_shows_port(monkeypatch):
+    panel = _subscribe_with_mcp_module(
+        monkeypatch,
+        ("localhost", 18765, OSError(98, "Address already in use")),
+    )
+    assert panel.status_control.text == "MCP server is off: port 18765 is in use"
+
+
+def test_subscribe_with_running_mcp_server_shows_nothing(monkeypatch):
+    panel = _subscribe_with_mcp_module(monkeypatch, None)
+    assert panel._set_status_calls == []
+    assert panel.status_control.text == "Ready"
+
+
+def test_subscribe_after_mcp_switched_off_shows_nothing(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+    bus = MagicMock()
+    tools = MagicMock()
+    tools.services = SimpleNamespace(events=bus)
+    mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
+    mod.name = "mcp"
+    mod.server = None
+    mod.tunnel = None
+    mod._services = MagicMock()
+    mod._last_start_failure = ("localhost", 18765, OSError(98, "Address already in use"))
+    monkeypatch.setattr(mcp_mod, "_current_module", mod)
+    monkeypatch.setattr(mcp_mod, "get_config", lambda k: False if k == "mcp.mcp_enabled" else None)
+    monkeypatch.setattr(mcp_mod, "reload_cors_policy_from_config", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "_mcp_routes_registered", lambda: False)
+    monkeypatch.setattr(mod, "_sync_tunnel", lambda: None)
+    mod._on_config_changed(key="mcp.mcp_enabled", value=False)
+    with (
+        patch("plugin.app.get_tools", return_value=tools),
+        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()),
+    ):
+        controller.subscribe_mcp_events()
+    assert panel._set_status_calls == []
+    assert panel.status_control.text == "Ready"
+
+
+def test_mcp_start_failure_does_not_overwrite_running_send(monkeypatch):
+    import plugin.mcp_server as mcp_mod
+
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+    panel._send_busy = True
+    panel.status_control.setText("Sending…")
+    mod = mcp_mod.McpModule.__new__(mcp_mod.McpModule)
+    mod._last_start_failure = ("localhost", 18765, OSError(98, "Address already in use"))
+    monkeypatch.setattr(mcp_mod, "_current_module", mod)
+    with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: fn()):
+        controller._on_http_server_failed()
+    assert panel._set_status_calls == []
+    assert panel.status_control.text == "Sending…"
 
 
 def test_mcp_request_and_result():
