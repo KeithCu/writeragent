@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -974,52 +976,14 @@ def test_handle_waiting_messages_runs_parked_closed_under_drain_owner():
 def test_flush_wait_sees_dirty_after_save_longer_than_idle_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """A save that outlasts the idle budget must not hide a dirty flag queued behind it."""
     monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
-    pe = launch_mod._PERSISTENT_EDITOR
-    _reset_persistent_editor()
-    proc = MagicMock()
-    proc.poll.return_value = None
-    pe._proc = proc
-    pe.executor = launch_mod.main
 
-    def slow_save(*_args: object, **_kwargs: object) -> dict[str, object]:
-        time.sleep(0.15)
-        return {"type": "saved", "ok": True}
-
-    state = launch_mod.EditorSessionState(
-        "sid",
-        "calc_cell",
-        {"cell_address": "A1"},
-        on_save=slow_save,
-    )
-    pe.register_session(state)
-
-    parked = threading.Event()
-    flush_seen = threading.Event()
-    seq_box: dict[str, object] = {}
-
-    def _poke(_mt: MainThread) -> None:
-        parked.set()
-
-    MainThread.install(Policy.test_marshal, poke=_poke)
-
-    def _send(message: dict, session: object = None) -> None:
-        del session
-        if message.get("type") == "flush":
-            seq_box["seq"] = message.get("seq")
-            flush_seen.set()
-
-    pe.send = _send  # type: ignore[method-assign]
-
-    def _reader() -> None:
+    def _reader(pe: PersistentEditor, flush_seen: threading.Event, seq_box: dict[str, object]) -> None:
         pe._dispatch_incoming({"type": "save", "code": "x", "action": "cell_save", "session_id": "sid"})
         pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
         flush_seen.wait(5)
         pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
 
-    reader = threading.Thread(target=_reader)
-    reader.start()
-    try:
-        _wait_until_marshal_parked(parked)
+    with _parked_slow_save_session(_reader) as (pe, state):
         with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
             ok = launch_mod.launch_monaco_editor(
                 MagicMock(),
@@ -1031,10 +995,114 @@ def test_flush_wait_sees_dirty_after_save_longer_than_idle_budget(monkeypatch: p
         assert ok is True
         assert state.dirty is True
         assert pe.focused() is state
+
+
+@contextlib.contextmanager
+def _parked_slow_save_session(
+    reader_steps: Callable[[PersistentEditor, threading.Event, dict[str, object]], None],
+) -> Iterator[tuple[PersistentEditor, launch_mod.EditorSessionState]]:
+    """Park a slow save on a fake editor reader and drain/join the reader on exit."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+
+    def _slow_save(*_args: object, **_kwargs: object) -> dict[str, object]:
+        time.sleep(0.15)
+        return {"type": "saved", "ok": True}
+
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=_slow_save,
+    )
+    pe.register_session(state)
+
+    parked = threading.Event()
+    flush_seen = threading.Event()
+    seq_box: dict[str, object] = {}
+    MainThread.install(Policy.test_marshal, poke=lambda _mt: parked.set())
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            seq_box["seq"] = message.get("seq")
+            flush_seen.set()
+
+    pe.send = _send  # type: ignore[method-assign]
+
+    reader = threading.Thread(target=reader_steps, args=(pe, flush_seen, seq_box))
+    reader.start()
+    try:
+        _wait_until_marshal_parked(parked)
+        yield pe, state
     finally:
         flush_seen.set()
+        deadline = time.monotonic() + 5.0
+        while reader.is_alive() and time.monotonic() < deadline:
+            if not pe.executor.process_queue():
+                reader.join(0.02)
         reader.join(5)
         _reset_persistent_editor()
+
+
+def test_flush_wait_sees_dirty_after_save_longer_than_wall_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A save that outlasts _marshal_timeout() must still let the reader deliver a dirty flag behind it."""
+
+    def _reader(pe: PersistentEditor, flush_seen: threading.Event, seq_box: dict[str, object]) -> None:
+        pe._dispatch_incoming({"type": "save", "code": "x", "action": "cell_save", "session_id": "sid"})
+        time.sleep(0.05)
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        flush_seen.wait(5)
+        pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
+
+    with _parked_slow_save_session(_reader) as (pe, state):
+        monkeypatch.setattr(pe, "_marshal_timeout", lambda: 0.05)
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={"type": "load", "mode": "calc_cell", "cell_address": "B2", "code": "y"},
+                on_save=MagicMock(),
+            )
+        confirm.assert_called_once()
+        assert ok is True
+        assert state.dirty is True
+        assert pe.focused() is state
+
+
+def test_unfinished_flush_asks_before_replacing_buffer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unanswered flush past the wall-clock ceiling must ask before replacing the focused buffer."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.2)
+
+    def _reader(pe: PersistentEditor, flush_seen: threading.Event, seq_box: dict[str, object]) -> None:
+        pe._dispatch_incoming({"type": "save", "code": "x", "action": "cell_save", "session_id": "sid"})
+        pe._dispatch_incoming({"type": "save", "code": "x2", "action": "cell_save", "session_id": "sid"})
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        flush_seen.wait(5)
+        pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
+
+    with _parked_slow_save_session(_reader) as (pe, state):
+        ui_thread = threading.current_thread()
+        real_timeout = pe._marshal_timeout
+        monkeypatch.setattr(
+            pe,
+            "_marshal_timeout",
+            lambda: 0.05 if threading.current_thread() is ui_thread else real_timeout(),
+        )
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", return_value="cancel") as confirm:
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={"type": "load", "mode": "calc_cell", "cell_address": "B2", "code": "y"},
+                on_save=MagicMock(),
+            )
+        confirm.assert_called_once()
+        assert ok is True
+        assert pe.focused() is state
 
 
 def test_stale_flushed_seq_does_not_end_wait(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1241,7 +1309,7 @@ def test_handle_waiting_messages_preserves_editor_fifo_across_interleaved_work()
 
 def test_handle_waiting_messages_stops_at_wall_clock_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     """Continuous editor work must stop at _marshal_timeout() instead of running unbounded."""
-    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 5.0)
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.2)
     pe = launch_mod._PERSISTENT_EDITOR
     _reset_persistent_editor()
     proc = MagicMock()
@@ -1279,7 +1347,7 @@ def test_handle_waiting_messages_stops_at_wall_clock_ceiling(monkeypatch: pytest
         # Shorten only the flush wait's ceiling after both reader calls have already taken the real timeout.
         monkeypatch.setattr(pe, "_marshal_timeout", lambda: 0.08)
 
-        pe.handle_waiting_messages()
+        assert pe.handle_waiting_messages() is False
 
         # ed_1 exceeded the wall-clock ceiling so ed_2 and chat_1 must remain queued.
         assert ran == ["ed_1"]

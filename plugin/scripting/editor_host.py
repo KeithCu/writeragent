@@ -119,7 +119,7 @@ EDITOR_BACKENDS = ("codemirror", "monaco")
 # handled by ``run_in_flight``.
 _EDITOR_WORK_TAG = "editor_host"
 
-# Idle budget for handle_waiting_messages; total wall-clock ceiling is self._marshal_timeout().
+# Idle budget for handle_waiting_messages, including after the self._marshal_timeout() job-start ceiling.
 _FLUSH_IDLE_SEC = 1.0
 
 
@@ -641,7 +641,7 @@ class PersistentEditor:
         tail = self._stderr_tail
         return tail.text().strip() if tail is not None else ""
 
-    def handle_waiting_messages(self) -> None:
+    def handle_waiting_messages(self) -> bool:
         """Drain child messages that are still in the pipe before a new open.
 
         The reader handles one frame at a time and waits on the UI thread for
@@ -650,13 +650,17 @@ class PersistentEditor:
         pipe reader, so ``flushed`` arrives after those earlier frames. The wait
         drains only editor-tagged MainThread work so those marshalled jobs can
         finish while unrelated work (such as chat tool calls) stays queued in
-        FIFO order until the menu command returns. Idle time with no editor work
-        queued counts toward ``_FLUSH_IDLE_SEC``; total elapsed time is capped at
-        one editor marshal budget (``self._marshal_timeout()``). A missing window
-        or a silent child leaves the open path as it was.
+        FIFO order until the menu command returns.
+
+        One editor marshal budget (``self._marshal_timeout()``) limits how long
+        new editor jobs are started; the ``_FLUSH_IDLE_SEC`` idle budget still
+        applies after that ceiling so a reader released by the last job can
+        deliver its remaining frames. Returns ``False`` only when the ceiling
+        passed and ``flushed`` never arrived. A missing window, failed send, or
+        silent child returns ``True`` so the open path is unchanged for them.
         """
         if not self.is_running or self.focused() is None:
-            return
+            return True
         done = threading.Event()
         self._flush_seq += 1
         seq = self._flush_seq
@@ -665,28 +669,26 @@ class PersistentEditor:
             self.send({"type": "flush", "seq": seq})
         except Exception:
             log.exception("Editor flush could not be sent")
-            return
+            return True
         wall_limit = self._marshal_timeout()
         wall_deadline = time.monotonic() + wall_limit
         idle = 0.0
         while True:
-            remaining_wall = wall_deadline - time.monotonic()
-            if self.executor.pending_work_count():
-                if remaining_wall <= 0:
-                    log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", wall_limit)
-                    break
-                if pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
-                    continue
+            # Past the ceiling no further job is started, but the reader still gets the idle budget
+            # to apply the frames behind the job that just finished.
+            if time.monotonic() < wall_deadline and pump_tagged_work_queue(_EDITOR_WORK_TAG, executor=self.executor):
+                continue
             if done.is_set() or idle >= _FLUSH_IDLE_SEC:
                 break
-            if remaining_wall <= 0:
-                log.warning("editor_host: flush wait hit %.1fs wall-clock limit; continuing", wall_limit)
-                break
-            wait_sec = min(0.02, _FLUSH_IDLE_SEC - idle, remaining_wall)
+            wait_sec = min(0.02, _FLUSH_IDLE_SEC - idle)
             t0 = time.monotonic()
             if done.wait(wait_sec):
                 continue
             idle += max(wait_sec, time.monotonic() - t0)
+        if done.is_set() or time.monotonic() < wall_deadline:
+            return True
+        log.warning("editor_host: flush not answered within the %.1fs wall-clock limit", wall_limit)
+        return False
 
     def wait_for_ready(self, ctx: Any, timeout_sec: float = 30.0) -> bool:
         """Wait for ``ready`` while pumping LibreOffice UI events."""
@@ -1270,14 +1272,14 @@ def prepare_monaco_buffer_replace(
 ) -> str:
     """Confirm or queue a save before a load replaces the focused buffer.
 
-    Returns ``proceed`` (nothing dirty, or the user discarded), ``queued``
-    (request_save is in flight; do not load yet), or ``cancel``.
-    A second call after discard returns ``proceed`` without asking again.
-    "queued" means request_save was sent; if the focused session is already gone,
-    the result is "cancel" so the caller does not load.
+    Returns ``proceed`` (flush finished with nothing dirty, or the user
+    discarded), ``queued`` (request_save is in flight; do not load yet), or
+    ``cancel``. A second call after discard returns ``proceed`` without asking
+    again. "queued" means request_save was sent; if the focused session is
+    already gone, the result is "cancel" so the caller does not load.
     """
-    _PERSISTENT_EDITOR.handle_waiting_messages()
-    if not monaco_session_needs_flush():
+    flushed = _PERSISTENT_EDITOR.handle_waiting_messages()
+    if flushed and not monaco_session_needs_flush():
         return "proceed"
     focused = _PERSISTENT_EDITOR.focused()
     if focused is None:
