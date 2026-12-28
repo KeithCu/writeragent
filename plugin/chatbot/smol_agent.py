@@ -316,6 +316,30 @@ class WriterAgentSmolModel(Model):
         return ChatMessage.from_dict({"role": "assistant", "content": content, "tool_calls": result.get("tool_calls") or None, "finish_reason": result.get("finish_reason")}, raw=result, token_usage=token_usage)
 
 
+_FAILED_FINAL_REQUEST_PREFIX = "Error in generating final LLM output:"
+
+
+def _final_answer_plain_text(final_ans: Any) -> str:
+    """Join a wrap-up answer to one string, including a list of content parts."""
+    if isinstance(final_ans, list):
+        bits: list[str] = []
+        for part in final_ans:
+            if isinstance(part, dict):
+                bits.append(str(part.get("text") or ""))
+            else:
+                bits.append(str(part))
+        return "".join(bits)
+    return "" if final_ans is None else str(final_ans)
+
+
+def _failed_final_request_text(final_ans: Any) -> str | None:
+    """Return the wrap-up failure text, or None when *final_ans* is a real answer."""
+    text = _final_answer_plain_text(final_ans).strip()
+    if text.startswith(_FAILED_FINAL_REQUEST_PREFIX):
+        return text
+    return None
+
+
 class SmolAgentExecutor:
     """Executes a smolagent and streams its progress to the document chat UI."""
 
@@ -392,6 +416,12 @@ class SmolAgentExecutor:
 
                 self._abort_if_stopped(agent)
 
+            # At the step limit, provide_final_answer turns a failed last request
+            # into answer text. Returning that text would show a provider error as
+            # the reply, and web research would cache it as a successful result.
+            failed_text = _failed_final_request_text(final_ans)
+            if failed_text is not None:
+                raise ToolExecutionError(failed_text)
             return final_ans
         finally:
             close_fn = getattr(stream_iter, "close", None)
