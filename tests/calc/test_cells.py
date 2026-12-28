@@ -56,7 +56,19 @@ def _a1_bridge(named: dict[str, str] | None = None) -> MagicMock:
     bridge = MagicMock()
     sheet = MagicMock()
     sheet.isProtected.return_value = False
-    sheet.getCellRangeByPosition.return_value.getSpreadsheet.return_value = sheet
+
+    def _range_at(c0: int, r0: int, c1: int, r1: int) -> MagicMock:
+        rng = MagicMock()
+        rng.getRangeAddress.return_value = SimpleNamespace(
+            Sheet=0, StartColumn=c0, StartRow=r0, EndColumn=c1, EndRow=r1
+        )
+        rng.getSpreadsheet.return_value = sheet
+        rng.queryVisibleCells.return_value.getRangeAddresses.return_value = (
+            SimpleNamespace(StartRow=r0, EndRow=r1),
+        )
+        return rng
+
+    sheet.getCellRangeByPosition.side_effect = _range_at
 
     def _resolve(ref: str) -> MagicMock:
         target = (named or {}).get(ref, ref)
@@ -65,12 +77,7 @@ def _a1_bridge(named: dict[str, str] | None = None) -> MagicMock:
         if parsed is None:
             raise ValueError(f"Unknown range: {ref}")
         (c0, r0), (c1, r1) = parsed
-        rng = MagicMock()
-        rng.getRangeAddress.return_value = SimpleNamespace(
-            Sheet=0, StartColumn=c0, StartRow=r0, EndColumn=c1, EndRow=r1
-        )
-        rng.getSpreadsheet.return_value = sheet
-        return rng
+        return _range_at(c0, r0, c1, r1)
 
     bridge.resolve_range_or_address.side_effect = _resolve
     bridge.get_active_sheet.return_value = sheet

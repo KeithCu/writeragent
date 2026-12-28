@@ -39,7 +39,16 @@ from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, SortOutcome, check_editable, filtered_copy_note, parse_then_by
+from plugin.calc.manipulator import (
+    WRITE_REPORT_KEYS,
+    CellManipulator,
+    SortKey,
+    SortOutcome,
+    check_editable,
+    count_filtered_rows,
+    filtered_copy_note,
+    parse_then_by,
+)
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -520,13 +529,17 @@ class WriteCellRange(ToolBase):
             source_shape: list[tuple[int, int]] = []
 
             def _paste_target(br: CalcBridge, dest: Any) -> Any:
-                # Check the full pasted extent on the destination sheet, not just its top-left cell.
+                # LibreOffice pastes only the rows a filter leaves visible
+                # (ScDocFunc::MoveBlock, sc/source/ui/docshell/docfunc.cxx).
                 if not source_shape:
-                    source_ra = br.resolve_range_or_address(source).getRangeAddress()
-                    source_shape.append((
-                        int(source_ra.EndRow) - int(source_ra.StartRow) + 1,
-                        int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1,
-                    ))
+                    source_obj = br.resolve_range_or_address(source)
+                    source_ra = source_obj.getRangeAddress()
+                    rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
+                    cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
+                    filtered = count_filtered_rows(source_obj, source_ra)
+                    # ScDocument::GetClipArea (sc/source/core/data/document.cxx)
+                    # counts at least one row when every source row is filtered.
+                    source_shape.append((max(1, rows - filtered), cols))
                 rows, cols = source_shape[0]
                 dest_obj = br.resolve_range_or_address(dest)
                 dest_ra = dest_obj.getRangeAddress()
@@ -537,6 +550,20 @@ class WriteCellRange(ToolBase):
                     int(dest_ra.StartColumn) + cols - 1,
                     int(dest_ra.StartRow) + rows - 1,
                 )
+
+            def _plan_copy(dest: Any) -> Any:
+                # LibreOffice replaces an array the destination completely covers.
+                paste = _paste_target(bridge, dest)
+                addr = paste.getRangeAddress()
+                manipulator.raise_if_intersects_array(
+                    paste.getSpreadsheet(),
+                    int(addr.StartColumn),
+                    int(addr.StartRow),
+                    int(addr.EndColumn),
+                    int(addr.EndRow),
+                    allow_contained=True,
+                )
+                return dest
 
             def _format_copy(results: list[Any]) -> dict[str, Any]:
                 last = results[-1]
@@ -561,6 +588,7 @@ class WriteCellRange(ToolBase):
                 _("WriterAgent: Copy range"),
                 lambda dest: manipulator.copy_formula_range(source, dest),
                 format_result=_format_copy,
+                plan_one=_plan_copy,
                 bridge=bridge,
                 resolve_range=_paste_target,
             )

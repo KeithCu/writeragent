@@ -501,7 +501,7 @@ for mod_name in list(sys.modules):
             "BorderLineStyle", "CellRangeAddress", "TableSortField",
             "ActionTriggerSeparatorType", "XContextMenuInterceptor", "IGNORED", "CONTINUE_MODIFIED",
             "AttributeData", "SystemShellExecuteFlags", "XTransferable", "DataFlavor",
-            "XUndoAction", "ImageType", "Rectangle",
+            "XUndoAction", "XUndoManagerListener", "ImageType", "Rectangle",
         ):
             _iface(mod_name, attr)
 

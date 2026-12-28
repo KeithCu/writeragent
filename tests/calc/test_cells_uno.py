@@ -1991,3 +1991,106 @@ def test_insert_structure_names_crossing_array_formula(ctx, doc):
 
     after_ok = _execute_calc_tool(doc, ctx, "insert_structure", {"structure_type": "rows", "start": 5})
     assert after_ok.get("status") == "ok", after_ok
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_onto_part_of_array_is_refused_uno(ctx, doc):
+    """Copying onto part of an array answers an error and leaves the array intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    for r in range(4):
+        for c in range(3):
+            sheet.getCellByPosition(3 + c, 10 + r).setValue(100 + r * 10 + c)
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+    dest_before = sheet.getCellRangeByName("E8:G11").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E8"], "source": "D11:F14"})
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data
+    assert sheet.getCellRangeByName("E8:G11").getFormulaArray() == dest_before
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_onto_merged_cells_is_refused_uno(ctx, doc):
+    """A copy whose source merge lands on an already merged destination answers an error."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A6:C7").merge(True)
+    for i, value in enumerate((1, 2, 3, 4, 5), start=1):
+        sheet.getCellByPosition(0, i).setValue(value)
+    dest_before = sheet.getCellRangeByName("B7:B11").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B7"], "source": "A2:A6"})
+    assert res.get("status") == "error", res
+    assert sheet.getCellRangeByName("B7:B11").getFormulaArray() == dest_before
+    assert sheet.getCellRangeByName("A6:C7").getIsMerged() is True
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_covering_whole_array_succeeds_uno(ctx, doc):
+    """A copy that covers an entire array formula replaces it."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+        sheet.getCellByPosition(0, 19 + r).setValue(r)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["G2"], "source": "A20:A27"})
+    assert res.get("status") == "ok", res
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == tuple((float(r),) for r in range(8))
+    assert not str(sheet.getCellRangeByName("G2").getFormula()).startswith("{=")
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_filtered_source_skips_array_below_visible_dest_uno(ctx, doc):
+    """A filtered copy checks only the rows LibreOffice pastes, so an array below that block stays."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setString("n")
+    for row in range(2, 12):
+        sheet.getCellByPosition(0, row - 1).setValue(row)
+    for r in range(4):
+        sheet.getCellByPosition(1, 20 + r).setValue(r + 1)
+    sheet.getCellRangeByName("E10:E13").setArrayFormula("=B21:B24*2")
+    doc.calculateAll()
+    criteria = [
+        {"field": 0, "operator": "EQUAL", "value": "3", "is_numeric": True},
+        {"field": 0, "operator": "EQUAL", "value": "7", "is_numeric": True, "connection": "OR"},
+    ]
+    assert _execute_calc_tool(doc, ctx, "sheet_apply_filter", {"range": ["A1:A11"], "criteria": criteria})["status"] == "ok"
+    before_formulas = sheet.getCellRangeByName("E10:E13").getFormulaArray()
+
+    res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["E2"], "source": "A2:A11"})
+    assert res.get("status") == "ok", res
+    assert res.get("rows_copied") == 2, res
+    assert [row[0] for row in sheet.getCellRangeByName("E2:E3").getDataArray()] == [3.0, 7.0]
+    assert sheet.getCellRangeByName("E10:E13").getFormulaArray() == before_formulas
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_copy_formatting_only_with_undo_locked_succeeds_uno(ctx, doc):
+    """With undo locked, a copy that only changes formatting still answers ok."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setValue(5)
+    sheet.getCellRangeByName("A1").CharWeight = 150.0
+    sheet.getCellRangeByName("D1").setValue(5)
+    undo_mgr = doc.getUndoManager()
+    undo_mgr.lock()
+    try:
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["D1"], "source": "A1"})
+        assert res.get("status") == "ok", res
+        assert sheet.getCellRangeByName("D1").CharWeight == 150.0
+    finally:
+        undo_mgr.unlock()
