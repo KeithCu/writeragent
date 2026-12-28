@@ -11,7 +11,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import os
+import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
@@ -68,7 +70,6 @@ REQUIRED_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
     "libreharper_plugin/__init__.py",
     "libreharper_plugin/lib/json_repair/__init__.py",
     "assets/extension_icon.png",
-    "libreharper_plugin/framework/module_base.py",
     "libreharper_plugin/writer/__init__.py",
     "libreharper_plugin/doc/__init__.py",
     "libreharper_plugin/framework/client/__init__.py",
@@ -78,8 +79,8 @@ LIBREHARPER_LOCALES_SOURCE = "locales"
 LIBREHARPER_MO_NAME = "writeragent.mo"
 
 FORBIDDEN_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
-    "plugin/chatbot/panel_factory.py",
-    "plugin/chatbot/__init__.py",
+    "libreharper_plugin/chatbot/panel_factory.py",
+    "libreharper_plugin/chatbot/__init__.py",
     "Dialogs/ChatPanelDialog.xdl",
     "registry/org/openoffice/Office/UI/Factories.xcu",
     "registry/org/openoffice/Office/UI/Sidebar.xcu",
@@ -102,7 +103,7 @@ def _libreharper_remap_path(path: str) -> str:
 
 
 def _ensure_libreharper_manifest(base_dir: str) -> None:
-    """Build slim MODULES from extension-harper/module.yaml (doc.* keys, default harper)."""
+    """Build slim MODULES from extension-harper/module.yaml."""
     import yaml
 
     from scripts.generate_manifest import generate_manifest_py
@@ -223,13 +224,59 @@ def validate_libreharper_bundle(bundle_path: str) -> None:
     if doc_mod is None:
         raise LibreHarperBuildError("%s/_manifest.py missing 'doc' module" % LIBREHARPER_PACKAGE_NAME)
 
-    cfg = doc_mod.get("config", {}) if isinstance(doc_mod, dict) else {}
-    grammar_cfg = cfg.get("grammar_proofreader_enabled", {}) if isinstance(cfg, dict) else {}
-    default_provider = grammar_cfg.get("default") if isinstance(grammar_cfg, dict) else None
-    if default_provider != "harper":
+    leftovers = _staged_plugin_leftovers(bundle_path)
+    if leftovers:
         raise LibreHarperBuildError(
-            f"{LIBREHARPER_PACKAGE_NAME}/_manifest.py grammar_proofreader_enabled default is '{default_provider}', expected 'harper'"
+            "LibreHarper bundle still refers to the plugin package:\n  " + "\n  ".join(leftovers)
         )
+
+
+# Full-match module paths the rewriter is meant to rename. Error messages such as
+# "plugin._manifest is missing" stay as written and must not fail this check.
+_PLUGIN_MODULE_REF = re.compile(r"^plugin(?:\.\w+)*\.?(?:%s)?$")
+
+
+def _staged_plugin_leftovers(bundle_path: str) -> list[str]:
+    """Return leftover ``plugin`` imports, names, or module strings in the staged tree."""
+    leftovers: list[str] = []
+    package_root = os.path.join(bundle_path, LIBREHARPER_PACKAGE_NAME)
+    lib_root = os.path.join(package_root, "lib")
+    for root, dirnames, filenames in os.walk(package_root):
+        if os.path.abspath(root) == os.path.abspath(package_root):
+            dirnames[:] = [name for name in dirnames if name != "lib"]
+        elif os.path.abspath(root).startswith(os.path.abspath(lib_root) + os.sep):
+            continue
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+            path = os.path.join(root, filename)
+            rel = os.path.relpath(path, bundle_path).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as fh:
+                source = fh.read()
+            try:
+                tree = ast.parse(source, filename=rel)
+            except SyntaxError as exc:
+                raise LibreHarperBuildError(f"LibreHarper staged file does not parse: {rel}: {exc}") from exc
+            leftovers.extend(_plugin_refs_in_tree(tree, rel))
+    return leftovers
+
+
+def _plugin_refs_in_tree(tree: ast.AST, rel: str) -> list[str]:
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "plugin" or alias.name.startswith("plugin."):
+                    found.append("%s: import %s" % (rel, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module == "plugin" or module.startswith("plugin."):
+                found.append("%s: from %s import" % (rel, module))
+        elif isinstance(node, ast.Name) and node.id == "plugin":
+            found.append("%s: name plugin" % rel)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and _PLUGIN_MODULE_REF.fullmatch(node.value):
+            found.append("%s: %r" % (rel, node.value))
+    return found
 
 
 def _compile_libreharper_locales(base_dir: str, bundle_path: str, plugin_paths: list[str]) -> int:

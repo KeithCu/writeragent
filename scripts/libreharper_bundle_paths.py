@@ -64,8 +64,6 @@ LIBREHARPER_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/event_bus.py",
     "plugin/framework/url_utils.py",
     "plugin/framework/thread_guard.py",
-    "plugin/framework/module_base.py",
-    "plugin/framework/module_graph.py",
     "plugin/framework/uno_bootstrap.py",
     "plugin/framework/log_redaction.py",
     "plugin/framework/logging.py",
@@ -220,9 +218,11 @@ def _rename_plugin_module_string(value: str) -> str:
 
 
 def _line_offsets(source: str) -> list[int]:
+    # tokenize counts only \n as a line break. str.splitlines also breaks at
+    # form feed, U+0085, U+2028 and others, which would shift later replacements.
     offsets = [0]
-    for line in source.splitlines(keepends=True):
-        offsets.append(offsets[-1] + len(line))
+    for line in source.split("\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
     return offsets
 
 
@@ -309,17 +309,8 @@ def _rewrite_python_file(path: str) -> None:
             fh.write(rewritten)
 
 
-def _rewrite_plugin_paths_in_markup(path: str) -> None:
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    rewritten = text.replace(_OLD_PACKAGE_NAME + "/", LIBREHARPER_PACKAGE_NAME + "/")
-    if rewritten != text:
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(rewritten)
-
-
 def _patch_staged_json_repair_import(package_dir: str) -> None:
-    """Load vendored json_repair from this package so ``plugin/lib`` stays off sys.path."""
+    """Import vendored json_repair as this package's lib (see ``_keep_staged_lib_off_sys_path``)."""
     path = os.path.join(package_dir, "framework", "json_utils.py")
     with open(path, encoding="utf-8") as fh:
         source = fh.read()
@@ -332,7 +323,7 @@ def _patch_staged_json_repair_import(package_dir: str) -> None:
 
 
 def _keep_staged_lib_off_sys_path(package_dir: str) -> None:
-    """Do not put LibreHarper's vendored lib on sys.path; LibrePy ships json_repair too."""
+    """Do not put ``libreharper_plugin/lib`` on sys.path; LibrePy also ships a top-level json_repair."""
     path = os.path.join(package_dir, "framework", "uno_bootstrap.py")
     with open(path, encoding="utf-8") as fh:
         source = fh.read()
@@ -367,6 +358,22 @@ def _drop_staged_plugin_path_audit(package_dir: str) -> None:
         fh.write(source.replace(old, "", 1))
 
 
+def _drop_staged_alias_importer(package_dir: str) -> None:
+    """LibreHarper ships no writeragent alias; the host owns AliasImporter.
+
+    ``register_alias_importer`` de-duplicates by class name, so a LibreHarper
+    finder registered first would keep the host's importer off ``sys.meta_path``.
+    """
+    path = os.path.join(package_dir, "framework", "uno_bootstrap.py")
+    with open(path, encoding="utf-8") as fh:
+        source = fh.read()
+    old = "    register_alias_importer()\n"
+    if old not in source:
+        raise RuntimeError("LibreHarper uno_bootstrap.py is missing the alias importer registration")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(source.replace(old, "", 1))
+
+
 def relocate_libreharper_package(bundle_path: str) -> None:
     """Rename the staged ``plugin`` tree to ``libreharper_plugin`` and rewrite references."""
     plugin_dir = os.path.join(bundle_path, _OLD_PACKAGE_NAME)
@@ -386,11 +393,6 @@ def relocate_libreharper_package(bundle_path: str) -> None:
             if filename.endswith(".py"):
                 _rewrite_python_file(os.path.join(root, filename))
 
-    for dirpath, _dirnames, filenames in os.walk(bundle_path):
-        for filename in filenames:
-            if filename == "manifest.xml" or filename.endswith(".xcu"):
-                _rewrite_plugin_paths_in_markup(os.path.join(dirpath, filename))
-
     os.rename(plugin_dir, package_dir)
 
     lib_init = os.path.join(package_dir, "lib", "__init__.py")
@@ -401,4 +403,5 @@ def relocate_libreharper_package(bundle_path: str) -> None:
 
     _patch_staged_json_repair_import(package_dir)
     _keep_staged_lib_off_sys_path(package_dir)
+    _drop_staged_alias_importer(package_dir)
     _drop_staged_plugin_path_audit(package_dir)

@@ -28,8 +28,10 @@ from scripts.build_libreharper_oxt import (
     REQUIRED_LIBREHARPER_ARCHIVE_PATHS,
     LibreHarperBuildError,
     assemble_libreharper_bundle,
+    validate_libreharper_bundle,
     zip_libreharper_bundle,
 )
+from tests.scripts.librepy_bundle_stage import UNO_STUB_SOURCE, stage_librepy_bundle
 from scripts.libreharper_bundle_paths import (
     LIBREHARPER_DOC_INIT,
     LIBREHARPER_PACKAGE_NAME,
@@ -158,6 +160,8 @@ def test_rewrite_plugin_package_source_leaves_comments_and_messages() -> None:
         'dotted = "plugin."\n'
         'mod = "plugin.framework.logging"\n'
         'path = "plugin/writer/locale/harper.py"\n'
+        'SEP = "a\u2028b"  # a literal U+2028 inside a string\n'
+        "from plugin.framework import config\n"
     )
     rewritten = rewrite_plugin_package_source(source)
     assert "# from plugin.framework import config" in rewritten
@@ -167,6 +171,8 @@ def test_rewrite_plugin_package_source_leaves_comments_and_messages() -> None:
     assert 'dotted = "libreharper_plugin."' in rewritten
     assert 'mod = "libreharper_plugin.framework.logging"' in rewritten
     assert 'path = "plugin/writer/locale/harper.py"' in rewritten
+    assert 'SEP = "a\u2028b"  # a literal U+2028 inside a string' in rewritten
+    assert rewritten.count("from libreharper_plugin.framework import config") == 2
 
 
 def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
@@ -222,21 +228,6 @@ def test_assemble_and_zip_libreharper_bundle(tmp_path: Path) -> None:
                 ver_val = el.attrib.get("value")
         assert id_val == LIBREHARPER_EXTENSION_ID
         assert ver_val == EXTENSION_VERSION
-
-        # Verify plugin/_manifest.py has doc module with default harper
-        manifest_ns: dict[str, object] = {}
-        bundle_root = str(base / LIBREHARPER_BUNDLE_DIR)
-        sys.path.insert(0, bundle_root)
-        try:
-            exec(zf.read("%s/_manifest.py" % LIBREHARPER_PACKAGE_NAME).decode("utf-8"), manifest_ns)
-        finally:
-            if sys.path and sys.path[0] == bundle_root:
-                sys.path.pop(0)
-        modules = manifest_ns.get("MODULES", [])
-        assert isinstance(modules, list)
-        doc_mod = next(m for m in modules if isinstance(m, dict) and m.get("name") == "doc")
-        cfg = doc_mod.get("config", {})
-        assert cfg.get("grammar_proofreader_enabled", {}).get("default") == "harper"
 
 
 def test_libreharper_bundle_ships_translations_for_its_own_strings(tmp_path: Path) -> None:
@@ -339,131 +330,81 @@ def test_libreharper_bundle_covers_resolve_proofread_writer_model_imports() -> N
     assert missing == []
 
 
-def _staged_python_plugin_refs(bundle_root: Path) -> list[str]:
-    """Return leftover ``plugin`` package imports or module strings in the staged tree."""
-    import ast
-    import io
-    import tokenize
-
-    leftovers: list[str] = []
-    package_root = bundle_root / LIBREHARPER_PACKAGE_NAME
-    for path in sorted(package_root.rglob("*.py")):
-        rel = path.relative_to(bundle_root).as_posix()
-        if "/lib/" in rel:
-            continue
-        source = path.read_text(encoding="utf-8")
-        state = "normal"
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        for tok in tokens:
-            if tok.type == tokenize.NAME and tok.string in ("import", "from"):
-                state = tok.string
-                continue
-            if tok.type == tokenize.NAME and state in ("import", "from") and tok.string == "plugin":
-                leftovers.append("%s: %s plugin" % (rel, state))
-                state = "normal"
-                continue
-            if tok.type == tokenize.STRING:
-                try:
-                    value = ast.literal_eval(tok.string)
-                except (SyntaxError, ValueError):
-                    continue
-                if isinstance(value, str) and (
-                    value in ("plugin", "plugin.")
-                    or (
-                        value.startswith("plugin.")
-                        and all(part.isidentifier() for part in value[7:].split("."))
-                    )
-                ):
-                    leftovers.append("%s: %r" % (rel, value))
-            if tok.type in (tokenize.NEWLINE, tokenize.NL) or (
-                tok.type == tokenize.NAME and tok.string not in ("import", "from", "plugin")
-            ):
-                if tok.type == tokenize.NAME and tok.string not in ("import", "from"):
-                    state = "normal"
-    return leftovers
-
-
 def test_libreharper_staged_bundle_uses_own_package_name(tmp_path: Path) -> None:
     base = _setup_temp_project(tmp_path)
     assemble_libreharper_bundle(str(base), strip=False)
     bundle = base / LIBREHARPER_BUNDLE_DIR
-    leftovers = _staged_python_plugin_refs(bundle)
-    assert leftovers == []
+    validate_libreharper_bundle(str(bundle))
     manifest = (bundle / "META-INF" / "manifest.xml").read_text(encoding="utf-8")
     assert 'manifest:full-path="libreharper_plugin/writer/locale/harper_proofreader.py"' in manifest
     assert not (bundle / "plugin").exists()
 
 
-def _install_uno_stubs() -> str:
-    return r'''
-import sys, types
-
-class _Dummy:
-    def __init__(self, *a, **k):
-        pass
-    def __getattr__(self, name):
-        return _Dummy()
-    def __call__(self, *a, **k):
-        return _Dummy()
-
-def _pkg(name):
-    mod = sys.modules.get(name)
-    if mod is None:
-        mod = types.ModuleType(name)
-        mod.__path__ = []
-        sys.modules[name] = mod
-    return mod
-
-uno = _pkg("uno")
-unohelper = _pkg("unohelper")
-class Base:
-    pass
-unohelper.Base = Base
-unohelper.ImplementationHelper = _Dummy
-
-for pkg in (
-    "com", "com.sun", "com.sun.star",
-    "com.sun.star.beans", "com.sun.star.lang", "com.sun.star.linguistic2",
-    "com.sun.star.text", "com.sun.star.frame", "com.sun.star.awt",
-    "com.sun.star.datatransfer", "com.sun.star.uno", "com.sun.star.util",
-    "com.sun.star.container", "com.sun.star.ui", "com.sun.star.sheet",
-    "com.sun.star.task", "com.sun.star.document",
-):
-    _pkg(pkg)
-
-def _export(modname, names):
-    mod = sys.modules[modname]
-    for name in names:
-        setattr(mod, name, type(name, (), {}))
-
-_export("com.sun.star.beans", ["XPropertySet", "UnknownPropertyException"])
-_export("com.sun.star.lang", ["XServiceDisplayName", "XServiceInfo", "XServiceName", "XInitialization", "IllegalArgumentException"])
-_export("com.sun.star.linguistic2", ["XProofreader", "XSupportedLocales", "XLinguServiceEventBroadcaster"])
-_export("com.sun.star.text", ["XFlatParagraph"])
-_export("com.sun.star.frame", ["DispatchDescriptor", "XDispatch", "XDispatchProvider"])
-_export("com.sun.star.datatransfer", ["DataFlavor", "XTransferable"])
-_export("com.sun.star.awt", ["XItemListener", "XTextListener"])
-_export("com.sun.star.util", ["URL"])
-'''
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import plugin.framework.config\n",
+        "from plugin.framework import config\n",
+        "x = plugin.framework.config\n",
+        'm = "plugin.%s"\n',
+        'n = f"plugin.{name}"\n',
+        'r = r"plugin.framework.logging"\n',
+        'p = "plugin"\n',
+    ],
+)
+def test_validate_rejects_leftover_plugin_package_refs(tmp_path: Path, snippet: str) -> None:
+    base = _setup_temp_project(tmp_path)
+    assemble_libreharper_bundle(str(base), strip=False)
+    bundle = base / LIBREHARPER_BUNDLE_DIR
+    target = bundle / LIBREHARPER_PACKAGE_NAME / "version.py"
+    target.write_text(target.read_text(encoding="utf-8") + snippet, encoding="utf-8")
+    with pytest.raises(LibreHarperBuildError, match="plugin package"):
+        validate_libreharper_bundle(str(bundle))
 
 
-def _stage_librepy_tree(dest: Path) -> None:
-    from scripts.build_librepy_oxt import _ensure_librepy_manifest, stage_librepy_plugin_tree
-    from scripts.build_oxt import sync_vendor_into_lib
-    from scripts.librepy_bundle_paths import LIBREPY_VENDOR_PACKAGES
+def test_validate_rejects_writeragent_chat_package_init(tmp_path: Path) -> None:
+    base = _setup_temp_project(tmp_path)
+    assemble_libreharper_bundle(str(base), strip=False)
+    bundle = base / LIBREHARPER_BUNDLE_DIR
+    leaked = bundle / "libreharper_plugin" / "chatbot" / "__init__.py"
+    leaked.write_text("# WriterAgent chat package init\n", encoding="utf-8")
+    with pytest.raises(LibreHarperBuildError, match="chatbot/__init__.py"):
+        validate_libreharper_bundle(str(bundle))
 
-    stage_librepy_plugin_tree(str(PROJECT_ROOT), str(dest))
-    _ensure_librepy_manifest(str(PROJECT_ROOT))
-    manifest_src = PROJECT_ROOT / "build" / "generated" / "_manifest_librepy.py"
-    manifest_dst = dest / "plugin" / "_manifest.py"
-    manifest_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(manifest_src, manifest_dst)
-    sync_vendor_into_lib(
-        str(PROJECT_ROOT / "vendor"),
-        str(dest / "plugin" / "lib"),
-        prune_websockets=False,
-        only=LIBREPY_VENDOR_PACKAGES,
+
+def test_libreharper_save_keeps_writeragent_harper_provider(tmp_path: Path) -> None:
+    """A LibreHarper config save must not drop WriterAgent's harper grammar setting."""
+    harper_base = _setup_temp_project(tmp_path / "harper-project")
+    assemble_libreharper_bundle(str(harper_base), strip=False)
+    harper_stage = harper_base / LIBREHARPER_BUNDLE_DIR
+    config_path = tmp_path / "writeragent.json"
+    code = (
+        UNO_STUB_SOURCE
+        + "import plugin.framework.config as wa\n"
+        + "import libreharper_plugin.framework.config as lh\n"
+        + "path = %r\n" % str(config_path)
+        + "wa._resolved_config_path = lh._resolved_config_path = path\n"
+        + 'KEY = "doc.grammar_proofreader_enabled"\n'
+        + 'wa._commit_save(path, {KEY: "harper", "chat_max_tokens": 1234})\n'
+        + "lh._invalidate_config_cache()\n"
+        + 'lh._commit_save(path, {"libreharper_update_check_epoch": 1700000000.0})\n'
+        + "wa._invalidate_config_cache()\n"
+        + 'assert wa.get_config(KEY) == "harper", wa.get_config(KEY)\n'
     )
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(PROJECT_ROOT), str(harper_stage)]),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
 
 
 @pytest.mark.parametrize("order", ["librepy-first", "harper-first"])
@@ -472,20 +413,37 @@ def test_librepy_and_libreharper_staged_trees_import_in_both_orders(tmp_path: Pa
     assemble_libreharper_bundle(str(harper_base), strip=False)
     harper_stage = harper_base / LIBREHARPER_BUNDLE_DIR
 
-    librepy_stage = tmp_path / "librepy-stage"
-    _stage_librepy_tree(librepy_stage)
+    librepy_stage = stage_librepy_bundle(tmp_path / "librepy-stage")
 
     if order == "librepy-first":
         path_entries = [str(librepy_stage), str(harper_stage)]
+        imports = (
+            "import plugin.main_core as main_core\n"
+            "assert main_core is not None\n"
+            "import libreharper_plugin.writer.locale.harper_proofreader as harper_proofreader\n"
+            "assert harper_proofreader.HarperProofreader is not None\n"
+        )
     else:
         path_entries = [str(harper_stage), str(librepy_stage)]
+        imports = (
+            "import libreharper_plugin.writer.locale.harper_proofreader as harper_proofreader\n"
+            "assert harper_proofreader.HarperProofreader is not None\n"
+            "import plugin.main_core as main_core\n"
+            "assert main_core is not None\n"
+        )
 
     code = (
-        _install_uno_stubs()
-        + "import plugin.main_core as main_core\n"
-        + "assert main_core is not None\n"
-        + "import libreharper_plugin.writer.locale.harper_proofreader as harper_proofreader\n"
-        + "assert harper_proofreader.HarperProofreader is not None\n"
+        UNO_STUB_SOURCE
+        + imports
+        + "from plugin.scripting.sandbox_imports import install_alias_authorizer\n"
+        + "install_alias_authorizer()\n"
+        + "import writeragent\n"
+        + "assert writeragent is not None\n"
+        + "assert not any(\n"
+        + "    finder.__class__.__name__ == 'AliasImporter'\n"
+        + "    and finder.__class__.__module__.startswith('libreharper_plugin')\n"
+        + "    for finder in sys.meta_path\n"
+        + ")\n"
     )
     env = {
         **os.environ,

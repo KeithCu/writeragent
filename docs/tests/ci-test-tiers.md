@@ -48,7 +48,7 @@ Keep a new pytest test under a second. PR CI runs them on six workers.
 Mark a slower one `@pytest.mark.nightly` when it covers code that hardly changes and quicker tests
 of the same code stay in PR CI. That is mostly tests that start a real Python worker or wait for a
 real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
-`make pytest PYTEST_TIER=nightly` runs only the marked ones, as the nightly workflow does.
+`make pytest PYTEST_TIER=nightly` runs only the marked ones, as the nightly workflow does. The nightly workflow also runs `tests/scripts/test_libreharper_coinstall.py` with `-m integration`, which builds fresh LibrePy and LibreHarper OXTs and loads both in one LibreOffice profile.
 
 - Wait on an event or a condition, not on `time.sleep` or a real timeout.
 - End a mocked response body: `response.read = io.BytesIO(raw).read`. A mock that returns the same

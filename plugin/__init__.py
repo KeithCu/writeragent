@@ -14,7 +14,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-"""WriterAgent / LibrePy / LibreHarper top-level package.
+"""WriterAgent / LibrePy top-level package.
 
 ``extend_path`` merges only this top-level directory when two OXTs are installed
 side by side. Child packages (``plugin.framework``, ``plugin.chatbot``, and the

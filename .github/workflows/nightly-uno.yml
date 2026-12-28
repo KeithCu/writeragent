@@ -82,6 +82,11 @@ jobs:
         timeout-minutes: 10
         run: make pytest PYTEST_WORKERS=4 PYTEST_TIER=nightly
 
+      - name: Run LibrePy and LibreHarper co-install test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: .venv/bin/python -m pytest -m integration tests/scripts/test_libreharper_coinstall.py
+
       - name: Dump leftover processes (CI debug)
         if: ${{ always() && inputs.ci_debug == true }}
         run: |

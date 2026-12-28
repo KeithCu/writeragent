@@ -698,10 +698,21 @@ def _merge_patch(loaded: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+def _load_for_write(path: str) -> dict[str, Any]:
+    """Read writeragent.json from disk so a save does not merge onto a 2 s snapshot.
+
+    WriterAgent and LibreHarper each keep their own cache over the same file.
+    The other copy's save does not invalidate this copy, so a write that trusted
+    the snapshot would drop keys the other product just stored.
+    """
+    _invalidate_config_cache()
+    return _load(path, fail_on_unrepairable=True)
+
+
 def _commit_patch(path: str, resolved: dict[str, Any]) -> list[tuple[str, Any, Any]]:
     effective: list[tuple[str, Any, Any]] = []
     with _config_write_lock:
-        loaded = _load(path, fail_on_unrepairable=True)
+        loaded = _load_for_write(path)
         merged = _merge_patch(loaded, resolved)
 
         validated = _config_schema.validate(merged)
@@ -741,7 +752,7 @@ def _commit_save(path: str, patch: dict[str, Any]) -> list[tuple[str, Any, Any]]
         return _commit_patch(path, patch)
     with _secret_write_lock:
         with _config_write_lock:
-            snapshot = _load(path, fail_on_unrepairable=True)
+            snapshot = _load_for_write(path)
         # Reject an invalid non-secret key before any keystore write or delete so
         # a refused save leaves both the keystore and writeragent.json unchanged.
         # Secret values themselves never fail validation.
@@ -968,6 +979,7 @@ def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: 
     if is_secret_patch_key(key):
         raise ConfigError(f"update_config_mapping does not support secret key {key!r}", code="CONFIG_ERROR")
     with _config_write_lock:
+        _invalidate_config_cache()
         current = get_config(key)
         data = dict(current) if isinstance(current, dict) else {}
         result = mutate(data)

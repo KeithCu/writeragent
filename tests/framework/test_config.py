@@ -1211,6 +1211,21 @@ class TestConfigSyncFileIO:
         for key, value in original.items():
             assert data[key] == value
 
+    def test_save_rereads_file_after_another_copy_wrote(self):
+        """A save must merge onto the file, not a snapshot another writer already replaced."""
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({}, f)
+        reset_config_for_tests()
+        get_config("libreharper_update_check_epoch")
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump({"chat_max_tokens": 1234}, f)
+        from plugin.framework.config import _commit_save
+
+        _commit_save(self.config_path, {"libreharper_update_check_epoch": 1700000000.0})
+        data = self._load_written()
+        assert data.get("chat_max_tokens") == 1234
+        assert data.get("libreharper_update_check_epoch") == 1700000000.0
+
     def test_set_config_non_json_value_raises_config_error(self):
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump({"text_model": "keep"}, f)

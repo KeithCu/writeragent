@@ -1,18 +1,8 @@
-# LibreHarper slim config schema — keys use the ``doc.`` prefix for writeragent.json compatibility.
+# LibreHarper slim manifest. Title LibreHarper is how is_libreharper() detects this OXT.
+# grammar_proofreader_enabled stays on WriterAgent's schema: both products share
+# writeragent.json, and a save drops keys equal to the saving copy's default.
 name: doc
 title: LibreHarper
 requires: [config]
 
-config:
-  grammar_proofreader_enabled:
-    type: string
-    default: "harper"
-    widget: select
-    label: Enable grammar checker (Writer)
-    helper: "Off = disabled. Harper = offline Rust binary auto-downloaded to your profile."
-    options:
-      - value: "off"
-        label: "Off"
-      - value: "harper"
-        label: "Harper"
-    inline: true
+config: {}

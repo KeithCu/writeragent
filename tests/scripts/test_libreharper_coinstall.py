@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import secrets
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,17 +58,15 @@ print("ok")
 """
 
 
-def _ensure_oxt(target: Path, make_target: str) -> Path:
-    if target.is_file():
-        return target
+def _build_oxt(script: str, output: Path) -> Path:
     subprocess.run(
-        ["make", make_target],
+        [sys.executable, str(PROJECT_ROOT / script), "--output", str(output)],
         cwd=str(PROJECT_ROOT),
         check=True,
     )
-    if not target.is_file():
-        raise AssertionError("%s was not built" % target)
-    return target
+    if not output.is_file():
+        raise AssertionError("%s was not built" % output)
+    return output
 
 
 def _add_oxt(oxt: Path, profile: Path) -> None:
@@ -93,8 +92,8 @@ def _add_oxt(oxt: Path, profile: Path) -> None:
 @pytest.mark.integration
 @needs_lo
 def test_librepy_and_libreharper_create_components_in_one_profile(tmp_path: Path) -> None:
-    librepy_oxt = _ensure_oxt(PROJECT_ROOT / "build" / "LibrePy.oxt", "build-core")
-    harper_oxt = _ensure_oxt(PROJECT_ROOT / "build" / "LibreHarper.oxt", "build-harper")
+    librepy_oxt = _build_oxt("scripts/build_librepy_oxt.py", tmp_path / "LibrePy.oxt")
+    harper_oxt = _build_oxt("scripts/build_libreharper_oxt.py", tmp_path / "LibreHarper.oxt")
 
     profile = tmp_path / "profile"
     lo_profile.seed(librepy_oxt, profile)
