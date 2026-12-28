@@ -234,6 +234,68 @@ def test_editor_save_timeout_prevents_late_save():
     mock_on_save.assert_not_called()
 
 
+@pytest.mark.parametrize("kind", ["save_script", "delete_script"])
+def test_editor_script_picker_timeout_prevents_late_run(monkeypatch, kind: str):
+    """A picker save or delete that reaches the UI thread after timeout must not run."""
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    queued_task: list[Any] = []
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: (queued_task.append(fn), (_ for _ in ()).throw(TimeoutError()))[1]
+    state = launch_mod.EditorSessionState(session_id="s1", mode="run_script", target={"script_name": "S1"})
+    pe.register_session(state)
+    sent: list[dict] = []
+    pe.send = lambda message, *, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+    handler = MagicMock()
+    monkeypatch.setattr(launch_mod, "handle_editor_script_message", handler)
+
+    pe._dispatch_incoming({"type": kind, "session_id": "s1", "name": "S1", "request": 7})
+    assert pe._save_tokens == {}
+    assert len(sent) == 1
+    assert sent[0]["type"] == "error"
+    assert sent[0]["reply_to"] == 7
+    assert len(queued_task) == 1
+
+    # Simulate the UI thread running the queued handler after timeout expired:
+    queued_task[0]()
+    handler.assert_not_called()
+    assert len(sent) == 1
+
+
+def test_editor_script_picker_timeout_does_not_block_retry(monkeypatch):
+    """A retry after a timed-out picker save still runs while the late handler is skipped."""
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    queued_task: list[Any] = []
+    state = launch_mod.EditorSessionState(session_id="s1", mode="run_script", target={"script_name": "S1"})
+    pe.register_session(state)
+    sent: list[dict] = []
+    pe.send = lambda message, *, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+    seen_requests: list[Any] = []
+
+    def _fake_handler(kind, msg, *, session_doc, session_doc_url, send):
+        seen_requests.append(msg.get("request"))
+        send({"type": "scripts_list", "sections": [], "status_ok_text": "Saved."})
+        return True
+
+    monkeypatch.setattr(launch_mod, "handle_editor_script_message", _fake_handler)
+
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: (queued_task.append(fn), (_ for _ in ()).throw(TimeoutError()))[1]
+    pe._dispatch_incoming({"type": "save_script", "session_id": "s1", "name": "S1", "request": 1})
+    assert pe._save_tokens == {}
+
+    pe.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    pe._dispatch_incoming({"type": "save_script", "session_id": "s1", "name": "S1", "request": 2})
+    assert pe._save_tokens == {}
+    assert seen_requests == [2]
+
+    queued_task[0]()
+    assert seen_requests == [2]
+    assert [m["type"] for m in sent] == ["error", "scripts_list"]
+    assert [m["reply_to"] for m in sent] == [1, 2]
+
+
 def test_editor_save_clears_session_dirty():
     """Successful save must set session.dirty to False."""
     pe = PersistentEditor()
@@ -1796,12 +1858,18 @@ def test_save_script_requested_marshal_timeout_clears_pending_and_late_handler_a
         "requested": True,
     })
     assert state.pending_load is None
+    assert editor._save_tokens == {}
     assert sent[0]["type"] == "error"
+
+    next_pending = {"type": "load", "mode": "calc_cell", "code": "newer"}
+    state.pending_load = next_pending
+    state.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
 
     assert len(late_fn) == 1
     late_fn[0]()
     assert activated == []
-    assert "load_follows" not in sent[-1]
+    assert len(sent) == 1
+    assert state.pending_load is next_pending
 
 
 def test_save_script_requested_reread_exception_keeps_session_and_sends_error(monkeypatch):

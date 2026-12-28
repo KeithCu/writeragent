@@ -821,6 +821,11 @@ class PersistentEditor:
         requested = kind == "save_script" and msg.get("requested") is True and target_session is not None
         request_id = msg.get("request") if kind in ("save_script", "delete_script") else None
         queued: tuple[dict[str, Any], EditorSaveCallback, Callable[[], None]] | None = None
+        # Namespaced under "picker:" so picker tokens never collide with _on_save actions.
+        token_key = (target_session.session_id if target_session is not None else "", f"picker:{kind}")
+        token = object()
+        with self._save_lock:
+            self._save_tokens[token_key] = token
 
         def _picker_send(reply: dict[str, Any]) -> None:
             nonlocal queued
@@ -837,6 +842,14 @@ class PersistentEditor:
             self.send(reply, session=target_session)
 
         def _handle_picker() -> None:
+            with self._save_lock:
+                if self._save_superseded(token_key, token):
+                    # executor.call(..., timeout) raising TimeoutError does not
+                    # cancel the queued _handle_picker. Check the token before
+                    # running, or a save/delete runs after the user was told it
+                    # timed out.
+                    log.warning("Editor script picker skipped: timed out or superseded")
+                    return
             try:
                 handle_editor_script_message(
                     kind,
@@ -858,13 +871,18 @@ class PersistentEditor:
                 except Exception:
                     log.exception("Editor script picker could not send the error frame")
             finally:
+                with self._save_lock:
+                    if self._save_tokens.get(token_key) is token:
+                        self._save_tokens.pop(token_key, None)
                 if requested and target_session is not None and queued is None:
                     self._take_pending(target_session)
 
         exc = self._run_on_main(_handle_picker, "Editor script picker")
         if exc is not None:
-            if requested and target_session is not None:
-                with self._save_lock:
+            with self._save_lock:
+                if self._save_tokens.get(token_key) is token:
+                    self._save_tokens.pop(token_key, None)
+                if requested and target_session is not None:
                     target_session._clear_pending()
             self._report_marshal_failure(_picker_send, isinstance(exc, TimeoutError), (_("The script list update timed out."), _("The script list update failed.")), "script picker")
 
@@ -874,7 +892,7 @@ class PersistentEditor:
             state.dirty = bool(msg.get("dirty"))
 
     def _save_superseded(self, token_key: tuple[str, str], token: object) -> bool:
-        """True when a newer save of *token_key* replaced *token* or its handler timed out. Call with _save_lock held."""
+        """True when a newer call for *token_key* replaced *token* or its handler timed out. Call with _save_lock held."""
         return self._save_tokens.get(token_key) is not token
 
     def _on_save(self, msg: dict[str, Any]) -> None:
