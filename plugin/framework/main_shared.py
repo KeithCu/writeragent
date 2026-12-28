@@ -106,13 +106,15 @@ class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XIn
         # returns, so the menu click would vanish unless this raises.
         if not queue_main.has_async_callback():
             raise RuntimeError("AsyncCallback unavailable")
-        queue_main.post(lambda url=URL: self._invoke_dispatch(url), bound_scope=None)
+        queue_main.post(lambda url=URL: self._invoke_dispatch(url))
 
     def dispatch(self, URL: Any, Arguments: Any) -> None:
         try:
             # Live .oxt install runs this handler in the uno helper, which has
-            # no VCL thread. Posting cannot reach soffice's UI, and bootstrap
-            # there can segfault even when on_python_main_thread() looks true.
+            # no VCL thread. A posted command comes back to a bridge worker
+            # thread in this process, never to a UI thread, so posting does not
+            # help. Bootstrap there can segfault even when
+            # on_python_main_thread() looks true.
             if uno_context.desktop_create_is_unsafe():
                 self._show_helper_restart_message()
                 return
