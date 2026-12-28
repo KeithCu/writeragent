@@ -37,7 +37,7 @@ import itertools
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Collection, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -1352,6 +1352,37 @@ def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in props.items() if k not in _COLOR_FLAG_OWNERS or _COLOR_FLAG_OWNERS[k] in props}
 
 
+def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
+    """Shared direct look of *rng*, plus names that are direct on some run but not shared.
+
+    Uses the same intersection rule as ``_surviving_neighbor_char_props``. Inline
+    replaces start the new text from this shared look of the deleted range, so a
+    word that is its own run keeps its underline, colour, size and font. A name
+    in the mixed set is direct on some deleted run and missing or different on
+    another, so the overlay can keep the neighbours' shared value for that group.
+    """
+    span = enumerable_range(rng)
+    samples: list[dict[str, Any]] = []
+    for para in iter_elements(span.createEnumeration()):
+        if not supports_service(para, "com.sun.star.text.Paragraph"):
+            continue
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+                continue
+            samples.append(_sample_direct_char_props(portion, para=para))
+    if not samples:
+        return language_at_start(rng), frozenset()
+    shared = samples[0]
+    seen = set(shared)
+    for sample in samples[1:]:
+        seen.update(sample)
+        shared = {k: v for k, v in shared.items() if k in sample and sample[k] == v}
+    mixed = frozenset(name for name in seen if name not in shared)
+    for k, v in language_at_start(rng).items():
+        shared.setdefault(k, v)
+    return _drop_orphan_color_flags(shared), mixed
+
+
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """Direct ``Char*`` properties shared across every text run in *rng*, plus start language.
 
@@ -1360,24 +1391,7 @@ def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     word that is its own run keeps its underline, colour, size and font. Run-local
     bold or italic covering only part of the deleted text is dropped.
     """
-    span = enumerable_range(rng)
-    shared: dict[str, Any] | None = None
-    for para in iter_elements(span.createEnumeration()):
-        if not supports_service(para, "com.sun.star.text.Paragraph"):
-            continue
-        for portion in iter_elements(para.createEnumeration()):
-            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
-                continue
-            sample = _sample_direct_char_props(portion, para=para)
-            if shared is None:
-                shared = sample
-            else:
-                shared = {k: v for k, v in shared.items() if k in sample and sample[k] == v}
-    if shared is None:
-        return language_at_start(rng)
-    for k, v in language_at_start(rng).items():
-        shared.setdefault(k, v)
-    return _drop_orphan_color_flags(shared)
+    return uniform_direct_char_look(rng)[0]
 
 
 def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:
@@ -1407,60 +1421,78 @@ def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]
     return _drop_orphan_color_flags(shared)
 
 
-# Direct look that belongs to the replaced run. Font, size, colour, highlight,
-# background, shading and small caps always come from the deleted text. Bold,
-# italic, underline and strikethrough come from it only when old_content was plain.
+# Direct look that belongs to the replaced run, grouped so a mixed font, colour
+# or underline keeps the neighbours' shared value for the whole group. Font,
+# size, colour, highlight, background, shading and small caps always come from
+# the deleted text. Bold, italic, underline and strikethrough come from it only
+# when old_content and the anchors were plain.
 _DELETED_OWN_LOOK = (
-    "CharFont",
-    "CharHeight",
-    "CharColor",
-    "CharBack",
-    "CharHighlight",
-    "CharCaseMap",
-    "CharComplexColor",
-    "CharTransparence",
-    "CharShading",
+    ("CharFont",),
+    ("CharHeight",),
+    ("CharColor", "CharComplexColor", "CharTransparence"),
+    ("CharBack",),
+    ("CharHighlight",),
+    ("CharCaseMap",),
+    ("CharShading",),
 )
 _DELETED_EMPHASIS_LOOK = (
-    "CharUnderline",
-    "CharWordMode",
-    "CharWeight",
-    "CharPosture",
-    "CharStrikeout",
+    ("CharUnderline", "CharWordMode"),
+    ("CharWeight",),
+    ("CharPosture",),
+    ("CharStrikeout",),
 )
+
+
+def _name_in_look_group(name: str, group: tuple[str, ...]) -> bool:
+    return any(name.startswith(prefix) for prefix in group)
+
+
+def _look_group_is_mixed(group: tuple[str, ...], mixed_names: Collection[str]) -> bool:
+    # CharComplexColor reads never compare equal through PyUNO
+    # (docs/writer/html-style-model-plan.md), so two deleted runs always look mixed
+    # on that name. Counting it would drop a shared red when only the underline differs.
+    return any(
+        name != "CharComplexColor" and _name_in_look_group(name, group) for name in mixed_names
+    )
 
 
 def keep_deleted_inline_char_props(
     neighbor_keep: Mapping[str, Any],
     deleted_keep: Mapping[str, Any],
     *,
-    keep_emphasis: bool,
+    keep_deleted_emphasis: bool,
+    mixed_names: Collection[str] = (),
 ) -> dict[str, Any]:
     """Neighbour look, with the deleted range's own character look written over it.
 
     Properties the new HTML sets stay on the imported runs; this dict is only
-    applied where the import left a property at its default. *keep_emphasis*
-    is false when ``old_content`` had HTML tags, so ``<b>two</b>`` to
-    ``<i>two</i>`` stays italic rather than bold-italic.
+    applied where the import left a property at its default. *keep_deleted_emphasis*
+    is false when ``old_content`` or an anchor had HTML tags, so ``<b>two</b>`` to
+    ``<i>two</i>`` stays italic rather than bold-italic. A group that is mixed on
+    the deleted runs keeps the neighbours' shared value.
     """
-    prefixes = _DELETED_OWN_LOOK + (_DELETED_EMPHASIS_LOOK if keep_emphasis else ())
-    kept = {k: v for k, v in neighbor_keep.items() if not k.startswith(prefixes)}
-    kept.update({k: v for k, v in deleted_keep.items() if k.startswith(prefixes)})
-    return kept
+    groups = _DELETED_OWN_LOOK + (_DELETED_EMPHASIS_LOOK if keep_deleted_emphasis else ())
+    kept = dict(neighbor_keep)
+    for group in groups:
+        if _look_group_is_mixed(group, mixed_names):
+            continue
+        kept = {k: v for k, v in kept.items() if not _name_in_look_group(k, group)}
+        kept.update({k: v for k, v in deleted_keep.items() if _name_in_look_group(k, group)})
+    return _drop_orphan_color_flags(kept)
 
 
-def _char_style_fonts(model: Any, style_name: str, names: Sequence[str]) -> set[str]:
-    """The ``CharFont*`` entries of *names* that the character style *style_name* sets itself.
+def _char_style_props(model: Any, style_name: str, names: Sequence[str]) -> set[str]:
+    """The entries of *names* that the character style *style_name* sets itself.
 
-    Tags such as ``<code>`` get their font from a character style, which a text portion's
-    ``getPropertyStates`` does not report as direct.
+    Tags such as ``<code>``, ``<strong>`` and ``<em>`` get font, weight or posture from a
+    character style, which a text portion's ``getPropertyStates`` does not report as direct.
     """
-    fonts = tuple(name for name in names if name.startswith("CharFont"))
-    if not style_name or not fonts:
+    wanted = tuple(names)
+    if not style_name or not wanted:
         return set()
     style = model.getStyleFamilies().getByName("CharacterStyles").getByName(style_name)
     keep_style_alive(style)
-    return {name for name, state in zip(fonts, style.getPropertyStates(fonts)) if state.value == "DIRECT_VALUE"}
+    return {name for name, state in zip(wanted, style.getPropertyStates(wanted)) if state.value == "DIRECT_VALUE"}
 
 
 def _apply_missing_char_props(
@@ -1512,11 +1544,20 @@ def _apply_missing_char_props(
                 # family first would leave the name at the paragraph style's font.
                 keys = tuple(names)
                 states = portion.getPropertyStates(keys)
-                style_fonts = _char_style_fonts(model, portion.getPropertyValue("CharStyleName"), keys)
+                style_props = _char_style_props(model, portion.getPropertyValue("CharStyleName"), keys)
+                # DrawBackBrush paints CharHighlight when it is set and only then CharBackColor
+                # (sw/source/core/text/inftxt.cxx:1329-1337). The import leaves CharBackColor
+                # direct for a new background and for background-color:transparent.
+                skip_highlight = (
+                    "CharHighlight" in names
+                    and portion.getPropertyState("CharBackColor").value == "DIRECT_VALUE"
+                )
                 for name, state in zip(keys, states):
+                    if name == "CharHighlight" and skip_highlight:
+                        continue
                     if (
                         state.value != "DIRECT_VALUE"
-                        and name not in style_fonts
+                        and name not in style_props
                         and portion.getPropertyValue(name) != names[name]
                     ):
                         portion.setPropertyValue(name, names[name])
@@ -1539,8 +1580,10 @@ class IsolateInlineImportCursor:
     and both markers are removed afterward. *deleted_keep* is the uniform direct look of
     the deleted range: a partial-paragraph replace writes its own character look over the
     neighbour intersection, and a deletion that emptied the whole paragraph uses it alone
-    with no markers. *keep_deleted_emphasis* is false when ``old_content`` had HTML tags,
-    so bold, italic, underline and strikethrough then stay with the neighbour rule.
+    with no markers. *deleted_mixed* names properties that the deleted runs do not share,
+    so those groups keep the neighbour look. *keep_deleted_emphasis* is false when
+    ``old_content`` or an anchor had HTML tags, so bold, italic, underline and
+    strikethrough then stay with the neighbour rule.
     Implemented as a class rather than ``@contextmanager`` because generator
     context managers rewrite PyUNO exceptions via ``exc.__traceback__``
     (``docs/framework/exception-policy.md``, enforced by
@@ -1554,12 +1597,14 @@ class IsolateInlineImportCursor:
         cursor: Any,
         *,
         deleted_keep: Mapping[str, Any] | None = None,
+        deleted_mixed: Collection[str] = (),
         keep_deleted_emphasis: bool = True,
     ) -> None:
         self._model = model
         self._text_obj = text_obj
         self._cursor = cursor
         self._deleted_keep = deleted_keep
+        self._deleted_mixed = deleted_mixed
         self._keep_deleted_emphasis = keep_deleted_emphasis
         self._mode = "noop"
         self._keep: Mapping[str, Any] = {}
@@ -1588,7 +1633,8 @@ class IsolateInlineImportCursor:
             self._keep = keep_deleted_inline_char_props(
                 self._keep,
                 self._deleted_keep,
-                keep_emphasis=self._keep_deleted_emphasis,
+                keep_deleted_emphasis=self._keep_deleted_emphasis,
+                mixed_names=self._deleted_mixed,
             )
         self._left_anchor = insert_start_anchor(self._text_obj, self._cursor)
         self._text_obj.insertString(self._cursor, "\u200b\u200b", False)

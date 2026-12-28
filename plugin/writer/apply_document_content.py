@@ -81,6 +81,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, range_contains_table
+from plugin.framework.html_stripper import text_has_real_html_tag
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.writer import (
     edit_locks,
@@ -396,9 +397,10 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
     old_is_block: bool = False
-    # True when the search needle itself had HTML tags, so the HTML replace
-    # does not restore the deleted run's bold, italic, underline or strikeout.
-    old_content_has_markup: bool = False
+    # False when old_content or a start_anchor / end_anchor had real HTML tags,
+    # so the HTML replace does not restore the deleted run's bold, italic,
+    # underline or strikeout. Regex needles never count as tagged.
+    keep_deleted_emphasis: bool = True
     # How many soft hyphens old_content starts / ends with; search itself ignores them.
     soft_hyphen_lead: int = 0
     soft_hyphen_trail: int = 0
@@ -1240,7 +1242,7 @@ class ApplyDocumentContent(ToolBase):
                        fix_outline: bool = True,
                        break_error_code: str = "OBJECT_IN_REPLACE_RANGE",
                        has_table: bool = False,
-                       old_content_has_markup: bool = False,
+                       keep_deleted_emphasis: bool = True,
                        value_cells: list[tuple[Any, CellValueBackup]] | None = None,
                        refresh: TableFormulaRefresh | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
@@ -1317,7 +1319,7 @@ class ApplyDocumentContent(ToolBase):
                     content,
                     ctx.ctx,
                     break_error_code=break_error_code,
-                    old_content_has_markup=old_content_has_markup,
+                    keep_deleted_emphasis=keep_deleted_emphasis,
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
@@ -1972,7 +1974,12 @@ class ApplyDocumentContent(ToolBase):
             override=override,
             anchor=anchor,
             old_is_block=target == "search" and not regex and html_import_styles.content_has_block_markup(old_raw),
-            old_content_has_markup=bool(old_raw) and html_import.content_has_markup(old_raw),
+            keep_deleted_emphasis=regex
+            or not (
+                text_has_real_html_tag(old_raw)
+                or text_has_real_html_tag(str(start_anchor or ""))
+                or text_has_real_html_tag(str(end_anchor or ""))
+            ),
         )
 
     def _dispatch_edit(
@@ -2045,7 +2052,7 @@ class ApplyDocumentContent(ToolBase):
                             content=params.content, ctx=ctx,
                             track_reviewable=params.track_reviewable, override=params.override, batch=True,
                             plain=params.plain, report=report, old_text=params.old_text,
-                            has_table=params.has_table, old_content_has_markup=params.old_content_has_markup,
+                            has_table=params.has_table, keep_deleted_emphasis=params.keep_deleted_emphasis,
                             value_cells=value_cells,
                             refresh=refresh)
                         link_reports.extend(reports)
@@ -2481,7 +2488,7 @@ class ApplyDocumentContent(ToolBase):
                 fix_outline=params.anchor is None,
                 break_error_code="OBJECT_IN_ANCHOR_RANGE" if params.anchor is not None else "OBJECT_IN_REPLACE_RANGE",
                 has_table=params.has_table,
-                old_content_has_markup=params.old_content_has_markup)
+                keep_deleted_emphasis=params.keep_deleted_emphasis)
         if params.anchor is not None:
             resp = build_search_replace_response(
                 1,

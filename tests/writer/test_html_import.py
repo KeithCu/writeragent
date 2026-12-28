@@ -1463,7 +1463,7 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     """Partial inline replace starts from the deleted run's look; HTML old_content leaves emphasis to neighbours."""
     neighbor = {
         "CharFontName": "Liberation Serif",
-        "CharWeight": 100.0,
+        "CharWeight": 150.0,
         "CharLocale": "en",
         "CharColor": 0x000000,
     }
@@ -1478,7 +1478,7 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
         "CharPosture": 2,
         "CharStrikeout": 1,
     }
-    kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_emphasis=True)
+    kept = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=True)
     assert kept["CharFontName"] == "DejaVu Sans"
     assert kept["CharHeight"] == 15.0
     assert kept["CharColor"] == 0xFF0000
@@ -1489,13 +1489,33 @@ def test_keep_deleted_inline_char_props_overlays_deleted_look():
     assert kept["CharStrikeout"] == 1
     assert kept["CharLocale"] == "en"
 
-    tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_emphasis=False)
+    tagged = html_import.keep_deleted_inline_char_props(neighbor, deleted, keep_deleted_emphasis=False)
     assert tagged["CharFontName"] == "DejaVu Sans"
     assert tagged["CharColor"] == 0xFF0000
-    assert tagged["CharWeight"] == 100.0
+    assert tagged["CharWeight"] == 150.0
     assert "CharUnderline" not in tagged
     assert "CharPosture" not in tagged
     assert "CharStrikeout" not in tagged
+
+    mixed_font = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        {k: v for k, v in deleted.items() if k != "CharFontName"},
+        keep_deleted_emphasis=True,
+        mixed_names=("CharFontName",),
+    )
+    assert mixed_font["CharFontName"] == "Liberation Serif"
+    assert mixed_font["CharColor"] == 0xFF0000
+
+    # CharComplexColor never compares equal through PyUNO, so it looks mixed on
+    # every multi-run phrase. A shared red must still win over the neighbour.
+    still_red = html_import.keep_deleted_inline_char_props(
+        neighbor,
+        deleted,
+        keep_deleted_emphasis=True,
+        mixed_names=("CharComplexColor", "CharUnderline"),
+    )
+    assert still_red["CharColor"] == 0xFF0000
+    assert still_red["CharWeight"] == 100.0
 
 
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():

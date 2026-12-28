@@ -1212,15 +1212,18 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     reset_body(doc, ctx, "say two now")
     two = find_first(doc, "two")
     two.setPropertyValue("CharWeight", 150.0)
+    two.setPropertyValue("CharColor", 0xFF0000)
     res = tool.execute(tctx, target="search", old_content="<b>two</b>", content="<i>two</i>")
     assert res.get("status") == "ok", res
     look = _word_look(doc, "two")
     assert look["CharPosture"] == ITALIC, look
     assert float(look["CharWeight"]) == 100.0, look
+    assert int(look["CharColor"]) == 0xFF0000, look
 
     reset_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharColor", 0xFF0000)
+    paid.setPropertyValue("CharUnderline", SINGLE)
     res = tool.execute(
         tctx,
         target="search",
@@ -1228,11 +1231,14 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
         content='<span style="color:#0000ff">$500</span>',
     )
     assert res.get("status") == "ok", res
-    assert int(find_first(doc, "$500").getPropertyValue("CharColor")) == 0x0000FF
+    paid = find_first(doc, "$500")
+    assert int(paid.getPropertyValue("CharColor")) == 0x0000FF
+    assert int(paid.getPropertyValue("CharUnderline")) == SINGLE
 
     reset_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharWeight", 150.0)
+    paid.setPropertyValue("CharColor", 0xFF0000)
     res = tool.execute(
         tctx,
         target="search",
@@ -1240,7 +1246,9 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
         content='<span style="font-weight:normal">$500</span>',
     )
     assert res.get("status") == "ok", res
-    assert float(find_first(doc, "$500").getPropertyValue("CharWeight")) == 100.0
+    paid = find_first(doc, "$500")
+    assert float(paid.getPropertyValue("CharWeight")) == 100.0
+    assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
 
     reset_body(doc, ctx, "plain red next")
     red = find_first(doc, "red")
@@ -1253,3 +1261,104 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     assert text.getString() == "plain red next"
     assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
     assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0
+
+    # Finding 1: mixed deleted fonts keep the paragraph font the neighbours share.
+    reset_body(doc, ctx, "The Seller shall pay now")
+    para = find_first(doc, "The Seller shall pay now")
+    para.setPropertyValue("CharFontName", "DejaVu Sans")
+    para.setPropertyValue("CharHeight", 11.0)
+    seller = find_first(doc, "Seller")
+    seller.setPropertyValue("CharFontName", "Liberation Serif")
+    res = tool.execute(tctx, target="search", old_content="Seller shall", content="<b>Buyer must</b>")
+    assert res.get("status") == "ok", res
+    buyer = find_first(doc, "Buyer must")
+    assert buyer.getPropertyValue("CharFontName") == "DejaVu Sans", buyer.getPropertyValue("CharFontName")
+    assert float(buyer.getPropertyValue("CharHeight")) == 11.0
+    assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
+
+    # Finding 1: a phrase that is all red but only partly underlined stays red.
+    reset_body(doc, ctx, "The Seller shall pay now")
+    phrase = find_first(doc, "Seller shall")
+    phrase.setPropertyValue("CharColor", 0xFF0000)
+    find_first(doc, "Seller").setPropertyValue("CharUnderline", SINGLE)
+    res = tool.execute(tctx, target="search", old_content="Seller shall", content="<b>Buyer must</b>")
+    assert res.get("status") == "ok", res
+    buyer = find_first(doc, "Buyer must")
+    assert int(buyer.getPropertyValue("CharColor")) == 0xFF0000
+    assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
+
+    # Finding 2: <strong> still bolds a word that is directly not bold.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharWeight", 100.0)
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
+    assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+    # Finding 3: a new background replaces Word highlighting.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharHighlight", 0xFFFF00)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="background-color:#00ff00">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert int(paid.getPropertyValue("CharBackColor")) == 0x00FF00
+    highlight = int(paid.getPropertyValue("CharHighlight"))
+    assert highlight in (-1, 0xFFFFFFFF), highlight
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharHighlight", 0xFFFF00)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="background-color:transparent">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    highlight = int(paid.getPropertyValue("CharHighlight"))
+    assert highlight in (-1, 0xFFFFFFFF), highlight
+
+    # Finding 4: a regex needle with \[ is still plain text, so bold and underline stay.
+    reset_body(doc, ctx, "Fill [Date] today")
+    dated = find_first(doc, "[Date]")
+    dated.setPropertyValue("CharWeight", 150.0)
+    dated.setPropertyValue("CharUnderline", SINGLE)
+    dated.setPropertyValue("CharPosture", ITALIC)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content=r"\[Date\]",
+        regex=True,
+        content="<span>May 1</span>",
+    )
+    assert res.get("status") == "ok", res
+    filled = find_first(doc, "May 1")
+    assert float(filled.getPropertyValue("CharWeight")) >= 150.0
+    assert int(filled.getPropertyValue("CharUnderline")) == SINGLE
+    assert filled.getPropertyValue("CharPosture") == ITALIC
+
+    # Finding 5: tagged anchors do not restore the deleted run's bold.
+    reset_body(doc, ctx, "say one two three now")
+    span = find_first(doc, "one two three")
+    span.setPropertyValue("CharWeight", 150.0)
+    res = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="<b>one",
+        end_anchor="three</b>",
+        content="<i>uno</i>",
+    )
+    assert res.get("status") == "ok", res
+    uno_word = find_first(doc, "uno")
+    assert uno_word.getPropertyValue("CharPosture") == ITALIC
+    assert float(uno_word.getPropertyValue("CharWeight")) == 100.0
