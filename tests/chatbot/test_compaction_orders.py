@@ -28,7 +28,6 @@ def _run_scenario(scenario: str, orders: int | tuple[int, ...] | list[int], *, r
         respect_env=respect_env,
         seed_env=CHAT_SEED_ENV,
         orders_env=CHAT_ORDERS_ENV,
-        replay=f".venv/bin/python -m pytest tests/chatbot/test_compaction_orders.py::test_{scenario}_orders",
     )
 
 
@@ -62,8 +61,11 @@ def test_planted_omit_ack_always_true() -> None:
         'omit_ack = bool(tail) and tail[0].get("role") == "assistant"',
         "omit_ack = True",
     ):
-        with pytest.raises(OrderFailure, match="two user messages in a row"):
+        with pytest.raises(OrderFailure, match="two user messages in a row") as exc_info:
             _run_scenario("auto", 60)
+
+    # The replay must name this test: test_auto_orders runs without the planted fault.
+    assert "test_compaction_orders.py::test_planted_omit_ack_always_true" in str(exc_info.value)
 
 
 def test_planted_summarized_part_ends_one_message_early() -> None:
