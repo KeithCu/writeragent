@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 from plugin.audio.silence_detector import (
     CHANNELS,
     MAX_RECORDING_DURATION_SEC,
+    MIN_SPEECH_MS,
     RECORDER_STATUS_AUTO_STOPPED,
     RECORDER_STATUS_SILENCE_PROGRESS,
     SAMPLE_RATE,
@@ -62,12 +63,14 @@ def record_to_wav(
 ) -> bool:
     """Capture mono 16 kHz PCM to *output_path* until *stop_event* is set.
 
-    Returns True when silence detection triggered the stop (auto-stop), else False.
+    Returns True when capture ended automatically (silence auto-stop, duration cap,
+    or early stream end with at least MIN_SPEECH_MS recorded), else False.
     """
     sd = _import_sounddevice()
 
     vad = SilenceDetector(silence_config or SilenceDetectorConfig(silence_stop_ms=0), sample_rate=SAMPLE_RATE)
     auto_stopped = False
+    frames_written = 0
     latched: tuple[int, BaseException | None] | None = None
 
     def note_failure(rank: int, exc: BaseException | None) -> None:
@@ -101,7 +104,7 @@ def record_to_wav(
             stop_event.set()
 
     def callback(indata: Any, frames: int, time_info: Any, status: Any) -> None:
-        nonlocal auto_stopped
+        nonlocal auto_stopped, frames_written
         if status:
             log.debug("audio capture status: %s", status)
         pcm = bytes(indata)
@@ -111,6 +114,7 @@ def record_to_wav(
             note_failure(3, exc)
             stop_event.set()
             return
+        frames_written += len(pcm) // (2 * CHANNELS)
         if auto_stopped:
             return
         try:
@@ -173,9 +177,15 @@ def record_to_wav(
             ) from latched_exc
         if rank == 2:
             raise RuntimeError(f"Audio capture failed: {latched_exc}") from latched_exc
-        raise RuntimeError(
-            "Audio capture stopped unexpectedly; the microphone may have been disconnected."
+        if frames_written * 1000 < MIN_SPEECH_MS * SAMPLE_RATE:
+            raise RuntimeError(
+                "Audio capture stopped unexpectedly; the microphone may have been disconnected."
+            )
+        log.warning(
+            "audio capture ended early after %.2fs; keeping recorded audio",
+            frames_written / SAMPLE_RATE,
         )
+        auto_stopped = True
 
     # Emit auto_stopped on the main thread after the WAV is closed. Emitting
     # from the PortAudio callback publishes a header whose length is still 0.

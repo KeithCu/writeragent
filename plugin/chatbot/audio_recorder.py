@@ -478,8 +478,19 @@ class AudioRecorder:
                     if result.should_stop:
                         self._notify_auto_stop(self.temp_filename)
 
+                def on_stream_finished() -> None:
+                    # PortAudio calls finished_callback when the stream stops on its own
+                    # (for example, an unplugged mic). Normal Stop and errors leave
+                    # RECORDING before stopping the stream, so only notify while recording.
+                    if self.state.status == AudioStatus.RECORDING:
+                        self._notify_auto_stop(self.temp_filename)
+
                 stream = sd.RawInputStream(
-                    samplerate=SAMPLE_RATE, channels=CHANNELS, dtype="int16", callback=callback
+                    samplerate=SAMPLE_RATE,
+                    channels=CHANNELS,
+                    dtype="int16",
+                    callback=callback,
+                    finished_callback=on_stream_finished,
                 )
 
                 def publish_host_state() -> None:
