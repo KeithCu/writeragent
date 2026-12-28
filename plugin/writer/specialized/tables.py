@@ -515,6 +515,35 @@ class TableGetCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _cell_paragraph_write_texts(
+    paras: list[Any],
+    new_text: str,
+    *,
+    attach_following_blank_lines: bool = False,
+) -> list[str]:
+    """Map *new_text* onto *paras* by each paragraph's current line count.
+
+    ``getString()`` reports a manual line break as ``\\n``, the same character a
+    paragraph break uses in *new_text*. Each paragraph keeps as many of those lines
+    as it currently shows (line breaks plus one). Leftover lines become extra
+    paragraphs. When *attach_following_blank_lines* is true, blank lines immediately
+    after a paragraph's share stay with that paragraph so a host cell does not grow
+    empty paragraphs that a later read would drop.
+    """
+    chunks: list[str] = []
+    rest = new_text.split("\n")
+    for para in paras:
+        count = normalize_linebreaks(para.getString()).count("\n") + 1
+        if attach_following_blank_lines:
+            while count < len(rest) and not rest[count]:
+                count += 1
+        if rest:
+            chunks.append("\n".join(rest[:count]))
+            rest = rest[count:]
+    chunks += rest
+    return chunks
+
+
 def _set_plain_cell_paragraphs(
     session: EditReviewSession,
     doc: Any,
@@ -527,19 +556,22 @@ def _set_plain_cell_paragraphs(
     para0_start: Any = None,
     before_write: Callable[[list[Any]], None],
 ) -> write_report.FormattingOutcome:
-    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
+    """Write *new_text* onto *cell* paragraph by paragraph, keeping each paragraph's line breaks.
 
-    If any differing line's raw text already equals its requested line, returns
-    ``FORMATTING_UNCHANGED`` before writing anything so the caller refuses with
-    ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed lines go through
-    ``record_preserve_replace``, returning the strongest ``FormattingOutcome`` across
-    all touched lines. Checkboxes and drop-downs in the cell are kept; a write that would strike
-    one while recording or drop a line holding one, or, while recording, append after a last line
-    whose field is pending deletion, raises ``OBJECT_IN_REPLACE_RANGE``. *before_write* checks the
-    ranges each write touches (the changed words of a line, or the paragraphs a trim deletes); the
-    append branch inserts at the cell end, which cannot fall inside a redline.
+    A ``\\n`` in *new_text* fills a manual line break already in that paragraph before
+    it starts a new paragraph. If any differing paragraph's raw text already equals
+    its requested text, returns ``FORMATTING_UNCHANGED`` before writing anything so
+    the caller refuses with ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed
+    paragraphs go through ``record_preserve_replace``, returning the strongest
+    ``FormattingOutcome`` across all touched paragraphs. Checkboxes and drop-downs in
+    the cell are kept; a write that would strike one while recording or drop a
+    paragraph holding one, or, while recording, append after a last paragraph whose
+    field is pending deletion, raises ``OBJECT_IN_REPLACE_RANGE``. *before_write*
+    checks the ranges each write touches (the changed words of a paragraph, or the
+    paragraphs a trim deletes); the append branch inserts at the cell end, which
+    cannot fall inside a redline.
     """
-    lines = new_text.split("\n")
+    lines = _cell_paragraph_write_texts(paras, new_text)
     common = min(len(paras), len(lines))
 
     def _line(i: int) -> Any:
@@ -626,10 +658,10 @@ def _set_host_cell_paragraphs(
     """Rewrite a nested-table host cell's own paragraphs with Track Changes off, keeping run formatting.
 
     Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
-    so a trailing blank paragraph after a nested table stays untouched. Each target receives as
-    many lines from *new_text* as it currently holds (soft line breaks plus one) plus any blank
-    lines immediately following them, joined with ``\\n``, through
-    ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
+    so a trailing blank paragraph after a nested table stays untouched. ``_cell_paragraph_write_texts``
+    gives each target as many lines from *new_text* as it currently holds (soft line breaks plus
+    one) plus any blank lines immediately following them, joined with ``\\n``. Each chunk goes
+    through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
     paragraph so soft breaks stay soft breaks, blank lines stay attached instead of becoming
     empty paragraphs dropped on read, and later paragraphs stay aligned. Extra lines append at
     the last target's end, and surplus host paragraphs that receive no lines are cleared without
@@ -639,20 +671,15 @@ def _set_host_cell_paragraphs(
         session.record_mutation(lambda: set_host_paragraphs(cell, new_text))
         return write_report.FORMATTING_KEPT
     targets = [para for para in hosts if para.getString()] or [hosts[0]]
-    lines = new_text.split("\n")
-    pos = 0
-    clear_from = len(targets)
+    chunks = _cell_paragraph_write_texts(
+        targets, new_text, attach_following_blank_lines=True
+    )
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for idx, para in enumerate(targets):
-        if pos >= len(lines):
-            clear_from = idx
+        if idx >= len(chunks):
             break
         old = normalize_linebreaks(para.getString())
-        want = old.count("\n") + 1
-        while pos + want < len(lines) and not lines[pos + want]:
-            want += 1
-        chunk = "\n".join(lines[pos : pos + want])
-        pos += want
+        chunk = chunks[idx]
         if old != chunk:
             span = cell.createTextCursorByRange(para.getStart())
             span.gotoRange(para.getEnd(), True)
@@ -660,9 +687,9 @@ def _set_host_cell_paragraphs(
                 session, doc, span, chunk, session.enabled, allow_host_cell=True
             )
             report.note_formatting(outcome)
-    if pos < len(lines):
+    if len(chunks) > len(targets):
         tail = targets[-1]
-        extra_lines = lines[pos:]
+        extra_lines = chunks[len(targets):]
 
         def _append_host_lines() -> None:
             cur = cell.createTextCursorByRange(tail.getEnd())
@@ -672,8 +699,8 @@ def _set_host_cell_paragraphs(
 
         session.record_mutation(_append_host_lines)
         report.note_formatting(write_report.FORMATTING_KEPT)
-    elif clear_from < len(targets):
-        extras = targets[clear_from:]
+    elif len(chunks) < len(targets):
+        extras = targets[len(chunks):]
 
         def _clear_extras() -> None:
             for extra in extras:

@@ -58,6 +58,7 @@ from .edit_locks import (
     raise_if_breaks_dropped,
 )
 from .nbsp_normalize import char_before_range, normalize_replaced_nbsp
+from .range_copy import COPIED_CHAR_PROPERTIES
 from .record_changes import (
     comment_portions,
     deletion_author_or_noop,
@@ -1832,6 +1833,34 @@ def _replace_untracked(
         if before_write is not None:
             before_write()
         cursor = text.createTextCursorByRange(target_range.getStart())
+        last = text.createTextCursorByRange(cursor)
+        # Word stores paragraph-mark formatting in w:pPr/w:rPr. LibreOffice keeps those
+        # Char* values as an empty hint at the paragraph end
+        # (DomainMapper_Impl::finishParagraph,
+        # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
+        # the empty hint is commented out). insertString at that point takes the hint.
+        # Give the new text the last character's direct look instead. Text added after a
+        # link stays outside the link, as a bare insertString already does.
+        if (
+            cursor.isEndOfParagraph()
+            and not cursor.isStartOfParagraph()
+            and last.goLeft(1, True)
+            and not last.getPropertyValue("HyperLinkURL")
+        ):
+            own = [
+                n
+                for n, st in zip(
+                    COPIED_CHAR_PROPERTIES, last.getPropertyStates(COPIED_CHAR_PROPERTIES)
+                )
+                if st.value == "DIRECT_VALUE"
+            ]
+            values = last.getPropertyValues(tuple(own)) if own else ()
+            added = text.createTextCursorByRange(cursor)
+            text.insertString(added, new_text, True)
+            added.setPropertiesToDefault(COPIED_CHAR_PROPERTIES)
+            for n, v in zip(own, values):
+                added.setPropertyValue(n, v)
+            return
         text.insertString(cursor, new_text, False)
         return
     if not parsed_paras:

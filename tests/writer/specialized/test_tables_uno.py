@@ -6011,3 +6011,115 @@ def test_table_delete_merged_range_edges_uno(ctx, doc):
     assert leftover.getFormula() == "sum <B2:?>", leftover.getFormula()
     warnings = " ".join(res.get("warnings") or [])
     assert "D2" in warnings and "error" in warnings, res
+
+
+def _visible_cell_runs(cell):
+    """Return ``(text, CharWeight)`` for each non-empty text portion in *cell*."""
+    runs = []
+    paras = cell.createEnumeration()
+    while enum_has_more(paras):
+        portions = paras.nextElement().createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+    return runs
+
+
+def _cell_paragraph_texts(cell):
+    return [normalize_linebreaks(p.getString()) for p in iter_elements(cell.createEnumeration())]
+
+
+def _fill_cell_shape(cell, shape):
+    """Write *shape* into *cell*: ``|`` separates paragraphs and ``/`` is a line break."""
+    cur = cell.createTextCursor()
+    first_para = True
+    for para in shape.split(" | "):
+        if not first_para:
+            cur.gotoEnd(False)
+            cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        first_para = False
+        first_line = True
+        for line in para.split("/"):
+            if not first_line:
+                cur.gotoEnd(False)
+                cell.insertControlCharacter(cur, LINE_BREAK, False)
+            first_line = False
+            if line:
+                cur.gotoEnd(False)
+                cell.insertString(cur, line, False)
+
+
+@native_test
+def test_table_set_cell_append_keeps_word_paragraph_mark_look_uno(ctx):
+    """Appending in a Word cell does not take the paragraph mark's bold, and a lone last run stays unbold."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            mark + word_run("Plain words"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        tool_ctx = TestingFactory.create_context(doc=wdoc, ctx=ctx, env="native")
+        tbl = wdoc.getTextTables().getByIndex(0)
+        name = tbl.getName()
+        um = wdoc.getUndoManager()
+        plain = tbl.getCellByName("A1")
+        filled = tbl.getCellByName("B1")
+        assert plain.getString() == "Plain words"
+        assert filled.getString() == "Filled4"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(plain)), _visible_cell_runs(plain)
+        assert _visible_cell_runs(filled) == [("Filled", 150.0), ("4", 100.0)]
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="A1", text="Plain words added")
+        assert res["status"] == "ok", res
+        assert plain.getString() == "Plain words added"
+        assert all(weight != 150.0 for _text, weight in _visible_cell_runs(plain)), _visible_cell_runs(plain)
+        um.undo()
+        assert plain.getString() == "Plain words"
+
+        res = TableSetCell().execute(tool_ctx, name=name, cell="B1", text="Filled4 added")
+        assert res["status"] == "ok", res
+        assert filled.getString() == "Filled4 added"
+        bold = [text for text, weight in _visible_cell_runs(filled) if weight == 150.0]
+        assert bold == ["Filled"], _visible_cell_runs(filled)
+        um.undo()
+        assert filled.getString() == "Filled4"
+        assert _visible_cell_runs(filled) == [("Filled", 150.0), ("4", 100.0)]
+    finally:
+        TestingFactory.close_doc(wdoc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_keeps_paragraph_line_breaks_uno(ctx, doc):
+    """table_set_cell keeps a paragraph's line breaks and one Undo restores the cell."""
+    doc.getText().setString("")
+    doc.setPropertyValue("RecordChanges", False)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    table = insert_named_table(doc, "LineBreaks", 1, 5)
+    cases = (
+        ("A1", "Cover Page/for the NDA", "Cover Page\nfor the NDA v2", ["Cover Page\nfor the NDA v2"]),
+        (
+            "B1",
+            "Name://Title:/x | Date:",
+            "Name: Ann\n\nTitle:\nx\nDate: May 1",
+            ["Name: Ann\n\nTitle:\nx", "Date: May 1"],
+        ),
+        ("C1", "One/two", "One\ntwo\nthree", ["One\ntwo", "three"]),
+        ("D1", "One/two | three", "One", ["One"]),
+        ("E1", "One | two", "One\ntwo B", ["One", "two B"]),
+    )
+    um = doc.getUndoManager()
+    for cell_name, before, new_text, after in cases:
+        cell = table.getCellByName(cell_name)
+        _fill_cell_shape(cell, before)
+        original = _cell_paragraph_texts(cell)
+        res = TableSetCell().execute(tool_ctx, name="LineBreaks", cell=cell_name, text=new_text)
+        assert res["status"] == "ok", res
+        assert _cell_paragraph_texts(cell) == after, (cell_name, _cell_paragraph_texts(cell))
+        um.undo()
+        assert _cell_paragraph_texts(cell) == original, (cell_name, _cell_paragraph_texts(cell))

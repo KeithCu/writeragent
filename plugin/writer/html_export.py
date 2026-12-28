@@ -1172,7 +1172,7 @@ def _copy_window_to_scratch(
                 range_copy.clone_graphics(el, temp_doc, temp_text, temp_cursor, deletions)
 
         # RubyText lives on the empty Ruby start mark, not the Text run, so
-        # _COPIED_CHAR_PROPERTIES cannot recreate ruby on the temp doc.
+        # COPIED_CHAR_PROPERTIES cannot recreate ruby on the temp doc.
         # Collect source spans and rewrite the exported HTML after XHTML.
         copied_ruby.extend(
             html_ruby.ruby_spans_in_window(el, trim_start, trim_end, DeletionState(opened))
