@@ -244,8 +244,15 @@ class LlmHttpTransport:
         self,
         conn: http.client.HTTPConnection | http.client.HTTPSConnection | None,
     ) -> None:
-        """Close a socket Stop won after connect and before the body is sent."""
-        if conn is None or conn is self._persistent_conn:
+        """Close the connection a stopped or timed-out call was using, and no other.
+
+        ``None`` means the transport had already closed it when the call began.
+        The worker can finish after a later request opened a new connection, so
+        there is nothing left here to close.
+        """
+        if conn is None:
+            return
+        if conn is self._persistent_conn:
             self.close()
             return
         try:
