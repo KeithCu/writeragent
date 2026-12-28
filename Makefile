@@ -668,11 +668,9 @@ check-ext:
 	@"$(PYTHON)" -c "from plugin._manifest import MODULES; print('Manifest OK: %d modules, %d with config' % (len(MODULES), len([m for m in MODULES if m.get('config')])))"
 
 
-# TYPECHECK_FULL=1 or CI=true: make typecheck runs typecheck-full.
+# TYPECHECK_FULL=1: make typecheck runs typecheck-full. CI=true is ignored because
+# agent shells (Grok CLI) set it too; PR CI passes TYPECHECK_FULL=1 explicitly.
 _USE_FULL_TYPECHECK :=
-ifneq ($(filter true 1,$(CI)),)
-_USE_FULL_TYPECHECK := 1
-endif
 ifneq ($(filter true 1,$(TYPECHECK_FULL)),)
 _USE_FULL_TYPECHECK := 1
 endif
