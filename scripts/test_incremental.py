@@ -28,6 +28,9 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 - Changed non-Python files (fixtures, prompts, YAML) select the test files whose
   text contains the file's name, unless the name is one many files share
   (``module.yaml``, ``README.md``...).
+- Changed ``conftest.py`` selects only the non-UNO ``test_*.py`` files directly
+  in that conftest's own folder, not subfolders. ``--uno`` selection ignores
+  ``conftest.py`` because ``plugin/testing_runner.py`` does not load it.
 - Non-test production module selection is limited to changed tests and
   name-matched tests; production importers are left to CI's full run.
 - Exits with ``EXIT_FALLBACK_FULL`` (10) when uncommitted changes touch
@@ -438,7 +441,8 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     merge-base of ``HEAD`` replace an earlier base, and falling back to
     ``get_changed_files`` for uncommitted/untracked files only when neither ref
     exists) so branch diffs exclude later commits on the base ref and omit
-    deleted paths.
+    deleted paths. Files whose content already matches ``origin/master`` are
+    dropped, so a squash-merged stacked parent is not counted as this branch.
     """
     paths: set[str] = set()
     base = merge_base(repo_root)
@@ -446,7 +450,9 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
         paths.update(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "--diff-filter=ACMR", base]))
         # A stacked parent that was squash-merged is not an ancestor of master, so the
         # merge-base diff still lists its files. Drop files whose content already
-        # matches origin/master; they are not this branch's changes.
+        # matches origin/master; they are not this branch's changes. The filter
+        # works until master changes the same file again; merging or rebasing
+        # onto master clears it.
         if paths and _git_stdout(repo_root, ["rev-parse", "--verify", "origin/master"]) is not None:
             paths &= set(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "origin/master"]))
         paths.update(_git_z_paths(repo_root, ["ls-files", "-z", "--others", "--exclude-standard"]))
@@ -534,7 +540,12 @@ def _select_test_files(
             elif _is_test_helper_file(rel):
                 changed_helpers.append(rel)
             elif include_conftest_users and Path(rel).name == "conftest.py":
-                # Only the pytest files sitting directly beside this conftest; UNO stays with CI.
+                # A changed nested conftest selects only the non-UNO test files
+                # directly in its own folder. pytest applies that conftest to the
+                # subtree; CI's full suite covers those nested tests.
+                # plugin/testing_runner.py does not load conftest.py
+                # (plugin/testing_runner.py:3, no pytest dependency), so a
+                # conftest change cannot affect UNO tests.
                 parent = Path(rel).parent
                 selected.update(t for t in all_test_files if Path(t).parent == parent)
             continue
@@ -628,7 +639,8 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     # Check only uncommitted changes for full-suite triggers so a committed
-    # conftest/Makefile change does not force full runs on later commits.
+    # pyproject.toml/Makefile or conftest-helper change does not force full
+    # runs on later commits.
     fallback = find_full_fallback_trigger(uncommitted, repo_root=repo_root)
     if fallback is not None:
         reason, rel = fallback
