@@ -63,16 +63,32 @@ def copy_text_run(portion: Any, dest_text: Any, cursor: Any, chunk: str) -> None
     run.gotoRange(cursor.getEnd(), True)
     # One call per range instead of one per property: a table read copies a run per cell.
     wanted = portion.getPropertyValues(_COPIED_CHAR_PROPERTIES)
-    # CharStyleName is first in the tuple. A run in "Internet link" inherits the
-    # link's blue, so CharColor automatic (-1) matches the unstyled copy until
-    # the style is on the run.
+    # CharStyleName is first in the tuple. A run in "Internet link", or a run
+    # that only has HyperLinkURL, inherits the link's blue and underline, so
+    # automatic CharColor (-1) and underline 0 match the unstyled copy until
+    # the style and URL are on the run.
     if wanted[0]:
         best_effort(lambda: run.setPropertyValue("CharStyleName", wanted[0]), "copy_text_run: refused property")
+    url = wanted[_COPIED_CHAR_PROPERTIES.index("HyperLinkURL")]
+    if url:
+        best_effort(lambda: run.setPropertyValue("HyperLinkURL", url), "copy_text_run: refused property")
     current = run.getPropertyValues(_COPIED_CHAR_PROPERTIES)
     for name, value, have in zip(_COPIED_CHAR_PROPERTIES, wanted, current):
         if value != have:
             best_effort(lambda: run.setPropertyValue(name, value), "copy_text_run: refused property")
     cursor.gotoRange(run.getEnd(), False)
+
+
+def _paint_field(portion: Any, dest_text: Any, cursor: Any) -> None:
+    """Copy *portion*'s character properties onto the field just inserted at *cursor*.
+
+    A field has no text run for ``copy_text_run`` to paint, so without this a
+    7pt page number comes back at the default size. The cursor sits after the
+    field; a field is one cursor step.
+    """
+    run = dest_text.createTextCursorByRange(cursor.getEnd())
+    run.goLeft(1, True)
+    _copy_properties(portion, run, _COPIED_CHAR_PROPERTIES, run)
 
 
 def _copy_para_properties_to_end(dest_text: Any, cursor: Any, el: Any) -> None:
@@ -528,18 +544,18 @@ def paint_direct_formatting(
     """Re-apply the source paragraph's direct formatting to the copy just written.
 
     setString copies plain text only; this second pass repaints direct Para* and paragraph-level
-    character properties on the paragraph, then paints each run only where it differs from its
-    paragraph (for those paragraph-level Char* names) or from *style* (for all other Char*
-    properties). A run with a character style is compared with the styled copy instead of the
-    paragraph, so automatic CharColor is written over the link's inherited blue. When *base_range* is given (merging a continuation paragraph across a deleted
-    paragraph break), paragraph-level properties stay on the host paragraph and each run starts
-    at *base_range*, copying only character properties that differ from the host run. Offset
-    painting avoids run-by-run insertion bookkeeping, and failures here leave plain text intact
-    instead of corrupting the scratch copy.
+    character properties on the paragraph, then paints each run only where it differs from the
+    copy of that run (for those paragraph-level Char* names) or from *style* (for all other Char*
+    properties). Every run is compared with the copy after CharStyleName and HyperLinkURL are on
+    it, so automatic CharColor is written over the link's inherited blue. When *base_range* is
+    given (merging a continuation paragraph across a deleted paragraph break), paragraph-level
+    properties stay on the host paragraph and each run starts at *base_range*, copying only
+    character properties that differ from the host run. Offset painting avoids run-by-run
+    insertion bookkeeping, and failures here leave plain text intact instead of corrupting the
+    scratch copy.
     """
     if base_range is not None:
         para_start = base_range
-        char_base = None
     else:
         def paragraph_start() -> tuple[Any, Any]:
             # The copy always appends, so the paragraph just written is the one at the document end.
@@ -560,13 +576,9 @@ def paint_direct_formatting(
 
         # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints
         # and stores paragraph-level Char* as run hints instead of paragraph attributes. Para*
-        # refusal is logged and the Char* loop still runs against *style* so direct character
-        # formatting is not dropped for the entire copied range.
-        char_base = (
-            para
-            if best_effort(paint_paragraph, "paint_direct_formatting: paragraph properties skipped")
-            else style
-        )
+        # refusal is logged and the Char* loop still runs so direct character formatting is not
+        # dropped for the entire copied range.
+        best_effort(paint_paragraph, "paint_direct_formatting: paragraph properties skipped")
 
     offset = 0  # position within the visible (tracked-deletions removed) paragraph text
     for portion, chunk in portions:
@@ -583,11 +595,10 @@ def paint_direct_formatting(
                 _copy_properties(portion, run, _COPIED_CHAR_PROPERTIES, run)
             else:
                 _copy_properties(portion, run, _RUN_ONLY_CHAR_PROPERTIES, style)
-                # CharStyleName is already on the run. A styled run inherits the
-                # link's blue, so automatic CharColor (-1) must be compared with
-                # the run, not with the paragraph's own automatic color.
-                styled = bool(uno_read(lambda: portion.getPropertyValue("CharStyleName"), ""))
-                _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, run if styled else char_base)
+                # CharStyleName and HyperLinkURL are already on the run. A link
+                # inherits blue and underline, so automatic CharColor (-1) and
+                # underline 0 must be compared with the run, not the paragraph.
+                _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, run)
         except Exception:
             log.debug("paint_direct_formatting: portion skipped", exc_info=True)
 
@@ -1343,6 +1354,9 @@ def _copy_visible_portions(
                 src_doc=src_doc,
                 scratch_batch=scratch_batch,
             ):
+                if in_cell:
+                    # A field has no text run to carry its size.
+                    _paint_field(portion, dest_text, cursor)
                 copied.append((portion, OBJECT_REPLACEMENT))
             else:
                 pres = field_presentation(field, chunk)
@@ -1462,6 +1476,9 @@ def _copy_cell_xtext(
                     "_copy_cell_xtext: set OutlineLevel failed",
                 )
                 prev_outline = True
+        # Blank lines and fields have no text run to carry their size.
+        if not merged:
+            _copy_properties(para, dest_cursor, _PARA_LEVEL_CHAR_PROPERTIES, dest_cursor)
         part_copied = _copy_visible_portions(
             para,
             dest_doc,
@@ -1831,11 +1848,13 @@ def begin_next_paragraph(dest_text: Any, cursor: Any) -> None:
     The cursor sits at the end of *dest_text*. insertControlCharacter leaves
     the cursor in front of the break, so without gotoNextParagraph the next run
     lands in the previous paragraph. SplitNode copies the previous paragraph's
-    hard attributes onto the new one, and a hint that covers an empty paragraph
-    is lifted onto that paragraph (``SwTextNode::MakeNewTextNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx:3124-3126``;
-    ``SwTextNode::MoveTextAttr_To_AttrSet``, ``ndtxt.cxx:831-859``). Resetting
-    the copied character properties drops a trailing link's character style so
+    hard attributes onto the new one. A character style that covers an empty
+    paragraph stays as an empty hint at the start of the new paragraph, and the
+    next inserted text takes it (``SwTextNode::MoveTextAttr_To_AttrSet``,
+    ``sw/source/core/txtnode/ndtxt.cxx:846``). Plain direct formatting such as
+    size or bold is lifted onto that paragraph (``ndtxt.cxx:831-859``;
+    ``SwTextNode::MakeNewTextNode``, ``ndtxt.cxx:3124-3126``). Resetting the
+    copied character properties drops a trailing link's character style so
     later paragraphs, including empty ones, stay plain. A refused break is
     logged and the copy goes on: the text joins the previous paragraph rather
     than the whole copy failing.
@@ -2015,6 +2034,8 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
             # copy_table also clones cell graphics.
             copy_table(doc, el, doc, dest_text, cursor, deletions, None)
             continue
+        # Blank lines and fields have no text run to carry their size.
+        _copy_properties(el, cursor, _PARA_LEVEL_CHAR_PROPERTIES, cursor)
         for para, state in block.parts:
             for portion, chunk in visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions):
                 kind = portion.getPropertyValue("TextPortionType")
@@ -2024,7 +2045,11 @@ def copy_flow_into_xtext(doc: Any, src_text: Any, dest_text: Any) -> int:
                         continue
                     if copy_field_into(doc, dest_text, cursor, field, src_doc=doc):
                         fields_copied += 1
-                    cursor.gotoEnd(False)
+                        cursor.gotoEnd(False)
+                        # A field has no text run to carry its size.
+                        _paint_field(portion, dest_text, cursor)
+                    else:
+                        cursor.gotoEnd(False)
                 elif kind == "Frame":
                     clone_graphics(portion, doc, dest_text, cursor, deletions)
                     cursor.gotoEnd(False)

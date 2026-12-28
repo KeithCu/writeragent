@@ -254,10 +254,9 @@ line height, background) and the paragraph-level character names in
 `range_copy._PARA_LEVEL_CHAR_PROPERTIES` (`CharFontName`, `CharHeight`, `CharWeight`,
 `CharPosture`, `CharColor`, `CharBackColor`, `CharHighlight`, `CharUnderline`, `CharKerning`) onto the copied paragraph before
 any run exists, so range and selection reads report them in `data-lo-para` like the full read.
-Each text portion's direct `Char*` is painted onto its run only where it differs from its
-paragraph (for those paragraph-level names) or from the paragraph style (for all other `Char*`
-properties). A run that carries a character style is compared with the styled copy instead of
-the paragraph, so automatic `CharColor` is written over the link style's inherited blue.
+Each text portion's run-only `Char*` is painted onto its run only where it differs from the
+paragraph style. Paragraph-level `Char*` is then compared with the copy of that run, so a link
+(with a character style or only a URL) does not keep the Internet-link blue and underline.
 `begin_next_paragraph` resets the copied character properties on the new scratch paragraph, so
 a paragraph that follows a link does not inherit that link's character style.
 A paragraph style missing from the scratch document is copied from the source, ancestors first,

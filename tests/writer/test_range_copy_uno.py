@@ -974,8 +974,8 @@ def test_selection_read_keeps_plain_paragraph_after_a_link_uno(ctx: Any, doc: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_footer_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -> None:
-    """A footer link with direct CharColor -1 stays automatic after the write back."""
+def test_footer_write_link_does_not_turn_blue_uno(ctx: Any, doc: Any) -> None:
+    """A footer link with direct CharColor -1 does not turn blue; automatic color comes back as black."""
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 
@@ -997,14 +997,13 @@ def test_footer_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -> None
     color = link.getPropertyValue("CharColor")
     # HTML import stores #000000 as direct black (0); a full-document round trip does the same.
     # A scratch copy that skips automatic CharColor writes the link blue (128).
-    assert color != 128, color
-    assert max(color, 0) == 0, color
+    assert color in (-1, 0), color
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_header_table_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -> None:
-    """A header-table link with direct CharColor -1 stays automatic after the write back."""
+def test_header_table_write_link_does_not_turn_blue_uno(ctx: Any, doc: Any) -> None:
+    """A header-table link with direct CharColor -1 does not turn blue; automatic color comes back as black."""
     from plugin.framework.uno_context import supports_service
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
@@ -1031,5 +1030,184 @@ def test_header_table_write_keeps_automatic_link_color_uno(ctx: Any, doc: Any) -
     table = next(el for el in _paragraphs(header_after) if supports_service(el, "com.sun.star.text.TextTable"))
     link = _portion_with(_paragraphs(table.getCellByName("A1"))[0], "the terms")
     color = link.getPropertyValue("CharColor")
-    assert color != 128, color
-    assert max(color, 0) == 0, color
+    assert color in (-1, 0), color
+
+
+def _set_char_height(xtext: Any, height: float) -> None:
+    cur = xtext.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharHeight", height)
+
+
+def _insert_page_number(doc: Any, xtext: Any) -> Any:
+    field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    field.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    cur = xtext.createTextCursor()
+    cur.gotoEnd(False)
+    xtext.insertTextContent(cur, field, False)
+    return field
+
+
+def _text_field_portion(para: Any) -> Any:
+    enum = para.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "TextField":
+            return portion
+    raise AssertionError(f"no TextField in {para.getString()!r}")
+
+
+def _fill_link_blank_field_text(doc: Any, xtext: Any) -> None:
+    """A line that ends in a link, a blank, a page-number field, then a text line."""
+    cur = xtext.createTextCursor()
+    xtext.insertString(cur, "See the terms", False)
+    xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    _insert_page_number(doc, xtext)
+    cur.gotoEnd(False)
+    xtext.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    xtext.insertString(cur, "Small two", False)
+    _apply_internet_link(xtext, "the terms")
+    _set_char_height(xtext, 7.0)
+
+
+def _assert_blank_and_field_keep_size(paras: list[Any]) -> None:
+    blank = paras[1]
+    assert blank.getString() == "", blank.getString()
+    assert blank.getPropertyValue("CharHeight") == 7.0, blank.getPropertyValue("CharHeight")
+    assert blank.getPropertyValue("CharUnderline") == 0, blank.getPropertyValue("CharUnderline")
+    field = _text_field_portion(paras[2])
+    assert field.getPropertyValue("CharHeight") == 7.0, field.getPropertyValue("CharHeight")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_write_keeps_blank_and_field_size_after_a_link_uno(ctx: Any, doc: Any) -> None:
+    """A header-table blank and page-number field stay 7pt after a link line is read and written back."""
+    from plugin.framework.uno_context import supports_service
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    header = standard.getPropertyValue("HeaderText")
+    header.setString("")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setString("")
+    _fill_link_blank_field_text(doc, cell)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", include_images=True)
+    assert read.get("status") == "ok", read
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", content=read["content"])
+    assert wrote.get("status") == "ok", wrote
+    header_after = standard.getPropertyValue("HeaderText")
+    table = next(el for el in _paragraphs(header_after) if supports_service(el, "com.sun.star.text.TextTable"))
+    _assert_blank_and_field_keep_size(_paragraphs(table.getCellByName("A1")))
+
+
+@native_test
+@with_native_doc("writer")
+def test_copy_flow_into_xtext_keeps_blank_and_field_size_uno(ctx: Any, doc: Any) -> None:
+    """copy_flow_into_xtext keeps a 7pt blank, a 7pt field line, and a 7pt field after plain text."""
+    from plugin.writer.range_copy import copy_flow_into_xtext
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+    dest = standard.getPropertyValue("HeaderText")
+    _fill_link_blank_field_text(doc, footer)
+    cur = footer.createTextCursor()
+    cur.gotoEnd(False)
+    footer.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    footer.insertString(cur, "Page ", False)
+    _insert_page_number(doc, footer)
+    # Size lives on the field when the line also has plain text; a field that is
+    # the whole line stores its size on the paragraph. The new line inherits 7pt
+    # from the line above, so reset it and put 7pt only on the field.
+    mixed = footer.createTextCursor()
+    mixed.gotoEnd(False)
+    mixed.gotoStartOfParagraph(False)
+    mixed.gotoEndOfParagraph(True)
+    mixed.setPropertyToDefault("CharHeight")
+    run = footer.createTextCursor()
+    run.gotoEnd(False)
+    run.goLeft(1, True)
+    run.setPropertyValue("CharHeight", 7.0)
+
+    copy_flow_into_xtext(doc, footer, dest)
+
+    paras = _paragraphs(dest)
+    _assert_blank_and_field_keep_size(paras)
+    mixed_field = _text_field_portion(paras[4])
+    assert mixed_field.getPropertyValue("CharHeight") == 7.0, mixed_field.getPropertyValue("CharHeight")
+
+
+def _apply_bare_url_link(text: Any, needle: str) -> None:
+    found = text.getString().index(needle)
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(found, False)
+    cur.goRight(len(needle), True)
+    cur.setPropertyValue("HyperLinkURL", "https://example.com/t")
+    cur.setPropertyValue("CharColor", -1)
+    cur.setPropertyValue("CharUnderline", 0)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footer_write_bare_url_link_does_not_turn_blue_uno(ctx: Any, doc: Any) -> None:
+    """A footer link with only HyperLinkURL stays un-underlined and does not turn blue after the write back."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+    footer.setString("bare link")
+    _apply_bare_url_link(footer, "bare link")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", include_images=True)
+    assert read.get("status") == "ok", read
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=read["content"])
+    assert wrote.get("status") == "ok", wrote
+    link = _portion_with(_paragraphs(standard.getPropertyValue("FooterText"))[0], "bare link")
+    assert link.getPropertyValue("CharColor") in (-1, 0), link.getPropertyValue("CharColor")
+    assert link.getPropertyValue("CharUnderline") == 0, link.getPropertyValue("CharUnderline")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_write_bare_url_link_does_not_turn_blue_uno(ctx: Any, doc: Any) -> None:
+    """A header-table link with only HyperLinkURL stays un-underlined and does not turn blue after the write back."""
+    from plugin.framework.uno_context import supports_service
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("HeaderIsOn", True)
+    header = standard.getPropertyValue("HeaderText")
+    header.setString("")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    header.insertTextContent(header.getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setString("bare link")
+    _apply_bare_url_link(cell, "bare link")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", include_images=True)
+    assert read.get("status") == "ok", read
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="header", content=read["content"])
+    assert wrote.get("status") == "ok", wrote
+    header_after = standard.getPropertyValue("HeaderText")
+    table = next(el for el in _paragraphs(header_after) if supports_service(el, "com.sun.star.text.TextTable"))
+    link = _portion_with(_paragraphs(table.getCellByName("A1"))[0], "bare link")
+    assert link.getPropertyValue("CharColor") in (-1, 0), link.getPropertyValue("CharColor")
+    assert link.getPropertyValue("CharUnderline") == 0, link.getPropertyValue("CharUnderline")
