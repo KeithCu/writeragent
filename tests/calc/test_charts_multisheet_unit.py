@@ -1179,6 +1179,24 @@ def test_calc_create_bad_range_is_invalid_param():
     charts.addNewByName.assert_not_called()
 
 
+def test_calc_create_calc_error_names_data_range():
+    from plugin.framework.errors import CalcError
+
+    tool, ctx, charts, _chart_doc, bridge = _calc_chart_create_parts()
+    bridge.resolve_range_or_address.side_effect = CalcError(
+        "Could not read range B5:A1: Invalid cell range: start cell must be top-left and end cell bottom-right: 'B5:A1'. A sheet name is written like Sheet1.B1.",
+        code="INVALID_PARAM",
+    )
+    with patch("plugin.calc.charts.CalcBridge", return_value=bridge):
+        res = tool.execute_safe(ctx, chart_type="bar", data_range="B5:A1")
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "data_range" in res["message"]
+    assert "B5:A1" in res["message"]
+    assert "CalcError:" not in res["message"]
+    charts.addNewByName.assert_not_called()
+
+
 def test_data_applied_before_series_colors():
     doc = MagicMock()
     doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"

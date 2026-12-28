@@ -434,6 +434,7 @@ class MockXServiceDisplayName: pass
 class MockXServiceInfo: pass
 class MockXServiceName: pass
 class MockXUndoAction: pass
+class MockXUndoManagerListener: pass
 class MockPropertyValue:
     def __init__(self, Name=None, Value=None):
         self.Name = Name
@@ -878,6 +879,7 @@ setattr(document, "ChangedByOthersRequest", MockChangedByOthersRequest)
 setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
 setattr(document, "XUndoAction", MockXUndoAction)
+setattr(document, "XUndoManagerListener", MockXUndoManagerListener)
 _style = _create_mock_module("com.sun.star.style")
 setattr(_style, "DropCapFormat", MockBase)
 setattr(_style, "LineSpacing", MockBase)

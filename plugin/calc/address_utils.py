@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 from plugin.framework.deal_shim import DEAL_MAX_CELL_REF, DEAL_MAX_COL_INDEX, DEAL_MAX_COL_LETTERS, DEAL_MAX_ROW_INDEX, ascii_bounded, deal, inverse_ensure
 
@@ -34,9 +37,11 @@ MAX_COL = 16383
 MAX_ROW = 1_048_575
 
 # Scans cell tokens in formulas (optional $). The boundaries skip function names
-# like LOG10(, named ranges like SALES2024, and the Sheet1 of Sheet1.A1. Not a validator.
+# like LOG10(, named ranges like SALES2024 and Q1_Sales, names with a Unicode
+# letter before the cell-shaped tail (Año2, Größe1), and the Sheet1 of Sheet1.A1.
+# Not a validator.
 A1_CELL_RE = re.compile(
-    r"(?<![A-Z0-9_$])\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})(?![A-Z0-9_(.!])",
+    r"(?<![\w$])\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})(?![\w(.!])",
     re.IGNORECASE,
 )
 
@@ -137,6 +142,50 @@ def split_sheet_prefix(ref: str) -> tuple[str | None, str]:
         if name.startswith("$"):
             name = name[1:]
     return name, match.group("rest").strip()
+
+
+def match_known_sheet_prefix(ref: str, sheet_names: Sequence[str]) -> tuple[str, str] | None:
+    """Return ``(sheet, rest)`` when *ref* starts with a document sheet name then ``.`` or ``!``.
+
+    Used when :func:`split_sheet_prefix` cannot read the text, typically because
+    the sheet name contains an apostrophe written without doubling
+    (``Bob's list.B1``, ``'Bob's list'.B1``). Accepts an optional leading ``$``
+    and optional outer quotes. The longest matching sheet name wins. A cell or
+    database-range name that equals a sheet name (``Q1``, ``Sales``) has no
+    separator after the name, so it is not treated as a prefix.
+    """
+    s = ref.strip()
+    if not s:
+        return None
+    ranked = sorted(sheet_names, key=len, reverse=True)
+    for name in ranked:
+        quoted = f"'{name}'"
+        for spelling in (f"${quoted}", quoted, f"${name}", name):
+            n = len(spelling)
+            if len(s) < n or s[:n].casefold() != spelling.casefold():
+                continue
+            rest = s[n:].lstrip()
+            # A bare name that equals the sheet is not a prefix, so a separator and some text after it are required.
+            if not rest or rest[0] not in ".!" or not rest[1:].strip():
+                continue
+            return name, rest[1:].lstrip()
+    return None
+
+
+def unreadable_range_message(ref: str, sheet_names: Sequence[str], reason: str | None = None) -> str:
+    """Error text when a range string cannot be parsed, with a quoted sheet example.
+
+    *sheet_names* is already the agent-visible list. The example always uses
+    ``B1`` so a mistyped tail is not repeated as the suggested spelling.
+    """
+    example_sheet = next((n for n in sheet_names if quote_sheet_name(n) != n), None)
+    if example_sheet is None:
+        # Every sheet can be an internal one, so the agent-visible list can be empty.
+        example_sheet = sheet_names[0] if sheet_names else "Sheet1"
+    example = qualify_a1(example_sheet, "B1")
+    if reason:
+        return "Could not read range %s: %s. A sheet name is written like %s." % (ref, reason, example)
+    return "Could not read range %s. A sheet name is written like %s." % (ref, example)
 
 
 def _is_bare_sheet_name(name: str) -> bool:

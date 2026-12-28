@@ -173,10 +173,39 @@ def test_cell_comment_add_inserts_new_when_no_note():
     cell.getAnnotation.return_value = cell_ann
     sheet.getCellByPosition.return_value = cell
 
+    def _insert_note(_addr, note_text):
+        cell_ann.getString.return_value = note_text
+
+    sheet.getAnnotations.return_value.insertNew.side_effect = _insert_note
+
     res = AddCellComment().execute(ctx, cell="A1", text="fresh text")
     assert res["status"] == "ok"
     sheet.getAnnotations.return_value.insertNew.assert_called_once_with(cell_addr, "fresh text")
     doc.getUndoManager.return_value.addUndoAction.assert_not_called()
+
+
+def test_cell_comment_add_errors_when_insert_leaves_no_note():
+    from plugin.calc.comments import AddCellComment
+
+    ctx = MagicMock()
+    sheet = MagicMock()
+    sheet.getName.return_value = "Sheet1"
+    doc = _doc_with_active_sheet(sheet)
+    ctx.doc = doc
+
+    cell = MagicMock()
+    cell.getSpreadsheet.return_value = sheet
+    cell.getCellAddress.return_value = MagicMock()
+    cell_ann = MagicMock()
+    cell_ann.getString.return_value = ""
+    cell_ann.getAnnotationShape.return_value = None
+    cell.getAnnotation.return_value = cell_ann
+    sheet.getCellByPosition.return_value = cell
+
+    res = AddCellComment().execute(ctx, cell="G4", text="nope")
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "can't hold a comment" in res["message"]
 
 
 def test_cell_comment_delete_found_and_not_found():
