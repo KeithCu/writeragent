@@ -25,6 +25,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Literal
 from plugin.framework.config import get_config, save
+from plugin.framework.uno_context import product_display_name
 from plugin.framework.errors import is_disposal, resolve_exception_message
 from plugin.framework.i18n import _
 from plugin.framework.send_cancellation import SendCancellation
@@ -34,6 +35,7 @@ from plugin.chatbot.dialogs import (
     ModelessWindowClosingListener,
     close_modeless_dialog,
     confirm_unsaved_script_edit,
+    ask_yes_no,
     load_writeragent_dialog_detail,
     msgbox,
     set_control_text,
@@ -512,10 +514,10 @@ class NativePythonScriptDialog:
                     return
                 if not self._confirm_unsaved_before_replace():
                     return
-                if show_approval_dialog(
+                if ask_yes_no(
                     ctx,
-                    _("Are you sure you want to delete script '%s'?") % real_name,
-                    _("Delete Script"),
+                    product_display_name(ctx),
+                    _("Delete the script {0}?").format(real_name),
                 ):
                     # Origin-specific delete checks (missing row in My Scripts or
                     # closed/missing document) return an error so the dialog does

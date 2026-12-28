@@ -276,6 +276,30 @@ _DEFAULT_PYTHON_SCRIPTS = {
         """).strip(),
 }
 
+# LibrePy omits WriterAgent document tools and may have no NumPy, so its first
+# sample uses only the standard library. Writer and Calc insert the table;
+# Draw and Impress cannot insert a plain result, so the same rows are printed.
+_LIBREPY_UNIVERSAL_SAMPLE = textwrap.dedent("""\
+    # A few numbers and their squares.
+    result = [["n", "square"]]
+    for n in range(1, 6):
+        result.append([n, n * n])
+        print(n, n * n)
+    """).strip()
+
+
+def _librepy_bundle() -> bool:
+    """True when this tree is the LibrePy OXT (``writeragent_api`` is omitted)."""
+    return not os.path.isfile(os.path.join(get_plugin_dir(), "scripting", "writeragent_api.py"))
+
+
+def default_python_scripts() -> dict[str, str]:
+    """Built-in My Scripts for this product. LibrePy swaps Universal Sample."""
+    scripts = dict(_DEFAULT_PYTHON_SCRIPTS)
+    if _librepy_bundle():
+        scripts["Universal Sample"] = _LIBREPY_UNIVERSAL_SAMPLE
+    return scripts
+
 # Shipped Universal Sample used these tokens; replace the whole script, not a
 # substring patch, so Monaco shows the one-line-call version.
 # ``if __name__ == "__main__": run()`` is the previous function-wrapped sample —
@@ -373,7 +397,7 @@ class WriterAgentConfig:
     last_latex_display_block: bool = False
 
     # Persists multiple user-saved Python scripts (name -> code)
-    saved_python_scripts: Dict[str, str] = dataclasses.field(default_factory=lambda: dict(_DEFAULT_PYTHON_SCRIPTS))
+    saved_python_scripts: Dict[str, str] = dataclasses.field(default_factory=default_python_scripts)
 
 
 def _normalize_schema_type(schema_type: Any) -> str | None:
@@ -538,12 +562,16 @@ def validate(data: dict[str, Any]) -> dict[str, Any]:
         saved_scripts = dict(saved_scripts)
         out["saved_python_scripts"] = saved_scripts
         saved_scripts.pop("Sample", None)
+        shipped_sample = default_python_scripts()["Universal Sample"]
         if "Universal Sample" not in saved_scripts:
-            saved_scripts["Universal Sample"] = _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]
+            saved_scripts["Universal Sample"] = shipped_sample
         elif isinstance(saved_scripts.get("Universal Sample"), str):
             curr = saved_scripts["Universal Sample"]
             if any(marker in curr for marker in _LEGACY_UNIVERSAL_SAMPLE_MARKERS):
-                saved_scripts["Universal Sample"] = _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]
+                saved_scripts["Universal Sample"] = shipped_sample
+            elif _librepy_bundle() and curr == _DEFAULT_PYTHON_SCRIPTS["Universal Sample"]:
+                # LibrePy replaces the WriterAgent Universal Sample while the stored text is still that sample.
+                saved_scripts["Universal Sample"] = shipped_sample
 
     # 5. Endpoint normalization
     if "endpoint" in out:
