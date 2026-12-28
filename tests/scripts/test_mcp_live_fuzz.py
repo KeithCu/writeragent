@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 from typing import Any
@@ -622,6 +623,8 @@ class _FakeUno:
         if op == "refresh_open":
             return {"ok": True, "open": [item["id"] for item in self.created]}
         if op == "undo_all":
+            if self.mode == "undo_fail":
+                return {"ok": False, "error": "undo exploded"}
             docs = []
             for item in self.created:
                 text = (
@@ -895,6 +898,85 @@ def test_user_close_does_not_treat_an_xdotool_timeout_as_gone(monkeypatch: Any) 
     assert session.docs[1].get("closed") is False
     assert session.docs[1].get("user_closed") is not True
     assert session.user == []
+
+
+def test_check_session_keeps_a_seen_problem_when_another_document_is_unread() -> None:
+    leak = _good_record()
+    leak["docs"][1]["end"] = "SHEET:Sheet1\nSheet1.B1:b17q\n"
+    leak["docs"].append(_doc("d2", end=None, after_undo=None, error="dump failed"))
+    leak_problems = check_session(leak)
+    assert any("another document" in item for item in leak_problems)
+
+    failed = _good_record()
+    failed["calls"][0]["named"] = False
+    failed["calls"].append(_call("b1cc", named=False, ok=False, code="X"))
+    failed["docs"][0]["end"] = "USERd0 u5az xyz\nANCHORd0\nb17q\nb1cc\n"
+    failed["docs"].append(_doc("d2", end=None, after_undo=None, error="dump failed"))
+    failed_problems = check_session(failed)
+    assert any("failed edit b1cc" in item for item in failed_problems)
+
+
+def test_run_session_raises_when_undo_all_answers_not_ok(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    monkeypatch.setattr(fuzz, "SESSION_SEC", 0)
+    monkeypatch.setattr(fuzz, "office_pids_for_home", lambda _home: [1])
+    monkeypatch.setattr(fuzz.McpClient, "health", lambda self, timeout: True)
+    monkeypatch.setattr(fuzz.Session, "run_agent", lambda self, idx, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "run_user", lambda self, deadline, rng: None)
+    monkeypatch.setattr(fuzz.Session, "ping_loop", lambda self, deadline: None)
+    _record, problems = run_session(
+        seed=1,
+        env={},
+        uno=_FakeUno("undo_fail"),
+        base_url="http://127.0.0.1:1",
+        files_dir=tmp_path / "docs",
+        home_dir=tmp_path / "home",
+    )
+    assert problems[0].startswith("session crashed:")
+    assert "undo exploded" in problems[0]
+
+
+def test_check_session_flags_a_close_that_did_not_finish() -> None:
+    record = _good_record()
+    record["user"].append({"kind": "close", "doc": "d1", "gone": False})
+    problems = check_session(record)
+    assert any("document did not close: d1" in item for item in problems)
+
+
+def test_user_dialog_waits_for_a_real_window_name(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    keys: list[str] = []
+    t0 = time.monotonic()
+    escaped = {"done": False}
+
+    def fake_xdotool(_env: dict[str, str], *args: str) -> None:
+        if args and args[0] == "key":
+            keys.append(args[-1])
+            if args[-1] == "Escape":
+                escaped["done"] = True
+
+    def fake_active(_env: dict[str, str]) -> str:
+        if time.monotonic() - t0 < 0.1:
+            return ""
+        if escaped["done"]:
+            return "T"
+        return "Find and Replace"
+
+    monkeypatch.setattr(fuzz, "DIALOG_WAIT_SEC", 0.5)
+    monkeypatch.setattr(fuzz, "_xdotool", fake_xdotool)
+    monkeypatch.setattr(fuzz, "_active_window_name", fake_active)
+    session = Session(env={}, uno=None, base_url="", allow_undo=False)
+    session.docs = [{"id": "d0", "title": "T", "kind": "writer"}]
+    rng = random.Random(0)
+    monkeypatch.setattr(rng, "choice", lambda _seq: "find")
+    session._user_dialog(session.docs[0], rng)
+    assert session.user[0]["opened"] is True
+    assert session.user[0]["closed"] is True
+    assert keys == ["ctrl+h", "Escape"]
 
 
 def test_user_close_marks_the_document_when_the_window_is_gone(monkeypatch: Any) -> None:

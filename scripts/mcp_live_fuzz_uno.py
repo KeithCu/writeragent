@@ -178,9 +178,12 @@ class Helper:
             if kind == "writer":
                 text = doc.getText()
                 cursor = text.createTextCursor()
-                # First paragraph is the user's line; the anchor sits below it
-                # so agent inserts at the end or before the anchor leave that line alone.
-                text.insertString(cursor, user_line + "\n" + spec["anchor"] + "\n", False)
+                # Writer splits paragraphs only on \r; \n stays a line break
+                # inside the paragraph (sw/source/core/unocore/unocrsrhelper.cxx
+                # DocInsertStringSplitCR). The empty paragraph keeps the caret
+                # off the anchor's start, where agents insert with
+                # position="before" (plugin/writer/apply_document_content.py).
+                text.insertString(cursor, user_line + "\r\r" + spec["anchor"] + "\r", False)
             url = ""
             save_path = spec.get("save_path") or ""
             if save_path:

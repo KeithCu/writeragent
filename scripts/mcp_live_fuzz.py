@@ -138,18 +138,16 @@ def check_session(record: dict[str, Any]) -> list[str]:
             counts[doc_id] = added
         in_target = counts[target] if target in counts else 0
         holders = [doc_id for doc_id, n in counts.items() if n]
-        others_unread = any(
-            doc_id != target and (not doc["closed"]) and doc["end"] is None
-            for doc_id, doc in docs.items()
-        )
         named_elsewhere = any(doc_id != target and counts[doc_id] for doc_id in counts)
-        if named and (not others_unread) and named_elsewhere:
+        # Text found in a document that was read is proof, even if another
+        # document could not be read. An unread document only hides missing text.
+        if named and named_elsewhere:
             problems.append("edit %s is in another document" % name)
-        if (not named) and (not unread_open) and len(holders) > 1:
+        if (not named) and len(holders) > 1:
             problems.append("edit %s is in another document" % name)
         if named and target_doc["end"] is not None and in_target > 1:
             problems.append("edit %s is in its document twice" % name)
-        if (not named) and (not unread_open) and any(counts[doc_id] > 1 for doc_id in holders):
+        if (not named) and any(counts[doc_id] > 1 for doc_id in holders):
             problems.append("edit %s is in its document twice" % name)
         unknown = call["timeout"] or call["disconnected"]
         if named:
@@ -157,11 +155,11 @@ def check_session(record: dict[str, Any]) -> list[str]:
                 continue
             present = in_target
         else:
-            if any_relaxed_or_closed or unread_open:
+            if any_relaxed_or_closed:
                 continue
             present = sum(counts.values())
         expected = 0 if name in replaced_ok else 1
-        if call["ok"] and present != expected:
+        if call["ok"] and present != expected and not ((not named) and unread_open):
             problems.append("ok edit %s is not in its document once" % name)
         if (not call["ok"]) and (not unknown) and present != 0:
             problems.append("failed edit %s changed the document" % name)
@@ -172,10 +170,10 @@ def check_session(record: dict[str, Any]) -> list[str]:
                     continue
                 replaced_left = _count(target_doc["end"], replaced)
             else:
-                if unread_open:
-                    continue
                 replaced_left = sum(
-                    _count(doc["end"], replaced) for doc in docs.values() if not doc["closed"]
+                    _count(doc["end"], replaced)
+                    for doc in docs.values()
+                    if (not doc["closed"]) and doc["end"] is not None
                 )
             if replaced_left != 0:
                 problems.append("replaced edit %s is still in the document" % replaced)
@@ -188,6 +186,8 @@ def check_session(record: dict[str, Any]) -> list[str]:
             problems.append("xdotool timed out")
         if action["kind"] == "dialog" and action["opened"] and not action["closed"]:
             problems.append("dialog did not close: %s" % action["dialog"])
+        if action["kind"] == "close" and not action["gone"]:
+            problems.append("document did not close: %s" % action["doc"])
         if action["kind"] != "type":
             continue
         typed_by_doc.setdefault(action["doc"], []).append(action["text"])
@@ -512,6 +512,12 @@ def _active_window_name(env: dict[str, str]) -> str:
     return (proc.stdout or "").strip()
 
 
+def _other_window_is_active(env: dict[str, str], title: str) -> bool:
+    # An empty name is "no window yet" or an xdotool timeout, not a dialog.
+    name = _active_window_name(env)
+    return bool(name) and name != title
+
+
 def _wait_until(predicate: Any, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -833,7 +839,11 @@ class Session:
 
     def _user_type(self, doc: dict[str, Any], rng: random.Random, used: set[str]) -> None:
         name = _token(rng, "u", used)
-        word = name + " " + "".join(rng.choice(_ALPHABET) for _idx in range(3))
+        # AutoCorrect's replacement table is on by default
+        # (officecfg/registry/schema/org/openoffice/Office/Common.xcs
+        # UseReplacementTable). Every three-letter entry is letters, and no
+        # four-letter entry starts with u, so digits cannot be rewritten.
+        word = name + " " + "".join(rng.choice("0123456789") for _idx in range(3))
         delay = str(rng.choice((8, 20, 40, 80)))
         row = 0
         sheet = ""
@@ -897,7 +907,7 @@ class Session:
             _xdotool(self.env, "key", "--clearmodifiers", "alt+f")
             time.sleep(0.1)
             _xdotool(self.env, "key", "--clearmodifiers", "i")
-        opened = _wait_until(lambda: _active_window_name(self.env) != doc["title"], DIALOG_WAIT_SEC)
+        opened = _wait_until(lambda: _other_window_is_active(self.env, doc["title"]), DIALOG_WAIT_SEC)
         _xdotool(self.env, "key", "--clearmodifiers", "Escape")
         closed = _wait_until(lambda: _active_window_name(self.env) == doc["title"], DIALOG_WAIT_SEC)
         self._record_user(
@@ -920,7 +930,7 @@ class Session:
         # so the mnemonic is alt+n. Press it only when that window is still there.
         _wait_until(
             lambda: _find_window(self.env, doc["title"]) is None
-            or _active_window_name(self.env) != doc["title"],
+            or _other_window_is_active(self.env, doc["title"]),
             DIALOG_WAIT_SEC,
         )
         if _find_window(self.env, doc["title"]) is not None:
@@ -983,6 +993,13 @@ def _empty_doc_fields(doc: dict[str, Any]) -> None:
     doc.setdefault("after_undo", None)
     doc.setdefault("undo_count", 0)
     doc.setdefault("saved", bool(doc.get("url")))
+
+
+def _uno_ok(uno: UnoPipe, op: str, timeout: float) -> dict[str, Any]:
+    reply = uno.request({"op": op}, timeout=timeout)
+    if not reply.get("ok"):
+        raise RuntimeError("%s failed: %s" % (op, reply.get("error")))
+    return reply
 
 
 def _merge_snapshot(
@@ -1106,7 +1123,7 @@ def run_session(
         session.docs = created["docs"]
         for doc in session.docs:
             _empty_doc_fields(doc)
-        start = uno.request({"op": "snapshot"}, timeout=15)
+        start = _uno_ok(uno, "snapshot", 15)
         extras = _merge_snapshot(session.docs, start.get("docs") or [], field="start")
         extra_start = {item["id"]: item for item in extras}
 
@@ -1149,8 +1166,8 @@ def run_session(
         user_thread.join()
         ping_thread.join()
 
-        uno.request({"op": "refresh_open"}, timeout=10)
-        end = uno.request({"op": "snapshot"}, timeout=15)
+        _uno_ok(uno, "refresh_open", 10)
+        end = _uno_ok(uno, "snapshot", 15)
         end_extras = _merge_snapshot(session.docs, end.get("docs") or [], field="end")
         extras = []
         for item in end_extras:
@@ -1166,7 +1183,7 @@ def run_session(
                 gone["closed"] = True
                 extras.append(gone)
 
-        undone = uno.request({"op": "undo_all"}, timeout=60)
+        undone = _uno_ok(uno, "undo_all", 60)
         undo_by_id = {item["id"]: item for item in undone.get("docs") or []}
         for doc in session.docs:
             if doc.get("closed"):
