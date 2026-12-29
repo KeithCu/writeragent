@@ -2204,6 +2204,7 @@ def test_queued_started_timeout_stays_200() -> None:
         parsed = json.loads(b"".join(app(environ, start_response)).decode("utf-8"))
         assert status_holder[0].startswith("200")
         assert parsed.get("status") == "error"
+        assert "maximum execution time" in parsed["error"]
 
         after_status, _after_headers, after = _wsgi_post(app, json.dumps({"id": "after", "code": "result = 2"}).encode("utf-8"), path="/v1/execute")
         assert after_status.startswith("200")
