@@ -3077,19 +3077,92 @@ def test_failed_isolated_cell_restores_settings(
 
 
 def test_shared_session_keeps_decimal_precision(fresh_sandbox_sessions) -> None:
-    saved_ctx = decimal.getcontext().copy()
+    saved_ctx = decimal.getcontext()
+    saved_copy = saved_ctx.copy()
     sid = "calc:shared-decimal-precision"
     try:
-        first = sandbox_run("import decimal\ndecimal.getcontext().prec = 3\nresult = 1", session_id=sid)
+        first = sandbox_run(
+            "import decimal\nctx = decimal.getcontext()\nctx.prec = 10\nresult = ctx.prec",
+            session_id=sid,
+        )
         assert first["status"] == "ok", first
+        assert first["result"] == 10
+        isolated = sandbox_run("result = 1")
+        assert isolated["status"] == "ok", isolated
         second = sandbox_run(
-            "import decimal\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+            "import decimal\nctx.prec = 4\nresult = str(decimal.Decimal(1) / decimal.Decimal(3))",
             session_id=sid,
         )
         assert second["status"] == "ok", second
-        assert second["result"] == 66.7
+        assert second["result"] == "0.3333"
     finally:
         decimal.setcontext(saved_ctx)
+        saved_ctx.prec = saved_copy.prec
+
+
+def test_failed_isolated_cell_exception_str_does_not_leak_decimal_prec(fresh_sandbox_sessions) -> None:
+    baseline = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(
+        "import decimal\n"
+        "class Boom(BaseException):\n"
+        "    def __str__(self):\n"
+        "        decimal.getcontext().prec = 3\n"
+        "        return 'boom'\n"
+        "raise Boom()"
+    )
+    assert failed["status"] == "error", failed
+    after = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert after["status"] == "ok", after
+    assert after["result"] == baseline["result"]
+
+
+def test_isolated_import_installed_warning_filter_persists() -> None:
+    """A warning filter installed when a module is first imported must stay for later isolated cells."""
+    pytest.importorskip("statsmodels")
+    out = _run_fresh_sandbox_script(
+        """
+code = (
+    "import warnings\\n"
+    "import numpy as np\\n"
+    "import statsmodels.api as sm\\n"
+    "rng = np.random.default_rng(0)\\n"
+    "x = sm.add_constant(rng.normal(size=(60, 2)))\\n"
+    "y = (x[:, 1] + rng.normal(size=60) > 0).astype(float)\\n"
+    "with warnings.catch_warnings(record=True) as w:\\n"
+    "    for _i in range(3):\\n"
+    "        sm.Logit(y, x).fit(maxiter=1, disp=0)\\n"
+    "result = [str(i.category.__name__) for i in w]\\n"
+)
+first = run("import warnings\\nwarnings.simplefilter('error')\\n" + code)
+second = run(code)
+probe = run("import warnings\\ntry:\\n    warnings.warn('probe', UserWarning)\\n    result = 'warned'\\nexcept UserWarning:\\n    result = 'raised'")
+print(json.dumps({"first": first, "second": second, "probe": probe}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["probe"]["status"] == "ok", out["probe"]
+    assert out["probe"]["result"] == "warned"
+
+
+def test_isolated_first_sklearn_import_preserves_env_defaults() -> None:
+    """First-import sklearn reset must preserve SKLEARN_* environment defaults."""
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import sklearn\\norig = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]\\nsklearn.set_config(working_memory=512, assume_finite=False)\\nresult = orig")
+second = run("import sklearn\\nresult = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]")
+print(json.dumps({"first": first, "second": second}))
+""",
+        extra_env={"SKLEARN_WORKING_MEMORY": "256", "SKLEARN_ASSUME_FINITE": "1"},
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == [256, True]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == [256, True]
 
 
 def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:

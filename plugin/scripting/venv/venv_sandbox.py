@@ -42,6 +42,8 @@ from plugin.contrib.compiled_python_executor._gates import (
     ExecutionTimeoutError,
     InterpreterError,
     USER_CODE_FILE,
+    clear_import_warning_filters,
+    import_warning_filters,
     print_outputs_from_state,
 )
 from plugin.contrib.compiled_python_executor import audit
@@ -1048,21 +1050,6 @@ _NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
     "legacy": False,
     "override_repr": None,
 }
-_SKLEARN_DEFAULT_CONFIG: dict[str, Any] = {
-    "assume_finite": False,
-    "working_memory": 1024,
-    "print_changed_only": True,
-    "display": "diagram",
-    "pairwise_dist_chunk_size": 256,
-    "enable_cython_pairwise_dist": True,
-    "array_api_dispatch": False,
-    "transform_output": "default",
-    "enable_metadata_routing": False,
-    "skip_parameter_validation": False,
-    "sparse_interface": "spmatrix",
-}
-
-
 @dataclass(frozen=True)
 class _IsolatedLibrarySnapshot:
     pandas_options: dict[str, Any] | None
@@ -1070,6 +1057,7 @@ class _IsolatedLibrarySnapshot:
     numpy_err: dict[str, str] | None
     numpy_printoptions: dict[str, Any] | None
     sklearn_config: dict[str, Any] | None
+    decimal_live_context: decimal.Context
     decimal_context: decimal.Context
     decimal_default_context: decimal.Context
     warning_filters: list[Any]
@@ -1124,9 +1112,24 @@ def _restore_decimal_context(target: decimal.Context, saved: decimal.Context) ->
     target.traps.update(saved.traps)
 
 
+def _sklearn_default_config(sklearn_mod: Any) -> dict[str, Any]:
+    """Read sklearn's real defaults (including SKLEARN_* env vars) from a fresh thread."""
+    box: list[dict[str, Any]] = []
+
+    def read() -> None:
+        box.append(dict(sklearn_mod.get_config()))
+
+    # sklearn stores active config per thread, so a new thread sees the import-time defaults.
+    thread = threading.Thread(target=read, name="sklearn-default-config")  # nosemgrep: raw-uno-thread-ban
+    thread.start()
+    thread.join()
+    return box[0]
+
+
 def _begin_isolated_library_guard() -> None:
     """Remember stdlib and already-loaded library settings before an isolated cell runs."""
     global _ISOLATED_LIBRARY_SNAPSHOT
+    clear_import_warning_filters()
     pandas_options = None
     pd_mod = sys.modules.get("pandas")
     if pd_mod is not None:
@@ -1150,13 +1153,15 @@ def _begin_isolated_library_guard() -> None:
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
         sklearn_config = dict(sklearn_mod.get_config())
+    live_decimal_ctx = decimal.getcontext()
     _ISOLATED_LIBRARY_SNAPSHOT = _IsolatedLibrarySnapshot(
         pandas_options=pandas_options,
         mpl_params=mpl_params,
         numpy_err=numpy_err,
         numpy_printoptions=numpy_printoptions,
         sklearn_config=sklearn_config,
-        decimal_context=decimal.getcontext().copy(),
+        decimal_live_context=live_decimal_ctx,
+        decimal_context=live_decimal_ctx.copy(),
         decimal_default_context=decimal.DefaultContext.copy(),
         warning_filters=list(warnings.filters),
         calendar_firstweekday=calendar.firstweekday(),
@@ -1214,27 +1219,32 @@ def _restore_isolated_library_settings() -> None:
     sklearn_mod = sys.modules.get("sklearn")
     if sklearn_mod is not None:
         current_config = sklearn_mod.get_config()
-        if snapshot.sklearn_config is None:
-            target_config = {k: v for k, v in _SKLEARN_DEFAULT_CONFIG.items() if k in current_config}
-        else:
-            target_config = snapshot.sklearn_config
+        target_config = (
+            _sklearn_default_config(sklearn_mod)
+            if snapshot.sklearn_config is None
+            else snapshot.sklearn_config
+        )
         # Pass only changed keys so array_api_dispatch is not re-validated unless a cell changed it.
         changes = {k: v for k, v in target_config.items() if current_config.get(k) is not v}
         if changes:
             sklearn_mod.set_config(**changes)
-    decimal.setcontext(snapshot.decimal_context)
+    # Restore the original live Context object so shared sessions holding getcontext() keep working,
+    # and copy saved values into it so the snapshot is never mutated (e.g. by an exception's __str__).
+    decimal.setcontext(snapshot.decimal_live_context)
+    _restore_decimal_context(snapshot.decimal_live_context, snapshot.decimal_context)
     _restore_decimal_context(decimal.DefaultContext, snapshot.decimal_default_context)
     saved_filters = snapshot.warning_filters
+    import_added = import_warning_filters()
+    target_filters = [*import_added, *saved_filters] if import_added else saved_filters
     # Typeshed annotates warnings.filters as Sequence, though CPython stores a mutable list
     # referenced directly by the C _warnings module.
     current_filters = cast("list[Any]", warnings.filters)
-    if len(current_filters) != len(saved_filters) or any(
-        cur is not old for cur, old in zip(current_filters, saved_filters)
+    if len(current_filters) != len(target_filters) or any(
+        cur is not old for cur, old in zip(current_filters, target_filters)
     ):
-        current_filters[:] = saved_filters
-        filters_mutated = getattr(warnings, "_filters_mutated", None)
-        if filters_mutated is not None:
-            filters_mutated()
+        # resetwarnings() empties the list in place and bumps the version so CPython drops its per-module "already warned" cache.
+        warnings.resetwarnings()
+        current_filters[:] = target_filters
     if calendar.firstweekday() != snapshot.calendar_firstweekday:
         calendar.setfirstweekday(snapshot.calendar_firstweekday)
 
@@ -1242,6 +1252,7 @@ def _restore_isolated_library_settings() -> None:
 def _clear_isolated_library_guard() -> None:
     global _ISOLATED_LIBRARY_SNAPSHOT
     _ISOLATED_LIBRARY_SNAPSHOT = None
+    clear_import_warning_filters()
 
 
 def _sync_custom_tools(executor: SandboxExecutor) -> None:
