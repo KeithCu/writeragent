@@ -66,7 +66,8 @@ class SpillRecord:
     """One =PY() spill: the code it was located by and the rectangle it wrote, measured from
     the formula cell. rows and cols count the formula cell, so 1 x 1 means nothing beside it.
     values is what the cells beside the formula held when this session last found the formula at
-    its origin, and it is never saved. None means it was not found there (a record stale when
+    its origin, and block is a held XCellRange over the whole rectangle including the formula
+    cell; neither is saved. None for values means it was not found there (a record stale when
     the file opened) or nothing is remembered; such a record clears nothing when its formula is
     gone.
     """
@@ -75,6 +76,7 @@ class SpillRecord:
     rows: int
     cols: int
     values: tuple[Any, ...] | None = None
+    block: Any = None
 
 
 def _used_end(sheet: Any) -> tuple[int, int]:
@@ -169,6 +171,15 @@ def _rect_values(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[
     )
 
 
+def _remember_block(sheet: Any, row: int, col: int, record: SpillRecord) -> SpillRecord:
+    """Snapshot neighbour values and hold an XCellRange over the full spill rectangle."""
+    record.values = _rect_values(sheet, row, col, record.rows, record.cols)
+    record.block = uno_read(
+        lambda: sheet.getCellRangeByPosition(col, row, col + record.cols - 1, row + record.rows - 1), None
+    )
+    return record
+
+
 def _cell_ok(new: Any, old: Any) -> bool:
     """True when a cell is emptied or still equals its snapshot value."""
     return new == "" or new == old
@@ -254,8 +265,6 @@ def _inserted_axis_fits(
     Checks that row 0 (or col 0) beside the origin is unchanged, an unchanged prefix ends before
     the edge of the old rectangle, the ``ins_count`` inserted rows (or columns) are empty, and
     the remaining snapshot cells stand ``ins_count`` further down (or right) with no user formulas.
-    Because the check compares values, a cleared spill cell plus an equal user value directly after
-    the block with a matching used-area growth in the same debounce window is read as an insert.
     """
     rows, cols = len(old_grid), len(old_grid[0])
     old_seq = old_grid if vertical else [list(r) for r in zip(*old_grid, strict=True)]
@@ -307,9 +316,10 @@ def _surviving_shape(
     the block, larger after an insert inside it, else unchanged.
 
     A negative used-area delta may shrink the rectangle when a row or column delete pulls user
-    cells in. A positive delta on one axis may grow it when rows or columns were inserted inside
-    the block and the remaining snapshot cells shifted by ``delta``. Typed-over values at
-    ``delta == (0, 0)`` stay ours.
+    cells in. A positive delta on one axis may grow it only when the held ``XCellRange`` grew to
+    that exact rectangle (``ScCellRangesBase::Notify`` updates ranges on structural inserts,
+    ``sc/source/ui/unoobj/cellsuno.cxx:1549``, but not on cell drags) and the remaining snapshot
+    cells shifted by ``delta``. Typed-over values at ``delta == (0, 0)`` stay ours.
     """
     if delta is None or delta == (0, 0) or record.values is None:
         return (record.rows, record.cols)
@@ -321,13 +331,22 @@ def _surviving_shape(
             vertical, ins_count = False, delta[1]
         else:
             return (rows, cols)
+        grown_rows, grown_cols = (rows + ins_count, cols) if vertical else (rows, cols + ins_count)
+        addr = uno_read(record.block.getRangeAddress, None) if record.block is not None else None
+        if addr is None or (
+            addr.StartRow,
+            addr.StartColumn,
+            addr.EndRow,
+            addr.EndColumn,
+        ) != (row, col, row + grown_rows - 1, col + grown_cols - 1):
+            return (rows, cols)
         current = _rect_values(sheet, row, col, rows, cols)
         if current is None:
             return (rows, cols)
         old_grid = _snapshot_grid(record.values, rows, cols)
         cur_grid = _snapshot_grid(current, rows, cols)
         if _inserted_axis_fits(sheet, row, col, old_grid, cur_grid, ins_count, vertical=vertical):
-            return (rows + ins_count, cols) if vertical else (rows, cols + ins_count)
+            return (grown_rows, grown_cols)
         return (rows, cols)
 
     current = _rect_values(sheet, row, col, rows, cols)
@@ -523,7 +542,7 @@ def cleanup_orphans(
                                 # _rect_unchanged and _surviving_shape need current values typed
                                 # over a spill, and Calc's XModifyListener sends only Source=sheet
                                 # with no range (ScCellRangesBase::Notify, cellsuno.cxx:1521-1528).
-                                record.values = _rect_values(sheet, frow, fcol, record.rows, record.cols)
+                                _remember_block(sheet, frow, fcol, record)
                         continue
 
                     cell = sheet.getCellByPosition(fcol, frow)
@@ -561,11 +580,11 @@ def cleanup_orphans(
                                 _clear_rect(sheet, key[1], key[2], owned_r, owned_c)
                     for resize_key, (new_r, new_c) in to_resize:
                         resize_rec = state.spills[resize_key]
-                        state.spills[resize_key] = SpillRecord(
-                            code=resize_rec.code,
-                            rows=new_r,
-                            cols=new_c,
-                            values=_rect_values(sheet, resize_key[1], resize_key[2], new_r, new_c),
+                        state.spills[resize_key] = _remember_block(
+                            sheet,
+                            resize_key[1],
+                            resize_key[2],
+                            SpillRecord(code=resize_rec.code, rows=new_r, cols=new_c),
                         )
                     remapped = [
                         (new_k, state.spills.pop(old_k))
@@ -940,11 +959,11 @@ def perform_deferred_spill(
 
                 values = _classify_spill_grid(grid, num_cols, null_dt)
                 _write_spill_values(sheet, formula_row, formula_col, values)
-                state.spills[reg_key] = SpillRecord(
-                    code=code,
-                    rows=num_rows,
-                    cols=num_cols,
-                    values=_rect_values(sheet, formula_row, formula_col, num_rows, num_cols),
+                state.spills[reg_key] = _remember_block(
+                    sheet,
+                    formula_row,
+                    formula_col,
+                    SpillRecord(code=code, rows=num_rows, cols=num_cols),
                 )
                 persist_spill_registry(doc, state)
                 _apply_spill_temporal_formats(doc, sheet, formula_row, formula_col, values)
@@ -1144,7 +1163,7 @@ def arm_spill_registry(ctx: Any, doc: Any, state: WorkbookState) -> None:
         else:
             sheet = armed[sheet_name]
         if sheet is not None and uno_read(lambda: _origin_matches_record(sheet, frow, fcol, record, doc=doc), False):
-            record.values = _rect_values(sheet, frow, fcol, record.rows, record.cols)
+            _remember_block(sheet, frow, fcol, record)
 
 
 def prepare_auto_spill(
@@ -1295,6 +1314,11 @@ def adopt_copied_spills(ctx: Any, doc: Any, state: WorkbookState, code: str, ori
                 continue
             if _rect_values(origin.sheet, origin.row, origin.col, source.rows, source.cols) == source.values:
                 _arm_sheet(ctx, doc, state, origin.sheet, origin.sheet_name)
-                state.spills[key] = SpillRecord(code=code, rows=source.rows, cols=source.cols, values=source.values)
+                state.spills[key] = _remember_block(
+                    origin.sheet,
+                    origin.row,
+                    origin.col,
+                    SpillRecord(code=code, rows=source.rows, cols=source.cols),
+                )
                 persist_spill_registry(doc, state)
                 break

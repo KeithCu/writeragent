@@ -28,12 +28,7 @@ from tests.calc.python.calc_workbook_test_access import (
 
 
 def _seen_record(sheet: Any, row: int, col: int, code: str, rows: int, cols: int) -> _spill.SpillRecord:
-    return _spill.SpillRecord(
-        code=code,
-        rows=rows,
-        cols=cols,
-        values=_spill._rect_values(sheet, row, col, rows, cols),
-    )
+    return _spill._remember_block(sheet, row, col, _spill.SpillRecord(code=code, rows=rows, cols=cols))
 
 
 def test_perform_deferred_spill_applies_standard_keys_to_temporal_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2085,12 +2080,14 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
     sheet.getCellByPosition(0, 2).clearContents()
     sheet.getCellByPosition(0, 3).setValue(30.0)
     sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (5, 1)
 
     # 2. Row inserted before the last row (k = 3) -> grows to (5, 1).
     sheet, rec = _make_block(4, 1)
     sheet.getCellByPosition(0, 3).clearContents()
     sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (5, 1)
 
     # 3. Two rows inserted at k = 2 -> grows to (6, 1).
@@ -2099,17 +2096,20 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
     sheet.getCellByPosition(0, 3).clearContents()
     sheet.getCellByPosition(0, 4).setValue(30.0)
     sheet.getCellByPosition(0, 5).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 5)
     assert _spill._owned_rect(sheet, 0, 0, rec, (2, 0)) == (6, 1)
 
     # 4. Non-empty gap (user overwrote last row and put 40 below) must NOT claim the user cell.
     sheet, rec = _make_block(4, 1)
     sheet.getCellByPosition(0, 3).setValue(99.0)
     sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
 
     # 5. All rows unchanged in place with matching user value below -> stays (4, 1).
     sheet, rec = _make_block(4, 1)
     sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
 
     # 6. Multi-axis positive delta claims nothing extra.
@@ -2125,12 +2125,14 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
         sheet.getCellByPosition(3, r).setValue(float((r + 1) * 10 + 2))
         sheet.getCellByPosition(2, r).setValue(float((r + 1) * 10 + 1))
         sheet.getCellByPosition(1, r).clearContents()
+    rec.block = sheet.getCellRangeByPosition(0, 0, 3, 3)
     assert _spill._owned_rect(sheet, 0, 0, rec, (0, 1)) == (4, 4)
 
     # 8. User formula in the shifted tail must not be claimed or read via getDataArray.
     sheet, rec = _make_block(4, 1)
     sheet.getCellByPosition(0, 3).clearContents()
     sheet.getCellByPosition(0, 4).setFormula("=A1*4")
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     orig_range = sheet.getCellRangeByPosition
     tail_reads: list[int] = []
 
@@ -2148,6 +2150,13 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
     assert tail_reads == []
 
+    # 9. Same layout as case 2, but held range did not grow (e.g. cell dragged away) -> stays (4, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 0, 0, 3)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
 
 def test_cleanup_orphans_grows_record_on_insert_inside_block(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
@@ -2161,18 +2170,23 @@ def test_cleanup_orphans_grows_record_on_insert_inside_block(monkeypatch: pytest
     sheet.getCellByPosition(0, 1).setValue(20.0)
     sheet.getCellByPosition(0, 2).setValue(30.0)
     sheet.getCellByPosition(0, 3).setValue(40.0)
-    SPILL_REGISTRY[(st.key, "Sheet1", 0, 0)] = _seen_record(sheet, 0, 0, "x", 4, 1)
+    initial = _seen_record(sheet, 0, 0, "x", 4, 1)
+    SPILL_REGISTRY[(st.key, "Sheet1", 0, 0)] = initial
     st.used_ends["Sheet1"] = (3, 0)
 
-    # Simulate inserting a row at index 2: row 2 becomes empty, 30 and 40 shift to rows 3 and 4.
+    # Simulate inserting a row at index 2: row 2 becomes empty, 30 and 40 shift to rows 3 and 4,
+    # and Calc grows the held XCellRange to rows 0..4.
     sheet.getCellByPosition(0, 2).clearContents()
     sheet.getCellByPosition(0, 3).setValue(30.0)
     sheet.getCellByPosition(0, 4).setValue(40.0)
+    initial.block = sheet.getCellRangeByPosition(0, 0, 0, 4)
     _fire_sheet_modify(MagicMock(), doc, sheet)
 
     rec = SPILL_REGISTRY[(st.key, "Sheet1", 0, 0)]
     assert (rec.rows, rec.cols) == (5, 1)
     assert rec.values == (((20.0,), ("",), (30.0,), (40.0,)),)
+    assert rec.block is not None
+    assert rec.block.getRangeAddress().EndRow == 4
 
 
 def test_prepare_auto_spill_after_code_edit_before_modify_pass(monkeypatch: pytest.MonkeyPatch) -> None:

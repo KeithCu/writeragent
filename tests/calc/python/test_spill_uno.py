@@ -1265,3 +1265,80 @@ def test_row_insert_preserves_user_data_below_spill_uno(ctx, doc):
             assert sheet.getCellByPosition(1, 9).getValue() == 777.0
     finally:
         WorkbookState.forget_key(key)
+
+
+@_spill_calc_test
+def test_dragged_spill_cell_survives_respill_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet_name = str(sheet.getName() or "Sheet1")
+    code = "result = [[10], [20], [30], [40]]"
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    key = st.key
+
+    def _reset_sheet() -> None:
+        sheet.getCellRangeByPosition(0, 0, 10, 25).clearContents(SPILL_CLEAR_FLAGS)
+        st.spills.clear()
+        st.used_ends.pop(sheet_name, None)
+
+    def _respill(*, pass_first: bool) -> None:
+        if pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+        else:
+            st.debounce.cancel(f"sheet:{sheet_name}")
+        origin_cell = sheet.getCellByPosition(1, 1)
+        grid = [[100], [200], [300], [400]]
+        prep = prepare_auto_spill(
+            ctx, doc, st, FormulaOrigin(sheet, origin_cell, sheet_name, 1, 1), code, grid
+        )
+        assert isinstance(prep, PreparedSpill)
+        perform_deferred_spill(sheet_name, 1, 1, grid, doc=doc, sheet=sheet, code=code, key=key)
+        if not pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+    try:
+        ensure_sheet_modify_listener(ctx, doc, sheet)
+        for pass_first in (True, False):
+            # Dragging the last spilled cell (B5) three rows down to B8 with nothing below it
+            # leaves the held XCellRange unchanged, so the record must not grow or clear B8.
+            _reset_sheet()
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            perform_deferred_spill(
+                sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+            )
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            src_range = sheet.getCellRangeByPosition(1, 4, 1, 4)
+            dest_cell = sheet.getCellByPosition(1, 7)
+            sheet.moveRange(dest_cell.getCellAddress(), src_range.getRangeAddress())
+            assert sheet.getCellByPosition(1, 4).getType() == EMPTY
+            assert sheet.getCellByPosition(1, 7).getValue() == 40.0
+
+            _respill(pass_first=pass_first)
+            assert sheet.getCellByPosition(1, 7).getValue() == 40.0
+            assert [sheet.getCellByPosition(1, r).getValue() for r in (2, 3, 4)] == [200.0, 300.0, 400.0]
+            assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 1)
+
+            if pass_first:
+                # Overwriting the dragged cell after the modify pass must also survive respill.
+                _reset_sheet()
+                sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+                perform_deferred_spill(
+                    sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+                )
+                flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+                src_range = sheet.getCellRangeByPosition(1, 4, 1, 4)
+                dest_cell = sheet.getCellByPosition(1, 7)
+                sheet.moveRange(dest_cell.getCellAddress(), src_range.getRangeAddress())
+                flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+                sheet.getCellByPosition(1, 7).setValue(12345.0)
+                flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+                _respill(pass_first=True)
+                assert sheet.getCellByPosition(1, 7).getValue() == 12345.0
+                assert [sheet.getCellByPosition(1, r).getValue() for r in (2, 3, 4)] == [200.0, 300.0, 400.0]
+                assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 1)
+    finally:
+        WorkbookState.forget_key(key)
