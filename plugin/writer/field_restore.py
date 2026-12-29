@@ -50,7 +50,7 @@ from plugin.framework.uno_context import parse_uno_locale, supports_service, uno
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title, read_field_span
 from .range_copy import copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
-from .xhtml_style_postprocess import visible_html_text
+from .xhtml_style_postprocess import TAG_BODY, matching_tag_end, visible_html_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -85,9 +85,7 @@ _EXPORTED_FIELD_TITLES: frozenset[str] = frozenset(
         "subject table-count time title user-defined word-count"
     ).split()
 )
-_TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
-_FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + _TAG_BODY + r'>', re.IGNORECASE)
-_SPAN_TAG_RE = re.compile(r'<span\b' + _TAG_BODY + r'>|</span\s*>', re.IGNORECASE)
+_FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + TAG_BODY + r'>', re.IGNORECASE)
 _ATTR_RE = re.compile(r'([\w:.-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
 _FIELD_TOKEN_RE = re.compile(
     r"\[\[WA-FIELD:([a-zA-Z0-9]+):([a-z-]+)(?:\|([^\]]+))?\]\]",
@@ -103,23 +101,6 @@ MAX_NESTED_TEXT_DEPTH = 4
 def field_token_prefix(nonce: str) -> str:
     """Placeholder prefix for *nonce*, used by the span rewrite and both restore paths (cursor walk and search fallback)."""
     return f"[[WA-FIELD:{nonce}:"
-
-
-def _matching_span_end(html: str, start_pos: int) -> int | None:
-    """Find the end offset of the matching </span> for an open span tag starting at start_pos."""
-    depth = 1
-    for m in _SPAN_TAG_RE.finditer(html, start_pos):
-        tag_text = m.group(0)
-        if tag_text.startswith("</"):
-            depth -= 1
-            if depth == 0:
-                return m.end()
-        else:
-            # Open span tag. Self-closing spans do not increase depth.
-            is_self_closing = tag_text[:-1].rstrip().endswith("/")
-            if not is_self_closing:
-                depth += 1
-    return None
 
 
 def _parse_enum_attr(
@@ -245,7 +226,7 @@ def _iter_rewritable_field_spans(
             continue
 
         is_self_closing = tag_str[:-1].rstrip().endswith("/")
-        end: int | None = m.end() if is_self_closing else _matching_span_end(html, m.end())
+        end: int | None = m.end() if is_self_closing else matching_tag_end(html, "span", m.end())
         if end is None:
             continue
 
@@ -497,25 +478,15 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
     service = _FIELD_TITLE_TO_SERVICE.get(title)
     if not service:
         raise ToolExecutionError("Could not restore the %s field." % title)
+    pairs, number_format = _restored_field_properties(title, props or {})
     try:
         field = model.createInstance(service)
-    except Exception as e:
-        reraise_if_disposed(e)
-        log.debug("_insert_restored_field createInstance failed for %s: %s", service, e)
-        raise ToolExecutionError("Could not restore the %s field." % title) from e
-    pairs, number_format = _restored_field_properties(title, props or {})
-    if number_format is not None:
-        key = _resolve_number_format_key(model, *number_format)
-        if key is not None:
-            pairs.append(("NumberFormat", key))
-    for name, value in pairs:
-        try:
+        if number_format is not None:
+            key = _resolve_number_format_key(model, *number_format)
+            if key is not None:
+                pairs.append(("NumberFormat", key))
+        for name, value in pairs:
             field.setPropertyValue(name, value)
-        except Exception as e:
-            reraise_if_disposed(e)
-            log.debug("_insert_restored_field failed to set %s for %s: %s", name, title, e)
-            raise ToolExecutionError("Could not restore the %s field." % title) from e
-    try:
         text = text_range.getText()
         cursor = text.createTextCursorByRange(text_range)
         placeholder = cursor.getString()
@@ -1033,6 +1004,60 @@ def _replace_span_after_end(
     return True
 
 
+def region_texts(text_obj: Any) -> Iterator[tuple[int, str, Any]]:
+    """``(table index, cell name, XText)`` for the region and each table cell. Region is ``(-1, "")``."""
+    yield -1, "", text_obj
+    table_idx = 0
+    for el in iter_elements(text_obj.createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        for cell_name in el.getCellNames():
+            yield table_idx, cell_name, el.getCellByName(cell_name)
+        table_idx += 1
+
+
+def paragraph_maps(
+    paragraphs: Sequence[Any],
+) -> tuple[str, list[int], list[tuple[list[int], list[Any], str]]]:
+    """Joined text, paragraph start offsets, and ``(offsets, portions, text)`` per paragraph."""
+    para_texts: list[str] = []
+    para_bases: list[int] = []
+    para_maps: list[tuple[list[int], list[Any], str]] = []
+    base = 0
+    for para in paragraphs:
+        joined, offsets, portions = paragraph_portion_map(para)
+        para_texts.append(joined)
+        para_bases.append(base)
+        para_maps.append((offsets, portions, joined))
+        base += len(joined) + 1
+    return "\n".join(para_texts), para_bases, para_maps
+
+
+def _keep_if_shows(
+    model: Any, text_obj: Any, field: Any, expected: str,
+) -> Callable[[], None] | None:
+    """Return a rollback removing *field* if it shows *expected* (after one refresh), else remove it."""
+    def _remove_copy() -> None:
+        # SwXText::removeTextContent -> SwTextField::DeleteTextField
+        # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
+        # our own newly inserted field outright under recording. A failure propagates
+        # so the write's undo group rolls the whole write back.
+        text_obj.removeTextContent(field)
+
+    if field_presentation(field) != expected:
+        # GetReference starts with an empty cached expansion until fields refresh
+        # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
+        # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
+        best_effort(
+            lambda: model.getTextFields().refresh(),
+            "field restore: refresh failed",
+        )
+        if field_presentation(field) != expected:
+            _remove_copy()
+            return None
+    return _remove_copy
+
+
 def _restore_flat_fields_in_elems(
     model: Any,
     text_obj: Any,
@@ -1049,22 +1074,12 @@ def _restore_flat_fields_in_elems(
     at the span end and returns a rollback, or ``None`` when the copy cannot keep the shown text.
     The trailing-nbsp swap runs for every path.
     """
-    para_texts: list[str] = []
-    para_bases: list[int] = []
-    para_maps: list[tuple[list[int], list[Any]]] = []
-    base = 0
-    for el in new_elems:
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            continue
-        joined, offsets, portions = paragraph_portion_map(el)
-        para_texts.append(joined)
-        para_bases.append(base)
-        para_maps.append((offsets, portions))
-        base += len(joined) + 1
+    new_text, para_bases, para_maps = paragraph_maps(
+        [el for el in new_elems if not supports_service(el, "com.sun.star.text.TextTable")]
+    )
     restored: list[Any] = []
-    if not para_texts:
+    if not para_maps:
         return restored
-    new_text = "\n".join(para_texts)
     # Old text spells every field as its presentation text while new text spells restored fields
     # (Date, PageNumber, ...) as one "\x00" so they never match. That mismatch produces only
     # local sub-edits around non-flattened fields, so a flattened field abutting one with no
@@ -1088,7 +1103,7 @@ def _restore_flat_fields_in_elems(
         para_idx = bisect_right(para_bases, new_off) - 1
         if para_idx < 0:
             continue
-        offsets, portions = para_maps[para_idx]
+        offsets, portions, _joined = para_maps[para_idx]
         local = new_off - para_bases[para_idx]
         old_end = old_off + len(shown)
         new_end = new_off + len(shown)
@@ -1145,27 +1160,7 @@ def restore_flattened_fields(
             return None
         if not created:
             return None
-        new_field = created[0]
-
-        def _remove_copy() -> None:
-            # SwXText::removeTextContent -> SwTextField::DeleteTextField
-            # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
-            # our own newly inserted field outright under recording. A failure propagates
-            # so the write's undo group rolls the whole write back.
-            text_obj.removeTextContent(new_field)
-
-        if field_presentation(new_field) != expected:
-            # GetReference starts with an empty cached expansion until fields refresh
-            # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
-            # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
-            best_effort(
-                lambda: model.getTextFields().refresh(),
-                "restore_flattened_fields: refresh failed",
-            )
-            if field_presentation(new_field) != expected:
-                _remove_copy()
-                return None
-        return _remove_copy
+        return _keep_if_shows(model, text_obj, created[0], expected)
 
     _restore_flat_fields_in_elems(
         model,
@@ -1263,19 +1258,16 @@ def snapshot_flattened_fields(text_obj: Any) -> FlatRegionSnap | None:
     Live field objects cannot be kept: an untracked header clear disposes them. Each cell is
     snapshotted on its own text so offsets never cross a cell.
     """
-    body_paras: list[Any] = []
+    body: FlatFieldSnap | None = None
     cells: list[tuple[int, str, FlatFieldSnap]] = []
-    table_idx = 0
-    for el in iter_elements(text_obj.createEnumeration()):
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            for cell_name in el.getCellNames():
-                snap = _snapshot_flat_fields_in_paragraphs(cell_paragraphs(el.getCellByName(cell_name)))
-                if snap is not None:
-                    cells.append((table_idx, cell_name, snap))
-            table_idx += 1
+    for table_idx, cell_name, xtext in region_texts(text_obj):
+        snap = _snapshot_flat_fields_in_paragraphs(cell_paragraphs(xtext))
+        if snap is None:
             continue
-        body_paras.append(el)
-    body = _snapshot_flat_fields_in_paragraphs(body_paras)
+        if table_idx < 0:
+            body = snap
+        else:
+            cells.append((table_idx, cell_name, snap))
     if body is None and not cells:
         return None
     return FlatRegionSnap(body, tuple(cells))
@@ -1302,19 +1294,7 @@ def _place_snapshot_field(
         at_end,
         _saved_char_props_after_import(snap.char_props, imported_char),
     )
-    if field_presentation(created) != expected:
-        best_effort(
-            lambda: model.getTextFields().refresh(),
-            "restore_snapshot_flattened_fields: refresh failed",
-        )
-        if field_presentation(created) != expected:
-            text_obj.removeTextContent(created)
-            return None
-
-    def _remove_copy() -> None:
-        text_obj.removeTextContent(created)
-
-    return _remove_copy
+    return _keep_if_shows(model, text_obj, created, expected)
 
 
 def restore_snapshot_flattened_fields(
@@ -1325,38 +1305,24 @@ def restore_snapshot_flattened_fields(
     *tables* is the region's tables in order when the table count is unchanged, otherwise empty.
     Cell fields are matched by table position and cell name.
     """
-    restored: list[tuple[str, str]] = []
-    if old.body is not None:
-        restored.extend(
+    def _restore(dest: Any, snap: FlatFieldSnap) -> list[tuple[str, str]]:
+        return [
             (field.shown, field.content)
             for field in _restore_flat_fields_in_elems(
                 model,
-                text_obj,
-                old.body.text,
-                [(field.offset, field.shown, field) for field in old.body.fields],
-                list(iter_elements(text_obj.createEnumeration())),
-                lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
+                dest,
+                snap.text,
+                [(field.offset, field.shown, field) for field in snap.fields],
+                cell_paragraphs(dest),
+                lambda at_end, field, expected: _place_snapshot_field(model, dest, at_end, field, expected),
             )
-        )
+        ]
+
+    restored: list[tuple[str, str]] = []
+    if old.body is not None:
+        restored.extend(_restore(text_obj, old.body))
     for table_idx, cell_name, snap in old.cells:
         if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
             continue
-        cell = tables[table_idx].getCellByName(cell_name)
-
-        def _place_cell(
-            at_end: Any, field: Any, expected: str, dest: Any = cell,
-        ) -> Callable[[], None] | None:
-            return _place_snapshot_field(model, dest, at_end, field, expected)
-
-        restored.extend(
-            (field.shown, field.content)
-            for field in _restore_flat_fields_in_elems(
-                model,
-                cell,
-                snap.text,
-                [(field.offset, field.shown, field) for field in snap.fields],
-                cell_paragraphs(cell),
-                _place_cell,
-            )
-        )
+        restored.extend(_restore(tables[table_idx].getCellByName(cell_name), snap))
     return restored

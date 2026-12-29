@@ -18,9 +18,10 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import logging
 from functools import partial
-from typing import Any, Iterator, Mapping, NamedTuple, Sequence, cast
+from typing import Any, Iterable, Mapping, NamedTuple, Sequence, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -495,16 +496,9 @@ def replace_single_range_with_content(
             placed = html_import.finish_html_import(
                 model,
                 text_obj,
-                prepped.ruby_spans,
-                prepped.nonce,
+                prepped,
                 end=cursor,
                 after_anchor=start_anchor,
-                marked_empty=prepped.marked_empty,
-                marked_tabs=prepped.marked_tabs,
-                marked_astral=prepped.marked_astral,
-                marked_dropped_css=prepped.marked_dropped_css,
-                marked_fields=prepped.marked_fields,
-                bookmark_ranges=prepped.bookmarks.ranges,
                 normalize_nbsp="\xa0" in prepped.html,
             )
             # Restore the saved paragraph format (style, direct layout, and list).
@@ -774,8 +768,7 @@ def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
     offset = 0
     if para >= 0:
         elems = list(iter_elements(text_obj.createEnumeration()))
-        if para < len(elems) and supports_service(elems[para], "com.sun.star.text.Paragraph"):
-            offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
+        offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
     return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
 
 
@@ -832,28 +825,6 @@ def _restore_kept_shape_anchors(
             on_undo=partial(_move_shape_to_anchor, shape, current.para, current.offset),
             on_redo=partial(_move_shape_to_anchor, shape, old.para, old.offset),
         )
-
-
-def _region_texts(text_obj: Any) -> Iterator[tuple[int, str, Any]]:
-    """``(table index, cell name, XText)`` for the region and each table cell. Region is ``(-1, "")``."""
-    yield -1, "", text_obj
-    table_idx = 0
-    for el in iter_elements(text_obj.createEnumeration()):
-        if not supports_service(el, "com.sun.star.text.TextTable"):
-            continue
-        for cell_name in el.getCellNames():
-            yield table_idx, cell_name, el.getCellByName(cell_name)
-        table_idx += 1
-
-
-def _text_paragraphs(xtext: Any, *, region: bool) -> list[Any]:
-    """Paragraphs of *xtext*. Region text skips tables; a cell uses ``cell_paragraphs``."""
-    if region:
-        return [
-            el for el in iter_elements(xtext.createEnumeration())
-            if supports_service(el, "com.sun.star.text.Paragraph")
-        ]
-    return cell_paragraphs(xtext)
 
 
 class _ControlSnap(NamedTuple):
@@ -935,18 +906,16 @@ def _controls_in_paragraph(para: Any, base: int) -> list[_ControlSnap]:
 def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
     """Record each content control's text, offsets, and writable properties."""
     saved: list[_TextControlSnap] = []
-    for table, cell, xtext in _region_texts(text_obj):
-        paragraphs = _text_paragraphs(xtext, region=table < 0)
-        controls: list[_ControlSnap] = []
-        base = 0
-        texts: list[str] = []
-        for para in paragraphs:
-            joined = field_restore.paragraph_portion_map(para)[0]
-            texts.append(joined)
-            controls.extend(_controls_in_paragraph(para, base))
-            base += len(joined) + 1
+    for table, cell, xtext in field_restore.region_texts(text_obj):
+        paragraphs = cell_paragraphs(xtext)
+        new_text, para_bases, _maps = field_restore.paragraph_maps(paragraphs)
+        controls = [
+            snap
+            for para, base in zip(paragraphs, para_bases)
+            for snap in _controls_in_paragraph(para, base)
+        ]
         if controls:
-            saved.append(_TextControlSnap(table, cell, "\n".join(texts), tuple(controls)))
+            saved.append(_TextControlSnap(table, cell, new_text, tuple(controls)))
     return saved
 
 
@@ -967,18 +936,8 @@ def _restore_content_controls(
         else:
             dropped.extend(control.name for control in snap.controls)
             continue
-        paragraphs = _text_paragraphs(xtext, region=snap.table < 0)
-        para_bases: list[int] = []
-        base = 0
-        para_maps: list[tuple[Any, list[int], list[Any], str]] = []
-        texts: list[str] = []
-        for para in paragraphs:
-            joined, offsets, portions = field_restore.paragraph_portion_map(para)
-            para_bases.append(base)
-            para_maps.append((para, offsets, portions, joined))
-            texts.append(joined)
-            base += len(joined) + 1
-        new_text = "\n".join(texts)
+        paragraphs = cell_paragraphs(xtext)
+        new_text, para_bases, para_maps = field_restore.paragraph_maps(paragraphs)
         spans = [(control.start, control.end) for control in snap.controls]
         mapped = field_restore.kept_field_offsets(snap.text, spans, new_text)
         # Outer controls first: wrapping inserts hidden start and end characters, and an
@@ -989,16 +948,11 @@ def _restore_content_controls(
             key=lambda item: (item[0].start, -item[0].end),
         )
         for control, new_off in ordered:
-            if new_off is None:
+            if new_off is None or not para_maps:
                 dropped.append(control.name)
                 continue
-            para_idx = 0
-            while para_idx + 1 < len(para_bases) and para_bases[para_idx + 1] <= new_off:
-                para_idx += 1
-            if para_idx >= len(para_maps):
-                dropped.append(control.name)
-                continue
-            para, offsets, portions, joined = para_maps[para_idx]
+            para_idx = bisect_right(para_bases, new_off) - 1
+            offsets, portions, joined = para_maps[para_idx]
             local = new_off - para_bases[para_idx]
             length = control.end - control.start
             # Restore only a control that ends its paragraph. Undo of a content-control
@@ -1020,8 +974,8 @@ def _restore_content_controls(
             cursor.getText().insertTextContent(cursor, placed, True)
             _apply_control_props(placed, control.props)
             # Rebuild maps: wrapping adds a hidden start character that cursor steps count.
-            joined, offsets, portions = field_restore.paragraph_portion_map(para)
-            para_maps[para_idx] = (para, offsets, portions, joined)
+            joined, offsets, portions = field_restore.paragraph_portion_map(paragraphs[para_idx])
+            para_maps[para_idx] = (offsets, portions, joined)
     return dropped
 
 
@@ -1707,15 +1661,8 @@ def replace_xtext_with_html(
         placed = html_import.finish_html_import(
             model,
             text_obj,
-            prepped.ruby_spans,
-            prepped.nonce,
+            prepped,
             end=leftover,
-            marked_empty=prepped.marked_empty,
-            marked_tabs=prepped.marked_tabs,
-            marked_astral=prepped.marked_astral,
-            marked_dropped_css=prepped.marked_dropped_css,
-            marked_fields=prepped.marked_fields,
-            bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
@@ -1749,23 +1696,21 @@ def replace_xtext_with_html(
             _elements_before_leftover(text_obj, leftover) if leftover is not None
             else iter_elements(text_obj.createEnumeration()),
         )
+        def restore_hosts(elements: Iterable[Any]) -> None:
+            if host_para_props.hosts_have_props(hosts) and prepared.strip():
+                host_para_props.restore_host_para_props(
+                    model, elements, hosts, prepped.block_html, stamped={}, first_host_kept=False,
+                )
+
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():
                 struck_first = text_obj.createTextCursorByRange(leftover.getStart())
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
-            if host_para_props.hosts_have_props(hosts) and prepared.strip():
-                # Bound the restore before *leftover* (and before drop_leftover_paragraph merges
-                # forward after a trailing table) so struck old paragraphs are never included.
-                host_para_props.restore_host_para_props(
-                    model,
-                    _elements_before_leftover(text_obj, leftover),
-                    hosts,
-                    prepped.block_html,
-                    stamped={},
-                    first_host_kept=False,
-                )
+            # Bound the restore before *leftover* (and before drop_leftover_paragraph merges
+            # forward after a trailing table) so struck old paragraphs are never included.
+            restore_hosts(_elements_before_leftover(text_obj, leftover))
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
             with record_changes.record_changes(model, False):
@@ -1840,16 +1785,9 @@ def replace_xtext_with_html(
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
-        if leftover is None and host_para_props.hosts_have_props(hosts) and prepared.strip():
+        if leftover is None:
             # Run after trailing-empty-paragraph cleanup so element counts match hosts.
-            host_para_props.restore_host_para_props(
-                model,
-                iter_elements(text_obj.createEnumeration()),
-                hosts,
-                prepped.block_html,
-                stamped={},
-                first_host_kept=False,
-            )
+            restore_hosts(iter_elements(text_obj.createEnumeration()))
         # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
         # is what keeps a logo-only last paragraph from being removed above.
         image_placeholders.restore_region_images(model, region_images)

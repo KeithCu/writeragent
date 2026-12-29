@@ -32,7 +32,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
 )
 from plugin.doc.text_helpers import is_text_table, iter_elements, reset_direct_char_formatting
-from plugin.writer import html_insert, image_placeholders as ip
+from plugin.writer import html_insert, image_placeholders as ip, xhtml_style_postprocess as xhtml_post
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.html_insert import insert_content_at_position, without_trailing_break
@@ -908,7 +908,7 @@ def _extract_frame_wrapper_uno(content: str, name: str) -> str:
         start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
     match = ip._TEXTBOX_OPEN_RE.search(content, start)
     assert match is not None
-    end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
+    end = xhtml_post.matching_tag_end(content, match.group(1).lower(), match.end(), 2)
     assert end is not None
     return content[match.start():end]
 

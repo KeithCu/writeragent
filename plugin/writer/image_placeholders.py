@@ -73,11 +73,6 @@ FRAME_HEAD = (
 )
 _FRAME_TAIL = r'(?:\s*<div style="clear:both;[^"]*">(?:\s|&nbsp;|\xa0)*</div>)?'
 _FRAME_TAIL_RE = re.compile(_FRAME_TAIL, re.IGNORECASE)
-_TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
-_TAG_RES = {
-    "div": re.compile(r"<div\b" + _TAG_BODY + r">|</div\s*>", re.IGNORECASE),
-    "span": re.compile(r"<span\b" + _TAG_BODY + r">|</span\s*>", re.IGNORECASE),
-}
 # Text frames and text-bearing shapes export as a draw:frame wrapper around LibreOffice's
 # draw:text-box marker comment and inner <div> (xhtml/body.xsl:254-284, 973-1129).
 _TEXTBOX_OPEN_RE = re.compile(
@@ -856,25 +851,12 @@ def _selection_is_target(controller: Any, target: Any, *, name: str, kind: Frame
     )
 
 
-def _matching_tag_end(html: str, tag: str, start_pos: int, depth: int) -> int | None:
-    """Return the end offset of the closing tag matching an already-open *tag* at *depth*."""
-    for match in _TAG_RES[tag].finditer(html, start_pos):
-        token = match.group(0)
-        if token.startswith("</"):
-            depth -= 1
-            if depth == 0:
-                return match.end()
-        elif not token[:-1].rstrip().endswith("/"):
-            depth += 1
-    return None
-
-
 def _text_box_end(html: str, match: re.Match[str]) -> int | None:
     """End offset of the wrapper a ``_TEXTBOX_OPEN_RE`` *match* opens, or None when it is unclosed."""
     tag = match.group(1).lower()
     inner_self_closing = match.group(0).rstrip().endswith("/>")
     depth = (1 if inner_self_closing else 2) if tag == "div" else 1
-    return _matching_tag_end(html, tag, match.end(), depth)
+    return xhtml_post.matching_tag_end(html, tag, match.end(), depth)
 
 
 def strip_text_box_frames(html: str) -> str:

@@ -22,7 +22,7 @@ from plugin.framework.json_utils import safe_json_loads
 from . import xhtml_style_postprocess as xhtml_post
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection, Iterator
 
 
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
@@ -141,7 +141,7 @@ def strip_export_heading_numbers(html: str) -> str:
 
 
 _OPEN_TAG_RE = re.compile(r"""<[a-zA-Z](?:"[^"]*"|'[^']*'|[^>"'])*>""")
-# Matches one whole HTML attribute (quoted or unquoted); shared with html_import._strip_link_anchor_attrs.
+# Matches one whole HTML attribute (quoted or unquoted); shared with html_import.
 TAG_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 _MODERN_PAGE_BREAK_RE = re.compile(r"""(["'=;]\s*)break-(before|after)\s*:\s*page(?![-\w])""", re.IGNORECASE)
 
@@ -428,13 +428,14 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         self._drop_next_space = False
         self.marked = False
 
-    def _is_hidden(self) -> bool:
+    def _open_marks(self) -> Iterator[list[str]]:
         for _tag, _name, marks, _start in reversed(self._spans):
-            if "v" in marks:
-                return False
-            if "h" in marks:
-                return True
+            yield marks
         for _tag, marks, _start in reversed(self._blocks):
+            yield marks
+
+    def _is_hidden(self) -> bool:
+        for marks in self._open_marks():
             if "v" in marks:
                 return False
             if "h" in marks:
@@ -442,15 +443,18 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
         return False
 
     def _is_underlined(self) -> bool:
-        return (
-            any(m.startswith("u") for _tag, _name, marks, _start in self._spans for m in marks)
-            or any(m.startswith("u") for _tag, marks, _start in self._blocks for m in marks)
-        )
+        return any(m.startswith("u") for marks in self._open_marks() for m in marks)
 
     def _is_none_case(self) -> bool:
-        return (
-            any("n" in marks for _tag, _name, marks, _start in self._spans)
-            or any("n" in marks for _tag, marks, _start in self._blocks)
+        return any("n" in marks for marks in self._open_marks())
+
+    def _marks(self, css: str, *, include_escapement: bool) -> list[str]:
+        return _css_marks(
+            css,
+            include_escapement=include_escapement,
+            in_hidden=self._is_hidden(),
+            in_underline=self._is_underlined(),
+            in_none=self._is_none_case(),
         )
 
     def _lookback_before(self, index: int, limit: int = 1000) -> str:
@@ -520,22 +524,14 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s>" % tag)
+        css = dict(attrs).get("style") or ""
         if tag == "span":
-            css = dict(attrs).get("style") or ""
             align = _VERTICAL_ALIGN_RE.search(css)
             name = "" if align is None else "sup" if align[1].lower() == "super" else "sub"
             if name:
                 self._out.append(f"<{name}>")
-            marks = _css_marks(
-                css,
-                include_escapement=bool(name),
-                in_hidden=self._is_hidden(),
-                in_underline=self._is_underlined(),
-                in_none=self._is_none_case(),
-            )
-            self._spans.append((tag, name, marks, len(self._out) + 1))
+            self._spans.append((tag, name, self._marks(css, include_escapement=bool(name)), len(self._out) + 1))
         elif tag == "a":
-            css = dict(attrs).get("style") or ""
             link_marks: list[str] = []
             if self._is_underlined() and any(k.lower() == "href" for k, _v in attrs):
                 decs = _TEXT_DECORATION_RE.findall(css)
@@ -547,19 +543,10 @@ class _DroppedCssTagger(xhtml_post.HtmlPassthroughParser):
             if link_marks:
                 self._spans.append((tag, "", link_marks, len(self._out) + 1))
         elif tag in ("b", "i", "u", "s", "em", "strong", "font"):
-            css = dict(attrs).get("style") or ""
             if self._is_none_case() and (case := _case_mark(css)):
                 self._spans.append((tag, "", [case], len(self._out) + 1))
         elif tag in xhtml_post.BLOCK_TAGS:
-            css = dict(attrs).get("style") or ""
-            marks = _css_marks(
-                css,
-                include_escapement=False,
-                in_hidden=self._is_hidden(),
-                in_underline=self._is_underlined(),
-                in_none=self._is_none_case(),
-            )
-            self._blocks.append((tag, marks, len(self._out) + 1))
+            self._blocks.append((tag, self._marks(css, include_escapement=False), len(self._out) + 1))
         self._out.append(_strip_thickness_decl(raw))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -746,7 +733,6 @@ def mark_astral_control_chars(html: str, nonce: str) -> tuple[str, bool]:
 BOOKMARK_TOKEN_RE = re.compile(r"\[\[WA-BM:([a-zA-Z0-9]+):([SE]):(\d+)\]\]")
 # Superset prefilter for id=/name= attributes; the HTML parser makes the real decision.
 _ID_OR_NAME_ATTR_RE = re.compile(r"\b(?:id|name)\s*=", re.IGNORECASE)
-_ATTR_STRIP_RE = re.compile(r'\s+([\w:-]+)(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 
 
 def bookmark_token_prefix(nonce: str) -> str:
@@ -783,8 +769,9 @@ class PreparedBookmarks(NamedTuple):
     claimed: frozenset[str] = frozenset()
 
 
-def _strip_named_attrs(start_tag: str, names: frozenset[str]) -> str:
-    return _ATTR_STRIP_RE.sub(
+def strip_named_attrs(start_tag: str, names: Collection[str]) -> str:
+    """Remove attributes whose lowercase name is in *names* from *start_tag*."""
+    return TAG_ATTR_RE.sub(
         lambda m: "" if m.group(1).lower() in names else m.group(0),
         start_tag,
     )
@@ -866,7 +853,7 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
                 else:
                     kept.add(v)
         self.claimed.update(kept)
-        return _strip_named_attrs(raw, frozenset(drop)) if drop else raw
+        return strip_named_attrs(raw, frozenset(drop)) if drop else raw
 
     def handle_data(self, data: str) -> None:
         self._flush_pending_anchor()
