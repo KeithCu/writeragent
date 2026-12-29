@@ -29,7 +29,8 @@ from plugin.framework.config import get_config
 from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE, as_bool
 from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
-from plugin.framework.llm_lanes import llm_request_lane
+from plugin.framework.llm_lanes import LlmRequestLaneHold
+from plugin.framework.worker_pool import run_in_background
 from plugin.framework.send_cancellation import is_cancelled
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
@@ -398,7 +399,14 @@ class SendHandlersMixin:
         if not send_outcome_is_error(self._panel) and not send_outcome_is_stopped(self._panel):
             assign_send_outcome(self._panel, "ready")
 
-    def _do_send_via_agent_backend(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _do_send_via_agent_backend(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         """Send via external agent backend. No fallback to built-in on failure."""
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
@@ -415,7 +423,9 @@ class SendHandlersMixin:
             )
         self._panel._append_response("AI: ")
         self._panel._set_status(_("Starting agent..."))
-        self._execute_agent_backend_effect(query_text, model, doc_type_str)
+        self._execute_agent_backend_effect(
+            query_text, model, doc_type_str, user_transcript_text=user_transcript_text
+        )
 
     def _retained_agent_backend(self, backend_id: str) -> Any:
         """Keep one CLI on this sidebar until the backend id changes.
@@ -438,19 +448,38 @@ class SendHandlersMixin:
         self._panel._acp_backend_id = backend_id
         return adapter
 
-    def _execute_agent_backend_effect(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _execute_agent_backend_effect(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         doc_type_str = doc_type_str or "writer"
         document_url = ""
         with suppress_disposed("get document URL for agent backend", logger=log):
             if model is not None:
                 document_url = str(model.getURL() or "")
 
+        # Slash sends expand the command into query_text; Ask must get back
+        # what the user typed, the same choice the tool loop makes.
+        restore_text = user_transcript_text or query_text
         turn_session = turn_session_or_stop(self._panel)
         if turn_session is None:
+            # Ask was emptied at Send, and no user row is stored on this exit.
+            self._panel._restore_query_text(restore_text)
+            if self._panel.stop_requested:
+                assign_send_outcome(self._panel, "stopped")
             return
 
         def _handle_early_error(exception_instance: Exception) -> None:
             _fail_handler(self._panel, "agent", exception_instance)
+            # Ask was emptied at Send, and the user row is stored only after
+            # the backend is available. Put the typed text back on this early
+            # exit so a missing adapter or a document-context error does not
+            # drop the question.
+            self._panel._restore_query_text(restore_text)
             # No drain runs on this early exit, so abort the turn here (the drain epilogue does it on the normal path).
             defer_until_drain_done(lambda: abort_turn(self._panel))
 
@@ -486,6 +515,13 @@ class SendHandlersMixin:
         # run_agent is chatbot-send-handler; do not classify the document here.
         core_dirs = get_core_directives_for_type(doc_type_str)
 
+        def status_cb(t: str) -> None:
+            turn.put((StreamQueueKind.STATUS, t))
+
+        # Held for the ACP turn. The approval callback pauses it while the
+        # permission box is open so another document can use the lane.
+        lane_hold = LlmRequestLaneHold(status_callback=status_cb, resume_status=_("Thinking..."))
+
         def run_agent() -> None:
             try:
                 # Pass mcp_url only when the MCP server is running; a dead server omits MCP from the prompt.
@@ -512,9 +548,7 @@ class SendHandlersMixin:
                 if extra:
                     lean_system_prompt += "\n\n" + extra
 
-                def status_cb(t: str) -> None:
-                    turn.put((StreamQueueKind.STATUS, t))
-                with llm_request_lane(status_callback=status_cb, resume_status=_("Thinking...")):
+                with lane_hold:
                     adapter.send(queue=turn, user_message=query_text, document_context=doc_context, document_url=document_url, system_prompt=lean_system_prompt, mcp_url=mcp_url, cancel=cancel_scope)
             except BlockingWaitStopped:
                 turn.put((StreamQueueKind.STOPPED,))
@@ -528,22 +562,50 @@ class SendHandlersMixin:
             tool_name = item[2] if len(item) > 2 else ""
             request_id = item[4] if len(item) > 4 else None
 
+            def submit(approved: bool) -> None:
+                if request_id is not None:
+                    best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+
             # Option to auto-approve tools from external agents
             prompt_for_permission = as_bool(get_config("agent_backend.prompt_for_permission"))
-
+            pause_no: int | None = None
             if self._panel.stop_requested:
                 approved = False
             elif not prompt_for_permission:
                 approved = True
             else:
+                # Pause on this drain thread before the box opens so another
+                # document can chat while the user decides.
+                pause_no = lane_hold.pause()
                 try:
                     approved = show_approval_dialog(self._panel.ctx, description, tool_name, parent_frame=self._panel.frame)
                 except Exception as e:
                     log.error("Error showing approval dialog: %s", e)
                     approved = False
 
-            if request_id is not None:
-                best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+            # Retake off the drain thread: resume can wait for another
+            # document's chat, and the drain runs on the UI thread.
+            # Every callback that opened a box retakes, including after an
+            # earlier retake timed out and left this hold without the lane.
+            if pause_no is not None and not self._panel.stop_requested:
+                this_pause = pause_no
+
+                def resume_then_submit() -> None:
+                    try:
+                        lane_hold.resume(this_pause)
+                    except BlockingWaitStopped:
+                        # Stop already answered this request with cancelled.
+                        return
+                    except TimeoutError:
+                        # Another document held the lane past request_timeout.
+                        # Submit anyway so an approved turn is not dropped;
+                        # the acquire helper already logged the timeout.
+                        status_cb(_("Thinking..."))
+                    submit(approved)
+
+                run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+                return
+            submit(approved)
 
         self._run_unified_worker_drain_loop(drain_q, run_agent, "agent", on_approval_callback=on_approval_required, on_finished=self._finalize_terminal_ready)
 

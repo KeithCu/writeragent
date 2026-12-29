@@ -14,10 +14,10 @@ import pytest
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.formula_locator_cache import (
-    bind_formula_locate_memo,
+    FormulaOrigin,
     is_matching_py_formula,
     iter_range_formula_texts,
-    locate_formula_cell_in_doc,
+    locate_formula_origins,
 )
 from plugin.framework.errors import DocumentDisposedError
 from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub, DisposedException
@@ -29,6 +29,10 @@ def _ctx_with_doc(doc: CalcDocStub):
     smgr = MagicMock()
     smgr.createInstanceWithContext.return_value = desktop
     return SimpleNamespace(ServiceManager=smgr)
+
+
+def _coords(origins: list[FormulaOrigin]) -> list[tuple[str, int, int]]:
+    return [(o.sheet_name, o.row, o.col) for o in origins]
 
 
 def test_is_matching_py_formula_variants():
@@ -67,65 +71,7 @@ def test_is_matching_py_formula_variants():
     assert matches(PyFormula.compose(long_code, []), long_code)
 
 
-def test_locate_memo_reuses_result_inside_bind():
-    sheet = CalcSheetStub("Sheet1")
-    doc = CalcDocStub(sheets=[sheet], url="file:///test_memo.ods")
-
-    code = "result = 42"
-    sheet.getCellByPosition(1, 2).setFormula(f'=PYTHON("{code}")')
-
-    call_count = 0
-    orig_query = sheet.queryContentCells
-
-    def counting_query(flags):
-        nonlocal call_count
-        call_count += 1
-        return orig_query(flags)
-
-    sheet.queryContentCells = counting_query
-
-    with bind_formula_locate_memo():
-        loc1 = locate_formula_cell_in_doc(doc, code)
-        loc2 = locate_formula_cell_in_doc(doc, code)
-        assert loc1 is not None
-        assert loc1 == loc2
-        assert call_count == 1
-
-    code2 = "result = 99"
-    sheet.getCellByPosition(3, 4).setFormula(f'=PYTHON("{code2}")')
-    loc3 = locate_formula_cell_in_doc(doc, code2)
-    assert loc3 is not None
-    assert loc3[2] == (4, 3)
-    assert call_count > 1
-
-
-def test_locate_memo_caches_none():
-    sheet = CalcSheetStub("Sheet1")
-    doc = CalcDocStub(sheets=[sheet], url="file:///test_none.ods")
-
-    code = "result = 1"
-    sheet.getCellByPosition(1, 1).setFormula(f'=PYTHON("{code}")')
-    sheet.getCellByPosition(1, 2).setFormula(f'=PYTHON("{code}")')
-
-    call_count = 0
-    orig_query = sheet.queryContentCells
-
-    def counting_query(flags):
-        nonlocal call_count
-        call_count += 1
-        return orig_query(flags)
-
-    sheet.queryContentCells = counting_query
-
-    with bind_formula_locate_memo():
-        res1 = locate_formula_cell_in_doc(doc, code)
-        res2 = locate_formula_cell_in_doc(doc, code)
-        assert res1 is None
-        assert res2 is None
-        assert call_count == 1
-
-
-def test_locate_formula_cell_in_doc_secondary_sheet_when_active_sheet_differs():
+def test_locate_formula_origins_secondary_sheet_when_active_sheet_differs():
     """Formula cell on secondary sheet (viz) is located even when controller active sheet is analysis."""
     sheet_analysis = CalcSheetStub("analysis")
     sheet_viz = CalcSheetStub("viz")
@@ -137,11 +83,8 @@ def test_locate_formula_cell_in_doc_secondary_sheet_when_active_sheet_differs():
         f'=ORG.EXTENSION.WRITERAGENT.PYTHONFUNCTION.PYTHON("{code}")'
     )
 
-    located = locate_formula_cell_in_doc(doc, code)
-    assert located is not None
-    found_sheet, found_cell, (r, c) = located
-    assert found_sheet.getName() == "viz"
-    assert (r, c) == (1, 1)
+    origins = locate_formula_origins(doc, code)
+    assert _coords(origins) == [("viz", 1, 1)]
 
 
 def test_untitled_docs_locate_independently():
@@ -153,10 +96,8 @@ def test_untitled_docs_locate_independently():
     doc1.getSheets().getByIndex(0).getCellByPosition(0, 0).setFormula(f'=PY("{code}")')
     doc2.getSheets().getByIndex(0).getCellByPosition(5, 5).setFormula(f'=PY("{code}")')
 
-    located1 = locate_formula_cell_in_doc(doc1, code)
-    located2 = locate_formula_cell_in_doc(doc2, code)
-    assert located1 is not None and located1[2] == (0, 0)
-    assert located2 is not None and located2[2] == (5, 5)
+    assert _coords(locate_formula_origins(doc1, code)) == [("Sheet1", 0, 0)]
+    assert _coords(locate_formula_origins(doc2, code)) == [("Sheet1", 5, 5)]
 
 
 @pytest.mark.parametrize(
@@ -166,14 +107,14 @@ def test_untitled_docs_locate_independently():
         pytest.param([(0, 0), (0, 1), (0, 2)], "file:///filldown.ods", id="fill-down"),
     ],
 )
-def test_locate_duplicate_py_formulas_is_ambiguous(positions, url):
-    """Duplicate cells with the same code are not a unique origin (no calling cell on XAddIn)."""
+def test_locate_duplicate_py_formulas_returns_every_origin(positions, url):
+    """Duplicate cells with the same code are all returned so each can keep its own spill."""
     sheet = CalcSheetStub("Sheet1")
     doc = CalcDocStub(sheets=[sheet], url=url)
     code = "result = [1, 2]"
     for col, row in positions:
         sheet.getCellByPosition(col, row).setFormula(f'=PY("{code}")')
-    assert locate_formula_cell_in_doc(doc, code) is None
+    assert _coords(locate_formula_origins(doc, code)) == [("Sheet1", row, col) for col, row in positions]
 
 
 def test_locate_reads_only_the_top_of_a_filled_down_column(monkeypatch: pytest.MonkeyPatch):
@@ -192,11 +133,12 @@ def test_locate_reads_only_the_top_of_a_filled_down_column(monkeypatch: pytest.M
         return real(formula, *args, **kwargs)
 
     monkeypatch.setattr("plugin.calc.python.formula_locator_cache.is_matching_py_formula", counting)
-    assert locate_formula_cell_in_doc(doc, "data*2") is None
+    origins = locate_formula_origins(doc, "data*2", limit=2)
+    assert len(origins) == 2
     assert len(checked) == 2
     # A formula that stands only once is still found below the first rows.
-    located = locate_formula_cell_in_doc(doc, "data*3")
-    assert located is not None and located[2] == (300, 1)
+    located = locate_formula_origins(doc, "data*3")
+    assert _coords(located) == [("Sheet1", 300, 1)]
 
 
 def test_locate_array_formula_returns_single_top_left_origin():
@@ -251,9 +193,9 @@ def test_locate_array_formula_returns_single_top_left_origin():
         getByIndex=lambda _i: _ArraySheet(),
     )
 
-    located = locate_formula_cell_in_doc(doc, code)
-    assert located is not None
-    assert located[2] == (0, 0)
+    origins = locate_formula_origins(doc, code)
+    assert len(origins) == 1
+    assert (origins[0].row, origins[0].col) == (0, 0)
 
 
 def test_locate_uses_get_formula_array_and_skips_per_cell_get_formula():
@@ -317,9 +259,9 @@ def test_locate_uses_get_formula_array_and_skips_per_cell_get_formula():
         getByIndex=lambda _i: _TrackingSheet(),
     )
 
-    located = locate_formula_cell_in_doc(doc, code)
-    assert located is not None
-    assert located[2] == (1, 1)
+    origins = locate_formula_origins(doc, code)
+    assert len(origins) == 1
+    assert (origins[0].row, origins[0].col) == (1, 1)
     assert get_formula_array_calls == 1
     assert get_formula_calls == 0
 
@@ -330,31 +272,27 @@ def test_locate_formula_with_unquoted_code_ref():
     sheet.getCellByPosition(1, 0).setFormula("=PY($A$1)")
     doc = CalcDocStub(sheets=[sheet], url="file:///test_ref.ods")
 
-    located = locate_formula_cell_in_doc(doc, "result = 1")
-    assert located is not None
-    found_sheet, found_cell, (r, c) = located
-    assert found_sheet.getName() == "Sheet1"
-    assert (r, c) == (0, 1)
+    origins = locate_formula_origins(doc, "result = 1")
+    assert _coords(origins) == [("Sheet1", 0, 1)]
 
 
-def test_locate_formula_with_unquoted_code_ref_duplicate_is_none():
+def test_locate_formula_with_unquoted_code_ref_duplicate_returns_both():
     sheet = CalcSheetStub("Sheet1")
     sheet.getCellByPosition(0, 0).setString("result = 1")
     sheet.getCellByPosition(1, 0).setFormula("=PY($A$1)")
     sheet.getCellByPosition(2, 0).setFormula("=PY($A$1)")
     doc = CalcDocStub(sheets=[sheet], url="file:///test_ref_dup.ods")
 
-    located = locate_formula_cell_in_doc(doc, "result = 1")
-    assert located is None
+    assert _coords(locate_formula_origins(doc, "result = 1")) == [("Sheet1", 0, 1), ("Sheet1", 0, 2)]
 
 
-def test_locate_formula_with_unquoted_code_ref_missing_sheet_is_none():
+def test_locate_formula_with_unquoted_code_ref_missing_sheet_is_empty():
     sheet = CalcSheetStub("Sheet1")
     sheet.getCellByPosition(0, 0).setString("result = 1")
     sheet.getCellByPosition(1, 0).setFormula("=PY(NoSuchSheet.$A$1)")
     doc = CalcDocStub(sheets=[sheet], url="file:///test_ref_missing.ods")
 
-    assert locate_formula_cell_in_doc(doc, "result = 1") is None
+    assert locate_formula_origins(doc, "result = 1") == []
 
 
 def test_code_ref_on_disposed_sheet_raises_instead_of_not_matching():
@@ -370,10 +308,8 @@ def test_locate_formula_quoted_still_works():
     sheet.getCellByPosition(1, 0).setFormula('=PY("result = 1")')
     doc = CalcDocStub(sheets=[sheet], url="file:///test_quoted.ods")
 
-    located = locate_formula_cell_in_doc(doc, "result = 1")
-    assert located is not None
-    found_sheet, found_cell, (r, c) = located
-    assert (r, c) == (0, 1)
+    origins = locate_formula_origins(doc, "result = 1")
+    assert _coords(origins) == [("Sheet1", 0, 1)]
 
 
 def test_iter_range_formula_texts():
@@ -404,21 +340,8 @@ def test_iter_range_formula_texts_reads_get_formula_array():
     assert list(iter_range_formula_texts(_Sheet(), _Range())) == [(0, 0, "=A1+1"), (0, 1, "=A2+2")]
 
 
-def test_formula_origin_from_located():
-    from plugin.calc.python.formula_locator_cache import FormulaOrigin
-
-    sheet = CalcSheetStub("Viz")
-    cell = sheet.getCellByPosition(3, 2)
-    origin = FormulaOrigin.from_located((sheet, cell, (2, 3)))
-    assert origin.sheet is sheet
-    assert origin.cell is cell
-    assert origin.sheet_name == "Viz"
-    assert origin.row == 2
-    assert origin.col == 3
-
-
-def test_locate_formula_cell_in_doc_finds_on_secondary_sheet() -> None:
-    """locate_formula_cell_in_doc locates formula cell on non-active sheet."""
+def test_locate_formula_origins_finds_on_secondary_sheet() -> None:
+    """locate_formula_origins locates formula cell on non-active sheet."""
 
     sheet1 = CalcSheetStub("Overview")
     sheet2 = CalcSheetStub("Viz_Gallery")
@@ -428,25 +351,9 @@ def test_locate_formula_cell_in_doc_finds_on_secondary_sheet() -> None:
     formula_cell = sheet2.getCellByPosition(3, 6)
     formula_cell.setFormula(f'=PY("{code}")')
 
-    located = locate_formula_cell_in_doc(doc, code)
-    assert located is not None
-    found_sheet, found_cell, coords = located
-    assert found_sheet.getName() == "Viz_Gallery"
-    assert found_cell == formula_cell
-    assert coords == (6, 3)
-
-
-def test_bind_formula_locate_memo_preserves_pyuno_exception_and_resets_memo() -> None:
-    from plugin.calc.python import formula_locator_cache as flc
-    from tests.uno_fakes import PyUnoSimulatedException
-
-    before = flc._LOCATE_MEMO.get()
-    err = PyUnoSimulatedException("addin boom")
-
-    with pytest.raises(PyUnoSimulatedException) as caught:
-        with flc.bind_formula_locate_memo():
-            assert flc._LOCATE_MEMO.get() == {}
-            raise err
-
-    assert caught.value is err
-    assert flc._LOCATE_MEMO.get() is before
+    origins = locate_formula_origins(doc, code)
+    assert len(origins) == 1
+    origin = origins[0]
+    assert origin.sheet is sheet2
+    assert origin.cell == formula_cell
+    assert (origin.sheet_name, origin.row, origin.col) == ("Viz_Gallery", 6, 3)

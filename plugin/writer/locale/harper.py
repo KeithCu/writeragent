@@ -183,6 +183,16 @@ class HarperLockTimeoutError(TimeoutError):
     """Acquiring runtime.lock exceeded the available deadline or budget."""
 
 
+class HarperSuggestionsError(RuntimeError):
+    """The suggestion fetch failed after Harper published its diagnostics."""
+
+    results: list[Any]
+
+    def __init__(self, results: list[Any]) -> None:
+        super().__init__("harper-ls suggestion fetch failed")
+        self.results = results
+
+
 class HarperRuntime:
     """Encapsulates in-process harper-ls client state and concurrency controls.
 
@@ -852,7 +862,13 @@ class HarperLSClient:
             try:
                 self._sync_document(text, version)
                 diagnostics = self._collect_diagnostics(version, deadline)
-                return [{"diagnostic": diag, "suggestions": self._suggestions_for_diagnostic(diag, deadline)} for diag in diagnostics]
+                results: list[Any] = [{"diagnostic": diag, "suggestions": []} for diag in diagnostics]
+                try:
+                    for item in results:
+                        item["suggestions"] = self._suggestions_for_diagnostic(item["diagnostic"], deadline)
+                except Exception as exc:
+                    raise HarperSuggestionsError(results) from exc
+                return results
             except Exception:
                 log.exception("[harper] Exception during linting, closing client")
                 self.close()
@@ -1012,13 +1028,15 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         grammar_obs("harper_try_lint_none", reason="lock_timeout", ensure_submitted=False)
         runtime.note_missed_lint()
         return None
-    except Exception:
+    except Exception as exc:
         # Do not restart harper-ls (Popen) on the linguistic thread: the
         # background ensure below restarts it. Leave the state IDLE; FAILED
         # would start the retry pause and that ensure call would no-op.
         # After _MAX_LINT_FAILURES consecutive failures on the same text, return
         # a give-up marker so the caller caches it in memory only (not saved
         # with the document) and moves on to sentences behind it.
+        # A give-up returns any published errors. Dropping the diagnostics
+        # would leave no underline for this sentence.
         log.exception("[harper] lint failed on ready client; empty aErrors this walk")
         runtime.failed_lints[text] += 1
         gave_up = runtime.failed_lints[text] >= _MAX_LINT_FAILURES
@@ -1028,7 +1046,8 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
         harper_ensure_ready_async(user_config_dir, bcp47)
         if gave_up:
             log.error("[harper] giving up on sentence after %d lint failures (text_len=%d)", runtime.failed_lints[text], len(text))
-            return {"errors": [], "gave_up": True}
+            kept = exc.results if isinstance(exc, HarperSuggestionsError) else []
+            return {**_diagnostics_to_errors(text, kept, normalize_spaces_1to1(text)), "gave_up": True}
         return None
 
     if res is None:

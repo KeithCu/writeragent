@@ -8,8 +8,12 @@ Tables by name, cell names from ``getCellNames()``, direct-parent nesting, the c
 row or column band, ``TableFormulaRefresh`` / ``refresh_table_formulas`` for keeping
 Writer cell formulas current across cell edits and Undo/Redo (skipped when the document
 holds a Word ``TableFormula`` text field, or while Track Changes is recording), and
-repair of formula ranges that would lose an end on an untracked row or column delete, and
-notes when an insert leaves a sum range short of the new band. The table
+repair of formula ranges that would lose an end on an untracked row or column delete,
+``bind_other_table_formulas`` so insert, merge, and split convert other tables' native
+formulas to box pointers (delete does the same conversion inside
+``prepare_formulas_for_band_delete``), a protected-box check of the deleted row itself
+before an untracked row delete, and notes when an insert leaves a sum range short of
+the new band. The table
 tools (``specialized/tables.py``), ``apply_content`` (``apply_document_content.py``), and
 the protection guard (``table_protection.py``) share these.
 """
@@ -30,7 +34,7 @@ from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
 from plugin.framework.uno_context import supports_service
 from plugin.writer.edit_locks import plain_text_blockers
-from plugin.writer.range_copy import writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
+from plugin.writer.range_copy import writer_cell_name, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from plugin.writer.table_nesting import cell_hosted_table_names, table_parent_text
 
@@ -246,6 +250,25 @@ def row_spanning_cells(table: Any, idx: int) -> list[tuple[str, int]]:
         for name in band_cell_names(table, "row", idx)
     ]
     return [(name, span) for name, span in spans if span > 1]
+
+
+def protected_merge_covers_band(table: Any, idx: int) -> bool:
+    """True when a box of row *idx* is protected, including a box covered by a vertical merge.
+
+    ``SwDoc::DeleteRow`` refuses when ``HasProtectedCells`` finds a protected box in the
+    deleted row itself (``sw/source/core/docnode/ndtbl.cxx``,
+    ``sw/source/core/frmedt/tblsel.cxx``). ``getCellNames()`` omits covered boxes, so
+    ``edit_lock`` never sees them; ``getCellByName`` still returns a covered box
+    (``SwXTextTable::getSwCellByName`` -> ``GetTableBox``,
+    ``sw/source/core/unocore/unotbl.cxx``). Protecting after the merge leaves the
+    covered box unprotected (``SwXCell::setPropertyValue`` -> ``ClaimFrameFormat``,
+    ``unotbl.cxx``), and LibreOffice then deletes that row.
+    """
+    n_boxes = len(_column_edges(table)[idx]) - 1
+    for col in range(n_boxes):
+        if table.getCellByName(writer_cell_name(col, idx)).getPropertyValue("IsProtected"):
+            return True
+    return False
 
 
 def _column_span(grid: list[list[_Box]], left: int, right: int) -> int:
@@ -1014,6 +1037,47 @@ def _iter_formulas_referring_to(doc: Any, edited_table: str) -> Any:
             yield table_name, cell_name, cell, formula, True, field
 
 
+def bind_other_table_formulas(doc: Any, edited_table: str) -> bool:
+    """Write other tables' native formulas that refer to *edited_table* back via ``setFormula``.
+
+    ``SwDoc::InsertRow``, ``InsertCol``, ``DeleteRowCol``, ``MergeTable``, and
+    ``SplitTable`` (``sw/source/core/docnode/ndtbl.cxx``) call
+    ``SwitchFormulasToInternalRepresentation`` on the edited table only
+    (``SwTable::UpdateFields(TBL_BOXPTR)``, ``sw/source/core/table/swtable.cxx``).
+    After any table's ``setName``, a formula such as ``sum <Src.B2:B4>`` stays in
+    external box-name form and does not follow the structure change. ``setFormula``
+    converts that cell on its own table (``SwXCell::setFormula``,
+    ``sw/source/core/unocore/unotbl.cxx`` -> ``SwTableBoxFormula::Calc`` ->
+    ``BoxNmToPtr``, ``sw/source/core/attr/cellatr.cxx``) without refreshing fields
+    across the document. ``UpdateTableFields`` on that table also recalculates a
+    Word ``TableFormula`` field in the same table and can turn a currency amount
+    into 0 even with ``FieldAutoUpdate`` off, which is why each caller captures
+    ``WordTotalsZeroGuard`` before the bind. The write runs with Track Changes
+    off: ``setFormula`` recalculates that table, and when the total's shown text
+    is out of date ``ChgTextToNum`` erases it and inserts the new one as a
+    tracked insertion (``sw/source/core/table/swtable.cxx``).
+    Returns True when a formula was written. ``setFormula`` marks fields dirty and
+    Undo does not restore a Word total it turned into 0, so a caller whose edit
+    LibreOffice then refuses still has to report the zeroed totals.
+    """
+    rewritten: list[tuple[str, str, str]] = []
+    for table_name, cell_name, _cell, formula, word_field, _field in _iter_formulas_referring_to(doc, edited_table):
+        if word_field or table_name == edited_table:
+            continue
+        rewritten.append((table_name, cell_name, formula))
+    if rewritten:
+        with record_changes(doc, False):
+            _write_native_formulas(doc, rewritten)
+    return bool(rewritten)
+
+
+def _write_native_formulas(doc: Any, formulas: list[tuple[str, str, str]]) -> None:
+    """``setFormula`` each ``(table_name, cell_name, formula)`` in *formulas*."""
+    tables = text_tables(doc)
+    for table_name, cell_name, formula in formulas:
+        tables.getByName(table_name).getCellByName(cell_name).setFormula(formula)
+
+
 def _recalculate_after_band_change(doc: Any) -> None:
     """Lay out the table and, when ``FieldAutoUpdate`` is on, refresh fields.
 
@@ -1094,9 +1158,7 @@ def prepare_formulas_for_band_delete(
     TableFormula field: only ``Content`` changes, on every field in the cell.
     Native formulas in other tables that refer to *edited_table* are also written
     back via ``setFormula`` even when their text did not change, so LibreOffice
-    converts them to internal box pointers before ``DeleteRowCol`` runs (which
-    only converts *edited_table*'s own formulas in ``SwTable::UpdateFields``,
-    ``sw/source/core/table/swtable.cxx``) without refreshing other tables' fields.
+    converts them to internal box pointers before ``DeleteRowCol`` runs.
     When any formula refers to *edited_table*, an undo action is recorded even
     if no formula text was rewritten so Undo recalculates the table when
     ``FieldAutoUpdate`` is on and the delete marks ``state.deleted``. Surviving
@@ -1137,19 +1199,6 @@ def prepare_formulas_for_band_delete(
             continue
         if new_text == formula:
             if not word_field and table_name != edited_table:
-                # SwDoc::DeleteRowCol (sw/source/core/docnode/ndtbl.cxx) converts only
-                # the edited table's formulas to internal box pointers
-                # (SwTable::UpdateFields(TBL_BOXPTR), sw/source/core/table/swtable.cxx).
-                # A cross-table native formula left in external box-name form (for
-                # instance after any table's setName) would not shrink or shift its
-                # endpoints during the delete. Rewriting it via setFormula calls
-                # UpdateTableFields on its own table (SwXCell::setFormula,
-                # sw/source/core/unocore/unotbl.cxx -> SwTableBoxFormula::Calc ->
-                # BoxNmToPtr, sw/source/core/attr/cellatr.cxx) without refreshing
-                # fields in other tables. UpdateTableFields on that table also
-                # recalculates any Word TableFormula field in that same table,
-                # which can turn a currency amount there into 0 even when
-                # FieldAutoUpdate is off.
                 native_rewrites.append((table_name, cell_name, formula))
                 native_originals.append((table_name, cell_name, formula))
             continue
@@ -1176,9 +1225,7 @@ def prepare_formulas_for_band_delete(
                 _("WriterAgent: Update table formulas"),
                 on_undo=partial(restore_table_formulas, doc, native_originals, state),
             )
-    tables = text_tables(doc)
-    for table_name, cell_name, new_text in native_rewrites:
-        tables.getByName(table_name).getCellByName(cell_name).setFormula(new_text)
+    _write_native_formulas(doc, native_rewrites)
     for field, new_text in word_rewrites:
         field.Content = new_text
     return state

@@ -131,6 +131,7 @@ class MergeOutcome(NamedTuple):
     merged: bool
     hidden_count: int
     hidden_cells: list[str]
+    warnings: tuple[Diagnostic, ...] = ()
 
 
 class _UndoAddedWatch(unohelper.Base, XUndoManagerListener):
@@ -838,6 +839,26 @@ def sort_merged_message(range_str: str, merged_range: str) -> str:
     )
 
 
+def sort_array_message(range_str: str, array_range: str) -> str:
+    """Return the no-op sort message when the range has a multi-cell array formula.
+
+    ``ScDBDocFunc::Sort`` refuses a matrix in the block
+    (``sc/source/ui/docshell/dbdocfun.cxx``) except a 1x1 array
+    (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
+    The matrix check runs before trailing blank rows are clipped, so an array
+    in those rows can still stop the sort. The text therefore reports that no
+    rows moved. Sorting a range without the array is only right when the
+    array's values need not move with the rows, because those cells stay
+    where they are.
+    """
+    return (
+        f"Range {range_str}: no rows moved. The range has an array formula ({array_range}), "
+        "which can stop LibreOffice from sorting; if the rows are not already in order, "
+        "sort a range without the array formula (its cells stay where they are, so only if "
+        "its values need not move with the rows), or clear or move it, then sort again."
+    )
+
+
 def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, CellRect]]:
     """Return ``(name, output rectangle)`` for each pivot on *sheet*.
 
@@ -961,7 +982,13 @@ def _pivot_structure_message(
 
 
 def _pivot_write_warning(sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int) -> Diagnostic | None:
-    """Warn when a write landed in a pivot output; a later refresh overwrites those cells."""
+    """Warn when a write, merge or unmerge landed in a pivot output.
+
+    A later refresh clears the output with ``InsertDeleteFlags::ALL``, which
+    also removes merges (``ScDPObject::Output``, ``sc/source/core/data/dpobject.cxx:897``;
+    ``ScDPOutput::Output``, ``sc/source/core/data/dpoutput.cxx:1202``), then
+    overwrites those cells.
+    """
     hit = _pivot_overlapping_range(sheet, start_col, start_row, end_col, end_row)
     if hit is None:
         return None
@@ -2342,20 +2369,22 @@ class CellManipulator:
             unmerge: When true, split the range instead of merging (center is skipped).
         """
         cell_range = self.bridge.resolve_range_or_address(range_str)
+        addr = cell_range.getRangeAddress()
+        sc, sr, ec, er = int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow)
+        sheet = cell_range.getSpreadsheet()
+        warning = _pivot_write_warning(sheet, sc, sr, ec, er)
+        warnings = (warning,) if warning is not None else ()
         if unmerge:
             # merge(False) splits the range, so unmerge=True passes False.
             cell_range.merge(False)
             log.info("Range %s unmerged.", range_str.upper())
-            return MergeOutcome(True, 0, [])
+            return MergeOutcome(True, 0, [], warnings)
 
-        addr = cell_range.getRangeAddress()
-        sc, sr, ec, er = int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow)
         if sc == ec and sr == er:
             raise CalcError(
                 f"Cannot merge {range_str}: a merge needs at least two cells.",
                 code="INVALID_PARAM",
             )
-        sheet = cell_range.getSpreadsheet()
         occupied = _occupied_cells(sheet, sc, sr, ec, er, skip=[(sc, sr, sc, sr)])
 
         # ScCellRangeObj::merge (sc/source/ui/unoobj/cellsuno.cxx) passes bContents=false
@@ -2385,7 +2414,38 @@ class CellManipulator:
 
         sheet_name = str(sheet.getName())
         hidden_cells = [qualify_a1(sheet_name, format_address(c, r)) for c, r in occupied[:_MAX_REPORTED_CELLS]]
-        return MergeOutcome(True, len(occupied), hidden_cells)
+        return MergeOutcome(True, len(occupied), hidden_cells, warnings)
+
+    def _sort_blocking_array(
+        self,
+        sheet: Any,
+        formulas: Sequence[Sequence[str]],
+        start_col: int,
+        start_row: int,
+    ) -> str | None:
+        """A1 range of the first multi-cell array formula in *formulas*, or None.
+
+        *formulas* is ``getFormulaArray`` of the sort data block, which already
+        skips the header. A 1x1 array does not stop LibreOffice from sorting
+        (``ScColumn::GetBlockMatrixEdges``, ``sc/source/core/data/column.cxx``).
+        """
+        for r_off, row in enumerate(formulas):
+            for c_off, text in enumerate(row):
+                if not text.startswith("{="):
+                    continue
+                block = self._array_block(sheet, start_col + c_off, start_row + r_off)
+                if not block:
+                    continue
+                box = (
+                    int(block.StartColumn),
+                    int(block.StartRow),
+                    int(block.EndColumn),
+                    int(block.EndRow),
+                )
+                if box[0] == box[2] and box[1] == box[3]:
+                    continue
+                return format_range(*box)
+        return None
 
     def plan_sort(self, range_str: str, keys: Sequence[SortKey]) -> SortPlan:
         """Resolve *range_str* and validate *keys* against its width before any sort runs."""
@@ -2473,6 +2533,13 @@ class CellManipulator:
                 log.info("Range %s: no rows moved; range has merged cells in %s.", range_str.upper(), merged_a1)
                 return SortOutcome(
                     sort_merged_message(range_str, qualify_a1(str(sheet.getName()), merged_a1)),
+                    [],
+                )
+            array_a1 = self._sort_blocking_array(sheet, before_formulas, sc, data_top)
+            if array_a1 is not None:
+                log.info("Range %s: no rows moved; range has array formula %s.", range_str.upper(), array_a1)
+                return SortOutcome(
+                    sort_array_message(range_str, qualify_a1(str(sheet.getName()), array_a1)),
                     [],
                 )
             log.info("Range %s: key columns unchanged by the sort (keys=%s); no rows moved.", range_str.upper(), keys)

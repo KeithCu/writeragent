@@ -602,6 +602,28 @@ def test_resolve_range_or_address_apostrophe_sheet_range():
     bobs.getCellRangeByPosition.assert_called_once_with(1, 0, 2, 2)
 
 
+def test_resolve_range_or_address_known_sheet_range_spellings():
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", "v1.2", active="Sheet1")
+    sheet1 = by_name["Sheet1"]
+    bobs = by_name["Bob's list"]
+    dotted = by_name["v1.2"]
+    rng = object()
+    sheet1.getCellRangeByPosition.return_value = rng
+    bobs.getCellRangeByPosition.return_value = rng
+    dotted.getCellRangeByPosition.return_value = rng
+    bridge = CalcBridge(doc)
+    assert bridge.resolve_range_or_address("v1.2.A1:B5") is rng
+    dotted.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("Sheet1.A1:Sheet1.B5") is rng
+    sheet1.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("v1.2.A1:v1.2.B5") is rng
+    dotted.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("Bob's list.A1:Bob's list.B5") is rng
+    bobs.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    with pytest.raises((UnoObjectError, CalcError)):
+        bridge.resolve_range_or_address("Sheet1.A1:v1.2.B5")
+
+
 def test_resolve_sheet_local_name_with_undoubled_apostrophe_prefix():
     doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
     bobs = by_name["Bob's list"]

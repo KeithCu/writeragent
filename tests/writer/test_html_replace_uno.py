@@ -14,7 +14,6 @@ import uno  # noqa: F401
 from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontUnderline import SINGLE
-from com.sun.star.style.CaseMap import SMALLCAPS
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -36,6 +35,8 @@ from plugin.writer.range_copy import shape_name
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
+    apply_own_look,
+    assert_kept_look,
     body_paragraphs,
     body_shape,
     body_structure,
@@ -47,6 +48,7 @@ from tests.writer.doc_builders import (
     reset_body,
     seed_direct_margins,
     seed_three_paras,
+    word_look,
 )
 from tests.writer.roundtrip import roundtrip
 
@@ -1111,6 +1113,21 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
 
+    # 6b. One-paragraph body with AT_PARAGRAPH frame whose own text changes in HTML leaves one updated frame.
+    _seed(body, ("Solo",), "frame", anchor_para=0)
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_box_html = read["content"].replace("Box text", "Box CHANGED")
+    res = apply_tool.execute(tctx, target="search", old_content="Solo", content=edited_box_html)
+    assert res.get("status") == "ok", res
+    assert body.getString().count("Solo") == 1, repr(body.getString())
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",), doc.getTextFrames().getElementNames()
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
+    undo_mgr.undo()
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
+    assert body.getString() == "Solo"
+
     # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
     _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
     sec_cur = body.createTextCursor()
@@ -1127,42 +1144,6 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]
 
 
-_OWN_LOOK = {
-    "CharFontName": "DejaVu Sans",
-    "CharHeight": 15.0,
-    "CharColor": 0xFF0000,
-    "CharHighlight": 0xFFFF00,
-    "CharCaseMap": SMALLCAPS,
-    "CharUnderline": SINGLE,
-    "CharPosture": ITALIC,
-}
-
-
-def _apply_own_look(rng: Any) -> None:
-    for name, value in _OWN_LOOK.items():
-        rng.setPropertyValue(name, value)
-
-
-def _word_look(doc: Any, word: str) -> dict[str, Any]:
-    rng = find_first(doc, word)
-    assert rng is not None, word
-    return {name: rng.getPropertyValue(name) for name in (*_OWN_LOOK, "CharWeight")}
-
-
-def _assert_kept_look(look: dict[str, Any], *, bold: bool, label: str) -> None:
-    assert look["CharFontName"] == "DejaVu Sans", f"{label}: {look}"
-    assert float(look["CharHeight"]) == 15.0, f"{label}: {look}"
-    assert int(look["CharColor"]) == 0xFF0000, f"{label}: {look}"
-    assert int(look["CharHighlight"]) == 0xFFFF00, f"{label}: {look}"
-    assert int(look["CharCaseMap"]) == SMALLCAPS, f"{label}: {look}"
-    assert int(look["CharUnderline"]) == SINGLE, f"{label}: {look}"
-    assert look["CharPosture"] == ITALIC, f"{label}: {look}"
-    if bold:
-        assert float(look["CharWeight"]) >= 150.0, f"{label}: {look}"
-    else:
-        assert float(look["CharWeight"]) == 100.0, f"{label}: {look}"
-
-
 @native_test
 @with_native_doc("writer")
 def test_inline_search_html_replace_keeps_deleted_word_look_uno(ctx: Any, doc: Any) -> None:
@@ -1176,7 +1157,7 @@ def test_inline_search_html_replace_keeps_deleted_word_look_uno(ctx: Any, doc: A
         reset_body(doc, ctx, paragraph)
         rng = find_first(doc, span)
         assert rng is not None, span
-        _apply_own_look(rng)
+        apply_own_look(rng)
         undo_mgr.clear()
 
     # A word that is a run of its own, then the first and last word of a longer run.
@@ -1187,18 +1168,18 @@ def test_inline_search_html_replace_keeps_deleted_word_look_uno(ctx: Any, doc: A
     ):
         label = f"{span}/{word}"
         _seed(paragraph, span)
-        before_amount = _word_look(doc, "Amount")
+        before_amount = word_look(doc, "Amount")
         res = tool.execute(tctx, target="search", old_content=word, content=f"<b>{word}</b>")
         assert res.get("status") == "ok", f"{label}: {res}"
         assert text.getString() == paragraph, f"{label}: {text.getString()!r}"
-        _assert_kept_look(_word_look(doc, word), bold=True, label=label)
-        after_amount = _word_look(doc, "Amount")
+        assert_kept_look(word_look(doc, word), bold=True, label=label)
+        after_amount = word_look(doc, "Amount")
         assert after_amount["CharWeight"] == before_amount["CharWeight"], f"{label}: {after_amount}"
         assert int(after_amount["CharColor"]) == int(before_amount["CharColor"]), f"{label}: {after_amount}"
         assert int(after_amount["CharUnderline"]) == int(before_amount["CharUnderline"]), f"{label}: {after_amount}"
         undo_mgr.undo()
         assert text.getString() == paragraph, f"{label} undo: {text.getString()!r}"
-        _assert_kept_look(_word_look(doc, word), bold=False, label=f"{label} undo")
+        assert_kept_look(word_look(doc, word), bold=False, label=f"{label} undo")
 
 
 @native_test
@@ -1215,7 +1196,7 @@ def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: An
     two.setPropertyValue("CharColor", 0xFF0000)
     res = tool.execute(tctx, target="search", old_content="<b>two</b>", content="<i>two</i>")
     assert res.get("status") == "ok", res
-    look = _word_look(doc, "two")
+    look = word_look(doc, "two")
     assert look["CharPosture"] == ITALIC, look
     assert float(look["CharWeight"]) == 100.0, look
     assert int(look["CharColor"]) == 0xFF0000, look

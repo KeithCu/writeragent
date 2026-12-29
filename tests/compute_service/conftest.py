@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import socket
+import time
 from typing import Any
 
 import pytest
@@ -17,6 +19,16 @@ from compute_service.worker_base import BaseProcessWorker
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.managed_subprocess import ManagedSubprocess
 from plugin.framework.warm_child import Child
+
+
+def wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """Poll *predicate* until it is true, or raise if *timeout* seconds pass."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not reached")
 
 
 def get_free_port() -> int:

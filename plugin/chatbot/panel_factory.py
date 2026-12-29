@@ -176,7 +176,7 @@ from plugin.framework.i18n import _
 from plugin.framework.model_lru import sanitize_model_combobox_value
 from plugin.framework.errors import UnoObjectError, best_effort, suppress_disposed
 from plugin.framework.prompts import get_chat_system_prompt_for_document
-from plugin.doc.udprops import get_document_property, set_document_property
+from plugin.doc.udprops import get_document_property, keep_unmodified, set_document_property
 
 # Explicit name: LibreOffice loads this file as a UNO component, so __name__
 # is not under plugin.* and records would miss the debug log handler.
@@ -1085,37 +1085,43 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
         plan = plan_session_id(stored_id, stored_url, url, str(uuid.uuid4()))
 
-        if plan.fork_from is not None:
-            old_session_id = plan.fork_from
-            fork_to = plan.session_id
-            session_id = old_session_id
-            log.info("Document URL changed from %s to %s. Regenerating session ID for copy isolation.", stored_url, url)
-            try:
-                from plugin.chatbot.history_db import fork_doc_chat_history
+        # Session-id and URL writes mark a clean document modified. Restore
+        # isModified when the file started clean, matching Calc open. The
+        # stamps reach disk only when the user saves. A saved file with no
+        # stored id gets the same id on the next open because the id is the
+        # hash of its URL.
+        with keep_unmodified(model):
+            if plan.fork_from is not None:
+                old_session_id = plan.fork_from
+                fork_to = plan.session_id
+                session_id = old_session_id
+                log.info("Document URL changed from %s to %s. Regenerating session ID for copy isolation.", stored_url, url)
+                try:
+                    from plugin.chatbot.history_db import fork_doc_chat_history
 
-                fork_doc_chat_history(old_session_id, fork_to)
-                fork_doc_chat_history(old_session_id + "_web", fork_to + "_web")
+                    fork_doc_chat_history(old_session_id, fork_to)
+                    fork_doc_chat_history(old_session_id + "_web", fork_to + "_web")
+                    if model:
+                        set_document_property(model, "WriterAgentSessionID", fork_to)
+                    # Id write succeeded, or there is no model to stamp.
+                    # Memory matches the document from here on. A URL write
+                    # failure is an exception inside this try: the new id is
+                    # already assigned and URL write does not finish. If the
+                    # document was saved, the next open hits fork_to ==
+                    # session_id and writes WriterAgentSessionURL. A failure
+                    # before this line keeps the old id and retries the fork.
+                    session_id = fork_to
+                    if model and url:
+                        set_document_property(model, "WriterAgentSessionURL", url)
+                except Exception:
+                    log.exception("Failed to copy chat history from %s to %s", old_session_id, fork_to)
+            else:
+                session_id = plan.session_id
                 if model:
-                    set_document_property(model, "WriterAgentSessionID", fork_to)
-                # Id write succeeded, or there is no model to stamp.
-                # Memory matches the document from here on. A URL write
-                # failure is an exception inside this try: the new id is
-                # already assigned and URL write does not finish; the next
-                # open hits fork_to == session_id and writes
-                # WriterAgentSessionURL. A failure before this line keeps
-                # the old id and retries the fork.
-                session_id = fork_to
-                if model and url:
-                    set_document_property(model, "WriterAgentSessionURL", url)
-            except Exception:
-                log.exception("Failed to copy chat history from %s to %s", old_session_id, fork_to)
-        else:
-            session_id = plan.session_id
-            if model:
-                if not stored_id:
-                    set_document_property(model, "WriterAgentSessionID", session_id)
-                if plan.stamp_url and url:
-                    set_document_property(model, "WriterAgentSessionURL", url)
+                    if not stored_id:
+                        set_document_property(model, "WriterAgentSessionID", session_id)
+                    if plan.stamp_url and url:
+                        set_document_property(model, "WriterAgentSessionURL", url)
 
         self.doc_session = ChatSession(system_prompt, session_id=session_id)
         self.web_session = ChatSession("Observe: Always use the web_search tool to answer questions.", session_id=session_id + "_web")

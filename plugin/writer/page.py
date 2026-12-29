@@ -731,7 +731,7 @@ def _unused_page_style_note(doc: Any, style_name: str) -> str | None:
     return "No page uses page style '%s', so nothing shows. Page styles in use: %s." % (style_name, used)
 
 
-def _attach_unused_page_style_note(doc: Any, style_name: str, result: dict[str, Any]) -> bool:
+def attach_unused_page_style_note(doc: Any, style_name: str, result: dict[str, Any]) -> bool:
     """Put the unused-style note on *result* when no page uses *style_name*. True when it did."""
     unused = uno_read(lambda: _unused_page_style_note(doc, style_name), None)
     if unused:
@@ -898,11 +898,16 @@ def get_page_style_properties(doc: Any, style_name: str = "Standard") -> dict[st
     return {"status": "ok", "properties": props}
 
 
+# Shared omit-style sentence for page tools and header/footer image_insert.
+OMITTED_PAGE_STYLE_DESCRIPTION = (
+    "Omit to use Standard when a page uses it, otherwise the style of the first page."
+)
+
 _STYLE_PROPERTY = {
     "type": "string",
     "description": (
         "The name of the page style (see style_list(family='PageStyles')). "
-        "Omit to use Standard when a page uses it, otherwise the style of the first page."
+        + OMITTED_PAGE_STYLE_DESCRIPTION
     ),
 }
 
@@ -1242,7 +1247,7 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
             "is_on": is_on,
             "format": "html",
         }
-        _attach_unused_page_style_note(ctx.doc, style_name, result)
+        attach_unused_page_style_note(ctx.doc, style_name, result)
         if text_obj is not None:
             # Extras only; an unreadable walk reports no fields or images rather than failing the read.
             scan = uno_read(lambda: _scan_region_content(ctx.doc, text_obj), _empty_scan())
@@ -1421,7 +1426,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                         }
                     ],
                 )
-            if not _attach_unused_page_style_note(ctx.doc, style_name, res):
+            if not attach_unused_page_style_note(ctx.doc, style_name, res):
                 others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
                 if others:
                     res["note"] = (
@@ -1755,7 +1760,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                 "The %s is off on page style '%s'. Turn it on before replacing text."
                 % (region, style_name)
             )
-            _attach_unused_page_style_note(ctx.doc, style_name, region_off)
+            attach_unused_page_style_note(ctx.doc, style_name, region_off)
             return region_off
         text_obj = uno_read(lambda: style.getPropertyValue(text_prop), None)
         if text_obj is None:
@@ -1774,7 +1779,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             ctx, style_name, region, text_obj, old_content, new_text, occurrence, all_matches, cs, hits, notes
         )
         res.update(MatchMode(cs, False).result_fields())
-        _attach_unused_page_style_note(ctx.doc, style_name, res)
+        attach_unused_page_style_note(ctx.doc, style_name, res)
         return res
 
     def _replace_in_region_text(

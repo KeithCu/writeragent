@@ -53,7 +53,7 @@ from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
 from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
-from plugin.writer.record_changes import redline_kinds_covering, redline_spans
+from plugin.writer.record_changes import has_redline_overlapping, is_recording_changes, redline_kinds_covering, redline_spans
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
@@ -1046,32 +1046,77 @@ def _replace_text_box_text_keeping_objects(tb_frame: Any, text: str) -> None:
     old.setString("")
 
 
-def _apply_run_character_properties(shape: Any, char_props: dict[str, Any]) -> None:
-    """Apply the character properties in *char_props* to existing runs in *shape*.
+# shape_upsert character-format parameters and the UNO names they write.
+_CHAR_KWARG_UNO = (
+    ("text_color", "CharColor"),
+    ("font_size", "CharHeight"),
+    ("font_name", "CharFontName"),
+    ("bold", "CharWeight"),
+    ("italic", "CharPosture"),
+)
+
+
+def _requested_character_uno_names(kwargs: dict[str, Any]) -> list[str]:
+    """UNO ``Char*`` names for the character formats requested in *kwargs*."""
+    names: list[str] = []
+    for key, uno_name in _CHAR_KWARG_UNO:
+        if key == "text_color":
+            requested = kwargs.get("text_color") not in (None, "")
+        elif key in ("font_size", "font_name"):
+            requested = bool(kwargs.get(key))
+        else:
+            requested = kwargs.get(key) is not None
+        if requested:
+            names.append(uno_name)
+    return names
+
+
+def _apply_run_character_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
+    """Apply the character formats requested in *kwargs* to existing runs in *shape*.
 
     Setting a character property on an ``SvxShape`` updates only paragraph attributes
     (``svx/source/sdr/properties/textproperties.cxx:TextProperties::ItemSetChanged``),
     so runs with their own formatting (``<a:rPr>`` from ``.pptx``) keep it unless the
     write is repeated over them. Colour writes also clear the theme link.
-    Empty shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
+    Empty drawing shapes are skipped so creating a cursor does not clear ``IsEmptyPresObj``.
+    A Writer text frame reports each ``Char*`` name that failed on any paragraph, and an
+    empty frame reports the requested names as not applied.
     """
     # A Writer shape with TextBox=True keeps its text in an attached Writer TextFrame,
     # where a cursor write acts as a normal Writer edit that changes runs and records
     # a Format redline under the user's author while shape_upsert reports tracked=False.
     # Skip those shapes so Writer text-box runs stay unchanged.
-    if shape_is_text_box(shape) or not shape_has_text(shape) or not shape.getString():
-        return
+    if shape_is_text_box(shape) or not shape_has_text(shape):
+        return []
+    is_text_frame = _is_writer_text_frame(shape)
+    if not shape.getString():
+        # An empty drawing shape has no runs to restyle. The tool formats existing
+        # text only, so an empty frame reports the requested format as not applied.
+        return _requested_character_uno_names(kwargs) if is_text_frame else []
+    char_props = {
+        "font_name": kwargs.get("font_name"),
+        "font_size_pt": kwargs.get("font_size"),
+        "bold": kwargs.get("bold"),
+        "italic": kwargs.get("italic"),
+        "color": kwargs.get("text_color"),
+    }
     if shape.getShapeType() == "FrameShape":
         # A start-to-end cursor on a Writer frame spans any table inside it and restyles
         # its cells too, so walk only the frame's top-level paragraphs.
+        failed: list[str] = []
+        seen: set[str] = set()
         for el in iter_elements(shape.createEnumeration()):
             if supports_service(el, "com.sun.star.text.Paragraph"):
-                apply_character_properties(el, **char_props)
-        return
+                for prop_name, ok in apply_character_properties(el, **char_props).items():
+                    if not ok and prop_name not in seen:
+                        seen.add(prop_name)
+                        failed.append(prop_name)
+        return failed if is_text_frame else []
     cursor = shape.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
     apply_character_properties(cursor, **char_props)
+    return []
 
 
 def _apply_shape_properties(
@@ -1238,13 +1283,7 @@ def _apply_shape_properties(
                 _try(failed_props, param, lambda p=prefix, m=str(marker): _set_arrowhead(shape, p, m))
 
     # Character properties (font, size, color, bold, italic)
-    if (
-        kwargs.get("text_color") not in (None, "")
-        or kwargs.get("font_size")
-        or kwargs.get("font_name")
-        or kwargs.get("bold") is not None
-        or kwargs.get("italic") is not None
-    ):
+    if _requested_character_uno_names(kwargs):
 
         def _apply_text_properties() -> None:
             char_props = {
@@ -1254,10 +1293,13 @@ def _apply_shape_properties(
                 "italic": kwargs.get("italic"),
                 "color": kwargs.get("text_color"),
             }
-            for prop_name, ok in apply_character_properties(shape, **char_props).items():
-                if not ok:
-                    failed_props.append(prop_name)
-            _apply_run_character_properties(shape, char_props)
+            # A Writer TextFrame has no Char* properties (GetFramePropertyMap,
+            # sw/source/core/unocore/unomap1.cxx:786-819); the write belongs on its paragraphs.
+            if not _is_writer_text_frame(shape):
+                for prop_name, ok in apply_character_properties(shape, **char_props).items():
+                    if not ok:
+                        failed_props.append(prop_name)
+            failed_props.extend(_apply_run_character_properties(shape, kwargs))
 
         _try(failed_props, "text_properties", _apply_text_properties)
 
@@ -1338,6 +1380,9 @@ _UNTRACKED_SHAPE_INSERT_WARNING = N_(
 )
 _SHAPE_EDIT_UNTRACKED_WARNING = N_(
     "This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell the user."
+)
+_TEXT_FRAME_MIXED_UNTRACKED_WARNING = N_(
+    "This text frame's other properties were changed directly and are not tracked (Ctrl+Z undoes them). Tell the user."
 )
 _SHAPE_DELETE_UNTRACKED_WARNING = N_(
     "This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell the user."
@@ -2015,7 +2060,7 @@ def _run_upsert_shape(
         shape_type = shape.getShapeType()
         is_line = _is_line_shape_type(shape_type)
         writer = is_writer(ctx.doc)
-        is_text_frame = shape_type == "FrameShape" and _is_writer_text_frame(shape)
+        is_text_frame = _is_writer_text_frame(shape)
 
         if (has_pos or has_size or kwargs.get("rotation_angle") is not None) and shape_type == "FrameShape":
             # SwXFrame::getPosition throws "position cannot be determined with this method"
@@ -2194,7 +2239,16 @@ def _run_upsert_shape(
         if _outside_page(page, shape):
             result["warnings"] = result.get("warnings", []) + [_OUTSIDE_PAGE_WARNING]
 
-        flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
+        if _text_frame_edit_was_recorded(ctx.doc, shape, kwargs, is_text_frame, failed_props):
+            flag_tracked(result)
+            # Fill, line, name and z on a text frame are applied directly even while the
+            # text write is recorded, so a mixed call keeps tracked: True and still warns.
+            if _text_frame_applied_non_text_property(
+                kwargs, failed_props, name_changed=bool(new_name and new_name != old_name)
+            ):
+                flag_untracked(result, ctx.doc, _(_TEXT_FRAME_MIXED_UNTRACKED_WARNING))
+        else:
+            flag_untracked(result, ctx.doc, _(_SHAPE_EDIT_UNTRACKED_WARNING))
         return result
 
     # validate() rejects other actions; keep execute returning dict[str, Any] for ToolBase.execute.
@@ -3088,6 +3142,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
+        any_tracked = False
+        any_untracked = False
         # One page walk for the batch; a per-item walk makes the batch quadratic.
         taken_names = set(page_shape_names(page))
 
@@ -3149,6 +3205,10 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                             warnings.append(w)
                     if res.get("warning") and res["warning"] not in warnings:
                         warnings.append(res["warning"])
+                    if res.get("tracked") is True:
+                        any_tracked = True
+                    elif res.get("tracked") is False:
+                        any_untracked = True
 
             writer = is_writer(ctx.doc)
             if writer:
@@ -3178,7 +3238,16 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
             out["warnings"] = warnings
-        flag_untracked(out, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+        # Each item already decided tracked from what LibreOffice recorded; the batch
+        # only combines those results. A mixed item's warning is already in warnings.
+        if any_tracked:
+            flag_tracked(out)
+        if any_untracked:
+            flag_untracked(
+                out,
+                ctx.doc,
+                _(_UNTRACKED_SHAPE_INSERT_WARNING if created_shapes else _SHAPE_EDIT_UNTRACKED_WARNING),
+            )
         return out
 
 
@@ -3187,7 +3256,82 @@ def _is_writer_graphic(shape: Any) -> bool:
 
 
 def _is_writer_text_frame(shape: Any) -> bool:
-    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False))
+    # Writer frames, pictures and embedded objects all report FrameShape, and the
+    # service tells a text frame apart.
+    return shape.getShapeType() == "FrameShape" and bool(
+        uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False)
+    )
+
+
+_TEXT_FRAME_TEXT_EDIT_KEYS = frozenset({"text", "text_color", "font_size", "font_name", "bold", "italic"})
+# Keys that identify the shape or only modify another parameter, so they are not
+# themselves an untracked text-frame change. ``gradient_angle`` does nothing without
+# a ``gradient`` that applied, and ``rotation_origin`` does nothing without
+# ``rotation_angle``, which a text frame refuses.
+_TEXT_FRAME_NON_EDIT_KEYS = frozenset(
+    {"action", "page", "index", "shape_type", "origin", "closed", "gradient_angle", "rotation_origin"}
+)
+
+
+def _text_frame_text_edit_applied(kwargs: dict[str, Any], failed_props: list[str]) -> bool:
+    """True when this call applied at least one requested text or character property."""
+    failed = set(failed_props)
+    if "text" in kwargs and "text" not in failed:
+        return True
+    requested = _requested_character_uno_names(kwargs)
+    if not requested or "text_properties" in failed:
+        return False
+    return any(name not in failed for name in requested)
+
+
+def _text_frame_applied_non_text_property(
+    kwargs: dict[str, Any], failed_props: list[str], *, name_changed: bool
+) -> bool:
+    """True when this text-frame edit applied a property Writer does not record.
+
+    Identification keys and parameters that only modify another one are not edits.
+    ``name`` counts only when it really changed. A parameter in *failed_props* did
+    not change the frame.
+    """
+    failed = set(failed_props)
+    for key, value in kwargs.items():
+        if key in _TEXT_FRAME_NON_EDIT_KEYS or key in _TEXT_FRAME_TEXT_EDIT_KEYS:
+            continue
+        if key == "name" and not name_changed:
+            continue
+        if key in failed or value in (None, ""):
+            continue
+        return True
+    return False
+
+
+def _text_frame_edit_was_recorded(
+    doc: Any,
+    shape: Any,
+    kwargs: dict[str, Any],
+    is_text_frame: bool,
+    failed_props: list[str],
+) -> bool:
+    """True when this text-frame edit left a tracked change on the frame's text.
+
+    Writer records Insert/Delete for a text replace and a Format redline for character
+    formatting, but only while the document is recording. Review mode Record/Wait with
+    ``RecordChanges`` off records nothing here, because ``shape_upsert`` opens no review
+    session. A later format can fold into an existing redline without raising the
+    redline count, so the report follows overlap on the frame text. Fill and name writes
+    record nothing, even when the frame already holds redlines from an earlier edit.
+    """
+    if not (
+        is_text_frame
+        and is_recording_changes(doc)
+        and _text_frame_text_edit_applied(kwargs, failed_props)
+    ):
+        return False
+    text = shape.getText()
+    cursor = text.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    return has_redline_overlapping(doc, cursor)
 
 
 def _is_writer_embedded(shape: Any) -> bool:

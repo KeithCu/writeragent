@@ -38,7 +38,6 @@ def assert_lane_callback_safe(cb: Callable[[str], None], text: str) -> None:
         patch.object(llm_lanes_mod, "_LLM_REQUEST_LOCK", spy_lock),
         patch("plugin.framework.llm_lanes.llm_request_lane", real_llm_request_lane),
         patch("plugin.chatbot.tool_loop.llm_request_lane", real_llm_request_lane),
-        patch("plugin.chatbot.send_handlers.llm_request_lane", real_llm_request_lane),
     ):
         cb(text)
 

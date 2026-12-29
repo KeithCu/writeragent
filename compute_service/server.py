@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import dataclass
 from functools import partial
 import hmac
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -752,11 +753,55 @@ def _admit_vision(
     return _admit_parts(environ, settings, start_response, route)
 
 
+class _PermitGate(Protocol):
+    """Acquire/release surface shared by the production gate and test overrides."""
+
+    def acquire(self, *, timeout: float | None = None) -> bool: ...
+    def release(self) -> None: ...
+
+
+class _ArrivalOrderSemaphore:
+    """Hand permits to waiters in the order they called ``acquire``.
+
+    ``threading.Semaphore`` lets a later caller take a permit while an earlier
+    waiter is still blocked, so a storm can 503 a cell that arrived first.
+    """
+
+    def __init__(self, value: int) -> None:
+        self._lock: threading.Lock = threading.Lock()
+        self._value: int = value
+        self._waiters: deque[threading.Event] = deque()
+
+    def acquire(self, *, timeout: float | None = None) -> bool:
+        with self._lock:
+            if self._value > 0:  # a free permit means nobody is waiting
+                self._value -= 1
+                return True
+            if timeout == 0:
+                return False
+            ev = threading.Event()
+            self._waiters.append(ev)
+        if ev.wait(timeout):
+            return True
+        with self._lock:
+            if ev.is_set():  # the permit was handed over just as the wait timed out
+                return True
+            self._waiters.remove(ev)
+            return False
+
+    def release(self) -> None:
+        with self._lock:
+            if self._waiters:
+                self._waiters.popleft().set()
+            else:
+                self._value += 1
+
+
 def _gated(
     environ: dict[str, Any],
     start_response: Any,
     settings: ComputeSettings,
-    semaphore: threading.Semaphore,
+    semaphore: _PermitGate,
     route: _Route,
 ) -> list[bytes]:
     """Execute route.handle guarded by auth, concurrency permit, try/finally, and 500 fallback.
@@ -1028,8 +1073,8 @@ def create_wsgi_app(
     *,
     execute_fn: ExecuteFn | None = None,
     reset_fn: ResetFn | None = None,
-    semaphore: threading.Semaphore | None = None,
-    poll_semaphore: threading.Semaphore | None = None,
+    semaphore: _PermitGate | None = None,
+    poll_semaphore: _PermitGate | None = None,
     mirror: GeometricSessionManager | None = None,
 ) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).
@@ -1050,8 +1095,8 @@ def create_wsgi_app(
     listener before the permit. ``semaphore`` and ``poll_semaphore`` override
     the gates in tests.
     """
-    permits = semaphore if semaphore is not None else threading.Semaphore(admission_permits(settings))
-    poll_permits = poll_semaphore if poll_semaphore is not None else threading.Semaphore(results_poll_permits(settings))
+    permits: _PermitGate = semaphore if semaphore is not None else _ArrivalOrderSemaphore(admission_permits(settings))
+    poll_permits: _PermitGate = poll_semaphore if poll_semaphore is not None else _ArrivalOrderSemaphore(results_poll_permits(settings))
     mirror_lock = threading.Lock()
     resolved_mirror: GeometricSessionManager | None = mirror
 

@@ -27,6 +27,11 @@ Normalisations (and nothing else):
 - Autostyle names (``P1``, ``T1``) are omitted, and automatic numbering style names not present in
   the document's ``NumberingStyles`` family (other than ``"Outline"``) are normalised to ``"<auto>"``.
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
+- A ``ContentControl`` is recorded with a start marker, its inner portions, and an end marker.
+  Without the end marker, text at the end of the control reads the same inside and outside.
+  LibreOffice leaves the outer portion's string empty and puts those inner runs in a child
+  enumeration (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx:818-846``;
+  ``SwXContentControl::createEnumeration``, ``unocontentcontrol.cxx:1393``).
 - ``uno.Enum`` and ``uno.Char`` values are compared by ``.value``; UNO structs are flattened to
   tuples; ``NaN`` is normalised so equal ``NaN`` cell values compare equal.
 - Regenerated annotation ``Name``/``ParentName`` ids are omitted in favour of resolving each reply's
@@ -962,10 +967,10 @@ class _SnapshotState:
     lists: dict[str, int] = field(default_factory=dict)
 
 
-def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
+def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]:
+    """Runs of one paragraph or content-control portion enumeration."""
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
-    portions = para.createEnumeration()
     while enum_has_more(portions):
         portion = portions.nextElement()
         kind = portion.getPropertyValue("TextPortionType")
@@ -995,6 +1000,13 @@ def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
                 bool(_get(field, "ParentName")),
                 bool(_get(field, "Resolved")),
             ))
+        elif kind == "ContentControl":
+            # Start marker: unwrapping the control is still a snapshot change. Inner runs
+            # follow, because LibreOffice leaves the outer portion's string empty.
+            runs.append((kind, "", True, None))
+            runs.extend(_collect_runs(portion.getPropertyValue("ContentControl").createEnumeration(), state))
+            # End marker: without it, text at the end of the control reads the same inside and outside.
+            runs.append((kind, "", False, None))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
         elif text := portion.getString():
@@ -1005,6 +1017,11 @@ def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
                 runs[-1] = ("text", look, runs[-1][2] + text)
             else:
                 runs.append(("text", look, text))
+    return runs
+
+
+def _paragraph(para: Any, state: _SnapshotState) -> dict[str, Any]:
+    runs = _collect_runs(para.createEnumeration(), state)
 
     (*values, list_id), section = _read_paragraph(para, state.include_direct)
 
