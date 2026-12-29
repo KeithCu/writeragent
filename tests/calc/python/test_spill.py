@@ -2071,8 +2071,6 @@ def test_cleanup_orphans_shrinks_record_on_negative_delta_with_changed_values(
 
 
 def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
-    from plugin.tests.testing_utils import CalcSheetStub
-
     def _make_block(rows: int, cols: int) -> tuple[Any, _spill.SpillRecord]:
         sheet = CalcSheetStub("Sheet1")
         sheet.getCellByPosition(0, 0).setFormula('=PY("x")')
@@ -2134,23 +2132,24 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
     sheet.getCellByPosition(0, 3).clearContents()
     sheet.getCellByPosition(0, 4).setFormula("=A1*4")
     orig_range = sheet.getCellRangeByPosition
+    tail_reads: list[int] = []
 
-    def _forbid_tail_values(c1: int, r1: int, c2: int, r2: int) -> Any:
+    def _record_tail_reads(c1: int, r1: int, c2: int, r2: int) -> Any:
         rng = orig_range(c1, r1, c2, r2)
         if r2 >= 4:
-            def _boom() -> Any:
-                raise AssertionError("getDataArray must not run on a shifted tail holding a user formula")
+            def _read_tail() -> tuple[tuple[float, ...], ...]:
+                tail_reads.append(r2)
+                return ((40.0,),)
 
-            rng.getDataArray = _boom
+            rng.getDataArray = _read_tail
         return rng
 
-    sheet.getCellRangeByPosition = _forbid_tail_values
+    sheet.getCellRangeByPosition = _record_tail_reads
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+    assert tail_reads == []
 
 
 def test_cleanup_orphans_grows_record_on_insert_inside_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    from plugin.tests.testing_utils import CalcSheetStub
-
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     monkeypatch.setattr(_spill, "save_spill_registry_for_doc", lambda _d, _st: None)
     sheet = CalcSheetStub("Sheet1")

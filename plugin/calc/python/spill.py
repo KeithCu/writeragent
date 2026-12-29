@@ -156,8 +156,10 @@ def _neighbour_coords(row: int, col: int, rows: int, cols: int) -> list[tuple[in
 
 
 def _rect_values(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[Any, ...] | None:
-    """Snapshot current cell values beside the origin. Call only outside =PY() interpretation,
-    because reading values can interpret a formula in the rectangle that depends on the =PY() cell.
+    """Snapshot current cell values beside the origin. Call only outside =PY() interpretation, or
+    after ``_user_formula_in_rect`` found no user formula in the rectangle (as ``_owned_rect``
+    does), because reading values can interpret a formula in the rectangle that depends on the
+    =PY() cell.
     """
     # The origin is excluded so reading it never triggers interpretation of the =PY() cell.
     coords = _neighbour_coords(row, col, rows, cols)
@@ -252,6 +254,8 @@ def _inserted_axis_fits(
     Checks that row 0 (or col 0) beside the origin is unchanged, an unchanged prefix ends before
     the edge of the old rectangle, the ``ins_count`` inserted rows (or columns) are empty, and
     the remaining snapshot cells stand ``ins_count`` further down (or right) with no user formulas.
+    Because the check compares values, a cleared spill cell plus an equal user value directly after
+    the block with a matching used-area growth in the same debounce window is read as an insert.
     """
     rows, cols = len(old_grid), len(old_grid[0])
     old_seq = old_grid if vertical else [list(r) for r in zip(*old_grid, strict=True)]
@@ -299,7 +303,8 @@ def _surviving_shape(
     record: SpillRecord,
     delta: tuple[int, int] | None,
 ) -> tuple[int, int]:
-    """Return the ``(rows, cols)`` of ``record`` that still belong to it after ``delta``.
+    """Return the ``(rows, cols)`` ``record`` owns after ``delta``: smaller after a delete inside
+    the block, larger after an insert inside it, else unchanged.
 
     A negative used-area delta may shrink the rectangle when a row or column delete pulls user
     cells in. A positive delta on one axis may grow it when rows or columns were inserted inside
