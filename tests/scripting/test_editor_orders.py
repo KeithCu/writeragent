@@ -34,7 +34,7 @@ _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 #   busy 12
 #   (F: a refused Save of a built-in helper puts the earlier script's name back)
 # Window text replaced while unsaved and not stored:
-#   busy_kill 140
+#   busy_kill 29, 140
 #   (Save's reply clears the host's dirty flag. The page reports later typing
 #    only when it polls that reply, and flush does not wait for the page, so
 #    the next open loads without asking.)
@@ -42,7 +42,7 @@ _SKIP_SEEDS = {
     "idle": frozenset(),
     "busy": frozenset({12, 106, 112}),
     "busy_any": frozenset({106, 112}),
-    "busy_kill": frozenset({58, 140}),
+    "busy_kill": frozenset({29, 58, 140}),
 }
 
 

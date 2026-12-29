@@ -555,7 +555,7 @@ def _cell_editor_load_fields(
     return fields
 
 
-def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
+def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> bool:
     on_save = CellEditorSave(
         doc,
         cell,
@@ -598,7 +598,7 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
 
     load_msg["_refresh"] = _refresh_cell_load
     # launch_monaco_editor confirms or flushes every unsaved buffer (calc cell, Run Script, init script, LaTeX) before this load replaces the window.
-    launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
+    return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
 
 
 def open_python_cell_editor(ctx: Any) -> None:
@@ -620,30 +620,50 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         return
     doc, cell = resolved
 
-    # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
-    try:
-        initial_code, parsed_parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
-    except Exception:
-        _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
-        if failed_parts is None or not failed_parts.code_is_ref:
-            raise
-        log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
-        msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(failed_parts.code))
+    def _load_for_editor() -> tuple[str, PyFormula | None, Any | None, str | None] | None:
+        # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
+        try:
+            return load_python_cell_editor(doc, cell)
+        except Exception:
+            _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+            if failed_parts is None or not failed_parts.code_is_ref:
+                raise
+            log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
+            msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(failed_parts.code))
+            return None
+
+    loaded = _load_for_editor()
+    if loaded is None:
         return
+    initial_code, parsed_parts, code_cell, code_ref = loaded
 
     log.info("python_editor: initial_code len=%s parsed=%s follow=%s", len(initial_code), parsed_parts is not None, code_ref)
 
     exe, monaco_available = monaco_editor_available()
-    if not monaco_available or exe is None:
-        # Lazy: cell_editor_ui imports this module at its top.
-        from plugin.calc.python.cell_editor_ui import show_native_python_cell_editor
-
-        log.info("python_editor: editor unavailable; opening native cell editor")
-        opened, detail = show_native_python_cell_editor(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
-        if opened:
+    if monaco_available and exe is not None:
+        if _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref):
             return
-        msg = detail or _("Could not open the built-in Python cell editor.")
-        msgbox(ctx, product_display_name(ctx), msg)
-        return
+        log.info("python_editor: web editor failed to start; opening native cell editor")
+        # Closed Calc documents keep answering cell reads with empty values; getURL raises.
+        try:
+            doc.getURL()
+        except Exception as exc:
+            if not is_disposal(exc):
+                raise
+            msgbox(ctx, product_display_name(ctx), _("The document was closed."))
+            return
+        # The wait and the error box can last a while, and the sheet stays editable.
+        loaded = _load_for_editor()
+        if loaded is None:
+            return
+        initial_code, parsed_parts, code_cell, code_ref = loaded
 
-    _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref)
+    # Lazy: cell_editor_ui imports this module at its top.
+    from plugin.calc.python.cell_editor_ui import show_native_python_cell_editor
+
+    log.info("python_editor: opening native cell editor")
+    opened, detail = show_native_python_cell_editor(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    if opened:
+        return
+    msg = detail or _("Could not open the built-in Python cell editor.")
+    msgbox(ctx, product_display_name(ctx), msg)

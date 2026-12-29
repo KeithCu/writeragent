@@ -401,6 +401,7 @@ def update_dialog_xlb(library_dir, dialog_names, tpl_path=None):
         "MsgBoxWithCopyDialog",
         "PythonTestProgressDialog",
         "NewScriptDialog",
+        "InitScriptDialog",
     ]
     if os.path.isfile(tpl_path):
         with open(tpl_path, encoding="utf-8") as f:

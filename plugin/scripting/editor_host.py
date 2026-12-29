@@ -66,7 +66,6 @@ from plugin.scripting.document_scripts import (
 from plugin.scripting.editor_errors import (
     exception_traceback,
     failure_detail,
-    failure_message,
 )
 from plugin.scripting.editor_ipc import (
     PARENT_TO_CHILD_TYPES,
@@ -1179,6 +1178,23 @@ class PersistentEditor:
 
 
 _PERSISTENT_EDITOR = PersistentEditor()
+# After a failed window start, skip the web editor until restart or an editor/venv setting change.
+# Without this, every later edit repeats the wait of up to 45 s and the error box.
+_WEB_EDITOR_START_FAILED = False
+# Bumped when those settings change, so a start that was already waiting cannot
+# put the skip flag back after the user picked a new venv or editor.
+_WEB_EDITOR_START_GEN = 0
+
+
+def _mark_web_editor_start_failed() -> None:
+    global _WEB_EDITOR_START_FAILED
+    _WEB_EDITOR_START_FAILED = True
+
+
+def clear_web_editor_start_failed() -> None:
+    """Allow the web editor to launch again after an editor or venv setting change."""
+    global _WEB_EDITOR_START_FAILED
+    _WEB_EDITOR_START_FAILED = False
 
 
 def terminate_persistent_editor() -> None:
@@ -1188,6 +1204,7 @@ def terminate_persistent_editor() -> None:
 
 
 def _on_config_changed(**kwargs: Any) -> None:
+    global _WEB_EDITOR_START_GEN
     key = kwargs.get("key", "")
     changed = kwargs.get("keys") or ()
     # Settings OK emits one event with key="" and the changed names in keys, so both are checked.
@@ -1199,6 +1216,9 @@ def _on_config_changed(**kwargs: Any) -> None:
     editor_changed = key == "scripting.python_editor" or "scripting.python_editor" in changed
     if not venv_changed and not force_changed and not editor_changed:
         return
+
+    clear_web_editor_start_failed()
+    _WEB_EDITOR_START_GEN += 1
 
     if venv_changed or editor_changed:
         # The probe checks different packages per editor (rocher only for Monaco).
@@ -1245,6 +1265,9 @@ def monaco_editor_available() -> tuple[str | None, bool]:
     exe = resolve_probeable_editor_python()
     if not exe:
         return None, False
+    if _WEB_EDITOR_START_FAILED:
+        log.debug("monaco_editor_available: previous web editor start failed, using the built-in editor")
+        return exe, False
     if _PERSISTENT_EDITOR.is_running:
         log.debug("monaco_editor_available: editor process already running, skipping probe")
         return exe, True
@@ -1490,11 +1513,24 @@ def launch_monaco_editor(
     Returns True when the editor matches the request: the load was sent, the
     user kept the current buffer, or a save-then-load was queued. Returns False
     only when the child failed to start or the load could not be sent.
+    A failed start of a child this call spawned also makes
+    ``monaco_editor_available`` return False until restart or an editor/venv
+    setting change. A load failure on a reused window, or a start whose wait
+    overlapped such a setting change, leaves the next open free to try again.
     """
     title = product_display_name(ctx)
+    # None until this call spawns; a reused window never records a start attempt.
+    attempt: int | None = None
 
-    def _launch_fail(msg_text: str, report_title: str) -> bool:
-        msgbox_with_report(ctx, title, msg_text, reportable=True, report_title=report_title, report_extra=msg_text)
+    def _launch_fail(summary: str, report_title: str, detail: str = "") -> bool:
+        # The box is one sentence; stderr and tracebacks stay in the log and Report bug.
+        if detail:
+            log.error("%s\n%s", summary, detail)
+        else:
+            log.error("%s", summary)
+        if attempt is not None and attempt == _WEB_EDITOR_START_GEN:
+            _mark_web_editor_start_failed()
+        msgbox_with_report(ctx, title, summary, reportable=True, report_title=report_title, report_extra=detail)
         return False
 
     _PERSISTENT_EDITOR.ctx = ctx
@@ -1525,12 +1561,11 @@ def launch_monaco_editor(
         # and kill and reap what remains of the old process tree.
         terminate_persistent_editor()
         log.info("editor_host: spawning new editor background process")
+        attempt = _WEB_EDITOR_START_GEN
         try:
             proc = spawn_editor_process(exe)
         except OSError as e:
-            log.exception("Failed to spawn editor")
-            msg = failure_message(_("Could not start the Python editor."), exc=e)
-            return _launch_fail(msg, "Python editor spawn failed")
+            return _launch_fail(_("Could not start the Python editor."), "Python editor spawn failed", failure_detail(exc=e))
 
         _PERSISTENT_EDITOR.start(proc)
 
@@ -1539,8 +1574,7 @@ def launch_monaco_editor(
             # terminate_persistent_editor ends the sessions and kills the child;
             # a live child with no session would make the next open skip wait_for_ready.
             terminate_persistent_editor()
-            msg = failure_message(_("The Python editor window did not start."), detail=detail)
-            return _launch_fail(msg, "Python editor did not start")
+            return _launch_fail(_("The Python editor window did not start."), "Python editor did not start", detail)
 
         # Finite pre-warm, same as the native script dialog; the shared daemon pool
         # is for this; dedicated=True is for servers, pipe drains, and jobs another
@@ -1549,8 +1583,7 @@ def launch_monaco_editor(
 
     if not _PERSISTENT_EDITOR.is_running:
         detail = _PERSISTENT_EDITOR.read_stderr_tail()
-        msg = failure_message(_("The Python editor exited before it could load your code."), detail=detail)
-        return _launch_fail(msg, "Python editor exited early")
+        return _launch_fail(_("The Python editor exited before it could load your code."), "Python editor exited early", detail)
 
     # Re-read stored text before _activate_load ends the old session, and outside the
     # IPC try block so a read failure leaves an open session untouched.
@@ -1575,12 +1608,10 @@ def launch_monaco_editor(
         log.error("editor_host: refused to replace a dirty editor buffer")
         return True
     except Exception as e:
-        log.exception("Failed to send load to editor")
         ipc_detail = "\n\n".join(filter(None, [_PERSISTENT_EDITOR.read_stderr_tail(), exception_traceback(e)]))
         # Same as the ready-timeout path: a live child with no session makes
         # the next open skip the webview probe.
         terminate_persistent_editor()
-        msg = failure_message(_("Could not talk to the Python editor."), detail=ipc_detail)
-        return _launch_fail(msg, "Python editor IPC failed")
+        return _launch_fail(_("Could not talk to the Python editor."), "Python editor IPC failed", ipc_detail)
 
     return True

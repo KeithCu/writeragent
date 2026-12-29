@@ -29,6 +29,13 @@ from plugin.scripting.editor_host import PersistentEditor
 from plugin.scripting.editor_ipc import CHILD_TO_PARENT_TYPES
 
 
+@pytest.fixture(autouse=True)
+def _clear_failed_web_editor_start() -> Iterator[None]:
+    launch_mod.clear_web_editor_start_failed()
+    yield
+    launch_mod.clear_web_editor_start_failed()
+
+
 def test_editor_save_timeout_clears_the_token_and_reports():
     pe = PersistentEditor()
     pe.ctx = MagicMock()
@@ -822,6 +829,7 @@ def _reset_persistent_editor() -> None:
     # method for every later test that shares this singleton.
     if "send" in pe.__dict__:
         del pe.send
+    launch_mod.clear_web_editor_start_failed()
 
 
 def _answer_flush(pe: PersistentEditor, record: list[dict] | None = None):
@@ -4534,3 +4542,112 @@ def test_on_save_forwards_script_name_only_when_present() -> None:
     pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "z", "action": "run", "script_name": "a"})
 
     assert [kwargs for _args, kwargs in calls] == [{}, {"script_name": ""}, {"script_name": "a"}]
+
+
+def test_failed_launch_skips_web_editor_until_venv_or_editor_setting_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    exe = "/venv/bin/python"
+    monkeypatch.setattr(launch_mod, "resolve_probeable_editor_python", lambda: exe)
+    monkeypatch.setattr(launch_mod, "cached_webview_probe", lambda _exe: (True, "ok"))
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", MagicMock())
+    monkeypatch.setattr(launch_mod, "spawn_editor_process", MagicMock(side_effect=OSError("no toolkit")))
+    monkeypatch.setattr(launch_mod, "run_in_background", MagicMock())
+    try:
+        ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe=exe,
+            load_message={"type": "load", "code": "print(1)"},
+            on_save=MagicMock(),
+        )
+        assert ok is False
+        _exe, available = launch_mod.monaco_editor_available()
+        assert available is False
+        launch_mod._on_config_changed(key="scripting.python_venv_path")
+        _exe, available = launch_mod.monaco_editor_available()
+        assert available is True
+    finally:
+        _reset_persistent_editor()
+        pe._proc = None
+
+
+def test_launch_fail_box_is_one_sentence_and_keeps_detail_for_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reset_persistent_editor()
+    box = MagicMock()
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", box)
+    monkeypatch.setattr(launch_mod, "spawn_editor_process", MagicMock(side_effect=OSError("libEGL missing")))
+    try:
+        ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe="/venv/bin/python",
+            load_message={"type": "load", "code": "print(1)"},
+            on_save=MagicMock(),
+        )
+        assert ok is False
+        box.assert_called_once()
+        message = box.call_args[0][2]
+        assert "\n" not in message
+        assert "libEGL missing" not in message
+        extra = box.call_args.kwargs.get("report_extra") or ""
+        assert "libEGL missing" in extra
+    finally:
+        _reset_persistent_editor()
+
+
+def test_reused_window_load_failure_leaves_web_editor_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    exe = "/venv/bin/python"
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+    monkeypatch.setattr(launch_mod, "resolve_probeable_editor_python", lambda: exe)
+    monkeypatch.setattr(launch_mod, "cached_webview_probe", lambda _exe: (True, "ok"))
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", MagicMock())
+    monkeypatch.setattr(launch_mod, "_activate_load", MagicMock(side_effect=RuntimeError("Editor process already exited")))
+    try:
+        with patch.object(type(pe), "is_running", new=property(lambda self: True)):
+            pe._proc = mock_proc
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe=exe,
+                load_message={"type": "load", "code": "print(1)"},
+                on_save=MagicMock(),
+            )
+        assert ok is False
+        _exe, available = launch_mod.monaco_editor_available()
+        assert available is True
+    finally:
+        _reset_persistent_editor()
+
+
+def test_venv_change_during_start_wait_does_not_keep_web_editor_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    exe = "/venv/bin/python"
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+    monkeypatch.setattr(launch_mod, "resolve_probeable_editor_python", lambda: exe)
+    monkeypatch.setattr(launch_mod, "cached_webview_probe", lambda _exe: (True, "ok"))
+    monkeypatch.setattr(launch_mod, "msgbox_with_report", MagicMock())
+    monkeypatch.setattr(launch_mod, "spawn_editor_process", MagicMock(return_value=mock_proc))
+    monkeypatch.setattr(launch_mod, "run_in_background", MagicMock())
+    monkeypatch.setattr(pe, "start", lambda proc: setattr(pe, "_proc", proc))
+
+    def wait(_ctx: Any, timeout_sec: float = 0) -> bool:
+        launch_mod._on_config_changed(key="scripting.python_venv_path")
+        return False
+
+    monkeypatch.setattr(pe, "wait_for_ready", wait)
+    try:
+        ok = launch_mod.launch_monaco_editor(
+            MagicMock(),
+            exe=exe,
+            load_message={"type": "load", "code": "print(1)"},
+            on_save=MagicMock(),
+        )
+        assert ok is False
+        _exe, available = launch_mod.monaco_editor_available()
+        assert available is True
+    finally:
+        _reset_persistent_editor()
+        pe._proc = None

@@ -72,6 +72,7 @@ LIBREPY_EXTENSION_INCLUDES = [
 LIBREPY_DIALOG_FILES = (
     "extension/Dialogs/PythonScriptDialog.xdl",
     "extension/Dialogs/PythonCellEditorDialog.xdl",
+    "extension/Dialogs/InitScriptDialog.xdl",
     "extension/Dialogs/NewScriptDialog.xdl",
     "extension/Dialogs/PythonTestProgressDialog.xdl",
     "extension/Dialogs/PythonSidebarDialog.xdl",
@@ -117,6 +118,7 @@ _REQUIRED_RUNTIME = (
 _REQUIRED_UI = (
     "Dialogs/PythonScriptDialog.xdl",
     "Dialogs/PythonCellEditorDialog.xdl",
+    "Dialogs/InitScriptDialog.xdl",
     "Dialogs/PythonTestProgressDialog.xdl",
     "Dialogs/PythonSidebarDialog.xdl",
     "Dialogs/TextAnalyticsDialog.xdl",

@@ -235,13 +235,14 @@ def insert_latex_math_dialog(ctx: Any) -> None:
                 "resource": target_name or "insert",
                 "doc_uid": get_runtime_uid(doc),
             }
-            launch_monaco_editor(
+            if launch_monaco_editor(
                 ctx,
                 exe=exe,
                 load_message=load_msg,
                 on_save=on_save,
-            )
-            return
+            ):
+                return
+            log.info("insert_latex_math_dialog: web editor failed to start; opening native dialog")
 
         # Otherwise, fall back cleanly to native dialog
         res = show_latex_input_dialog(
