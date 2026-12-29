@@ -68,7 +68,7 @@ Use `.venv/bin/python`.
 
 The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
-`make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. For the scheduler-based scenarios, one order in four runs with line switching and one in ten also uses `early_jump=0.03`; `sub_agent`, `mcp_server`, and `mcp_client` do not use the thread scheduler and ignore those two options. Failures are saved under `build/chat-fuzz/`. The MCP orders use real sockets, so a replay may need several tries, and one pass does not prove a fix. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. The editor orders are a separate pytest run.
+`make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. For the scheduler-based scenarios, one order in four runs with line switching and one in ten also uses `early_jump=0.03`; `sub_agent`, `mcp_server`, and `mcp_client` do not use the thread scheduler and ignore those two options. Failures are saved under `build/chat-fuzz/`. The MCP orders use real sockets, so a replay may need several tries, and one pass does not prove a fix. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. The editor orders are a separate pytest run: about 1 order in 100 still fails, `chat-fuzz` takes new seeds, and one failure makes the nightly run red.
 
 Pull requests run a short share of each part. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make chat-fuzz MINUTES=15` with new seeds.
 
@@ -109,7 +109,8 @@ Many failures were false alarms: the check was too strict, or the pretend person
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
-- Edits typed after Save can be replaced without asking when LibreOffice opens another script before the page polls that Save's reply (`dirty` is already cleared on the host, and `flush` only round-trips the child process).
+- Text typed after Save is lost without a question when LibreOffice opens another script before the window has seen that Save's answer.
+- When two scripts are opened quickly while LibreOffice is busy, and the first question is answered Save and the second Don't save, the window can end on the first script instead of the second.
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
