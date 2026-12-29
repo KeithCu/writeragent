@@ -111,15 +111,14 @@ On December 28, 2026, with throwaway scripts that are not in the repository, on 
 
 None of the more than 60,000 cells got a wrong value, and the service was back to normal as soon as a storm ended. What the storms did find was cells that failed without need, and all of it is fixed:
 
-- **Refused while waiting.** A cell that waited 30 seconds for a thread was turned away, though it had 60.
 - **A health check that waits in line.** From 6 busy documents on, `/health` queued behind the cells, so a working service looked dead.
-- **Errors that stay.** A cell that started late and ran out of time got an answer that Collabora keeps.
+- **Errors that stay.** A cell that started late and ran out of time got an answer that Collabora keeps. Now a cell that cannot start in the first half of its limit is not run and gets a 503, which Collabora does not keep.
 - **Dropped connections**, once about 60 documents recalculated at the same moment.
 - **Workers replaced too often.** A new worker needs seconds to load its libraries, and in a storm of quick cells that took most of the time.
 
 What a storm still does:
 
-- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. Waiting cells are served in arrival order. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
+- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. A waiting cell is turned away after half the limit (15 s of 30, 30 s of 60). Waiting cells are served in arrival order. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 2 documents of 2 second cells pass 30, and 4 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
 - **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
 - **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
@@ -148,7 +147,7 @@ What a storm still does:
 - `[eng M few]` Run a storm through Collabora Online with the Docker image, and see what the sheets show during and after it.
 - `[eng S many]` Load the libraries when a worker starts. Now the first cell does it, and waits 3 to 4 seconds.
 - `[eng M many]` Take turns between documents, so that a small sheet doesn't wait behind big ones. Isolated cells carry no document id today, so Collabora would have to send one.
-- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. 503 is safe to repeat, 504 only for isolated cells, and both only after a delay. Then an overloaded sheet would fill in without another recalculation.
+- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503. 503 is safe to repeat, and only after a delay. Then an overloaded sheet would fill in without another recalculation.
 - `[eng M few]` Find out what limits quick cells to about 750 a second.
 - `[eng M few]` Keep a busy worker's shared sessions from taking every permit while another worker is idle. It matters once Collabora sends shared sessions.
 

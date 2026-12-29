@@ -9,7 +9,9 @@ Each run creates 1 to 3 workers (``worker_max_tasks=3``, or 1 in ``recycling``) 
 3 or 4 client threads issuing 4 calls each (6 in ``recycling``) spaced 0 to 400 ms
 apart. Calls are either ``execute`` (isolated or sticky on ``"a"`` / ``"b"``, with
 ``"a"`` twice as often) or ``reset_session`` on ``"a"`` / ``"b"``. A quarter of the
-calls use a 120 ms deadline; the rest use 30 seconds.
+calls use a 1 s budget with 620 ms left, which gives an execute 120 ms of queue
+wait before the half-budget cutoff and a reset the full 620 ms; the rest use
+30 seconds.
 
 Run kinds:
 - ``healthy``: no faults, no idle cleanup.
@@ -76,7 +78,7 @@ _SPAWN_DELAY_SEC = 0.020
 _KILL_DELAY_SEC = 0.005
 _IDLE_TTL_SEC = 0.3
 _IDLE_DRAIN_SEC = 5.0
-_SHORT_DEADLINE_SEC = 0.120
+_SHORT_DEADLINE_SEC = 0.62
 _LONG_DEADLINE_SEC = 30.0
 _GAP_MAX_MS = 400
 _SHUTDOWN_MAX_MS = 200
@@ -350,8 +352,8 @@ def run_pool_order(
 
             def make_deadline(is_short: bool) -> tuple[float, Deadline]:
                 if is_short:
-                    # budget_sec=1.0 passes Deadline.usable()'s MIN_REQUEST_SEC floor while
-                    # expiring 120 ms from now on the virtual clock.
+                    # A 1.0 s budget with 0.62 s left still has 0.12 s of queue wait
+                    # after the half cutoff, so the cell can reach the gate, the lease, and a worker.
                     return _SHORT_DEADLINE_SEC, Deadline.from_absolute(
                         1.0, child_runtime.time.monotonic() + _SHORT_DEADLINE_SEC
                     )

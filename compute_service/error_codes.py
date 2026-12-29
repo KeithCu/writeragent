@@ -75,9 +75,6 @@ WORKER_PIPE_BROKEN = _code("WORKER_PIPE_BROKEN", "503 Service Unavailable")
 QUEUE_TIMEOUT = _code("QUEUE_TIMEOUT", "503 Service Unavailable")
 VISION_UNAVAILABLE = _code("VISION_UNAVAILABLE", "503 Service Unavailable")
 
-# 504: the cell started late and ran until its time was up; a retry repeats what it did.
-TIMEOUT_AFTER_QUEUE = _code("TIMEOUT_AFTER_QUEUE", "504 Gateway Timeout")
-
 # Codes where a leased worker never ran the cell. Keeping the host-side lost-session
 # marker matters because dropping it would hide a reset kernel from the next sticky call.
 UNRUN_RESULT_CODES: frozenset[str] = frozenset(

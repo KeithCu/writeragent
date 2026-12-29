@@ -443,9 +443,9 @@ class TestComputeHttp:
     def test_health_never_starved_when_worker_semaphore_is_saturated(self) -> None:
         """When calculation requests wait on the worker semaphore, /health must still respond immediately.
 
-        Admission waits until the request deadline instead of returning 503. /health
-        has a thread of its own. The overflow calls return
-        200 once the in-flight calculation releases the permit.
+        Execute admission waits for a permit while half the request budget remains
+        instead of returning 503 at once. /health has a thread of its own. The
+        overflow calls return 200 once the in-flight calculation releases the permit.
         """
         from compute_service.server import WSGIDualStackServer
 
@@ -635,10 +635,10 @@ class TestComputeHttp:
         assert parsed.get("code") != "WORKER_POOL_BUSY"
 
     def test_pool_busy_until_deadline_returns_503(self) -> None:
-        """503 only after the admission deadline, not on a brief busy.
+        """503 only after the admission wait runs out, not on a brief busy.
 
-        The admission wait is the request deadline (1 s here, 30 s in
-        production), recorded at the semaphore.
+        The admission wait is half the request budget (0.5 s here, 15 s of
+        the 30 s production default), recorded at the semaphore.
         """
         hold = threading.Event()
         started = threading.Event()
@@ -658,7 +658,7 @@ class TestComputeHttp:
         hold.set()
         first.join(timeout=5)
         assert len(sem.recorded_timeouts) == 1
-        assert sem.recorded_timeouts[0] is not None and 0.7 <= sem.recorded_timeouts[0] <= 1.1
+        assert sem.recorded_timeouts[0] is not None and 0.2 <= sem.recorded_timeouts[0] <= 0.6
         assert status.startswith("503")
         assert parsed.get("code") == "WORKER_POOL_BUSY"
 
@@ -1878,10 +1878,10 @@ class TestSessionResetHttp:
         # ocr_timeout_sec defaults to 60 and must stay <= max_timeout_sec.
         settings = ComputeSettings(default_timeout_sec=1, max_timeout_sec=30, ocr_timeout_sec=1, workers=1)
         app = create_wsgi_app(settings, execute_fn=lambda **_kwargs: {"status": "ok"}, semaphore=sem)
-        body = json.dumps({"id": "slow", "code": "result = 1", "timeout_ms": 1500}).encode("utf-8")
+        body = json.dumps({"id": "slow", "code": "result = 1", "timeout_ms": 4000}).encode("utf-8")
         status, _headers, parsed = _wsgi_post(app, body, path="/v1/execute")
         assert len(sem.recorded_timeouts) == 1
-        # Past the 1s default; 1500ms clamps to 2s.
+        # Past the 1s default; 4000ms is a 4s budget, and execute waits half of that.
         assert sem.recorded_timeouts[0] is not None and 1.7 <= sem.recorded_timeouts[0] <= 2.1
         assert status.startswith("503")
         assert parsed.get("code") == "WORKER_POOL_BUSY"
@@ -1895,7 +1895,7 @@ class TestSessionResetHttp:
         body = json.dumps({"id": "def", "code": "result = 1"}).encode("utf-8")
         status, _headers, parsed = _wsgi_post(app, body, path="/v1/execute")
         assert len(sem.recorded_timeouts) == 1
-        assert sem.recorded_timeouts[0] is not None and 0 < sem.recorded_timeouts[0] <= 1.0
+        assert sem.recorded_timeouts[0] is not None and 0 < sem.recorded_timeouts[0] <= 0.6
         assert status.startswith("503")
         assert parsed.get("code") == "WORKER_POOL_BUSY"
 
@@ -2182,42 +2182,59 @@ def test_send_execution_result_status_mapping(
     assert "result_json" not in parsed
 
 
-@pytest.mark.parametrize(
-    ("extra", "expected_status", "expected_code"),
-    [
-        pytest.param({"alarm_sec": 60}, "200", "EXECUTION_TIMEOUT", id="had-its-whole-time"),
-        pytest.param({"alarm_sec": 3}, "504", "TIMEOUT_AFTER_QUEUE", id="queue-took-most-of-it"),
-        pytest.param({"alarm_sec": 3, "session_reset": True}, "200", "EXECUTION_TIMEOUT", id="lost-session-must-reach-collabora"),
-    ],
-)
-def test_timeout_after_a_long_queue_is_not_a_cell_result(extra: dict[str, Any], expected_status: str, expected_code: str) -> None:
-    """Collabora keeps a 200 for good, so a timeout that the queue caused must not be one."""
-    raw = b'{"status":"error","code":"EXECUTION_TIMEOUT","error":"too slow"}'
+@pytest.mark.nightly
+def test_queued_started_timeout_stays_200() -> None:
+    """A cell that queued for over a second and then timed out is still HTTP 200."""
+    app = create_wsgi_app(ComputeSettings(workers=1))
+    try:
+        warm_status, _warm_headers, warm = _wsgi_post(app, json.dumps({"id": "warm", "code": "result = 1"}).encode("utf-8"), path="/v1/execute")
+        assert warm_status.startswith("200")
+        assert warm.get("status") == "ok"
 
-    def timed_out(**_kwargs: Any) -> dict[str, Any]:
-        return {"status": "error", "code": "EXECUTION_TIMEOUT", "result_json": raw, **extra}
+        body = json.dumps({"id": "loop", "code": "while True:\n    pass", "timeout_ms": 4000}).encode("utf-8")
+        status_holder: list[str] = []
 
-    app = create_wsgi_app(ComputeSettings(), execute_fn=timed_out)
-    body = json.dumps({"id": "late", "code": "result = 1", "timeout_ms": 60_000}).encode()
-    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
-    assert status.startswith(expected_status)
-    assert reply["code"] == expected_code
-    if expected_status == "504":
-        assert reply["id"] == "late"
-        assert "started 57 s late" in reply["error"]
+        def start_response(status: str, resp_headers: list) -> None:
+            status_holder.append(status)
+            del resp_headers
+
+        environ = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "QUERY_STRING": "", "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(body)), "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(body)}
+        # 1.2 s of a 4 s budget has already elapsed, so the remaining alarm is under the budget.
+        request_conn(environ).accept_time = time.monotonic() - 1.2
+        parsed = json.loads(b"".join(app(environ, start_response)).decode("utf-8"))
+        assert status_holder[0].startswith("200")
+        assert parsed.get("status") == "error"
+        assert "maximum execution time" in parsed["error"]
+
+        after_status, _after_headers, after = _wsgi_post(app, json.dumps({"id": "after", "code": "result = 2"}).encode("utf-8"), path="/v1/execute")
+        assert after_status.startswith("200")
+        assert after.get("status") == "ok"
+    finally:
+        shutdown_formula_pool()
 
 
-def test_alarm_sec_is_not_sent_on_error_dict_reply() -> None:
-    """_handle_execute removes the internal alarm_sec key even when the reply is not a late timeout."""
+def test_execute_past_half_budget_does_not_run() -> None:
+    """Queue time still counts against the arrival clock. Past half the budget the cell never starts."""
 
-    def crashed(**_kwargs: Any) -> dict[str, Any]:
-        return {"status": "error", "alarm_sec": 3, "code": "WORKER_CRASHED", "error": "died"}
+    def execute_fn(**_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("a cell past half its budget must not run")
 
-    app = create_wsgi_app(ComputeSettings(), execute_fn=crashed)
-    body = json.dumps({"id": "x", "code": "result = 1", "timeout_ms": 60_000}).encode()
-    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
-    assert status.startswith("500")
-    assert "alarm_sec" not in reply
+    app = create_wsgi_app(ComputeSettings(), execute_fn=execute_fn)
+    body = json.dumps({"id": "late", "code": "result = 1", "timeout_ms": 4000}).encode("utf-8")
+    status_holder: list[str] = []
+
+    def start_response(status: str, resp_headers: list) -> None:
+        status_holder.append(status)
+        del resp_headers
+
+    environ = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "QUERY_STRING": "", "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(body)), "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(body)}
+    # 4 s budget, 1.5 s left: still usable, but less than half remains.
+    request_conn(environ).accept_time = time.monotonic() - 2.5
+    out = b"".join(app(environ, start_response))
+    parsed = json.loads(out.decode("utf-8"))
+    assert status_holder[0].startswith("503")
+    assert parsed.get("code") == "QUEUE_TIMEOUT"
+    assert parsed.get("id") == "late"
 
 
 def test_result_json_worker_fault_bytes_are_forwarded_at_200() -> None:
