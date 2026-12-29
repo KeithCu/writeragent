@@ -2239,3 +2239,77 @@ def test_word_redlined_cross_item_list_read_and_writeback_uno(ctx):
         after_by_text = {p["text"]: p for p in _iter_paras(doc)}
         for key in ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossAAlpha crossB", "Beta one", "Beta two"):
             assert after_by_text[key]["ListId"] == shared_id, after_by_text[key]
+
+
+@native_test
+@with_native_doc("writer")
+def test_empty_insert_before_list_clause_adds_no_undo_uno(ctx, doc):
+    """Empty <p></p> or a comment before a list clause leaves numbering and adds no undo step."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed = tool.execute(
+        tctx,
+        target="full_document",
+        content="<ol><li>Alpha clause</li><li>Beta clause</li><li>Gamma clause</li></ol>",
+    )
+    assert seed.get("status") == "ok", seed
+    undo_mgr = doc.getUndoManager()
+    before = _para(doc, "Beta clause")
+    list_id = before["ListId"]
+    style = before["NumberingStyleName"]
+
+    for content in ("<p></p>", "<!-- empty -->", "<!-- costs $$ -->"):
+        undo_mgr.clear()
+        res = tool.execute(
+            tctx, target="search", old_content="Beta clause", position="before", content=content
+        )
+        assert res.get("status") == "ok", (content, res)
+        after = _para(doc, "Beta clause")
+        _assert_list_item(after, level=0, label="2.", list_id=list_id, style=style)
+        _assert_list_item(_para(doc, "Alpha clause"), level=0, label="1.", list_id=list_id, style=style)
+        _assert_list_item(_para(doc, "Gamma clause"), level=0, label="3.", list_id=list_id, style=style)
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_with_empty_paragraph_keeps_number_on_undo_and_heading_style_uno(ctx, doc):
+    """Whole-paragraph <p></p> replace: Undo restores list item 2.; a Heading 1 stays Heading 1."""
+    doc.setPropertyValue("RecordChanges", False)
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    seed = tool.execute(
+        tctx,
+        target="full_document",
+        content="<ol><li>Alpha clause</li><li>Beta clause</li><li>Gamma clause</li></ol>",
+    )
+    assert seed.get("status") == "ok", seed
+    undo_mgr = doc.getUndoManager()
+    undo_mgr.clear()
+    before = _para(doc, "Beta clause")
+    list_id = before["ListId"]
+    style = before["NumberingStyleName"]
+    res = tool.execute(
+        tctx, target="search", old_content="Beta clause", content="<p></p>"
+    )
+    assert res.get("status") == "ok", res
+    undo_mgr.undo()
+    after = _para(doc, "Beta clause")
+    _assert_list_item(after, level=0, label="2.", list_id=list_id, style=style)
+    _assert_list_item(_para(doc, "Alpha clause"), level=0, label="1.", list_id=list_id, style=style)
+    _assert_list_item(_para(doc, "Gamma clause"), level=0, label="3.", list_id=list_id, style=style)
+
+    seed_styled_body(
+        doc,
+        [("Standard", "Alpha"), ("Heading 1", "Chapter title"), ("Standard", "Gamma")],
+    )
+    heading_res = tool.execute(
+        tctx, target="search", old_content="Chapter title", content="<p></p>"
+    )
+    assert heading_res.get("status") == "ok", heading_res
+    paras = body_paragraphs(doc.getText())
+    assert [p.getString() for p in paras] == ["Alpha", "", "Gamma"], [
+        p.getString() for p in paras
+    ]
+    heading_style = str(paras[1].getPropertyValue("ParaStyleName") or "")
+    assert heading_style == "Heading 1", heading_style

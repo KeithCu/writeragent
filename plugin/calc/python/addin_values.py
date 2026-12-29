@@ -298,6 +298,12 @@ def matrix_result(ctx: Any, result: list[Any] | tuple[Any, ...]) -> Any:
     return uno_any(uno_type, rows)
 
 
+def matrix_corner(result: list[Any] | tuple[Any, ...]) -> float | str:
+    """The value the calling cell shows for a list or grid *result*: its top-left item, as ``matrix_result`` sends it."""
+    grid = result_as_spill_grid(result)
+    return _matrix_cell_value(grid[0][0]) if grid and grid[0] else ""
+
+
 def _venv_not_found_text() -> str:
     return _("Error: Python venv not found. Open Settings → Python, set the venv path, then Test.")
 

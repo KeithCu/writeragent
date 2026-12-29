@@ -4,28 +4,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Formula cell location for Calc =PY() formulas with array-formula origin detection.
 
-Locations are memoized for one add-in execution (``bind_formula_locate_memo``); ``FormulaOrigin`` is
-the record callers carry once they have located the cell.
+``FormulaOrigin`` is the record callers carry once they have located a cell.
 """
 
 from __future__ import annotations
 
-import contextvars
 from dataclasses import dataclass
-from typing import Any, Iterator
+from itertools import islice
+from typing import TYPE_CHECKING, Any, Iterator
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.framework.errors import uno_read
 
-_Location = tuple[Any, Any, tuple[int, int]]
-_LocateMemo = dict[tuple[int, str], _Location | None]
-
 
 @dataclass(frozen=True, slots=True)
 class FormulaOrigin:
-    """The one =PY() cell this call runs in: sheet and cell objects, the sheet's name, 0-based row and column."""
+    """One =PY() cell: sheet and cell objects, the sheet's name, 0-based row and column."""
 
     sheet: Any
     cell: Any
@@ -33,37 +32,10 @@ class FormulaOrigin:
     row: int
     col: int
 
-    @classmethod
-    def from_located(cls, located: _Location) -> FormulaOrigin:
-        sheet, cell, (row, col) = located
-        return cls(sheet, cell, uno_read(sheet.getName, ""), row, col)
 
 # Rows read at a time while looking for the calling cell.
 _LOCATE_ROWS = 50
 
-# One memo per add-in execution (bind_formula_locate_memo); a None value means no unique origin.
-_LOCATE_MEMO: contextvars.ContextVar[_LocateMemo | None] = contextvars.ContextVar("_LOCATE_MEMO", default=None)
-
-
-class bind_formula_locate_memo:  # Named like a function: callers write ``with bind_formula_locate_memo():``.
-    """Bind a fresh per-call formula location memo dictionary.
-
-    Implemented as a class rather than ``@contextmanager`` so a UNO exception
-    from the block reaches the caller unchanged (see
-    ``plugin.doc.compound_undo.UndoStepOrRollback``).
-    """
-
-    _token: contextvars.Token[_LocateMemo | None] | None
-
-    def __init__(self) -> None:
-        self._token = None
-
-    def __enter__(self) -> None:
-        self._token = _LOCATE_MEMO.set({})
-
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if self._token is not None:
-            _LOCATE_MEMO.reset(self._token)
 
 def _code_strings_match(extracted: str | None, code_str: str) -> bool:
     if extracted is None:
@@ -179,21 +151,28 @@ def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> lis
     return list(iter_matching_formula_origins(sheet, code_str, doc))
 
 
-def locate_formula_cell_in_doc(doc: Any, code_str: str) -> _Location | None:
-    """Find unique (sheet, cell, (row, col)) for this Python formula in *doc*.
+def locate_formula_origins(doc: Any, code_str: str, limit: int | None = None) -> list[FormulaOrigin]:
+    """The cells of *doc* whose =PY() code is *code_str*, in sheet order; at most *limit* of them.
 
-    Returns None when zero or two+ origins match: XAddIn has no calling cell, so
-    spilling from the first hit writes the wrong formula.
+    A caller that only needs to know whether there is one passes ``limit=2``, so the search stops
+    near the top of a filled-down column.
     """
-    memo = _LOCATE_MEMO.get()
-    key = (id(doc), code_str)
-    if memo is not None and key in memo:
-        return memo[key]
-
     sheets = doc.getSheets()
-    origins = ((sheet, cell, (r, c)) for sheet in map(sheets.getByIndex, range(sheets.getCount())) for cell, r, c in iter_matching_formula_origins(sheet, code_str, doc))
-    first, second = next(origins, None), next(origins, None)
-    res = first if second is None else None
-    if memo is not None:
-        memo[key] = res
-    return res
+    origins = (
+        FormulaOrigin(sheet, cell, uno_read(sheet.getName, ""), r, c)
+        for sheet in map(sheets.getByIndex, range(sheets.getCount()))
+        for cell, r, c in iter_matching_formula_origins(sheet, code_str, doc)
+    )
+    return list(islice(origins, limit))
+
+
+def formula_origins_at(doc: Any, code_str: str, cells: Iterable[tuple[str, int, int]]) -> list[FormulaOrigin]:
+    """Those of *cells* (sheet name, row, column) whose =PY() code is *code_str*."""
+    sheets = doc.getSheets()
+    origins: list[FormulaOrigin] = []
+    for name, row, col in cells:
+        sheet = sheets.getByName(name)
+        cell = sheet.getCellByPosition(col, row)
+        if is_matching_py_formula(cell.getFormula(), code_str, sheet=sheet, doc=doc):
+            origins.append(FormulaOrigin(sheet, cell, name, row, col))
+    return origins

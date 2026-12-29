@@ -562,6 +562,10 @@ def test_pivot_block_refuses_structure_and_names_sort_and_write_uno(ctx, doc):
     merge_range = f"A{merge_row}:B{merge_row}"
     merged = _execute_calc_tool(doc, ctx, "merge_cells", {"range": [merge_range]})
     assert merged.get("status") == "ok", merged
+    assert any(
+        w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in (merged.get("warnings") or [])
+    ), merged
+    assert "WA_PivotArea" in _tool_text(merged), merged
     sort_merged = _execute_calc_tool(doc, ctx, "sort_range", {
         "range": [sort_range],
         "sort_column": 1,
@@ -573,6 +577,9 @@ def test_pivot_block_refuses_structure_and_names_sort_and_write_uno(ctx, doc):
     assert "unmerge" in sort_merged.get("message", ""), sort_merged
     unmerged = _execute_calc_tool(doc, ctx, "merge_cells", {"range": [merge_range], "unmerge": True})
     assert unmerged.get("status") == "ok", unmerged
+    assert any(
+        w.get("code") == "PIVOT_TABLE_OVERWRITE" for w in (unmerged.get("warnings") or [])
+    ), unmerged
 
     write_into = _execute_calc_tool(doc, ctx, "write_range", {
         "range": [f"A{int(ora_moved.StartRow) + 2}"],

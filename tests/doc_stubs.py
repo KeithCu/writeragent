@@ -210,6 +210,14 @@ def _stub_data_entry(cell: Any) -> Any:
     if cell.getType() == _CELL_VALUE:
         return cell.getValue()
     if cell.getType() == _CELL_FORMULA:
+        # Tests call show_result after setFormula so deferred pairing can read the shown result.
+        shown = cell._shown_override
+        if shown is not None:
+            return shown
+        if cell._string:
+            return cell._string
+        if cell._value:
+            return cell._value
         return cell.getFormula()
     return cell.getString()
 
@@ -225,7 +233,21 @@ class CalcCellStub:
         self._value = 0.0
         self._formula = ""
         self._kind = _CELL_EMPTY  # empty | value | text | formula
+        self._shown_override: Any = None
         self._props: dict[str, Any] = {"NumberFormat": 0}
+
+    def show_result(self, value: Any) -> None:
+        """Set the shown formula result that getDataArray, getString and getValue return, without clearing the formula."""
+        self._shown_override = value
+        if isinstance(value, str):
+            self._string = value
+            self._value = 0.0
+        elif value is None:
+            self._string = ""
+            self._value = 0.0
+        else:
+            self._value = float(value)
+            self._string = ""
 
     def getString(self):
         return self._string
@@ -263,6 +285,9 @@ class CalcCellStub:
 
     def getType(self):
         return self._kind
+
+    def getError(self):
+        return 0
 
     def getDataArray(self):
         return ((_stub_data_entry(self),),)
@@ -423,7 +448,9 @@ class CalcSheetStub:
         self._cells = {}
         self._modify_listeners: list = []
         self.DrawPage = MagicMock(name=f"{name}.DrawPage")
+        self.DrawPage.getCount.return_value = 0
         self.NamedRanges = _CalcNamedRangesStub()
+        self._annotations: list[Any] = []
         if data is not None:
             self._seed_data(data)
 
@@ -502,6 +529,18 @@ class CalcSheetStub:
                 return _RangeAddress(0, 0, max(c for c, _r in non_empty), max(r for _c, r in non_empty))
 
         return _UsedCursor()
+
+    def getAnnotations(self):
+        notes = self._annotations
+
+        class _Notes:
+            def getCount(self_inner):
+                return len(notes)
+
+            def getByIndex(self_inner, index):
+                return notes[int(index)]
+
+        return _Notes()
 
     def queryContentCells(self, _flags=0):
         """Return formula cells as a UNO-like enum (CellFlags.FORMULA = 16 in production).
@@ -694,6 +733,7 @@ class CalcDocStub:
         self._close_calls = []
         self._created = {}
         self._props = dict(props or {})
+        self._props.setdefault("CalcAsShown", False)
         self._user_defined_properties = _UserDefinedPropertiesStub()
         self._document_event_listeners = []
         self._calculate_all_calls = 0

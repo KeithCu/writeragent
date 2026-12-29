@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any, ClassVar
 
-from plugin.chatbot.smol_agent import SmolToolAdapter, run_inner_tool_agent
+from plugin.chatbot.smol_agent import SmolToolAdapter, run_inner_tool_agent, unwrap_failed_final_request
 from plugin.doc.document_research import (
     DOC_READ_STOPPED_MSG,
     close_document_research_document,
@@ -102,16 +102,18 @@ def run_inner_read_agent(parent_ctx: ToolContext, opened_model: Any, doc_type: s
         if sc:
             sc(f"Read: {step.name}...")
 
-    return run_inner_tool_agent(
-        inner_ctx,
-        smol_tools,
-        instructions=instructions,
-        examples_key=f"document_research:{doc_type}",
-        final_answer_tool_name=FINISH_TOOL_NAME,
-        task=task,
-        stop_message=DOC_READ_STOPPED_MSG,
-        error_prefix="Document research read agent failed",
-        tool_call_handler=tool_call_handler,
+    return unwrap_failed_final_request(
+        run_inner_tool_agent(
+            inner_ctx,
+            smol_tools,
+            instructions=instructions,
+            examples_key=f"document_research:{doc_type}",
+            final_answer_tool_name=FINISH_TOOL_NAME,
+            task=task,
+            stop_message=DOC_READ_STOPPED_MSG,
+            error_prefix="Document research read agent failed",
+            tool_call_handler=tool_call_handler,
+        )
     )
 
 
