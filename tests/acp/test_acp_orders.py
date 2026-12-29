@@ -81,7 +81,7 @@ def test_same_seed_gives_identical_trace() -> None:
 def test_planted_cancel_wire_skips_session_cancel() -> None:
     with planted(ACPBackend, "_cancel_wire", 'conn.send_notification("session/cancel", {"sessionId": session_id})', "pass"):
         with pytest.raises(OrderFailure, match="session/cancel"):
-            _run_scenario("faults", (11, 20))
+            _run_scenario("faults", (5, 16))
 
 
 def test_planted_submit_approval_always_allows() -> None:
@@ -166,7 +166,7 @@ def test_planted_refusal_shown_as_success() -> None:
         "queue.put((StreamQueueKind.STREAM_DONE, None))",
     ):
         with pytest.raises(OrderFailure, match="shows no error"):
-            _run_scenario("faults", (7, 22))
+            _run_scenario("faults", (1, 28))
 
 
 def test_planted_chunks_stored_twice() -> None:
@@ -195,7 +195,7 @@ def test_planted_yes_becomes_reject() -> None:
 def test_planted_yes_becomes_cancelled() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=cancelled_permission()"):
         with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
-            _run_scenario("faults", (10, 17))
+            _run_scenario("faults", (5, 15))
 
 
 def test_reply_marks_the_prompt_that_owns_the_request() -> None:
@@ -289,7 +289,7 @@ def test_planted_silence_counted_during_box() -> None:
         "                if True:\n                    return False",
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
-            _run_scenario("away", (1, 19))
+            _run_scenario("away", (34,))
 
 
 def test_planted_thought_stored_as_answer() -> None:

@@ -1048,19 +1048,20 @@ class SendButtonListener(BaseActionListener):
                     session.note_user_wants_query()
                     session.restore_focus()
 
-                # Clear any pending inline approval card and global
-                # waiting_for_user flag before the following UpdateUIEffect
-                # updates Send/Stop (matches disposing()).
-                self._events.finish_inline_web_approval(False)
-
-                # Drop later worker callbacks. The drain still closes this
-                # turn: the stop line is written onto the session, then the
-                # send drain forgets the controller.
+                # Mark Stop before dismissing any inline approval card so an ACP
+                # card's on_done handler drops queued requests instead of opening
+                # another card or submitting a stale answer.
+                self._stop_requested_fallback = True
                 abort_turn(self)
                 stop_tts()
                 scope = self._send_cancellation
                 if scope is not None:
                     scope.cancel()
+
+                # Clear any pending inline approval card and global
+                # waiting_for_user flag before the following UpdateUIEffect
+                # updates Send/Stop (matches disposing()).
+                self._events.finish_inline_web_approval(False)
 
                 # AI/DEV INVARIANT: Do NOT clear audio_wav_path or kill in-flight STT here.
                 # If Stop is clicked while recording or transcribing, we want speech-to-text to finish
@@ -1068,7 +1069,6 @@ class SendButtonListener(BaseActionListener):
                 # The STT client is not registered with the send scope, so this Stop
                 # does not abort transcription HTTP requests.
 
-                self._stop_requested_fallback = True
                 from plugin.doc.peer_message import drop_listener_queue
 
                 drop_listener_queue(self)

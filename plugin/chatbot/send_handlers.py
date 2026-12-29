@@ -10,7 +10,9 @@ alternate send flows that would otherwise bloat that class:
 
 from __future__ import annotations
 
+from collections import deque
 import logging
+import threading
 from typing import Any, Callable
 
 from plugin.framework.i18n import _
@@ -56,7 +58,6 @@ from plugin.chatbot.chat_sidebar_mode import (
     require_sidebar_mode,
     sidebar_mode,
 )
-from plugin.chatbot.dialogs import show_approval_dialog
 from plugin.framework.model_lru import update_lru_history
 from plugin.framework.tool import ToolContext
 from plugin.doc.visual_helpers import selected_graphic_object
@@ -284,10 +285,13 @@ class SendHandlersMixin:
                 # A paint error ends the drain while the agent can still ask
                 # for permission. Cancelling this send answers that request
                 # and later ones, so the worker does not hold the LLM lane.
-                if handler_type == "agent" and status == "error":
-                    scope = self._panel._send_cancellation
-                    if scope is not None:
-                        scope.cancel()
+                if handler_type == "agent":
+                    if status == "error":
+                        scope = self._panel._send_cancellation
+                        if scope is not None:
+                            scope.cancel()
+                    if self._panel._approval_event is not None:
+                        self._panel._events.finish_inline_web_approval(False, notify=False)
                 if on_finished is not None:
                     on_finished()
 
@@ -518,9 +522,12 @@ class SendHandlersMixin:
         def status_cb(t: str) -> None:
             turn.put((StreamQueueKind.STATUS, t))
 
-        # Held for the ACP turn. The approval callback pauses it while the
-        # permission box is open so another document can use the lane.
+        # Held for the ACP turn. The approval callback pauses it while an
+        # inline approval card is open so another document can use the lane
+        # and the shared UI drain stays free.
         lane_hold = LlmRequestLaneHold(status_callback=status_cb, resume_status=_("Thinking..."))
+        pending_approvals: deque[tuple[int, str, str, Any]] = deque()
+        active_approval: list[threading.Event] = []
 
         def run_agent() -> None:
             try:
@@ -556,56 +563,87 @@ class SendHandlersMixin:
                 log.exception("Agent backend ERROR [backend: %s, doc: %s]", backend_id, doc_type_str)
                 turn.put((StreamQueueKind.ERROR, format_error_payload(e)))
 
+        def submit(request_id: Any, approved: bool) -> None:
+            if request_id is not None:
+                best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+
+        def resume_and_submit(this_pause: int, request_id: Any, approved: bool) -> None:
+            # Retake off the UI thread: resume can wait for another document's
+            # chat. Every callback that opened a card retakes, including after
+            # an earlier retake timed out and left this hold without the lane.
+            def resume_then_submit() -> None:
+                try:
+                    lane_hold.resume(this_pause)
+                except BlockingWaitStopped:
+                    # Stop already answered this request with cancelled.
+                    return
+                except TimeoutError:
+                    # Another document held the lane past request_timeout.
+                    # Submit anyway so an approved turn is not dropped;
+                    # the acquire helper already logged the timeout.
+                    status_cb(_("Thinking..."))
+                submit(request_id, approved)
+
+            run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+
+        def show_next_approval() -> None:
+            while pending_approvals:
+                if self._panel._panel_teardown or self._panel.stop_requested or is_cancelled(cancel_scope):
+                    pending_approvals.clear()
+                    return
+                this_pause, desc, tool, req_id = pending_approvals.popleft()
+                prompt = desc or _("Proceed with this action?")
+                if tool:
+                    prompt += "\n" + _("Tool: %s") % tool
+                ev = threading.Event()
+                active_approval.append(ev)
+
+                def on_done(approved: bool, p: int = this_pause, r: Any = req_id, card_ev: threading.Event = ev) -> None:
+                    if active_approval and active_approval[0] is card_ev:
+                        active_approval.clear()
+                    if self._panel._panel_teardown or self._panel.stop_requested or is_cancelled(cancel_scope):
+                        pending_approvals.clear()
+                        return
+                    if pending_approvals:
+                        show_next_approval()
+                    resume_and_submit(p, r, approved)
+
+                setattr(ev, "on_done", on_done)
+                try:
+                    self._panel._append_response("\n" + _("Agent requests approval:") + "\n" + prompt + "\n", is_thinking=True)
+                    self._panel._events.begin_inline_web_approval(prompt, ev, allow_change=False)
+                    return
+                except Exception as e:
+                    log.error("Error showing approval card: %s", e)
+                    if active_approval and active_approval[0] is ev:
+                        active_approval.clear()
+                    if self._panel._approval_event is ev:
+                        self._panel._events.finish_inline_web_approval(False, notify=False)
+                    resume_and_submit(this_pause, req_id, False)
+
         def on_approval_required(item: Any) -> None:
             # item = ("approval_required", description, tool_name, args, request_id)
             description = item[1] if len(item) > 1 else ""
             tool_name = item[2] if len(item) > 2 else ""
             request_id = item[4] if len(item) > 4 else None
 
-            def submit(approved: bool) -> None:
-                if request_id is not None:
-                    best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
-
             # Option to auto-approve tools from external agents
             prompt_for_permission = as_bool(get_config("agent_backend.prompt_for_permission"))
-            pause_no: int | None = None
-            if self._panel.stop_requested:
-                approved = False
-            elif not prompt_for_permission:
-                approved = True
-            else:
-                # Pause on this drain thread before the box opens so another
-                # document can chat while the user decides.
-                pause_no = lane_hold.pause()
-                try:
-                    approved = show_approval_dialog(self._panel.ctx, description, tool_name, parent_frame=self._panel.frame)
-                except Exception as e:
-                    log.error("Error showing approval dialog: %s", e)
-                    approved = False
-
-            # Retake off the drain thread: resume can wait for another
-            # document's chat, and the drain runs on the UI thread.
-            # Every callback that opened a box retakes, including after an
-            # earlier retake timed out and left this hold without the lane.
-            if pause_no is not None and not self._panel.stop_requested:
-                this_pause = pause_no
-
-                def resume_then_submit() -> None:
-                    try:
-                        lane_hold.resume(this_pause)
-                    except BlockingWaitStopped:
-                        # Stop already answered this request with cancelled.
-                        return
-                    except TimeoutError:
-                        # Another document held the lane past request_timeout.
-                        # Submit anyway so an approved turn is not dropped;
-                        # the acquire helper already logged the timeout.
-                        status_cb(_("Thinking..."))
-                    submit(approved)
-
-                run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+            if self._panel.stop_requested or is_cancelled(cancel_scope):
+                submit(request_id, False)
                 return
-            submit(approved)
+            if not prompt_for_permission:
+                submit(request_id, True)
+                return
+
+            # Pause on this drain thread before showing the inline card so
+            # another document can chat while the user decides without holding
+            # the shared UI drain. Pausing for a queued request also bumps the
+            # pause number so the earlier answer submits without waiting for the lane.
+            pause_no = lane_hold.pause()
+            pending_approvals.append((pause_no, description, tool_name, request_id))
+            if not active_approval:
+                show_next_approval()
 
         self._run_unified_worker_drain_loop(drain_q, run_agent, "agent", on_approval_callback=on_approval_required, on_finished=self._finalize_terminal_ready)
 
