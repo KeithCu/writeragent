@@ -39,10 +39,15 @@ from plugin.framework.config import (
     fill_api_key,
     get_api_config,
     get_config,
+    has_api_key_for_endpoint,
     validate_api_config,
     get_current_endpoint,
 )
-from plugin.framework.client.auth import resolve_auth_for_config
+from plugin.framework.client.auth import (
+    provider_id_for_config,
+    provider_requires_api_key,
+    resolve_auth_for_config,
+)
 from plugin.framework.client import model_fetcher
 from plugin.framework.client.model_fetcher import (
     resolve_context_window,
@@ -559,6 +564,21 @@ class ToolCallingMixin:
         if not ok:
             self._fail_before_user_row(
                 "[%s]" % err_msg,
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
+            return
+        # Check key presence without reading the OS keystore: a locked keyring
+        # unlock prompt must wait for the worker thread, not block LibreOffice.
+        provider_id = provider_id_for_config(api_config)
+        has_key = (
+            bool(str(api_config.get("api_key") or "").strip())
+            if "api_key" in api_config
+            else has_api_key_for_endpoint(str(api_config.get("endpoint") or ""))
+        )
+        if provider_requires_api_key(provider_id) and not has_key:
+            self._fail_before_user_row(
+                "[%s]" % _("No API key configured for {0}. Open Settings and add a key.").format(provider_id),
                 user_transcript_text or query_text,
                 skip_append_user=skip_append_user,
             )

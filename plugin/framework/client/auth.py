@@ -105,6 +105,22 @@ def provider_requires_slug_model_id(provider_id: str | None) -> bool:
     return bool(cfg and cfg.model_id_style == "slug")
 
 
+def _provider_id_for_endpoint(endpoint: str, explicit_is_openrouter: Any) -> str:
+    if is_openrouter_endpoint(endpoint, explicit_is_openrouter=explicit_is_openrouter):
+        return "openrouter"
+    # Match provider by hostname equality, not substring.
+    return get_provider_from_endpoint(endpoint) or "custom"
+
+
+def provider_id_for_config(api_config: dict[str, Any]) -> str:
+    """Return the canonical provider id (or ``"custom"``) for *api_config*."""
+    endpoint = normalize_endpoint_url(
+        str(api_config.get("endpoint") or ""),
+        is_openwebui=api_config.get("is_openwebui", False),
+    )
+    return _provider_id_for_endpoint(endpoint, api_config.get("is_openrouter"))
+
+
 def resolve_auth_for_config(api_config: dict[str, Any]) -> dict[str, Any]:
     """
     Resolve auth information from an API config dict.
@@ -140,11 +156,7 @@ def resolve_auth_for_config(api_config: dict[str, Any]) -> dict[str, Any]:
     if not endpoint:
         raise AuthError("No endpoint configured.", provider="", code="missing_endpoint")
 
-    if is_openrouter_endpoint(endpoint, explicit_is_openrouter=api_config.get("is_openrouter")):
-        provider_id = "openrouter"
-    else:
-        # Match provider by hostname equality, not substring.
-        provider_id = get_provider_from_endpoint(endpoint) or "custom"
+    provider_id = _provider_id_for_endpoint(endpoint, api_config.get("is_openrouter"))
     provider_cfg = PROVIDERS[provider_id]
 
     # For well-known hosted providers (OpenRouter, OpenAI, etc.), an API key
