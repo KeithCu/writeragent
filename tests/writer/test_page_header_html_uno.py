@@ -16,7 +16,7 @@ import tempfile
 import uno
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import cell_paragraphs, iter_elements, set_para_props
+from plugin.doc.text_helpers import cell_paragraphs, iter_elements, iter_portions, set_para_props
 from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.testing_runner import native_test
@@ -38,12 +38,14 @@ from plugin.writer.page import (
 from plugin.writer.range_copy import region_shapes, shape_name
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
 from tests.writer.doc_builders import accept_all_changes, body_paragraphs, body_shape, body_texts, insert_form_field, list_redline_types, reject_all_changes
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.PageNumberType import CURRENT
+from com.sun.star.text.ReferenceFieldSource import STYLE as REF_STYLE
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from com.sun.star.util import DateTime as UnoDateTime
 
@@ -3019,10 +3021,12 @@ def test_header_rewrite_refuses_control_or_metadata_beside_a_shape_uno(ctx, doc)
         assert header.getString() == "Hello world"
         assert _shape_names(doc) == ["Fr"]
         assert held.getAnchor() is not None
-        # Without the frame the same write goes through, so the next service starts clean.
+        # Without the frame the same write goes through. A content control whose inner text
+        # survived is kept, so reset the header before the next service inserts on the same span.
         doc.getTextFrames().getByName("Fr").dispose()
         del held
         assert _set(doc, ctx, "header", "<p>Hello world</p>")["status"] == "ok"
+        header.setString("Hello world")
         _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
 
 
@@ -3103,8 +3107,11 @@ def test_header_rewrite_warns_when_a_frame_changes_paragraph_uno(ctx, doc):
     _add_frame(doc, header, header.getStart(), "Fr", AT_PARAGRAPH)
     assert "warnings" not in _set(doc, ctx, "header", "<p>Same</p>")
     res = _set(doc, ctx, "header", "<p>One</p><p>Two</p>")
-    moved = [w["message"] for w in res["warnings"] if w["code"] == "SHAPES_MOVED"]
-    assert len(moved) == 1 and "'Fr'" in moved[0] and "WaterMark" not in moved[0], res
+    assert res["status"] == "ok" and "warnings" not in res, res
+    header = _region_text(doc, "header")
+    frame = doc.getTextFrames().getByName("Fr")
+    first = next(iter_elements(header.createEnumeration()))
+    assert header.compareRegionStarts(first.getStart(), frame.getAnchor().getStart()) == 0
 
     # A frame that ends up below a new table moved too.
     assert _set(doc, ctx, "header", "<p>Solo</p>")["status"] == "ok"
@@ -3745,3 +3752,162 @@ def test_header_table_align_left_right_keeps_table_uno(ctx, doc):
     assert _region_text(doc, "header").getString() == "Intro\n"
     assert doc.getTextTables().getCount() == 1
     assert doc.getTextFrames().getCount() == 1
+
+
+def _header_portion_types(header):
+    kinds = []
+    for para in iter_elements(header.createEnumeration()):
+        if supports_service(para, "com.sun.star.text.TextTable"):
+            kinds.append("Table")
+            continue
+        enum = para.createEnumeration()
+        while enum_has_more(enum):
+            kinds.append(enum.nextElement().getPropertyValue("TextPortionType"))
+    return kinds
+
+
+def _shape_anchor_pos(doc, header, name):
+    live = next(
+        doc.getDrawPage().getByIndex(i)
+        for i in range(doc.getDrawPage().getCount())
+        if doc.getDrawPage().getByIndex(i).getName() == name
+    )
+    paras = [el for el in iter_elements(header.createEnumeration())]
+    para_idx = max(
+        i for i, el in enumerate(paras) if header.compareRegionStarts(el.getStart(), live.getAnchor().getStart()) >= 0
+    )
+    cur = header.createTextCursorByRange(paras[para_idx].getStart())
+    cur.gotoRange(live.getAnchor().getStart(), True)
+    return para_idx, len(cur.getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_keeps_content_control_uno(ctx, doc):
+    """A header content control the HTML does not mention is wrapped again after the write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Letterhead")
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getStart())
+    cur.gotoEndOfParagraph(True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Head")
+    header.insertTextContent(cur, control, True)
+    header.insertTextContent(header.getEnd(), doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert "ContentControl" in _header_portion_types(header), _header_portion_types(header)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_keeps_styleref_uno(ctx, doc):
+    """A STYLEREF GetReference whose shown heading survived the write is put back as a live field."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    body = doc.getText()
+    body.setString("Chapter Title")
+    next(iter_elements(body.createEnumeration())).setPropertyValue("ParaStyleName", "Heading 1")
+    ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref.setPropertyValue("ReferenceFieldSource", REF_STYLE)
+    ref.setPropertyValue("SourceName", "Heading 1")
+    header.insertTextContent(header.getStart(), ref, False)
+    doc.getTextFields().refresh()
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert "TextField" in _header_portion_types(header), _header_portion_types(header)
+    assert not any(w.get("code") == "FIELD_NOT_RESTORED" for w in (res.get("warnings") or [])), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footer_writeback_keeps_seven_point_field_and_blank_line_uno(ctx, doc):
+    """A 7pt page-number field and a 7pt blank last line stay 7pt after an identity footer write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Pg ")
+    field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    footer.insertTextContent(footer.getEnd(), field, False)
+    run = footer.createTextCursorByRange(field.getAnchor())
+    run.setPropertyValue("CharHeight", 7.0)
+    footer.insertControlCharacter(footer.getEnd(), PARAGRAPH_BREAK, False)
+    last = list(iter_elements(footer.createEnumeration()))[-1]
+    last.setPropertyValue("CharHeight", 7.0)
+    got = _get(doc, ctx, "footer")
+    res = _set(doc, ctx, "footer", got["content"])
+    assert res["status"] == "ok", res
+    footer = style.getPropertyValue("FooterText")
+    field_heights = [
+        float(portion.getPropertyValue("CharHeight"))
+        for para in iter_elements(footer.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "TextField"
+    ]
+    paras = list(iter_elements(footer.createEnumeration()))
+    assert field_heights == [7.0], field_heights
+    assert float(paras[-1].getPropertyValue("CharHeight")) == 7.0, paras[-1].getPropertyValue("CharHeight")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_writeback_clears_imported_cell_margin_uno(ctx, doc):
+    """A header table write does not leave the HTML import's 499 bottom margin on cell paragraphs."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    header.insertTextContent(header.getStart(), table, False)
+    table.getCellByName("A1").setString("Cell")
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    table = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
+    cell_para = next(iter_elements(table.getCellByName("A1").createEnumeration()))
+    assert int(cell_para.getPropertyValue("ParaBottomMargin")) != 499, cell_para.getPropertyValue("ParaBottomMargin")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_restores_shape_anchors_uno(ctx, doc):
+    """Shapes anchored at the start of the header text stay there after an identity write, including Undo and Redo."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Letterhead line")
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "Second", False)
+    shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape.setSize(Size(2000, 800))
+    shape.setPropertyValue("AnchorType", AT_CHARACTER)
+    header.insertTextContent(header.getStart(), shape, False)
+    shape.setName("AtStart")
+    shape2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shape2.setSize(Size(2000, 800))
+    shape2.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    header.insertTextContent(header.getStart(), shape2, False)
+    shape2.setName("ParaStart")
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0), _shape_anchor_pos(doc, header, "AtStart")
+    assert _shape_anchor_pos(doc, header, "ParaStart") == (0, 0), _shape_anchor_pos(doc, header, "ParaStart")
+    assert not any(w.get("code") == "SHAPES_MOVED" for w in (res.get("warnings") or [])), res
+    doc.getUndoManager().undo()
+    header = _region_text(doc, "header")
+    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0)
+    doc.getUndoManager().redo()
+    header = _region_text(doc, "header")
+    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0)
+    assert _shape_anchor_pos(doc, header, "ParaStart") == (0, 0)

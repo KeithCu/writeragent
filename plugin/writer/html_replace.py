@@ -19,10 +19,11 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping, NamedTuple, Sequence
+from typing import Any, Iterator, Mapping, NamedTuple, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP  # type: ignore
+from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.text_helpers import (
@@ -41,7 +42,7 @@ from plugin.doc.text_helpers import (
     uniform_language,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from . import (
     field_restore,
     host_para_props,
@@ -667,6 +668,124 @@ def _moved_shapes(text_obj: Any, kept: Sequence[tuple[Any, str, int]]) -> list[s
     ]
 
 
+class _ShapeAnchor(NamedTuple):
+    """Where a kept header or footer shape sat before the rewrite."""
+
+    para: int
+    offset: int
+    anchor_type: Any
+    page_positioned: bool
+
+
+def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
+    """Paragraph index, character offset, and anchor type of *shape* in *text_obj*."""
+    para = _anchor_paragraph(text_obj, shape)
+    page_positioned = shape.getPropertyValue("VertOrientRelation") in _PAGE_RELATIONS
+    offset = 0
+    if para >= 0:
+        elems = list(iter_elements(text_obj.createEnumeration()))
+        if para < len(elems) and supports_service(elems[para], "com.sun.star.text.Paragraph"):
+            cur = text_obj.createTextCursorByRange(elems[para].getStart())
+            cur.gotoRange(shape.getAnchor().getStart(), True)
+            offset = len(cur.getString())
+    return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
+
+
+def _restore_kept_shape_anchors(text_obj: Any, kept: Sequence[tuple[Any, str, _ShapeAnchor]]) -> None:
+    """Put kept shapes back on the paragraph and offset they had before the rewrite.
+
+    ``SwXShape::setPropertyValue`` for ``TextRange`` (``sw/source/core/unocore/unodraw.cxx``)
+    records no undo. Changing ``AnchorType`` does, so the type is switched away and back
+    before the move. Drawing shapes take the new position through ``TextRange``; a text
+    frame has no ``TextRange`` and is moved with ``SwXFrame::attach``
+    (``sw/source/core/unocore/unoframe.cxx``).
+    """
+    elems = list(iter_elements(text_obj.createEnumeration()))
+    for shape, _name, old in kept:
+        if old.page_positioned or old.para < 0 or old.para >= len(elems):
+            continue
+        target_para = elems[old.para]
+        if not supports_service(target_para, "com.sun.star.text.Paragraph"):
+            continue
+        current = _shape_anchor(text_obj, shape)
+        if current.para == old.para and current.offset == old.offset:
+            continue
+        cursor = text_obj.createTextCursorByRange(target_para.getStart())
+        steps = min(old.offset, len(target_para.getString()))
+        if steps:
+            cursor.goRight(steps, False)
+        shape.setPropertyValue("AnchorType", AT_PAGE)
+        shape.setPropertyValue("AnchorType", old.anchor_type)
+        if shape.getPropertySetInfo().hasPropertyByName("TextRange"):
+            shape.setPropertyValue("TextRange", cursor)
+        else:
+            shape.attach(cursor)
+
+
+def _region_paragraphs(text_obj: Any) -> Iterator[Any]:
+    """Top-level paragraphs of *text_obj* and of each table cell."""
+    for el in iter_elements(text_obj.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            for cell_name in el.getCellNames():
+                yield from cell_paragraphs(el.getCellByName(cell_name))
+        elif supports_service(el, "com.sun.star.text.Paragraph"):
+            yield el
+
+
+def _snapshot_content_controls(text_obj: Any) -> list[tuple[str, str, str]]:
+    """Inner text, alias, and tag of each content control in *text_obj*."""
+    saved: list[tuple[str, str, str]] = []
+    for para in _region_paragraphs(text_obj):
+        enum = para.createEnumeration()
+        while enum_has_more(enum):
+            portion = enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") != "ContentControl":
+                continue
+            control = portion.getPropertyValue("ContentControl")
+            saved.append((
+                control.getAnchor().getString(),
+                str(control.getPropertyValue("Alias") or ""),
+                str(control.getPropertyValue("Tag") or ""),
+            ))
+    return saved
+
+
+def _restore_content_controls(model: Any, text_obj: Any, saved: Sequence[tuple[str, str, str]]) -> None:
+    """Wrap the first unused copy of each saved control's inner text."""
+    used: list[Any] = []
+    for inner, alias, tag in saved:
+        if not inner:
+            continue
+        found = None
+        for para in _region_paragraphs(text_obj):
+            text = para.getString()
+            start = 0
+            while True:
+                idx = text.find(inner, start)
+                if idx < 0:
+                    break
+                cursor = para.getText().createTextCursorByRange(para.getStart())
+                cursor.goRight(idx, False)
+                cursor.goRight(len(inner), True)
+                if cursor.getString() == inner and not any(
+                    para.getText().compareRegionStarts(cursor.getStart(), other.getStart()) == 0
+                    and para.getText().compareRegionEnds(cursor.getEnd(), other.getEnd()) == 0
+                    for other in used
+                ):
+                    found = cursor
+                    break
+                start = idx + 1
+            if found is not None:
+                break
+        if found is None:
+            continue
+        control = model.createInstance("com.sun.star.text.ContentControl")
+        control.setPropertyValue("Alias", alias)
+        control.setPropertyValue("Tag", tag)
+        found.getText().insertTextContent(found, control, True)
+        used.append(found)
+
+
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
     """Remove the empty last paragraph, holding *guard*, that ``append_guard_paragraph`` added."""
     with record_changes.record_changes(model, False):
@@ -1236,7 +1355,12 @@ def replace_xtext_with_html(
             % ", ".join(repr(name) for _shape, name in uncarried),
             code="OBJECT_IN_REPLACE_RANGE",
         )
-    old_paragraphs = [_anchor_paragraph(text_obj, shape) for shape, _name in uncarried]
+    old_anchors = [_shape_anchor(text_obj, shape) for shape, _name in uncarried]
+    old_paragraphs = [anchor.para for anchor in old_anchors]
+    saved_controls = [] if recording or clearing else uno_read(lambda: _snapshot_content_controls(text_obj), [])
+    saved_flat_fields = None if recording or clearing else uno_read(
+        lambda: field_restore.snapshot_flattened_fields(text_obj), None
+    )
     saved_bms = bookmarks_in_range(text_obj)
     extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
@@ -1351,10 +1475,15 @@ def replace_xtext_with_html(
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
+        if saved_flat_fields is not None:
+            field_restore.restore_snapshot_flattened_fields(model, text_obj, saved_flat_fields)
+        if saved_controls:
+            _restore_content_controls(model, text_obj, saved_controls)
         if tables_obj is not None and not recording and old_table_looks:
             # Run after finish_html_import so cell paragraph pairing compares the final text:
             # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
             _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
+        html_import.clear_html_table_cell_paragraph_space(model, text_obj)
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():
@@ -1417,10 +1546,25 @@ def replace_xtext_with_html(
                     ):
                         # To actually remove the trailing break, select from the end of the previous paragraph
                         # to the end of the document, and set String to empty.
+                        # Joining an empty 7pt paragraph onto a trailing empty 12pt paragraph keeps
+                        # the trailing size, so the previous paragraph's direct Char* are saved first.
+                        kept_empty_chars = (
+                            field_restore.direct_char_values(prev) if not prev.getString() else ()
+                        )
                         c = text_obj.createTextCursorByRange(prev)
                         c.gotoEndOfParagraph(False)
                         c.gotoRange(last.getEnd(), True)
                         c.setString("")
+                        if kept_empty_chars:
+                            survivor = None
+                            for elem in iter_elements(text_obj.createEnumeration()):
+                                survivor = elem
+                            if (
+                                survivor is not None
+                                and supports_service(survivor, "com.sun.star.text.Paragraph")
+                                and not survivor.getString()
+                            ):
+                                field_restore.apply_char_values(survivor, kept_empty_chars)
             elif old_style:
                 html_import.restore_trailing_table_para_style(text_obj, old_style)
         except Exception as e:
@@ -1465,6 +1609,16 @@ def replace_xtext_with_html(
         with TablesKeptApart(model, html):
             mutate()
         # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
+        if not clearing and not recording and uncarried:
+            live = [shape for shape, _anchor in region_shapes(model, text_obj)[0]]
+            _restore_kept_shape_anchors(
+                text_obj,
+                [
+                    (shape, name, old)
+                    for (shape, name), old in zip(uncarried, old_anchors)
+                    if any(uno_same(shape, other) for other in live)
+                ],
+            )
         if not clearing:
             report.moved_shapes = _moved_shapes(
                 text_obj,

@@ -40,6 +40,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_portions,
     textfield_service_name,
+    writable_char_names,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
@@ -515,6 +516,9 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         text = text_range.getText()
         cursor = text.createTextCursorByRange(text_range)
         placeholder = cursor.getString()
+        # StarWriter import paints the HTML size onto the placeholder run. Deleting that
+        # run and inserting the field would otherwise leave the field at the paragraph size.
+        char_props = direct_char_values(cursor)
         cursor.setString("")
         try:
             text.insertTextContent(cursor, field, False)
@@ -529,10 +533,43 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
                     title,
                 )
             raise
+        apply_char_values_to_field(text, cursor, char_props)
     except Exception as e:
         reraise_if_disposed(e)
         log.debug("_insert_restored_field failed title=%s", title, exc_info=True)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
+
+
+def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
+    """Direct writable Char* values on *rng*, for keeping a field or empty paragraph's size."""
+    names = writable_char_names(rng)
+    if not names:
+        return ()
+    states = rng.getPropertyStates(tuple(names))
+    values = rng.getPropertyValues(tuple(names))
+    return tuple(
+        (name, value)
+        for name, state, value in zip(names, states, values)
+        if state.value == "DIRECT_VALUE"
+    )
+
+
+def apply_char_values(rng: Any, props: Sequence[tuple[str, Any]]) -> None:
+    """Write *props* onto *rng*."""
+    for name, value in props:
+        rng.setPropertyValue(name, value)
+
+
+def apply_char_values_to_field(text: Any, cursor: Any, props: Sequence[tuple[str, Any]]) -> None:
+    """Paint *props* onto the field just inserted at *cursor*.
+
+    A field has no text run of its own. The cursor sits after the field; a field is one step.
+    """
+    if not props:
+        return
+    run = text.createTextCursorByRange(cursor.getEnd())
+    run.goLeft(1, True)
+    apply_char_values(run, props)
 
 
 def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
@@ -1074,6 +1111,139 @@ def restore_flattened_fields(
                 if field_presentation(new_field) != expected:
                     _remove_copy()
                     return None
+            return _remove_copy
+
+        _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field)
+
+
+_FLAT_FIELD_PROPS: dict[str, tuple[str, ...]] = {
+    "com.sun.star.text.textfield.User": ("NumberFormat", "IsShowFormula", "IsFixedLanguage"),
+    "com.sun.star.text.textfield.GetReference": (
+        "SourceName",
+        "ReferenceFieldSource",
+        "ReferenceFieldPart",
+        "SequenceNumber",
+    ),
+}
+
+
+class FlatFieldSnap(NamedTuple):
+    """Python snapshot of User and GetReference fields, safe to keep after the old text is cleared."""
+
+    text: str
+    fields: tuple[tuple[int, str, str, tuple[tuple[str, Any], ...], str, bool, tuple[tuple[str, Any], ...]], ...]
+    # (offset, shown, service, props, user master name, user visible, char props)
+
+
+def snapshot_flattened_fields(text_obj: Any) -> FlatFieldSnap | None:
+    """Copy User and GetReference fields in *text_obj* paragraphs before an untracked clear.
+
+    Tables are skipped, matching ``range_fields``. Live field objects cannot be kept: an
+    untracked header clear disposes them.
+    """
+    para_texts: list[str] = []
+    fields: list[tuple[int, str, str, tuple[tuple[str, Any], ...], str, bool, tuple[tuple[str, Any], ...]]] = []
+    base = 0
+    for el in iter_elements(text_obj.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        joined, _offsets, _portions = paragraph_portion_map(el, field_text=True)
+        pos = 0
+        for portion, kind in iter_portions(el.createEnumeration()):
+            if kind != "TextField":
+                raw = uno_read(lambda: portion.getString(), "")
+                pos += len(raw)
+                continue
+            field = portion_field(portion)
+            shown = field_presentation(field) if field is not None else ""
+            svc = _field_service(field) if field is not None else ""
+            if field is not None and svc in _FLATTENED_FIELD_SERVICES and shown:
+                props = tuple(
+                    (name, field.getPropertyValue(name))
+                    for name in _FLAT_FIELD_PROPS[svc]
+                )
+                master_name = ""
+                visible = True
+                if svc == "com.sun.star.text.textfield.User":
+                    master = uno_read(lambda: field.getTextFieldMaster(), None)
+                    master_name = uno_read(lambda: str(master.getPropertyValue("Name")), "") if master is not None else ""
+                    visible = uno_read(lambda: bool(field.getPropertyValue("IsVisible")), True)
+                fields.append((base + pos, shown, svc, props, master_name, visible, direct_char_values(portion)))
+            pos += len(shown)
+        para_texts.append(joined)
+        base += len(joined) + 1
+    if not fields:
+        return None
+    return FlatFieldSnap("\n".join(para_texts), tuple(fields))
+
+
+def restore_snapshot_flattened_fields(model: Any, text_obj: Any, old: FlatFieldSnap) -> None:
+    """Put snapshotted User and GetReference fields back where the imported text still shows them."""
+    para_texts: list[str] = []
+    para_bases: list[int] = []
+    para_maps: list[tuple[list[int], list[Any]]] = []
+    base = 0
+    for el in iter_elements(text_obj.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        joined, offsets, portions = paragraph_portion_map(el)
+        para_texts.append(joined)
+        para_bases.append(base)
+        para_maps.append((offsets, portions))
+        base += len(joined) + 1
+    if not para_texts:
+        return
+    new_text = "\n".join(para_texts)
+    spans = [(off, off + len(shown)) for off, shown, _svc, _props, _master, _vis, _chars in old.fields]
+    mapped = _kept_field_offsets(old.text, spans, new_text)
+    for (_old_off, shown, svc, props, master_name, visible, char_props), new_off in reversed(
+        list(zip(old.fields, mapped))
+    ):
+        if new_off is None:
+            continue
+        para_idx = bisect_right(para_bases, new_off) - 1
+        if para_idx < 0:
+            continue
+        offsets, portions = para_maps[para_idx]
+        local = new_off - para_bases[para_idx]
+        field_cur = paragraph_match_cursor(
+            text_obj, offsets, portions, local, len(shown), expected=shown,
+        )
+        if field_cur is None:
+            continue
+
+        def _insert_field(
+            at_end: Any,
+            service: str = svc,
+            field_props: tuple[tuple[str, Any], ...] = props,
+            master: str = master_name,
+            show: bool = visible,
+            chars: tuple[tuple[str, Any], ...] = char_props,
+            expected: str = shown,
+        ) -> Callable[[], None] | None:
+            created = model.createInstance(service)
+            if master:
+                created.attachTextFieldMaster(
+                    model.getTextFieldMasters().getByName("com.sun.star.text.fieldmaster.User." + master)
+                )
+            for name, value in field_props:
+                created.setPropertyValue(name, value)
+            text_obj.insertTextContent(at_end, created, False)
+            if service == "com.sun.star.text.textfield.User" and not show:
+                created.setPropertyValue("IsVisible", False)
+            apply_char_values_to_field(text_obj, at_end, chars)
+            if field_presentation(created) != expected:
+                best_effort(
+                    lambda: model.getTextFields().refresh(),
+                    "restore_snapshot_flattened_fields: refresh failed",
+                )
+                if field_presentation(created) != expected:
+                    text_obj.removeTextContent(created)
+                    return None
+
+            def _remove_copy() -> None:
+                text_obj.removeTextContent(created)
+
             return _remove_copy
 
         _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field)
