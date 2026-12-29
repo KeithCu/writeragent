@@ -897,18 +897,14 @@ def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
 
 
 def _restore_content_controls(
-    model: Any, text_obj: Any, saved: Sequence[_TextControlSnap], tables_match: bool,
+    model: Any, text_obj: Any, saved: Sequence[_TextControlSnap], tables: Sequence[Any],
 ) -> list[str]:
-    """Wrap each saved control that ends its paragraph. Returns names of controls that were not put back."""
+    """Wrap each saved control that ends its paragraph. Returns names of controls that were not put back.
+
+    *tables* is the region's tables in order when the table count is unchanged, otherwise empty.
+    Cell controls are matched by table position and cell name.
+    """
     dropped: list[str] = []
-    tables = (
-        [
-            el for el in iter_elements(text_obj.createEnumeration())
-            if supports_service(el, "com.sun.star.text.TextTable")
-        ]
-        if tables_match
-        else []
-    )
     for snap in saved:
         if snap.table < 0:
             xtext = text_obj
@@ -1669,19 +1665,31 @@ def replace_xtext_with_html(
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
-        tables_match = bool(pairs)
+        # Cell fields and controls are matched by table position and cell name, so an
+        # added or removed table would put them in the wrong table. Restore them only
+        # when the import added one table per replaced table.
+        tables = (
+            [
+                el for el in iter_elements(text_obj.createEnumeration())
+                if supports_service(el, "com.sun.star.text.TextTable")
+            ]
+            if pairs
+            else []
+        )
         if saved_flat_fields is not None:
             report.restored_flat_fields = field_restore.restore_snapshot_flattened_fields(
-                model, text_obj, saved_flat_fields, tables_match,
+                model, text_obj, saved_flat_fields, tables,
             )
         if saved_controls:
             report.unplaced_controls = _restore_content_controls(
-                model, text_obj, saved_controls, tables_match,
+                model, text_obj, saved_controls, tables,
             )
         if tables_obj is not None and not recording and old_table_looks:
             # Run after finish_html_import so cell paragraph pairing compares the final text:
             # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
             _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
+        # leftover is set while recording: the replaced table is still in the text as a
+        # tracked deletion, and Reject All must bring back its margin.
         html_import.clear_html_table_cell_paragraph_space(
             model,
             _elements_before_leftover(text_obj, leftover) if leftover is not None

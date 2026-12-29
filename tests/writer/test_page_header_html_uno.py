@@ -4489,6 +4489,45 @@ def test_header_writeback_field_takes_requested_formatting_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_header_writeback_keeps_uninstalled_field_font_uno(ctx, doc):
+    """An identity header write keeps a User field's uninstalled font name, family, and pitch."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Ref ")
+    field = _insert_user_field(doc, header, "Client", "Acme")
+    header.insertString(header.getEnd(), ", tail", False)
+    run = header.createTextCursorByRange(field.getAnchor())
+    run.setPropertyValue("CharFontName", "Foo Sans")
+    portion = next(
+        portion
+        for para in iter_elements(header.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "TextField"
+    )
+    before_family = portion.getPropertyValue("CharFontFamily")
+    before_pitch = portion.getPropertyValue("CharFontPitch")
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    portion = next(
+        portion
+        for para in iter_elements(header.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "TextField"
+    )
+    assert portion.getPropertyValue("CharFontName") == "Foo Sans", portion.getPropertyValue("CharFontName")
+    assert portion.getPropertyValue("CharFontFamily") == before_family, (
+        portion.getPropertyValue("CharFontFamily"), before_family,
+    )
+    assert portion.getPropertyValue("CharFontPitch") == before_pitch, (
+        portion.getPropertyValue("CharFontPitch"), before_pitch,
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_writeback_keeps_nesting_of_equal_span_controls_uno(ctx, doc):
     """Two content controls that cover the same text keep Outer wrapping Inner after an identity write."""
     style, _name = _style(doc)

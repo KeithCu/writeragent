@@ -27,7 +27,7 @@ from html import unescape as html_unescape
 import logging
 import re
 import uuid
-from typing import Any, NamedTuple, TYPE_CHECKING
+from typing import Any, NamedTuple, Sequence, TYPE_CHECKING
 from urllib.parse import quote as url_quote, unquote as url_unquote
 
 import uno
@@ -554,6 +554,36 @@ def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
         (name, value)
         for name, state, value in zip(names, states, values)
         if state.value == "DIRECT_VALUE" and name not in SKIP_CHAR_STYLE_NAME_PROPS
+    )
+
+
+# Companions that become direct when the lead property is set, keyed by that lead.
+_LEAD_CHAR_COMPANIONS = (
+    ("CharFontName", ("CharFontFamily", "CharFontPitch")),
+    ("CharUnderline", ("CharUnderlineColor", "CharUnderlineHasColor")),
+)
+
+
+def _saved_char_props_after_import(
+    saved: Sequence[tuple[str, Any]], imported: Sequence[tuple[str, Any]],
+) -> tuple[tuple[str, Any], ...]:
+    """Saved Char* values the HTML import did not replace.
+
+    A name that is direct on the imported placeholder is treated as set by the HTML.
+    Font family, pitch, and underline colour ride with the font name and underline, so
+    they look imported even when the HTML never named them. When the imported lead
+    equals the saved lead, those saved companions stay.
+    """
+    imported_vals = dict(imported)
+    saved_vals = dict(saved)
+    keep_companions: set[str] = set()
+    for lead, companions in _LEAD_CHAR_COMPANIONS:
+        if lead in imported_vals and saved_vals.get(lead) == imported_vals[lead]:
+            keep_companions.update(companions)
+    return tuple(
+        (name, value)
+        for name, value in saved
+        if name not in imported_vals or name in keep_companions
     )
 
 
@@ -1262,7 +1292,7 @@ def _place_snapshot_field(
         )
     for name, value in snap.props:
         created.setPropertyValue(name, value)
-    imported_names = frozenset(name for name, _value in direct_char_values(at_end))
+    imported_char = direct_char_values(at_end)
     text_obj.insertTextContent(at_end, created, False)
     if snap.service == "com.sun.star.text.textfield.User" and not snap.visible:
         created.setPropertyValue("IsVisible", False)
@@ -1270,7 +1300,7 @@ def _place_snapshot_field(
     apply_char_values_to_field(
         text_obj,
         at_end,
-        tuple((name, value) for name, value in snap.char_props if name not in imported_names),
+        _saved_char_props_after_import(snap.char_props, imported_char),
     )
     if field_presentation(created) != expected:
         best_effort(
@@ -1288,9 +1318,13 @@ def _place_snapshot_field(
 
 
 def restore_snapshot_flattened_fields(
-    model: Any, text_obj: Any, old: FlatRegionSnap, tables_match: bool,
+    model: Any, text_obj: Any, old: FlatRegionSnap, tables: Sequence[Any],
 ) -> list[tuple[str, str]]:
-    """Put snapshotted User and GetReference fields back; return ``(presentation, content)`` of each restore."""
+    """Put snapshotted User and GetReference fields back; return ``(presentation, content)`` of each restore.
+
+    *tables* is the region's tables in order when the table count is unchanged, otherwise empty.
+    Cell fields are matched by table position and cell name.
+    """
     restored: list[tuple[str, str]] = []
     if old.body is not None:
         restored.extend(
@@ -1304,14 +1338,6 @@ def restore_snapshot_flattened_fields(
                 lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
             )
         )
-    tables = (
-        [
-            el for el in iter_elements(text_obj.createEnumeration())
-            if supports_service(el, "com.sun.star.text.TextTable")
-        ]
-        if tables_match
-        else []
-    )
     for table_idx, cell_name, snap in old.cells:
         if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
             continue
