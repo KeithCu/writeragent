@@ -12,11 +12,9 @@ from unittest.mock import patch
 
 import uno
 from com.sun.star.awt import Size
-from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_BEFORE
-from com.sun.star.style.CaseMap import SMALLCAPS
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
@@ -44,6 +42,8 @@ from plugin.writer.specialized.textframes import FrameInsert
 from plugin.writer.target_resolver import leading_tables
 from tests.writer.doc_builders import (
     accept_all_changes,
+    apply_own_look,
+    assert_kept_look,
     body_paragraphs,
     body_shape,
     body_structure,
@@ -56,6 +56,7 @@ from tests.writer.doc_builders import (
     review_mode,
     seed_styled_body,
     seed_three_paras,
+    word_look,
 )
 from tests.writer.roundtrip import roundtrip
 
@@ -1676,50 +1677,24 @@ def test_end_insert_paragraph_and_table_matches_two_calls_uno(ctx: Any) -> None:
             assert tail_state(doc) == ("Text body", ""), (style, numbering, tail_state(doc))
 
 
+def _reset_plain_body(doc: Any, ctx: Any, paragraph: str) -> None:
+    reset_body(doc, ctx, paragraph)
+    text = doc.getText()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoEnd(True)
+    reset_direct_char_formatting(cur, {})
+
+
 @native_test
 @with_native_doc("writer")
 def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc: Any) -> None:
-    """Partial-paragraph selection HTML replace uses the same deleted-look overlay as search replace."""
-    own_look = {
-        "CharFontName": "DejaVu Sans",
-        "CharHeight": 15.0,
-        "CharColor": 0xFF0000,
-        "CharHighlight": 0xFFFF00,
-        "CharCaseMap": SMALLCAPS,
-        "CharUnderline": SINGLE,
-        "CharPosture": ITALIC,
-    }
-
-    def _word_look(word: str) -> dict[str, Any]:
-        rng = find_first(doc, word)
-        assert rng is not None, word
-        return {name: rng.getPropertyValue(name) for name in (*own_look, "CharWeight")}
-
-    def _assert_kept(look: dict[str, Any], *, bold: bool, label: str) -> None:
-        assert look["CharFontName"] == "DejaVu Sans", f"{label}: {look}"
-        assert float(look["CharHeight"]) == 15.0, f"{label}: {look}"
-        assert int(look["CharColor"]) == 0xFF0000, f"{label}: {look}"
-        assert int(look["CharHighlight"]) == 0xFFFF00, f"{label}: {look}"
-        assert int(look["CharCaseMap"]) == SMALLCAPS, f"{label}: {look}"
-        assert int(look["CharUnderline"]) == SINGLE, f"{label}: {look}"
-        assert look["CharPosture"] == ITALIC, f"{label}: {look}"
-        if bold:
-            assert float(look["CharWeight"]) >= 150.0, f"{label}: {look}"
-        else:
-            assert float(look["CharWeight"]) == 100.0, f"{label}: {look}"
-
+    """Partial-paragraph selection HTML replace keeps the replaced text's direct look and undoes cleanly."""
     tool = ApplyDocumentContent()
     tctx = native_writer_tool_context(doc, ctx)
     controller = doc.getCurrentController()
     undo_mgr = doc.getUndoManager()
     text = doc.getText()
-
-    def _reset_plain(paragraph: str) -> None:
-        reset_body(doc, ctx, paragraph)
-        cur = text.createTextCursor()
-        cur.gotoStart(False)
-        cur.gotoEnd(True)
-        reset_direct_char_formatting(cur, {})
 
     # Run of its own, first word of a longer run, and last word of a longer run.
     for paragraph, span, word in (
@@ -1728,28 +1703,37 @@ def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc
         ("Amount due: five hundred today", "five hundred", "hundred"),
     ):
         label = f"{span}/{word}"
-        _reset_plain(paragraph)
+        _reset_plain_body(doc, ctx, paragraph)
         rng = find_first(doc, span)
         assert rng is not None, span
-        for name, value in own_look.items():
-            rng.setPropertyValue(name, value)
+        apply_own_look(rng)
         undo_mgr.clear()
-        before_amount = _word_look("Amount")
+        before_amount = word_look(doc, "Amount")
         controller.select(find_first(doc, word))
         res = tool.execute(tctx, target="selection", content=f"<b>{word}</b>")
         assert res.get("status") == "ok", f"{label}: {res}"
         assert text.getString() == paragraph, f"{label}: {text.getString()!r}"
-        _assert_kept(_word_look(word), bold=True, label=label)
-        after_amount = _word_look("Amount")
+        assert_kept_look(word_look(doc, word), bold=True, label=label)
+        after_amount = word_look(doc, "Amount")
         assert after_amount["CharWeight"] == before_amount["CharWeight"], label
         assert int(after_amount["CharColor"]) == int(before_amount["CharColor"]), label
         assert int(after_amount["CharUnderline"]) == int(before_amount["CharUnderline"]), label
         undo_mgr.undo()
         assert text.getString() == paragraph, f"{label} undo: {text.getString()!r}"
-        _assert_kept(_word_look(word), bold=False, label=f"{label} undo")
+        assert_kept_look(word_look(doc, word), bold=False, label=f"{label} undo")
+
+
+@native_test
+@with_native_doc("writer")
+def test_partial_selection_inline_html_mixed_runs_and_plain_neighbour_uno(ctx: Any, doc: Any) -> None:
+    """Mixed runs, plain neighbours, and note-only selections keep the neighbours' shared look."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    controller = doc.getCurrentController()
+    text = doc.getText()
 
     # Mixed deleted fonts keep the paragraph/neighbour font and size.
-    _reset_plain("The Seller shall pay now")
+    _reset_plain_body(doc, ctx, "The Seller shall pay now")
     para = find_first(doc, "The Seller shall pay now")
     para.setPropertyValue("CharFontName", "DejaVu Sans")
     para.setPropertyValue("CharHeight", 11.0)
@@ -1762,8 +1746,53 @@ def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc
     assert float(buyer.getPropertyValue("CharHeight")) == 11.0
     assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
 
-    # New HTML colour and weight still win over the deleted look.
-    _reset_plain("Amount due: $500 today")
+    # Plain text next to a differently formatted run does not pick up the neighbour's colour.
+    _reset_plain_body(doc, ctx, "plain red next")
+    find_first(doc, "red").setPropertyValue("CharColor", 0xFF0000)
+    controller.select(find_first(doc, "plain"))
+    res = tool.execute(tctx, target="selection", content="<b>plain</b>")
+    assert res.get("status") == "ok", res
+    plain = find_first(doc, "plain")
+    assert float(plain.getPropertyValue("CharWeight")) >= 150.0
+    assert int(plain.getPropertyValue("CharColor")) != 0xFF0000
+    assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
+    assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0
+
+    # A selection holding only a footnote number has no text portion, so the neighbour look stays.
+    _reset_plain_body(doc, ctx, "Signed on by Bob")
+    full = text.createTextCursor()
+    full.gotoStart(False)
+    full.gotoEnd(True)
+    full.setPropertyValue("CharFontName", "DejaVu Sans")
+    full.setPropertyValue("CharHeight", 11.0)
+    fn_pos = text.createTextCursor()
+    fn_pos.gotoStart(False)
+    fn_pos.goRight(9, False)
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(fn_pos, footnote, False)
+    footnote.setString("note")
+    fn_sel = text.createTextCursor()
+    fn_sel.gotoStart(False)
+    fn_sel.goRight(9, False)
+    fn_sel.goRight(1, True)
+    controller.select(fn_sel)
+    res = tool.execute(tctx, target="selection", content="<b>x</b>")
+    assert res.get("status") == "ok", res
+    inserted = find_first(doc, "x")
+    assert inserted.getPropertyValue("CharFontName") == "DejaVu Sans"
+    assert float(inserted.getPropertyValue("CharHeight")) == 11.0
+    assert float(inserted.getPropertyValue("CharWeight")) >= 150.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_partial_selection_inline_html_overrides_win_uno(ctx: Any, doc: Any) -> None:
+    """New HTML colour and weight still win over the deleted look."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    controller = doc.getCurrentController()
+
+    _reset_plain_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharColor", 0xFF0000)
     paid.setPropertyValue("CharUnderline", SINGLE)
@@ -1774,7 +1803,7 @@ def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc
     assert int(paid.getPropertyValue("CharColor")) == 0x0000FF
     assert int(paid.getPropertyValue("CharUnderline")) == SINGLE
 
-    _reset_plain("Amount due: $500 today")
+    _reset_plain_body(doc, ctx, "Amount due: $500 today")
     paid = find_first(doc, "$500")
     paid.setPropertyValue("CharWeight", 150.0)
     paid.setPropertyValue("CharColor", 0xFF0000)
@@ -1784,15 +1813,3 @@ def test_partial_selection_inline_html_keeps_deleted_word_look_uno(ctx: Any, doc
     paid = find_first(doc, "$500")
     assert float(paid.getPropertyValue("CharWeight")) == 100.0
     assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
-
-    # Plain text next to a differently formatted run does not pick up the neighbour's colour.
-    _reset_plain("plain red next")
-    find_first(doc, "red").setPropertyValue("CharColor", 0xFF0000)
-    controller.select(find_first(doc, "plain"))
-    res = tool.execute(tctx, target="selection", content="<b>plain</b>")
-    assert res.get("status") == "ok", res
-    plain = find_first(doc, "plain")
-    assert float(plain.getPropertyValue("CharWeight")) >= 150.0
-    assert int(plain.getPropertyValue("CharColor")) != 0xFF0000
-    assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
-    assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0

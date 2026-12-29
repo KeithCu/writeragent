@@ -1356,7 +1356,7 @@ def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in props.items() if k not in _COLOR_FLAG_OWNERS or _COLOR_FLAG_OWNERS[k] in props}
 
 
-def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
+def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any] | None, frozenset[str]]:
     """Shared direct look of *rng*, plus names that are direct on some run but not shared.
 
     Uses the same intersection rule as ``_surviving_neighbor_char_props``. Inline
@@ -1364,6 +1364,9 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
     word that is its own run keeps its underline, colour, size and font. A name
     in the mixed set is direct on some deleted run and missing or different on
     another, so the overlay can keep the neighbours' shared value for that group.
+    Returns ``(None, frozenset())`` when *rng* holds no text portions (for example
+    only a footnote or endnote number): no text was deleted, so there is no look
+    to keep and the neighbours' shared look stays untouched.
     """
     span = enumerable_range(rng)
     samples: list[dict[str, Any]] = []
@@ -1375,7 +1378,7 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
                 continue
             samples.append(_sample_direct_char_props(portion, para=para))
     if not samples:
-        return language_at_start(rng), frozenset()
+        return None, frozenset()
     shared = samples[0]
     seen = set(shared)
     for sample in samples[1:]:
@@ -1389,7 +1392,8 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
 
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """The shared look alone, for callers that do not need the mixed names."""
-    return uniform_direct_char_look(rng)[0]
+    look = uniform_direct_char_look(rng)[0]
+    return language_at_start(rng) if look is None else look
 
 
 def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:

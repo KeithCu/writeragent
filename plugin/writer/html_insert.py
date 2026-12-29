@@ -578,15 +578,15 @@ def _insert_at_selection(
             # (sw_GetJoinFlags in sw/source/core/doc/docedt.cxx).
             cursor = rng.getText().createTextCursorByRange(rng.getEnd())
         needs_import = html_import.content_needs_html_import(content)
-        deleted_keep: dict[str, Any] | None
-        deleted_mixed: frozenset[str]
+        deleted_keep: dict[str, Any] | None = None
+        deleted_mixed: frozenset[str] = frozenset()
         if not recording and needs_import:
             deleted_keep, deleted_mixed = html_import.uniform_direct_char_look(rng)
-        else:
-            deleted_keep, deleted_mixed = None, frozenset()
         _delete_selection(model, rng, recording=recording)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
         if needs_import:
+            # A selection has no old_content that could ask for emphasis to go, so bold,
+            # italic, underline and strikethrough stay unless the new HTML turns them off.
             with html_import.IsolateInlineImportCursor(
                 model,
                 cursor.getText(),
