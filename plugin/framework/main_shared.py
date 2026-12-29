@@ -70,7 +70,7 @@ def _report_dispatch_error(ctx: Any, e: Exception) -> None:
 
 
 def run_guarded_ui_command(ctx: Any, run: Callable[[], None]) -> None:
-    """Run *run*, deferring to the UI thread when bootstrap has not finished.
+    """Run *run*, or post it to the UI thread when called off the Python main thread before bootstrap.
 
     Menu dispatch and shortcut trigger can arrive on a PyUNO Dummy thread when
     bootstrap has not completed. ``bootstrap_extension`` refuses that thread,
