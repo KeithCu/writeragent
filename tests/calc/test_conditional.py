@@ -918,11 +918,26 @@ def test_conditional_formatting_add_creates_separate_format_on_partial_special_r
 
     sheet.ConditionalFormats.createByRange.side_effect = _create
     new_fmt.getPropertyValue.return_value.getRangeAddresses.return_value = [_cf_addr(1, 2, 1, 3)]
+    created_entry.getType.return_value = 0
     parser = MagicMock()
     parser.parseFormula.return_value = ()
     parser.printFormula.return_value = "2"
     doc.createInstance.return_value = parser
-    sheet.getCellRangeByPosition.return_value = cell_range
+    grown_ranges: dict[tuple[int, int, int, int], MagicMock] = {}
+
+    def _range_by_position(start_col: int, start_row: int, end_col: int, end_row: int) -> MagicMock:
+        key = (start_col, start_row, end_col, end_row)
+        if key not in grown_ranges:
+            rng = MagicMock()
+            rng.getRangeAddress.return_value = _cf_addr(start_col, start_row, end_col, end_row)
+            rng.getSpreadsheet.return_value = sheet
+            grown_ranges[key] = rng
+        return grown_ranges[key]
+
+    sheet.getCellRangeByPosition.side_effect = _range_by_position
+    style = MagicMock()
+    style.DisplayName = "Bad"
+    doc.getStyleFamilies.return_value.getByName.return_value.getByName.return_value = style
     bridge = MagicMock()
     bridge.resolve_range_or_address.return_value = cell_range
     tool = calc_tool("conditional_formatting_add")
@@ -934,4 +949,5 @@ def test_conditional_formatting_add_creates_separate_format_on_partial_special_r
     assert res["status"] == "ok"
     assert "message" not in res
     sheet.ConditionalFormats.createByRange.assert_called()
-    cell_range.setPropertyToDefault.assert_called_with("UserDefinedAttributes")
+    snapshot = grown_ranges[(1, 0, 1, 5)]  # B1:B6, closed over the data bar
+    snapshot.setPropertyToDefault.assert_called_with("UserDefinedAttributes")

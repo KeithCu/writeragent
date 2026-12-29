@@ -271,11 +271,16 @@ def _format_range_equals(fmt: Any, cell_range: Any) -> bool:
 def _live_formats(cell_range: Any) -> list[Any]:
     """Live sheet-level formats on *cell_range*, dropping stale list rows.
 
-    ``_sheet_formats_covering`` already drops a stale ``handleOneRange`` entry
+    Callers only need this set when a special format is present, so the walk
+    returns ``[]`` when no format from ``_sheet_formats_on`` holds a color
+    scale, data bar, icon set, or date condition. ``_sheet_formats_covering``
+    already drops a stale ``handleOneRange`` entry
     (``sc/source/core/tool/rangelst.cxx:551``). Unique format groups can each
     carry a different live ID, so this walks the first sub-range of every
     ``getUniqueCellFormatRanges`` group and unions the results by ID.
     """
+    if not any(_format_has_special_entry(fmt) for fmt in _sheet_formats_on(cell_range)):
+        return []
     by_id: dict[int, Any] = {}
     grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
     while enum_has_more(grp_enum):
@@ -291,16 +296,23 @@ def _special_format_add_plan(cell_range: Any) -> str | None:
     """How ``conditional_formatting_add`` should treat special formats on *cell_range*.
 
     ``None`` means no live color scale, data bar, icon set, or date condition.
-    ``"append"`` means every live format covers exactly this range, so a classic
-    entry can be added beside the special format. ``"separate"`` means the ranges
-    differ and LibreOffice 26.8 attaches a new ``createByRange`` format to the
-    cells. ``"leave"`` is the same different-range case below 26.8, where that
+    ``"append"`` means every live format covers exactly this range and the
+    range's ``ConditionalFormat`` state is ``DIRECT_VALUE``, so a classic entry
+    can be added beside the special format. After a partial clear the listed
+    range can still match while some cells no longer carry the format
+    (``AMBIGUOUS_VALUE``); appending then would skip those cells.
+    ``"separate"`` means the ranges differ, or the exact range is not
+    ``DIRECT_VALUE``, and LibreOffice 26.8 attaches a new ``createByRange``
+    format to the cells. ``"leave"`` is the same case below 26.8, where that
     new format would not draw until reload.
     """
     live = _live_formats(cell_range)
     if not any(_format_has_special_entry(fmt) for fmt in live):
         return None
-    if all(_format_range_equals(fmt, cell_range) for fmt in live):
+    if (
+        all(_format_range_equals(fmt, cell_range) for fmt in live)
+        and cell_range.getPropertyState("ConditionalFormat").value == "DIRECT_VALUE"
+    ):
         return "append"
     if lo_version_below(26, 8):
         return "leave"
@@ -327,7 +339,9 @@ def _formula_to_native(doc: Any, text: str, addr: Any) -> str:
 
     ``ScConditionEntryObj::setPropertyValue`` uses ``GetDocument().GetGrammar()``
     (``sc/source/ui/unoobj/condformatuno.cxx:716-718``), unlike the range
-    ``ConditionalFormat`` setter which compiles API grammar.
+    ``ConditionalFormat`` setter which compiles API grammar. The printer leaves
+    ``FormulaConvention`` unset so it follows the document (Calc A1, Excel A1,
+    or Excel R1C1).
     """
     if not text:
         return text
@@ -336,7 +350,6 @@ def _formula_to_native(doc: Any, text: str, addr: Any) -> str:
     api.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
     native = doc.createInstance("com.sun.star.sheet.FormulaParser")
     native.CompileEnglish = False
-    native.FormulaConvention = 0
     tokens = api.parseFormula(text, addr)
     return str(native.printFormula(tokens, addr))
 
@@ -346,7 +359,12 @@ def _classic_entry_count(fmt: Any) -> int:
 
 
 def _sheet_classic_entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
-    """Convert a sheet-level classic entry to the same dict ``_entry_to_dict`` returns."""
+    """Convert a sheet-level classic entry to the same keys ``_entry_to_dict`` returns.
+
+    Formulas are in the document's own syntax and style names are display names
+    (``ScConditionEntryObj::getPropertyValue``, ``condformatuno.cxx:769-776``),
+    unlike the range getter which returns API formulas and programmatic names.
+    """
     result: dict[str, Any] = {"index": idx}
     sheet_op = int(entry.getPropertyValue("Operator"))
     op_name = _SHEET_OP_NAMES.get(sheet_op, str(sheet_op))
@@ -392,6 +410,28 @@ def _bounding_range_for_formats(cell_range: Any, formats: list[Any]) -> Any:
     return cell_range.getSpreadsheet().getCellRangeByPosition(start_col, start_row, end_col, end_row)
 
 
+def _closed_snapshot_range(cell_range: Any) -> Any:
+    """Grow *cell_range* until no sheet format sticks out of the snapshot box.
+
+    A box that cuts through another format makes Undo restore the cut piece as
+    extra formats. Starting from the add range, take the bounding box of every
+    format that touches the box and repeat until the box stops growing.
+    """
+    box = cell_range
+    while True:
+        grown = _bounding_range_for_formats(box, _sheet_formats_on(box))
+        grown_addr = grown.getRangeAddress()
+        box_addr = box.getRangeAddress()
+        if (
+            int(grown_addr.StartColumn) == int(box_addr.StartColumn)
+            and int(grown_addr.StartRow) == int(box_addr.StartRow)
+            and int(grown_addr.EndColumn) == int(box_addr.EndColumn)
+            and int(grown_addr.EndRow) == int(box_addr.EndRow)
+        ):
+            return grown
+        box = grown
+
+
 def _record_range_snapshot(cell_range: Any) -> None:
     """Record the range's attributes and conditional formats for Undo.
 
@@ -406,6 +446,15 @@ def _record_range_snapshot(cell_range: Any) -> None:
     cell_range.setPropertyToDefault("UserDefinedAttributes")
 
 
+def _sheet_style_display_name(doc: Any, programmatic: str) -> str:
+    """Display name ``ScConditionEntryObj`` stores for a cell style.
+
+    A sheet-level entry keeps the text as given (``condformatuno.cxx:709``).
+    The range setter converts the programmatic name first (``fmtuno.cxx:541``).
+    """
+    return str(doc.getStyleFamilies().getByName("CellStyles").getByName(programmatic).DisplayName)
+
+
 def _write_classic_entry(target: Any, sheet_op: int, native1: str, native2: str, style: str) -> None:
     pos = int(target.getCount())
     target.createEntry(_CF_TYPE_CONDITION, pos)
@@ -416,6 +465,14 @@ def _write_classic_entry(target: Any, sheet_op: int, native1: str, native2: str,
     if native2:
         entry.setPropertyValue("Formula2", native2)
     entry.setPropertyValue("StyleName", style)
+
+
+def _classic_format_on_exact_range(cell_range: Any) -> Any | None:
+    """Lowest-ID classic-only format whose range is exactly *cell_range*."""
+    for fmt in _exact_range_formats(cell_range):
+        if not _format_has_special_entry(fmt):
+            return fmt
+    return None
 
 
 def _native_formulas(doc: Any, cell_range: Any, formula1: str, formula2: str) -> tuple[str, str]:
@@ -440,27 +497,24 @@ def _append_classic_beside_special(
     attached sheet-level format instead. ``createEntry`` records no undo
     (``condformatuno.cxx:466``), and ``removeByIndex`` rejects every valid index
     (``condformatuno.cxx:507``). Undo therefore records a native attribute
-    snapshot first, then ``removeByID`` of the format that holds the new rule;
-    the native restore replaces the cell attributes and drops the dead ID
-    (``ScCondFormatsObj::removeByID`` only erases the list entry,
-    ``sc/source/ui/unoobj/condformatuno.cxx:363``). Redo looks the format up by
-    range because its ID changes after Undo.
+    snapshot first and leaves the restore to put the format back; a Python
+    ``removeByID`` would drop the data bar when LibreOffice did not record the
+    snapshot (an array formula crossing the add range). In that array case the
+    added rule stays after Undo, and Redo writes it a second time. Redo looks
+    the format up by range because its ID changes after Undo.
     """
     sheet_op = _SHEET_OPS[operator]
     native1, native2 = _native_formulas(doc, cell_range, formula1, formula2)
+    display_style = _sheet_style_display_name(doc, style)
 
     def _append() -> None:
-        _write_classic_entry(_exact_range_formats(cell_range)[0], sheet_op, native1, native2, style)
-
-    def _undo_append() -> None:
-        fmt = _exact_range_formats(cell_range)[0]
-        cell_range.getSpreadsheet().ConditionalFormats.removeByID(int(fmt.ID))
+        _write_classic_entry(_exact_range_formats(cell_range)[0], sheet_op, native1, native2, display_style)
 
     with UndoStepOrRollback(doc, title):
         _record_range_snapshot(cell_range)
         um = uno_read(lambda: doc.getUndoManager(), None)
         if um is not None:
-            add_undo_action(um, title, _undo_append, _append)
+            add_undo_action(um, title, lambda: None, _append)
         _append()
     return _classic_entry_count(_exact_range_formats(cell_range)[0])
 
@@ -474,26 +528,37 @@ def _add_separate_classic_format(
     style: str,
     title: str,
 ) -> int:
-    """Create a new sheet-level format on *cell_range* beside a special format.
+    """Add a classic rule on *cell_range* beside a special format.
 
-    LibreOffice 26.8 ``createByRange`` attaches the format to the cells. The
-    snapshot covers the add range plus every live format that touches it, so
-    Undo restores a data bar that extends past the add range. Undo is
-    ``removeByID`` of the new format; Redo creates it again.
+    LibreOffice 26.8 ``createByRange`` attaches the format to the cells. If a
+    classic-only format already covers exactly this range, append to it so a
+    second table-wide add does not leave two classic formats on a column that
+    has no data bar. The snapshot grows until no sheet format sticks out, so
+    Undo restores a neighbour that the first bounding box would cut. Undo of a
+    format this add created is ``removeByID``; Undo of an append relies on the
+    native restore, as on the exact-range path. Redo repeats the same write.
     """
     sheet_op = _SHEET_OPS[operator]
     native1, native2 = _native_formulas(doc, cell_range, formula1, formula2)
-    snapshot_range = _bounding_range_for_formats(cell_range, _live_formats(cell_range))
+    display_style = _sheet_style_display_name(doc, style)
+    snapshot_range = _closed_snapshot_range(cell_range)
+    created = _classic_format_on_exact_range(cell_range) is None
 
-    def _create() -> None:
+    def _write() -> None:
+        existing = _classic_format_on_exact_range(cell_range)
+        if existing is not None:
+            _write_classic_entry(existing, sheet_op, native1, native2, display_style)
+            return
         sheet = cell_range.getSpreadsheet()
         ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
         ranges.addRangeAddress(cell_range.getRangeAddress(), False)
         cf_id = sheet.ConditionalFormats.createByRange(ranges)
         fmt = next(cf for cf in sheet.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_id))
-        _write_classic_entry(fmt, sheet_op, native1, native2, style)
+        _write_classic_entry(fmt, sheet_op, native1, native2, display_style)
 
-    def _undo_create() -> None:
+    def _undo_write() -> None:
+        if not created:
+            return
         fmt = _exact_range_formats(cell_range)[-1]
         cell_range.getSpreadsheet().ConditionalFormats.removeByID(int(fmt.ID))
 
@@ -501,9 +566,12 @@ def _add_separate_classic_format(
         _record_range_snapshot(snapshot_range)
         um = uno_read(lambda: doc.getUndoManager(), None)
         if um is not None:
-            add_undo_action(um, title, _undo_create, _create)
-        _create()
-    return 1
+            add_undo_action(um, title, _undo_write, _write)
+        _write()
+    written = _classic_format_on_exact_range(cell_range)
+    if written is None:
+        written = _exact_range_formats(cell_range)[-1]
+    return _classic_entry_count(written)
 
 
 def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
@@ -912,11 +980,14 @@ class RemoveConditionalFormats(ToolCalcConditionalBase):
         formats = _read_conditional_format(cell_range)
 
         if index is not None:
+            live = _live_formats(cell_range)
+            if any(_format_has_special_entry(fmt) for fmt in live):
+                if not any(_classic_entry_count(fmt) for fmt in live):
+                    return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
+                return self._tool_error(_special_remove_message(range_str), code="INVALID_PARAM")
             # Guard against GetOnePropertyValue returning only rIndex[0] (see _sheet_formats_covering).
             if len(_sheet_formats_covering(cell_range)) > 1:
                 return self._tool_error(_multiple_formats_message(range_str, "remove a single rule by index"), code="INVALID_PARAM")
-            if any(_format_has_special_entry(fmt) for fmt in _live_formats(cell_range)):
-                return self._tool_error(_special_remove_message(range_str), code="INVALID_PARAM")
             if formats is None or formats.getCount() == 0:
                 return self._tool_error(f"No conditional formats on {range_str}.", code="INVALID_PARAM")
             if 0 <= index < formats.getCount():
