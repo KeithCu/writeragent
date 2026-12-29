@@ -256,7 +256,9 @@ def test_typecheck_nice_prefixes_checkers_not_pytest() -> None:
     prefix = "nice -n 5 nice -n 10"
     for target in ("bare-underscore-check", "ruff-fix"):
         assert prefix in _make_dry_run(target, "NICE=nice -n 10")
-    assert prefix not in _make_dry_run("pytest", "NICE=nice -n 10")
+    out = _make_dry_run("pytest", "NICE=nice -n 10")
+    assert prefix not in out
+    assert "nice -n 10" in out
     for target in ("bare-underscore-check", "ruff-fix", "pytest"):
         out = _make_dry_run(target, "NICE=").replace(str(PROJECT_ROOT), "")
         assert "nice" not in out

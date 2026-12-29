@@ -113,9 +113,11 @@ ifeq ($(UNAME_S),Linux)
     endif
 endif
 NICE ?=
-# Checkers run 5 nice levels below tests, only among processes in one terminal
-# or systemd unit. No effect at nice 19 or under SCHED_IDLE (bot pool:
-# ananicy-cpp sets node to nice 16 + idle). NICE= disables both.
+# Type checkers, linters and formatters run 5 nice levels below tests, fuzz,
+# CrossHair and UNO runs (plain NICE) so a parallel test run keeps priority.
+# Works only within one terminal or systemd unit, and not at nice 19 or under
+# SCHED_IDLE (e.g. bot shells started by node, which ananicy-cpp makes idle).
+# NICE= turns off both NICE and TYPECHECK_NICE.
 TYPECHECK_NICE = $(if $(strip $(NICE)),nice -n 5 $(NICE))
 
 # Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
@@ -380,7 +382,7 @@ release-no-test:
 
 openrouter-catalog:
 	"$(PYTHON)" scripts/sync_orca_openrouter_catalog.py
-	"$(PYTHON)" -m ruff format plugin/framework/default_models.py
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format plugin/framework/default_models.py
 
 open-index:
 	"$(PYTHON)" scripts/generate_open_index.py
