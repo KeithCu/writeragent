@@ -901,3 +901,31 @@ def test_replace_xtext_trailing_empty_para_preserves_at_para_frames(
         del_cursor.setString.assert_called_once_with("")
     else:
         del_cursor.setString.assert_not_called()
+
+
+@pytest.mark.parametrize("covers_whole", [False, True])
+def test_replace_single_range_passes_unshown_frames_range_only_for_partial_range(covers_whole: bool) -> None:
+    """Partial untracked search replaces pass unshown_frames_range; whole-text replaces leave it to guard_whole_text."""
+    from plugin.writer import html_import, write_report
+
+    model = MagicMock()
+    text_range = MagicMock()
+    text_obj = MagicMock()
+    text_obj.getString.return_value = ""
+    text_range.getText.return_value = text_obj
+    text_obj.createTextCursorByRange.return_value = MagicMock()
+
+    with (
+        patch("plugin.writer.record_changes.is_recording_changes", return_value=False),
+        patch("plugin.writer.html_replace.range_covers_whole_text", return_value=covers_whole),
+        patch("plugin.writer.html_replace.guard_whole_text", return_value=(text_range, None)),
+        patch("plugin.writer.html_replace.raise_if_range_hosts_nested_table"),
+        patch("plugin.writer.html_replace.image_placeholders.keep_placeholder_images") as keep_imgs,
+        patch.object(html_import, "insert_mixed_or_plain_html", return_value=write_report.WriteReport()),
+        patch.object(html_block_replace, "lo_style_for_replaced_range", return_value=(False, None)),
+    ):
+        keep_imgs.return_value.__enter__.return_value = "<p>New</p>"
+        html_replace.replace_single_range_with_content(model, text_range, "<p>New</p>", MagicMock())
+
+    expected_unshown = None if covers_whole else text_range
+    assert keep_imgs.call_args.kwargs["unshown_frames_range"] is expected_unshown

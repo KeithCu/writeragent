@@ -1387,7 +1387,7 @@ def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in props.items() if k not in _COLOR_FLAG_OWNERS or _COLOR_FLAG_OWNERS[k] in props}
 
 
-def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
+def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any] | None, frozenset[str]]:
     """Shared direct look of *rng*, plus names that are direct on some run but not shared.
 
     Uses the same intersection rule as ``_surviving_neighbor_char_props``. Inline
@@ -1395,6 +1395,9 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
     word that is its own run keeps its underline, colour, size and font. A name
     in the mixed set is direct on some deleted run and missing or different on
     another, so the overlay can keep the neighbours' shared value for that group.
+    Returns ``(None, frozenset())`` when *rng* holds no text portions (for example
+    only a footnote or endnote number): no text was deleted, so there is no look
+    to keep and the neighbours' shared look stays untouched.
     """
     span = enumerable_range(rng)
     samples: list[dict[str, Any]] = []
@@ -1406,7 +1409,7 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
                 continue
             samples.append(_sample_direct_char_props(portion, para=para))
     if not samples:
-        return language_at_start(rng), frozenset()
+        return None, frozenset()
     shared = samples[0]
     seen = set(shared)
     for sample in samples[1:]:
@@ -1420,7 +1423,8 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
 
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """The shared look alone, for callers that do not need the mixed names."""
-    return uniform_direct_char_look(rng)[0]
+    look = uniform_direct_char_look(rng)[0]
+    return language_at_start(rng) if look is None else look
 
 
 def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:
@@ -1624,7 +1628,7 @@ def _apply_missing_char_props(
                         portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.debug("apply surviving neighbor char props failed: %s", exc)
+        log.exception("apply surviving neighbor char props failed")
 
 
 @final
@@ -1887,11 +1891,14 @@ def set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
     """Park the paragraph at *cursor* in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
 
-    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) starts in the target node
-    and leaves out imported formatting that the node's style already has, so bold content put
-    before a bold heading would come out plain. It also splits the node twice: an empty target
-    stamps with the style two ``FollowStyle`` hops away (``SwTextNode::MakeNewTextNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a target with text keeps its own style.
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:563-598``) splits the target
+    node twice and collects the target's character attributes, including those from its style.
+    ``SetTextCollAttrs`` (``swhtml.cxx:4648``, ``:4835-4856``) stamps them onto imported blocks, and
+    ``SwpHints::BuildPortions`` (``sw/source/core/txtnode/thints.cxx:894-914``, ``:928-967``) omits
+    run formatting that matches those stamped paragraph attributes, so bold content put before a
+    bold heading would come out plain. An empty target stamps with the style two ``FollowStyle``
+    hops away (``SwTextNode::MakeNewTextNode``, ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a
+    target with text keeps its own style.
     Only a collapsed cursor at paragraph start is handled. An empty target that restarts
     numbering is skipped so switching styles does not disturb restart state. Two numbered targets
     with text are skipped too, and bold is lost there, because the style change would damage

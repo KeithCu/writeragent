@@ -90,7 +90,7 @@ class _AcceptQueueFull(Exception):
         self.limit: int = limit
 
 
-class _RequestThreads:
+class RequestThreads:
     """Bounded daemon pool for accepted connections.
 
     Threads are daemon and avoid ThreadPoolExecutor's atexit join to keep LibreOffice exit clean.
@@ -250,7 +250,7 @@ class DualStackThreadPoolHTTPServer(HTTPServer):
     """HTTPServer that listens on both IPv4 and IPv6 loopback (or one host) using a bounded daemon pool.
 
     The socket accept loop uses selectors.DefaultSelector to monitor all bound sockets concurrently.
-    Incoming connections are submitted to ``_RequestThreads``. The worker count is bounded.
+    Incoming connections are submitted to ``RequestThreads``. The worker count is bounded.
     The accept queue is capped (default 128); past the ceiling the accept thread closes the socket and writes no
     response. Compute HTTP 503 is worker admission, not this path.
     Supports optional TLS socket wrapping.
@@ -269,7 +269,7 @@ class DualStackThreadPoolHTTPServer(HTTPServer):
     _accept_pause_until: float
     _accept_backoff_sec: float
     _last_accept_error_warn: float
-    executor: _RequestThreads
+    executor: RequestThreads
     _queued_lock: threading.Lock
     _last_queue_full_warn: float
     address_family: int
@@ -307,7 +307,7 @@ class DualStackThreadPoolHTTPServer(HTTPServer):
         # shutdown_request. Keyed by the Future the pool returns.
         self._queued: dict[Future[Any], Any] = {}
         self._queued_lock = threading.Lock()
-        self.executor = _RequestThreads(max_threads, thread_name_prefix, max_queued=max_queued)
+        self.executor = RequestThreads(max_threads, thread_name_prefix, max_queued=max_queued)
 
         super().__init__(server_address, RequestHandlerClass, bind_and_activate=False)
         _close_quiet(self.socket)

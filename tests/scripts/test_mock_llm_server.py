@@ -155,7 +155,7 @@ def test_smol_offline_final_answer_plain():
 
 
 def test_smol_offline_ignores_step_budget_banner():
-    """Live smolagents prefixes each turn with a step-budget user blob (Packet E1)."""
+    """Live smolagents appends a step-budget block to each turn (Packet E1)."""
     out = decide_completion(
         {
             "messages": [
@@ -166,9 +166,10 @@ def test_smol_offline_ignores_step_budget_banner():
                 {
                     "role": "user",
                     "content": (
+                        "New task:\n### CONVERSATION HISTORY:\nNone\n\n"
+                        "### CURRENT QUERY:\nlook up latest Python\n"
                         "Step budget: 0 step(s) used, 15 step(s) remaining (maximum 15). "
-                        "You are on step 1 of 15.\nNew task:\n### CONVERSATION HISTORY:\nNone\n\n"
-                        "### CURRENT QUERY:\nlook up latest Python"
+                        "You are on step 1 of 15."
                     ),
                 },
             ],
@@ -250,8 +251,8 @@ def test_smol_action_in_content_advances_search_then_visit():
     cfg = MockLLMConfig(offline=False)
     system = 'Example Action:\n{"name": "web_search", "arguments": "Population Guangzhou"}'
     task = (
-        "Step budget: 0 step(s) used, 15 remaining.\nNew task:\n"
-        "### CURRENT QUERY:\nlook up latest Python"
+        "New task:\n### CURRENT QUERY:\nlook up latest Python\n"
+        "Step budget: 0 step(s) used, 15 remaining."
     )
     first = decide_completion(
         {"messages": [{"role": "system", "content": system}, {"role": "user", "content": task}], "tools": tools},
@@ -260,12 +261,12 @@ def test_smol_action_in_content_advances_search_then_visit():
     assert first.tool_name == "web_search"
     assert (first.tool_args or {}).get("query") == "look up latest Python"
 
-    obs = (
-        "Step budget: 1 step(s) used, 14 remaining.\n"
+    obs_body = (
         'Action:\n{"name": "web_search", "arguments": {"query": "look up latest Python"}}\n'
         "Observation:\n<h2>Search Results</h2>"
         "<a href='https://www.python.org/downloads/'>Download Python</a>"
     )
+    obs = obs_body + "\nStep budget: 1 step(s) used, 14 remaining."
     second = decide_completion(
         {
             "messages": [
@@ -281,9 +282,10 @@ def test_smol_action_in_content_advances_search_then_visit():
     assert (second.tool_args or {}).get("urls") == ["https://www.python.org/downloads/"]
 
     visited = (
-        obs
+        obs_body
         + '\nAction:\n{"name": "visit_webpage", "arguments": {"urls": ["https://www.python.org/downloads/"]}}\n'
-        "Observation:\nPython 3.14 notes"
+        "Observation:\nPython 3.14 notes\n"
+        "Step budget: 2 step(s) used, 13 remaining."
     )
     third = decide_completion(
         {

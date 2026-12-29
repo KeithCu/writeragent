@@ -16,6 +16,43 @@ from hypothesis import strategies as st
 
 from plugin.framework.json_utils import safe_json_loads
 
+_PLAIN_TOKENS = st.sampled_from(
+    [
+        "a",
+        "e",
+        "i",
+        "o",
+        "u",
+        "w",
+        "z",
+        "an",
+        "op",
+        "to",
+        "in",
+        "on",
+        "if",
+        "or",
+        "no",
+        "the",
+        "and",
+        "que",
+        "com",
+        "nie",
+        "sie",
+        "total",
+        "result",
+        "while",
+        "data",
+        "colle,",
+        "<br>",
+        "**x**",
+        "{}",
+        "eq",
+        "😀",
+    ]
+)
+_PLAIN_SEP = st.sampled_from([" ", "\n", "\t", "\r\n", "  \n"])
+
 
 def _json_values_equal(a: Any, b: Any) -> bool:
     """Deep equality that treats NaN == NaN (json.loads allows non-RFC NaN)."""
@@ -62,3 +99,23 @@ def test_hypothesis_strict_garbage_returns_default(garbage: str) -> None:
 
 def test_strict_rejects_single_quoted() -> None:
     assert safe_json_loads("{'a': 1}", default="d", strict=True) == "d"
+
+
+@given(tokens=st.lists(_PLAIN_TOKENS, min_size=1, max_size=12), seps=st.lists(_PLAIN_SEP, min_size=1, max_size=12))
+@settings(max_examples=80, deadline=None)
+def test_hypothesis_plain_line_breaks_match_json_loads(tokens: list[str], seps: list[str]) -> None:
+    """Text with line breaks, tabs, short words, punctuation, and letters must survive repair.
+
+    Tokens include a trailing comma, ``<br>``, Markdown bold, ``{}``, ``eq``,
+    and an emoji. Separators include a Markdown hard break. The payload has
+    no dollar sign or backslash, so a clash rewrite would change a value
+    that ``json.loads`` already accepts.
+    """
+    parts: list[str] = []
+    for idx, token in enumerate(tokens):
+        parts.append(token)
+        if idx < len(tokens) - 1:
+            parts.append(seps[idx % len(seps)])
+    text = "".join(parts)
+    encoded = json.dumps({"x": text})
+    assert safe_json_loads(encoded) == json.loads(encoded)

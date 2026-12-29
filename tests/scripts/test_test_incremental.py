@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from scripts import test_incremental as tst
+from scripts.typecheck_incremental import EXIT_FALLBACK_FULL
 from tests.scripts.script_test_support import git
 
 
@@ -210,6 +211,20 @@ def test_conftest_change_selects_nothing(tmp_path: Path) -> None:
     assert tst.select_pytest_files(["tests/writer/conftest.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["tests/conftest.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["tests/writer/conftest.py"], repo_root=tmp_path) == []
+
+
+@pytest.mark.parametrize(("flags", "label"), [([], "pytest"), (["--uno"], "UNO")])
+def test_main_returns_fallback_code_on_pyproject_change(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    label: str,
+) -> None:
+    _init_repo(tmp_path)
+    _touch(tmp_path, "pyproject.toml")
+    rc = tst.main([*flags, "--", sys.executable, "-c", "raise SystemExit(9)"], repo_root=tmp_path)
+    assert rc == EXIT_FALLBACK_FULL
+    assert f"falling back to full {label}" in capsys.readouterr().out
 
 
 def test_main_runs_pytest_command_on_selected_files_only(
@@ -432,14 +447,14 @@ def test_main_includes_committed_branch_changes_vs_master_and_origin_master(
     assert capsys.readouterr().out == ""
 
 
-def test_main_fallback_is_not_sticky_after_conftest_commit_and_handles_no_base_ref(
+def test_main_fallback_is_not_sticky_after_pyproject_commit_and_handles_no_base_ref(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _init_repo(tmp_path)
     git(tmp_path, "checkout", "-b", "feature")
-    _write(tmp_path, "tests/conftest.py", "x = 1\n")
-    git(tmp_path, "add", "tests/conftest.py")
-    git(tmp_path, "commit", "-m", "commit conftest")
+    _write(tmp_path, "pyproject.toml", "x = 1\n")
+    git(tmp_path, "add", "pyproject.toml")
+    git(tmp_path, "commit", "-m", "commit pyproject")
 
     _write(tmp_path, "plugin/alpha.py", "x = 1\n")
     _write(tmp_path, "tests/test_alpha.py", "x = 1\n")

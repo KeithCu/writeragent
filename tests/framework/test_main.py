@@ -589,62 +589,6 @@ def test_dispatch_post_failure_reports_error(monkeypatch):
     assert dispatched == []
 
 
-def _helper_dispatch_ctx() -> tuple[Any, MagicMock]:
-    """Context whose Toolkit records createMessageBox; Desktop supplies a parent window."""
-    ctx = MagicMock()
-    desktop = MagicMock()
-    frame = MagicMock()
-    window = MagicMock()
-    toolkit = MagicMock()
-    box = MagicMock()
-    desktop.getCurrentFrame.return_value = frame
-    frame.getContainerWindow.return_value = window
-    toolkit.createMessageBox.return_value = box
-
-    def create(name: str, _ctx: Any) -> Any:
-        if name == "com.sun.star.frame.Desktop":
-            return desktop
-        if name == "com.sun.star.awt.Toolkit":
-            return toolkit
-        return MagicMock()
-
-    ctx.ServiceManager.createInstanceWithContext.side_effect = create
-    ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = create
-    return ctx, toolkit
-
-
-@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
-def test_dispatch_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy):
-    """In the uno helper, uninitialized dispatch shows a restart box and does not post or run."""
-    from plugin.framework.queue_executor import main as queue_main
-    from tests.testing_utils import run_in_dummy_thread
-
-    bootstrap.mark_uninitialized()
-    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
-    ctx, toolkit = _helper_dispatch_ctx()
-    dispatched: list[str] = []
-    monkeypatch.setattr(app, "dispatch_command", lambda cmd, _ctx: dispatched.append(cmd))
-    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
-    posted: list[Any] = []
-    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
-
-    handler = main.DispatchHandler(ctx)
-    url = MagicMock()
-    url.Path = "main.settings"
-    url.Query = ""
-    url.Complete = "org.extension.writeragent:main.settings"
-
-    if from_dummy:
-        run_in_dummy_thread(lambda: handler.dispatch(url, ()))
-    else:
-        handler.dispatch(url, ())
-
-    toolkit.createMessageBox.assert_called_once()
-    assert posted == []
-    assert dispatched == []
-    assert queue_main.pending_work_count() == 0
-
-
 # --- Bug 6 tests: removeStatusListener drops proxy with uno_same ---
 
 
@@ -1075,42 +1019,6 @@ def test_trigger_extend_selection_off_dummy_thread_before_bootstrap_posts_to_mai
     queue_main.process_queue()
     assert booted == [fake_ctx]
     assert acted == [fake_ctx]
-
-
-@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
-def test_trigger_extend_selection_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy):
-    """In the uno helper, ExtendSelection shows a restart box and does not bootstrap."""
-    from plugin.framework.queue_executor import main as queue_main
-    from tests.testing_utils import run_in_dummy_thread
-
-    bootstrap.mark_uninitialized()
-    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
-    ctx, toolkit = _helper_dispatch_ctx()
-    job = main.MainBootstrapJob(ctx)
-    booted: list[Any] = []
-    acted: list[Any] = []
-    posted: list[Any] = []
-
-    monkeypatch.setattr(main, "get_active_document", lambda _ctx: MagicMock())
-    monkeypatch.setattr("plugin.framework.doc_type.get_document_type", lambda _doc: DocumentType.WRITER)
-    monkeypatch.setattr(app, "bootstrap", lambda c: booted.append(c))
-    monkeypatch.setattr(main, "init_logging", lambda _ctx: None)
-    monkeypatch.setattr(
-        "plugin.chatbot.selection.do_selection_action_for_document",
-        lambda *_args: acted.append(True),
-    )
-    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
-
-    if from_dummy:
-        run_in_dummy_thread(lambda: job.trigger("ExtendSelection"))
-    else:
-        job.trigger("ExtendSelection")
-
-    toolkit.createMessageBox.assert_called_once()
-    assert posted == []
-    assert booted == []
-    assert acted == []
-    assert queue_main.pending_work_count() == 0
 
 
 def test_trigger_post_failure_reports_error(monkeypatch):

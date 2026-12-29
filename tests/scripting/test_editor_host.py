@@ -814,6 +814,7 @@ def _reset_persistent_editor() -> None:
     pe.run_script_doc_url = None
     pe._flush_event = None
     pe._flush_seq = 0
+    pe._answered_flush_seq = 0
     # A leftover MagicMock executor makes process_tagged() return a truthy mock,
     # so handle_waiting_messages would wait out the wall-clock ceiling instead of idling out.
     pe.executor = launch_mod.main
@@ -1176,6 +1177,255 @@ def test_stale_flushed_seq_does_not_end_wait(monkeypatch: pytest.MonkeyPatch) ->
     finally:
         for late in late_threads:
             late.join(5)
+        _reset_persistent_editor()
+
+
+def test_unfinished_flush_ignores_stale_close_after_session_reopen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the flush ceiling, a close for a session reused since the frame was read must not end that session."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    closed: list[str] = []
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("old"),
+    )
+    pe.register_session(state)
+
+    parked = threading.Event()
+    seq_box: dict[str, object] = {}
+    send_late = threading.Event()
+    send_flushed = threading.Event()
+    late_done = threading.Event()
+    MainThread.install(Policy.test_marshal, poke=lambda _mt: parked.set())
+
+    def _send(message: dict, session: object = None) -> None:
+        del session
+        if message.get("type") == "flush":
+            seq_box["seq"] = message.get("seq")
+
+    pe.send = _send  # type: ignore[method-assign]
+
+    def _reader() -> None:
+        pe._dispatch_incoming({"type": "closed", "session_id": "sid"})
+        send_late.wait(5)
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        pe._dispatch_incoming({"type": "closed", "session_id": "sid"})
+        late_done.set()
+        send_flushed.wait(5)
+        pe._dispatch_incoming({"type": "flushed", "seq": seq_box.get("seq")})
+
+    reader = threading.Thread(target=_reader)
+    closer: threading.Thread | None = None
+    reader.start()
+    try:
+        _wait_until_marshal_parked(parked)
+        # Ceiling already passed: leave the parked close queued, then reuse the same session.
+        real_timeout = pe._marshal_timeout
+        monkeypatch.setattr(pe, "_marshal_timeout", lambda: 0.0)
+        assert pe.handle_waiting_messages() is False
+        monkeypatch.setattr(pe, "_marshal_timeout", real_timeout)
+        reused, _stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "y"},
+            MagicMock(),
+            lambda: closed.append("new"),
+        )
+        assert reused is state
+        pe.executor.process_queue()
+        assert closed == []
+        assert pe.lookup("sid") is state
+
+        send_late.set()
+        assert late_done.wait(5)
+        assert state.dirty is False
+        assert closed == []
+        assert pe.lookup("sid") is state
+
+        send_flushed.set()
+        reader.join(5)
+        parked.clear()
+        closer = threading.Thread(
+            target=pe._dispatch_incoming,
+            args=({"type": "closed", "session_id": "sid"},),
+        )
+        closer.start()
+        _wait_until_marshal_parked(parked)
+        pe.executor.process_queue()
+        closer.join(5)
+        assert closed == ["new"]
+        assert pe.lookup("sid") is None
+    finally:
+        send_late.set()
+        send_flushed.set()
+        reader.join(5)
+        if closer is not None:
+            closer.join(5)
+        while pe.executor.pending_work_count():
+            pe.executor.process_queue()
+        _reset_persistent_editor()
+
+
+def test_idle_flush_wait_ignores_pre_flush_close_after_session_reopen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wait that idles out before flushed must still ignore leftover frames after a reuse."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    closed: list[str] = []
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("old"),
+    )
+    pe.register_session(state)
+    pe.send = lambda message, session=None: None  # type: ignore[method-assign]
+    try:
+        assert pe.handle_waiting_messages() is True
+        reused, _stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "y"},
+            MagicMock(),
+            lambda: closed.append("new"),
+        )
+        assert reused is state
+        pe._dispatch_incoming({"type": "closed", "session_id": "sid"})
+        assert closed == []
+        assert pe.lookup("sid") is state
+
+        pe._dispatch_incoming({"type": "flushed", "seq": pe._flush_seq})
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        assert state.dirty is True
+        pe._dispatch_incoming({"type": "closed", "session_id": "sid"})
+        assert closed == ["new"]
+        assert pe.lookup("sid") is None
+    finally:
+        _reset_persistent_editor()
+
+
+def test_second_open_keeps_flush_guard_while_first_flush_unanswered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later flush must not drop leftover frames from an earlier unanswered flush."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    pe.send = lambda message, session=None: None  # type: ignore[method-assign]
+    try:
+        state, _stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "x"},
+            MagicMock(),
+            lambda: None,
+        )
+        pe.handle_waiting_messages()
+        reused, _stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "y"},
+            MagicMock(),
+            lambda: None,
+        )
+        assert reused is state
+
+        def _send(message: dict, session: object = None) -> None:
+            del session
+            if message.get("type") != "flush":
+                return
+            pe._dispatch_incoming({"type": "closed", "session_id": state.session_id})
+            pe._dispatch_incoming({"type": "flushed", "seq": message["seq"] - 1})
+            pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": state.session_id})
+            pe._dispatch_incoming({"type": "flushed", "seq": message["seq"]})
+
+        pe.send = _send  # type: ignore[method-assign]
+        pe.handle_waiting_messages()
+        assert pe.lookup(state.session_id) is state
+        assert state.dirty is True
+    finally:
+        _reset_persistent_editor()
+
+
+def test_flushed_after_ceiling_miss_records_dirty_on_reused_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A matching flushed that arrives after the ceiling miss must still let a reused session record dirty."""
+    monkeypatch.setattr(launch_mod, "_FLUSH_IDLE_SEC", 0.05)
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+    )
+    pe.register_session(state)
+    pe.send = lambda message, session=None: None  # type: ignore[method-assign]
+    monkeypatch.setattr(pe, "_marshal_timeout", lambda: 0.0)
+
+    def _warn(*_args: object, **_kwargs: object) -> None:
+        pe._dispatch_incoming({"type": "flushed", "seq": pe._flush_seq})
+
+    monkeypatch.setattr(launch_mod.log, "warning", _warn)
+    try:
+        assert pe.handle_waiting_messages() is False
+        reused, _stamped = launch_mod._register_load_session(
+            {"type": "load", "mode": "calc_cell", "cell_address": "A1", "code": "y"},
+            MagicMock(),
+            lambda: None,
+        )
+        assert reused is state
+        pe._dispatch_incoming({"type": "dirty", "dirty": True, "session_id": "sid"})
+        assert state.dirty is True
+    finally:
+        _reset_persistent_editor()
+
+
+def test_parked_closed_does_not_rerun_on_closed_after_session_ended() -> None:
+    """A close parked for the UI thread must not run on_closed again after the session already ended."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    pe.executor = launch_mod.main
+    closed: list[str] = []
+    state = launch_mod.EditorSessionState(
+        "sid",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=MagicMock(),
+        on_closed=lambda: closed.append("closed"),
+    )
+    pe.register_session(state)
+    parked = threading.Event()
+    MainThread.install(Policy.test_marshal, poke=lambda _mt: parked.set())
+    reader = threading.Thread(
+        target=pe._dispatch_incoming,
+        args=({"type": "closed", "session_id": "sid"},),
+    )
+    reader.start()
+    try:
+        _wait_until_marshal_parked(parked)
+        pe.end_session("sid", call_closed=True)
+        pe.executor.process_queue()
+        reader.join(5)
+        assert closed == ["closed"]
+        assert pe.lookup("sid") is None
+    finally:
+        reader.join(5)
+        while pe.executor.pending_work_count():
+            pe.executor.process_queue()
         _reset_persistent_editor()
 
 
@@ -1783,6 +2033,42 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     assert activated == []
 
 
+def test_queued_cell_load_rereads_after_unsaved_save(monkeypatch):
+    editor = PersistentEditor()
+    activated: list[dict] = []
+    monkeypatch.setattr(
+        launch_mod,
+        "_activate_load",
+        lambda msg, on_save, on_closed: activated.append(dict(msg)),
+    )
+    stored = {"code": "old"}
+    state = launch_mod.EditorSessionState(
+        "sid-refresh",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=lambda *_a: {"type": "saved", "ok": True},
+        on_closed=lambda: None,
+    )
+    state.dirty = True
+    state.pending_load = {
+        "type": "load",
+        "mode": "calc_cell",
+        "code": "old",
+        "_refresh": lambda load: {**load, "code": stored["code"]},
+    }
+    state.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    state.pending_on_closed = lambda: None
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    editor.send = lambda message, *, session=None: None  # type: ignore[method-assign]
+    stored["code"] = "saved-edit"
+    editor._dispatch_incoming({"type": "save", "session_id": "sid-refresh", "code": "saved-edit"})
+    assert len(activated) == 1
+    assert activated[0]["code"] == "saved-edit"
+    assert activated[0]["mode"] == "calc_cell"
+
+
 @pytest.mark.parametrize("kind", ["save_script", "delete_script"])
 def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
     editor = PersistentEditor()
@@ -1819,6 +2105,63 @@ def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
     editor._dispatch_incoming({"type": kind, "session_id": "sid1", "name": "S1", "request": 6})
     assert sent[-1]["type"] == "error"
     assert sent[-1]["reply_to"] == 6
+
+
+def test_launch_rereads_cell_after_save_still_in_the_pipe():
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    stored = {"code": "old"}
+    target = {"cell_address": "A1", "doc_uid": "d1"}
+
+    def old_on_save(code, *_a, **_k):
+        stored["code"] = code
+        return {"type": "saved", "ok": True}
+
+    state = launch_mod.EditorSessionState("sid-a1", "calc_cell", dict(target), on_save=old_on_save, on_closed=lambda: None)
+    state.dirty = True
+    pe.register_session(state)
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *a, **k: fn()
+    sent: list[dict] = []
+
+    def send(msg, **_kw):
+        if msg.get("type") == "flush":
+            pe._dispatch_incoming({"type": "save", "session_id": "sid-a1", "code": "edit"})
+            pe._dispatch_incoming({"type": "flushed", "seq": msg.get("seq")})
+        else:
+            sent.append(dict(msg))
+
+    pe.send = MagicMock(side_effect=send)
+    asked: list[object] = []
+    try:
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", side_effect=lambda *a: asked.append(a) or "cancel"), patch.object(
+            launch_mod, "pump_tagged_work_queue", return_value=False
+        ):
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={
+                    "type": "load",
+                    "mode": "calc_cell",
+                    "code": "old",
+                    "cell_address": "A1",
+                    "doc_uid": "d1",
+                    "theme": {},
+                    "_refresh": lambda load: {**load, "code": stored["code"]},
+                },
+                on_save=MagicMock(),
+            )
+        loads = [m for m in sent if m.get("type") == "load"]
+        assert ok is True
+        assert asked == []
+        assert state.dirty is False
+        assert stored["code"] == "edit"
+        assert loads[-1]["code"] == "edit"
+    finally:
+        _reset_persistent_editor()
 
 
 def test_launch_rereads_run_script_after_unsaved_question(monkeypatch):

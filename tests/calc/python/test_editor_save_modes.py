@@ -11,10 +11,11 @@ from typing import Any
 import pytest
 
 from plugin.calc.python.editor import (
+    CellEditorSave,
     apply_cell_save,
     data_binding_display,
     editor_load_save_as_plain,
-    parts_after_save,
+    load_python_cell_editor,
 )
 from plugin.calc.python.formula_edit import (
     PyFormula,
@@ -88,18 +89,26 @@ def test_build_editor_formula_save_untouched_data_box_keeps_empty_argument():
         data_binding_text=data_binding_display(parts),
     )
     assert result == '=PY("y";;A1)'
-    again = parts_after_save(parts, {"type": "saved"}, data_binding_display(parts))
-    assert again is not None
-    assert again.data_args() == ["", "A1"]
 
 
 @pytest.mark.parametrize("formula", ['=PY("d";A1;;B1)', '=PY("d";;A1;B1)'])
 def test_repeated_saves_with_untouched_data_box_keep_empty_argument(formula):
-    parts = PyFormula.parse(formula)
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setFormula(formula)
+    code, parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
+    save = CellEditorSave(
+        doc,
+        cell,
+        parsed_parts=parts,
+        code_cell=code_cell,
+        code_ref=code_ref,
+    )
     box = data_binding_display(parts)
     for _idx in range(2):
-        assert build_editor_formula_save(parsed_parts=parts, new_code="d", data_binding_text=box) == formula
-        parts = parts_after_save(parts, {"type": "saved"}, box)
+        outcome = save(code, False, box)
+        assert outcome.get("type") == "saved"
+        assert cell.getFormula() == formula
 
 
 def test_follow_save_untouched_data_box_leaves_formula_with_empty_argument():
@@ -778,19 +787,6 @@ def test_monaco_follow_on_save_updates_data_baseline():
     res2 = on_save("result = data", True, "C1:C2")
     assert res2["type"] == "saved"
     assert formula_cell.getFormula() == "=PY($A$1;C1:C2)"
-
-
-def test_parts_after_save_preserves_dollar_and_error_keeps_old():
-    from plugin.calc.python.editor import parts_after_save
-
-    parsed = PyFormula.parse("=PY($A$1; $C$1)")
-    assert parsed is not None
-    updated = parts_after_save(parsed, {"type": "saved"}, "$C$1")
-    assert updated is not None
-    assert updated.data_suffix == ";$C$1)"
-
-    err_kept = parts_after_save(updated, {"type": "error", "message": "boom"}, "D1")
-    assert err_kept == updated
 
 
 def test_monaco_unchanged_dollar_data_does_not_rewrite_formula_and_error_keeps_baseline():

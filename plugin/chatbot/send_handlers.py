@@ -411,7 +411,13 @@ class SendHandlersMixin:
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
         self._panel._append_response("\n" + _("[Using external agent backend.]") + "\n")
-        if not _mcp_server_running():
+        mcp_running = _mcp_server_running()
+        if mcp_running:
+            # A later off period in this chat should tell the user again.
+            self._panel._mcp_off_notice_shown = False
+        elif not self._panel._mcp_off_notice_shown:
+            # MCP off on purpose is a session fact; repeating it on every send hides the reply.
+            self._panel._mcp_off_notice_shown = True
             self._panel._append_response(
                 _("[The MCP server is off, so this agent can't edit the document. Turn it on in Settings → MCP → Enable MCP Server.]") + "\n"
             )

@@ -836,44 +836,8 @@ def test_url_utils_contracts():
 ```
 
 **Update verification status script:**
-```python
-# scripts/update_verification_status.py
-import json
-import subprocess
-from pathlib import Path
 
-def update_status(module_path: str, tool: str = "crosshair"):
-    """Update verification status after successful run"""
-    status_file = Path("verification_status.json")
-    
-    if not status_file.exists():
-        status = {"framework": {}, "modules": {}}
-    else:
-        status = json.loads(status_file.read_text())
-    
-    # Parse module path to determine category
-    parts = module_path.split('/')
-    if parts[1] == 'framework':
-        category = 'framework'
-        module_name = parts[2]
-    else:
-        category = parts[1]
-        module_name = parts[3] if len(parts) > 3 else parts[2]
-    
-    # Update status
-    if category not in status:
-        status[category] = {}
-    
-    status[category][module_name] = {
-        "status": "verified",
-        "last_verified": "2026-03-15",  # Use actual date
-        "tool": tool,
-        "ci_integration": False
-    }
-    
-    status_file.write_text(json.dumps(status, indent=2))
-    print(f"✅ Updated verification status for {module_path}")
-```
+[`scripts/update_verification_status.py`](../../scripts/update_verification_status.py) takes no arguments: it prints module and contracted-function counts, checks via AST that every listed module file and `functions_contracted` symbol exists, exits `1` without rewriting `verification_status.json` if any are missing, and otherwise reformats the file in place.
 
 ### Step 4: CI Integration
 
@@ -913,7 +877,7 @@ jobs:
     - name: Update verification status
       if: success()
       run: |
-        python scripts/update_verification_status.py ${{ matrix.module }}
+        python scripts/update_verification_status.py
     
     - name: Commit updated status
       if: success() && github.ref == 'refs/heads/master'
@@ -1007,7 +971,7 @@ crosshair check plugin/framework/config.py --contracts
 
 # Commit with verification
 git add plugin/framework/config.py
-python scripts/update_verification_status.py plugin/framework/config.py
+python scripts/update_verification_status.py
 git add verification_status.json
 git commit -m "feat: add verified URL utilities"
 ```

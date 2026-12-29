@@ -263,7 +263,8 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     merge-base of ``HEAD`` replace an earlier base, and falling back to
     ``get_changed_files`` for uncommitted/untracked files only when neither ref
     exists) so branch diffs exclude later commits on the base ref and omit
-    deleted paths.
+    deleted paths. Files whose content already matches ``origin/master`` are
+    dropped, so a squash-merged stacked parent is not counted as this branch.
     """
     paths: set[str] = set()
     base = merge_base(repo_root)
@@ -271,7 +272,9 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
         paths.update(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "--diff-filter=ACMR", base]))
         # A stacked parent that was squash-merged is not an ancestor of master, so the
         # merge-base diff still lists its files. Drop files whose content already
-        # matches origin/master; they are not this branch's changes.
+        # matches origin/master; they are not this branch's changes. The filter
+        # works until master changes the same file again; merging or rebasing
+        # onto master clears it.
         if paths and _git_stdout(repo_root, ["rev-parse", "--verify", "origin/master"]) is not None:
             paths &= set(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "origin/master"]))
         paths.update(_git_z_paths(repo_root, ["ls-files", "-z", "--others", "--exclude-standard"]))
@@ -424,7 +427,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     # Check only uncommitted changes for full-suite triggers so a committed
-    # conftest change does not force full runs on later commits.
+    # `pyproject.toml` change does not force full runs on later commits.
     fallback = find_full_fallback_trigger(uncommitted)
     if fallback is not None:
         reason, rel = fallback

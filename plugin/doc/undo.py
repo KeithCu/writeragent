@@ -215,9 +215,9 @@ class Undo(ToolBase):
 
     name: str | None = "document_undo"
     description: str = (
-        "Undo the last change(s) you made in the document (all document types). Only your own "
-        "edits are undone; if the user changed the document afterwards, nothing is undone unless "
-        "user_asked is true. Result reports undone plus can_undo/can_redo."
+        "Undo the last change(s) you made in the document (all document types). By default only "
+        "your own edits are undone; if the user changed the document afterwards, nothing is "
+        "undone. Result reports undone plus can_undo/can_redo."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -225,7 +225,10 @@ class Undo(ToolBase):
             "steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."},
             "user_asked": {
                 "type": "boolean",
-                "description": "Set to true only when the user asked to undo their own change.",
+                "description": (
+                    "Set to true only when the user asks to undo their own manual edits. "
+                    "'Undo your last edit' means your edit; leave this false."
+                ),
             },
         },
         "required": [],

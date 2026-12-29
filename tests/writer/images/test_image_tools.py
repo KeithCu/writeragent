@@ -338,7 +338,8 @@ class TestWriterImageCursorConversion:
 
 class TestReplaceGraphicSource:
     def test_embed_path_sets_graphic_url(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -355,7 +356,8 @@ class TestReplaceGraphicSource:
         graphic.setPropertyValue.assert_any_call("GraphicURL", "file:////tmp/new.png")
 
     def test_user_path_updates_graphic_url_in_place(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -392,6 +394,24 @@ class TestReplaceGraphicSource:
 
         assert not ok
 
+    def test_replace_failure_on_draw_page_picture_adds_no_undo_step(self):
+        graphic = MagicMock()
+        # Like SvxGraphicObject, every read of Graphic is a new object.
+        graphic.getPropertyValue.side_effect = lambda name: object() if name == "Graphic" else 0
+        model = MagicMock()
+        undo_manager = model.getUndoManager.return_value
+        undo_manager.isLocked.return_value = False
+        undo_manager.getAllUndoActionTitles.return_value = ()
+
+        with (
+            patch.object(image_tools.visual_helpers, "get_visual_doc_type", return_value="writer"),
+            patch.object(image_tools, "_assign_graphic_source", return_value=False),
+        ):
+            ok = image_tools.replace_graphic_source(MagicMock(), model, graphic, "/tmp/corrupt.png")
+
+        assert not ok
+        undo_manager.addUndoAction.assert_not_called()
+
     def test_replace_with_title_keeps_anchor_type(self):
         graphic = MagicMock()
         psi = MagicMock()
@@ -414,6 +434,7 @@ class TestReplaceGraphicSource:
 
     def test_replace_without_size_leaves_size_alone(self):
         graphic = MagicMock()
+        graphic.supportsService.return_value = False
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
         graphic.getPropertySetInfo.return_value = psi

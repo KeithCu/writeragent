@@ -4,7 +4,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Score eval-1 task ``python_shapes_flag`` from the harness trace plus a Writer ``.odt``.
 
-Headed eval-2 still reads ``writeragent_debug.log``. This path does not.
 The string simulator cannot produce an honest trace (no ``run_venv``), so a
 string-backend attempt fails closed before any geometry check.
 """
@@ -14,19 +13,18 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_SCRIPTS = Path(__file__).resolve().parents[1]
-if str(_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS))
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 
-from eval_2_python_shapes_flag_oracle import (  # noqa: E402
+from python_shapes_flag_oracle import (  # noqa: E402
     evidence_from_eval_trace,
     read_writer_flag,
     score_flag,
 )
 
-FLAG_TASK_ID = "python_shapes_flag"
-# Headed helper writes chatbot.max_tool_rounds=50 for this Ask. The eval
-# harness default is 25; bump only this row. Everyday chat stays 15.
+# This Ask needs more rounds than the eval harness default of 25;
+# bump only this row. The everyday chat default stays 15.
 FLAG_MAX_TOOL_ROUNDS = 50
 _STRING_FAILURE = (
     "python_shapes_flag requires the headless LO backend; "

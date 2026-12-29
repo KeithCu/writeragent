@@ -948,6 +948,7 @@ def _open_cell(world: EditorWorld, doc: FakeDoc) -> None:
         "doc_url": doc.getURL(),
         "doc_uid": doc.RuntimeUID,
         "resource": "A1",
+        "_refresh": lambda load, d=doc: {**load, "code": d.cell_code},
     }
     ok = editor_host.launch_monaco_editor(world.ctx, exe="/fake/python", load_message=load_msg, on_save=on_save)
     world.last_open_ok = bool(ok)

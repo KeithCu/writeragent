@@ -1,12 +1,43 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="166" viewBox="0 0 820 166" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="516" viewBox="0 0 820 516" role="img">
   <title>Eval-2 headed cost for results (HAPPY cells with recorded USD)</title>
-  <rect width="820" height="166" fill="#ffffff"/>
+  <rect width="820" height="516" fill="#ffffff"/>
   <text x="24" y="28" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#202124">Eval-2 headed cost for results (HAPPY cells)</text>
   <text x="24" y="46" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#5f6368">Hard (HAPPY) first; among HAPPY, higher partial then lower USD. C²/$ = partial² / USD. NOT_HAPPY and missing cost omitted.</text>
-  <text x="24" y="64" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">3. AFC Population</text>
-  <text x="296.0" y="94.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Mercury 2.5 Preview</text>
-  <rect x="304.0" y="82.0" width="360.0" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.004680"/>
-  <text x="672.0" y="94.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.0047 · 213.68 C²/$</text>
-  <text x="24" y="150" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">Recorded USD only. Empty cost stays empty — do not invent run costs.</text>
+  <text x="24" y="64" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">2. Cadaver Proposal</text>
+  <text x="296.0" y="94.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="82.0" width="61.2" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.410000"/>
+  <text x="373.2" y="94.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.4100 · 2.44 C²/$</text>
+  <text x="24" y="118" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">3. AFC Population</text>
+  <text x="296.0" y="148.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Mercury 2.5 Preview</text>
+  <rect x="304.0" y="136.0" width="0.7" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.004680"/>
+  <text x="312.7" y="148.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.0047 · 213.68 C²/$</text>
+  <text x="296.0" y="176.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="164.0" width="59.8" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.400000"/>
+  <text x="371.8" y="176.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.4000 · 2.50 C²/$</text>
+  <text x="24" y="200" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">4. GMP Change Control</text>
+  <text x="296.0" y="230.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="218.0" width="125.5" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.840000"/>
+  <text x="437.5" y="230.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.8400 · 1.19 C²/$</text>
+  <text x="24" y="254" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">5. Floorstand Writer→Calc</text>
+  <text x="296.0" y="284.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="272.0" width="360.0" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="2.410000"/>
+  <text x="672.0" y="284.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$2.4100 · 0.41 C²/$</text>
+  <text x="24" y="308" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">6. Calc-primary model</text>
+  <text x="296.0" y="338.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="326.0" width="292.8" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="1.960000"/>
+  <text x="604.8" y="338.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$1.9600 · 0.51 C²/$</text>
+  <text x="24" y="362" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">8. Draw-primary</text>
+  <text x="296.0" y="392.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.6</text>
+  <rect x="304.0" y="380.0" width="171.4" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="1.147300"/>
+  <text x="483.4" y="392.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$1.1473 · 0.87 C²/$</text>
+  <text x="24" y="416" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">9. Reverse Tenant</text>
+  <text x="296.0" y="446.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="434.0" width="297.3" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="1.990000"/>
+  <text x="609.3" y="446.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$1.9900 · 0.50 C²/$</text>
+  <text x="24" y="470" font-family="DejaVu Sans, sans-serif" font-size="12" font-weight="700" fill="#202124">10. Long Writer pack</text>
+  <text x="296.0" y="500.0" text-anchor="end" font-family="DejaVu Sans, sans-serif" font-size="11" fill="#202124">Claude Sonnet 5.5</text>
+  <rect x="304.0" y="488.0" width="47.8" height="16" rx="3" fill="#009E73" stroke="#dadce0" data-cost-usd="0.320000"/>
+  <text x="359.8" y="500.0" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">$0.3200 · 3.12 C²/$</text>
+  <text x="24" y="500" font-family="DejaVu Sans, sans-serif" font-size="10" fill="#5f6368">Recorded USD only. Empty cost stays empty — do not invent run costs.</text>
 </svg>

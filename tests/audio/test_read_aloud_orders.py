@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read-aloud orders against pretend Kokoro, Piper, endpoint, players, and OS voices.
 
-Pinned seeds 1, 2, 3, 4, 5 and 7. Left out: 0 and 12 (two messages when nothing
-can speak) and 19 and 23 (0.174 s and 0.180 s caller holds under load, not
-caused by the seed). A hold of 0.15 s or more is retried once by itself.
+Pinned seeds 0, 1, 2, 3, 4, 5, 7 and 12. Left out: 19 and 23 (0.174 s and
+0.180 s caller holds under load, not caused by the seed). A hold of 0.15 s or
+more is retried once by itself.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ _PLAY_FAULTS = ("work", "slow", "exit", "junk", "stop_midway")
 _OS_FAULTS = ("work", "slow", "exit", "raise")
 _ENDPOINT_FAULTS = ("work", "401", "429", "500", "reset", "cut", "empty", "json", "html")
 _ENGINES = ("kokoro", "piper", "endpoint", "system")
-_SEEDS = (1, 2, 3, 4, 5, 7)
+_SEEDS = (0, 1, 2, 3, 4, 5, 7, 12)
 _SYNTH_TIMEOUT = 2.5
 _PLAYERS = ("ffplay", "mpv", "pw-play", "mpg123")
 _OK_ENGINE_FAULTS = frozenset({"work", "slow", "stderr", "junk"})

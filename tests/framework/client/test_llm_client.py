@@ -4,6 +4,7 @@ import logging
 import socket
 import threading
 import time
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -854,8 +855,18 @@ def _chat_body(endpoint: str, model: str, *, with_image: bool) -> dict:
     return json.loads(body)
 
 
+def _strip_cache_control(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _strip_cache_control(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [_strip_cache_control(v) for v in value]
+    return value
+
+
 def _dumps(items: list) -> list[str]:
-    return [json.dumps(item, separators=(",", ":")) for item in items]
+    # cache_control moves to the latest turn on non-streaming multi-turn Anthropic
+    # requests and is excluded from Anthropic's cached prefix match.
+    return [json.dumps(_strip_cache_control(item), separators=(",", ":")) for item in items]
 
 
 def _last_tool_result(messages: list) -> dict:

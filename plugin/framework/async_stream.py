@@ -51,9 +51,9 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, cast
 
 from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.worker_pool import run_in_background
+from plugin.framework.deadline_thread import DeadlineThread
 from plugin.framework.stream_batch import (
     BatchingStreamQueue,
-    DeadlineThread,
     StreamQueueKind,
     split_stream_item,
 )

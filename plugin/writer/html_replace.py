@@ -40,6 +40,7 @@ from plugin.doc.text_helpers import (
     insert_start_anchor,
     iter_elements,
     paragraph_cursor,
+    range_covers_whole_text,
     reset_direct_char_formatting,
     set_para_props,
     uniform_language,
@@ -368,15 +369,21 @@ def replace_single_range_with_content(
     text_obj = text_range.getText()
     kept_shapes: list[tuple[Any, str, int]] = []
     rep: write_report.WriteReport
+    recording = record_changes.is_recording_changes(model)
+    whole_text = not recording and range_covers_whole_text(text_obj, text_range)
     with (
         TablesKeptApart(model, content),
         image_placeholders.keep_placeholder_images(
-            model, content, ctx=ctx, target_range=text_range,
+            model,
+            content,
+            ctx=ctx,
+            target_range=text_range,
+            unshown_frames_range=None if whole_text else text_range,
         ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
-        if not record_changes.is_recording_changes(model):
+        if whole_text:
             text_range, guard = guard_whole_text(text_obj, text_range)
         if guard is not None:
             kept_shapes = [
@@ -421,7 +428,6 @@ def replace_single_range_with_content(
         raise_if_range_hosts_nested_table(text_range)
 
         if saved_fmt is not None:
-            recording = record_changes.is_recording_changes(model)
             saved_bms = bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
             kept_fields = field_restore.range_fields(model, text_range) if recording else None

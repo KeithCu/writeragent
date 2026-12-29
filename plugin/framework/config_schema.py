@@ -289,6 +289,28 @@ _LIBREPY_UNIVERSAL_SAMPLE = textwrap.dedent("""\
     """).strip()
 
 
+_LIBREPY_PYTHON_SCRIPTS = {
+    "Prime Numbers": textwrap.dedent("""\
+        # Calculate primes between 1000 and 1100 using only the standard library.
+        def is_prime(n):
+            return n > 1 and all(n % d != 0 for d in range(2, int(n ** 0.5) + 1))
+
+        primes = [n for n in range(1000, 1100) if is_prime(n)]
+        result = {
+            "title": "Prime Numbers in Range",
+            "primes": [
+                {"position": i, "prime": p}
+                for i, p in enumerate(primes, start=1)
+            ],
+        }"""),
+    "Hello LibrePy": textwrap.dedent("""\
+        # A simple hello world script
+        result = "Hello from LibrePy Python script!"
+        """).rstrip(),
+    "Universal Sample": _LIBREPY_UNIVERSAL_SAMPLE,
+}
+
+
 def _librepy_bundle() -> bool:
     """True when ``writeragent_api`` is omitted, which is LibrePy and also LibreHarper.
 
@@ -298,11 +320,10 @@ def _librepy_bundle() -> bool:
 
 
 def default_python_scripts() -> dict[str, str]:
-    """Built-in My Scripts for this product. LibrePy swaps Universal Sample."""
-    scripts = dict(_DEFAULT_PYTHON_SCRIPTS)
+    """Built-in My Scripts for this product. LibrePy ships its own SymPy-free samples."""
     if _librepy_bundle():
-        scripts["Universal Sample"] = _LIBREPY_UNIVERSAL_SAMPLE
-    return scripts
+        return dict(_LIBREPY_PYTHON_SCRIPTS)
+    return dict(_DEFAULT_PYTHON_SCRIPTS)
 
 
 # Shipped Universal Sample used these tokens; replace the whole script, not a

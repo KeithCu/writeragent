@@ -759,33 +759,50 @@ def picture_undo_target(model: Any, graphic: Any, name: str | None = None) -> "C
     Writer records no undo step for a picture rename, so Undo and Redo keep using
     *graphic* while it is still in the document and fall back to looking it up by name
     (across both ``GraphicObjects`` and draw-page pictures) only after delete-and-undo
-    recreates it as a new object.
+    recreates it as a new object. Returns ``None``, so the held object is always used,
+    outside Writer and for a picture the lookup does not list.
     """
     if not visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
         return None
     pic_name = name if name is not None else str(uno_read(lambda: graphic.getName(), "") or "")
 
+    def _listed() -> bool:
+        return any(uno_same(entry[1], graphic) for entry in visual_helpers.list_graphic_objects(model, doc_type="writer"))
+
+    # A picture inside a group is not listed, so a lookup by name could hit a different picture.
+    if not _listed():
+        return None
+
     def _find() -> Any | None:
-        if any(uno_same(entry[1], graphic) for entry in visual_helpers.list_graphic_objects(model, doc_type="writer")):
+        if _listed():
             return graphic
         return visual_helpers.get_graphic_object_by_name(model, pic_name, doc_type="writer") if pic_name else None
 
     return _find
 
 
-def picture_undo_names(model: Any, *, new_graphic: bool) -> tuple[str, ...]:
-    """The picture values LibreOffice records no undo step for when they are set through UNO.
+def picture_undo_names(model: Any, graphic: Any, *, new_graphic: bool) -> tuple[str, ...]:
+    """The values of *graphic* LibreOffice records no undo step for when they are set through UNO.
 
     *new_graphic* is for an edit that replaces the picture data.
     """
+    names: tuple[str, ...]
     if visual_helpers.is_writer_like(visual_helpers.get_visual_doc_type(model)):
-        # Writer records the rest itself, but not the crop.
-        return ("GraphicCrop",)
-    names = ("GraphicCrop", "Size", "Title", "Description")
+        # Writer records the rest of a picture frame itself, but not the crop. For a draw-page
+        # picture it records only the title and description.
+        if not graphic.supportsService(visual_helpers.DRAW_GRAPHIC_SERVICE):
+            return ("GraphicCrop",)
+        names = ("GraphicCrop", "Size")
+    else:
+        names = ("GraphicCrop", "Size", "Title", "Description")
     # Every read of Graphic returns a new object (SvxGraphicObject::getPropertyValueImpl,
     # svx/source/unodraw/unoshap2.cxx), so it always looks changed and is watched only when
     # it is replaced. It goes first because a new picture can change the crop and size.
     return ("Graphic", *names) if new_graphic else names
+
+
+class _SourceNotAssigned(Exception):
+    """Aborts a replace so ``edit_with_property_undo`` records nothing."""
 
 
 # Replacement sets GraphicURL on the existing TextGraphicObject so name, anchor, and
@@ -807,10 +824,10 @@ def replace_graphic_source(
     Passing None or "" for title leaves the current title unchanged. Same for
     description.
     """
-    def _replace() -> bool:
+    def _replace() -> None:
         file_url = _file_url_for_path(img_path)
         if not _assign_graphic_source(graphic, file_url, ctx=ctx):
-            return False
+            raise _SourceNotAssigned
 
         _apply_graphic_properties(
             graphic,
@@ -828,12 +845,14 @@ def replace_graphic_source(
                 crop.Top = crop.Bottom = crop.Left = crop.Right = 0
                 visual_helpers.safe_set_property(graphic, "GraphicCrop", crop)
 
-        return True
-
     title_text = _("WriterAgent: Replace image")
     finder = picture_undo_target(model, graphic)
-    with WriterCompoundUndo(model, title_text):
-        return edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, new_graphic=True), finder)], _replace)
+    try:
+        with WriterCompoundUndo(model, title_text):
+            edit_with_property_undo(model, title_text, [(graphic, picture_undo_names(model, graphic, new_graphic=True), finder)], _replace)
+    except _SourceNotAssigned:
+        return False
+    return True
 
 
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager

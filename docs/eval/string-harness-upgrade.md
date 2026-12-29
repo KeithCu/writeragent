@@ -13,8 +13,8 @@ world, not a claim that ranking is string-only.
   `max(string_parallel, lo_serial)`.
 
 Tasks 18–19 (`python_shapes_flag`, `org_chart_gen`) **need native** LO; OpenRouter-only
-string cannot run them. Headed **eval-2** is a separate harder suite for
-the same Ask — do not treat native LO as eval-2-only. Multi-turn chat
+string cannot run them. Headed **eval-2** is a separate harder suite —
+do not treat native LO as eval-2-only. Multi-turn chat
 (refresh `[DOCUMENT CONTENT]` after each user turn) stays out of scope
 for now.
 

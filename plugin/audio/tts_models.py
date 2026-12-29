@@ -436,6 +436,18 @@ def _download_to_inner(
     return DownloadOutcome.FAILED
 
 
+def _report_os_speech_fallback(
+    text: str,
+    on_status: Callable[[str], None] | None,
+    utt: Utterance | None,
+) -> None:
+    """Hold a download fallback line until OS speech is running when this reply has an utterance."""
+    if utt is not None:
+        utt.note_os_fallback(text)
+        return
+    notify_tts_status(text, on_status)
+
+
 def resolve_kokoro_model_files(
     on_status: Callable[[str], None] | None = None,
     utt: Utterance | None = None,
@@ -523,7 +535,7 @@ def resolve_kokoro_model_files(
     if failed:
         if utt is not None:
             utt.note_download_failed("kokoro")
-        notify_tts_status(_("Couldn't download Kokoro; using OS speech"), on_status)
+        _report_os_speech_fallback(_("Couldn't download Kokoro; using OS speech"), on_status, utt)
     else:
         clear_tts_status(on_status)
 
@@ -701,5 +713,5 @@ def resolve_piper_model_file(
         return resolved_fallback
 
     failed_name = short if download_failed else voice_short_name(PIPER_FALLBACK_VOICE)
-    notify_tts_status(_("Couldn't download {0}; using OS speech").format(failed_name), on_status)
+    _report_os_speech_fallback(_("Couldn't download {0}; using OS speech").format(failed_name), on_status, utt)
     return None

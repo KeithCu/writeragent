@@ -377,7 +377,15 @@ class AnthropicShim(BaseProviderShim):
         # wants thinking minimised, so no thinking field is sent. Legacy models reject adaptive.
         thinking = (level == "" or level in OUR_EFFORTS) and not model.startswith(_NO_ADAPTIVE_THINKING)
         system_msg, converted = _convert_messages(messages)
-        converted = annotate_anthropic_cache(converted)
+        converted_tools = [tool_def for tool_def in (_anthropic_tool_def(t) for t in tools) if tool_def] if tools else []
+        # Non-streaming multi-turn requests with tools (such as smol_agent delegates) omit the
+        # trailing document snapshot, so mark the latest user/tool-result block to cache prior
+        # turns. Require len >= 2 and tools so single-turn calls and tool-less wrap-up requests
+        # (provide_final_answer) do not pay a cache write that nothing reads.
+        converted = annotate_anthropic_cache(
+            converted,
+            mark_last_turn=not stream and len(converted) >= 2 and bool(converted_tools),
+        )
         data: dict[str, Any] = {"model": model, "messages": converted, "max_tokens": max_tokens, "stream": stream}
         # plugin/framework/client/auth.py sends anthropic-version 2023-06-01, where temperature
         # is incompatible with thinking (https://platform.claude.com/docs/en/build-with-claude/thinking),
@@ -395,23 +403,21 @@ class AnthropicShim(BaseProviderShim):
             # breakpoint must sit before any 5-minute breakpoint; reversing the order
             # makes a 1-hour miss ignore an earlier 5-minute hit.
             data["system"] = [{"type": "text", "text": system_msg, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
-        if tools:
-            converted_tools = [tool_def for tool_def in (_anthropic_tool_def(t) for t in tools) if tool_def]
-            if converted_tools:
-                if not system_msg:
-                    # When system text is omitted, mark the last tool with 1-hour TTL
-                    # so the tools prefix is still cached with the long TTL. When system
-                    # text is present, tools remain unmarked because the system marker covers them.
-                    converted_tools[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
-                data["tools"] = converted_tools
-                if tool_choice == "none":
-                    data["tool_choice"] = {"type": "none"}
-                elif not self.parallel_tool_calls():
-                    # Anthropic's one-call-per-reply switch lives inside tool_choice, not at the top level.
-                    # Type auto is the default and is accepted with thinking on
-                    # (https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use,
-                    # .../tool-use/define-tools).
-                    data["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
+        if converted_tools:
+            if not system_msg:
+                # When system text is omitted, mark the last tool with 1-hour TTL
+                # so the tools prefix is still cached with the long TTL. When system
+                # text is present, tools remain unmarked because the system marker covers them.
+                converted_tools[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+            data["tools"] = converted_tools
+            if tool_choice == "none":
+                data["tool_choice"] = {"type": "none"}
+            elif not self.parallel_tool_calls():
+                # Anthropic's one-call-per-reply switch lives inside tool_choice, not at the top level.
+                # Type auto is the default and is accepted with thinking on
+                # (https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use,
+                # .../tool-use/define-tools).
+                data["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         prev_id = self.client.anthropic_previous_message_id(cache_session_id)
         data["diagnostics"] = {"previous_message_id": prev_id}
         # effort_payload sends only documented Anthropic levels and logs anything else, including none.

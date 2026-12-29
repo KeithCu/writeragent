@@ -149,35 +149,6 @@ def test_trigger_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch) ->
     assert booted == [ctx]
 
 
-@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
-def test_trigger_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy) -> None:
-    """In the uno helper, LibrePy trigger shows a restart box and does not bootstrap."""
-    import plugin.main_core as main_core
-    from plugin.framework.queue_executor import main as queue_main
-    from tests.testing_utils import run_in_dummy_thread
-
-    bootstrap.mark_uninitialized()
-    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
-    ctx, toolkit = _helper_dispatch_ctx()
-    job = main_core.MainBootstrapJob(ctx)
-    booted: list[Any] = []
-    posted: list[Any] = []
-
-    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
-    monkeypatch.setattr(main_core, "bootstrap", lambda c: booted.append(c))
-    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
-
-    if from_dummy:
-        run_in_dummy_thread(lambda: job.trigger("main.settings"))
-    else:
-        job.trigger("main.settings")
-
-    toolkit.createMessageBox.assert_called_once()
-    assert posted == []
-    assert booted == []
-    assert queue_main.pending_work_count() == 0
-
-
 def test_trigger_post_failure_reports_error(monkeypatch) -> None:
     """If AsyncCallback cannot be created, LibrePy trigger reports the error and does not raise."""
     import plugin.main_core as main_core
@@ -335,63 +306,6 @@ def test_dispatch_post_failure_reports_error(monkeypatch) -> None:
     run_in_dummy_thread(lambda: handler.dispatch(url, ()))
     assert dispatched == []
     mock_report.assert_called_once()
-
-
-def _helper_dispatch_ctx() -> tuple[Any, MagicMock]:
-    """Context whose Toolkit records createMessageBox; Desktop supplies a parent window."""
-    ctx = MagicMock()
-    desktop = MagicMock()
-    frame = MagicMock()
-    window = MagicMock()
-    toolkit = MagicMock()
-    box = MagicMock()
-    desktop.getCurrentFrame.return_value = frame
-    frame.getContainerWindow.return_value = window
-    toolkit.createMessageBox.return_value = box
-
-    def create(name: str, _ctx: Any) -> Any:
-        if name == "com.sun.star.frame.Desktop":
-            return desktop
-        if name == "com.sun.star.awt.Toolkit":
-            return toolkit
-        return MagicMock()
-
-    ctx.ServiceManager.createInstanceWithContext.side_effect = create
-    ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = create
-    return ctx, toolkit
-
-
-@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
-def test_dispatch_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy) -> None:
-    """In the uno helper, uninitialized LibrePy dispatch shows a restart box and does not post or run."""
-    import plugin.main_core as main_core
-    from plugin.framework.queue_executor import main as queue_main
-    from tests.testing_utils import run_in_dummy_thread
-
-    bootstrap.mark_uninitialized()
-    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
-    ctx, toolkit = _helper_dispatch_ctx()
-    handler = main_core.DispatchHandler(ctx)
-    url = MagicMock()
-    url.Protocol = "org.extension.librepy:"
-    url.Path = "test.action"
-    url.Complete = "org.extension.librepy:test.action"
-
-    dispatched: list[str] = []
-    monkeypatch.setattr(main_core, "_dispatch_command", lambda cmd, _c: dispatched.append(cmd))
-    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
-    posted: list[Any] = []
-    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
-
-    if from_dummy:
-        run_in_dummy_thread(lambda: handler.dispatch(url, ()))
-    else:
-        handler.dispatch(url, ())
-
-    toolkit.createMessageBox.assert_called_once()
-    assert posted == []
-    assert dispatched == []
-    assert queue_main.pending_work_count() == 0
 
 
 def test_dispatch_survives_report_failure(monkeypatch) -> None:

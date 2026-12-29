@@ -14,7 +14,8 @@ from plugin.framework.send_cancellation import SendCancellation
 
 
 
-from plugin.framework.stream_batch import BatchingStreamQueue, DeadlineThread, StreamQueueKind
+from plugin.framework.deadline_thread import DeadlineThread
+from plugin.framework.stream_batch import BatchingStreamQueue, StreamQueueKind
 from plugin.framework.async_stream import DrainOutcome, StreamQueue, run_stream_drain_loop
 from plugin.framework.worker_pool import run_in_background
 from tests.framework.stream_test_helpers import DummyToolkit, _drain

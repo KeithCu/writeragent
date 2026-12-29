@@ -505,62 +505,8 @@ def _reanchor_output_bookmark(doc: Any, cell: NotebookCodeCell) -> Any | None:
 
 
 # ---------------------------------------------------------------------------
-# Paragraph Deletion & Spacer Formatting
+# Spacer Formatting
 # ---------------------------------------------------------------------------
-
-
-def _delete_paragraph_at(cursor: Any) -> bool:
-    """Delete the paragraph containing *cursor*, including its trailing break.
-
-    Select from this paragraph start to the next paragraph start so the range
-    is the empty body plus PARAGRAPH_BREAK — not the next paragraph's first
-    character (``goRight(1)`` after ``gotoEndOfParagraph`` is version-fragile).
-    """
-
-    def _delete() -> bool:
-        text = cursor.getText()
-        sel = text.createTextCursorByRange(cursor)
-        sel.gotoStartOfParagraph(False)
-        nxt = text.createTextCursorByRange(sel)
-        if nxt.gotoNextParagraph(False):
-            nxt.gotoStartOfParagraph(False)
-            sel.gotoRange(nxt.getStart(), True)
-        else:
-            sel.gotoEndOfParagraph(True)
-        sel.setString("")
-        return True
-
-    return best_effort(_delete, "notebook run: delete empty paragraph failed", False)
-
-
-def _collapse_leading_empty_paragraphs(doc: Any, cell: NotebookCodeCell, notebook_in: str | None) -> None:
-    """Remove blank paragraphs between the cell's nb_out_* bookmark and the first stdout line.
-
-    Skip extra PARAGRAPH_BREAK when the output paragraph is already empty—otherwise blanks accumulate on re-run.
-    """
-    for _unused in range(16):
-        start = _cursor_after_bookmark(doc, cell.output_start_bookmark)
-        if start is None:
-            return
-        # Bookmark at the paragraph break reports as the *next* para (often a
-        # leftover blank). Snap to the ▶+field bookmark paragraph so we delete
-        # that blank instead of treating it as the bookmark's home.
-        if not _is_output_bookmark_home(start, doc, cell):
-            start = _code_field_paragraph_end(doc, cell) or start
-        nxt = doc.getText().createTextCursorByRange(start)
-        if not nxt.gotoNextParagraph(False):
-            return
-        content = _paragraph_string(nxt)
-        if _is_next_cell_boundary(_para_style_name(nxt), content, notebook_in):
-            return
-        if _is_foreign_frame_paragraph(doc, cell, nxt):
-            return
-        if content.strip():
-            return
-        if _paragraph_has_frame(nxt):
-            return
-        if not _delete_paragraph_at(nxt):
-            return
 
 
 def _apply_para_style(cursor: Any, style: str | None) -> None:
@@ -799,7 +745,6 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
     else:
         _ensure_one_spacer_before_next_cell(text, target, notebook_in)
     _reanchor_output_bookmark(doc, cell)
-    _collapse_leading_empty_paragraphs(doc, cell, notebook_in)
     return stdout_para
 
 

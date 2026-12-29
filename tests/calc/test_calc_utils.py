@@ -111,6 +111,7 @@ class TestSheetAndCellResolution:
         mock_sheets = MagicMock()
         mock_sheets.hasByName.return_value = True
         mock_sheets.getByName.return_value = mock_sheet
+        mock_sheets.getElementNames.return_value = ("Data",)
 
         doc = MagicMock()
         doc.getSheets.return_value = mock_sheets
@@ -118,11 +119,28 @@ class TestSheetAndCellResolution:
         resolved = resolve_sheet_and_cell(doc, "Data.C10")
         assert resolved == (mock_sheet, 2, 9)
 
+    def test_resolve_sheet_and_cell_apostrophe_sheet_prefix(self):
+        from tests.doc_stubs import CalcSheetStub
+
+        doc = CalcDocStub(sheets=[CalcSheetStub("Sheet1"), CalcSheetStub("Bob's list")])
+        resolved = resolve_sheet_and_cell(doc, "Bob's list.B2")
+        assert resolved is not None
+        got_sheet, col, row = resolved
+        assert got_sheet.getName() == "Bob's list"
+        assert col == 1
+        assert row == 1
+
     def test_resolve_sheet_and_cell_invalid_address(self):
         doc = MagicMock()
         assert resolve_sheet_and_cell(doc, "") is None
         assert resolve_sheet_and_cell(doc, "InvalidAddress") is None
         assert resolve_sheet_and_cell(None, "A1") is None
+
+    def test_resolve_sheet_and_cell_document_without_sheets_returns_none(self):
+        class _NoSheets:
+            pass
+
+        assert resolve_sheet_and_cell(_NoSheets(), "Sheet1.B2") is None
 
     def test_resolve_sheet_and_cell_disposal_propagates(self):
         doc = mark_calc(MagicMock())
@@ -359,6 +377,7 @@ def test_refuse_while_user_types_raises_when_insert_mode_is_enabled():
     with pytest.raises(CalcError) as raised:
         refuse_while_user_types(uno_ctx, doc)
     assert raised.value.code == "USER_IS_TYPING"
+    assert "or ask the user to press Enter" in str(raised.value)
     dispatch.removeStatusListener.assert_called()
 
 

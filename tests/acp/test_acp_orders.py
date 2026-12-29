@@ -87,7 +87,7 @@ def test_planted_cancel_wire_skips_session_cancel() -> None:
 def test_planted_submit_approval_always_allows() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, True)"):
         with pytest.raises(OrderFailure, match="allowed without a Yes"):
-            _run_scenario("calm", (1, 4))
+            _run_scenario("calm", (9, 11))
 
 
 def test_planted_cancel_pending_permissions_sends_nothing() -> None:
@@ -105,7 +105,7 @@ def test_planted_cancel_grace_skips_kill() -> None:
 def test_planted_ensure_connection_keeps_dead_agent() -> None:
     with planted(ACPBackend, "_ensure_connection", "if existing is not None and existing.is_healthy and self._ready:", "if existing is not None and self._ready:"):
         with pytest.raises(OrderFailure, match="missing its answer"):
-            _run_scenario("calm", (4, 5))
+            _run_scenario("calm", (3, 12))
 
 
 def test_planted_ensure_session_ignores_address() -> None:
@@ -155,7 +155,7 @@ def test_planted_dispatch_skips_unknown_request_answer() -> None:
         "pass",
     ):
         with pytest.raises(OrderFailure, match="got 0 answers"):
-            _run_scenario("faults", (2, 7))
+            _run_scenario("faults", (3, 10))
 
 
 def test_planted_refusal_shown_as_success() -> None:
@@ -289,7 +289,7 @@ def test_planted_silence_counted_during_box() -> None:
         "                if True:\n                    return False",
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
-            _run_scenario("away", (2, 87))
+            _run_scenario("away", (1, 19))
 
 
 def test_planted_thought_stored_as_answer() -> None:
