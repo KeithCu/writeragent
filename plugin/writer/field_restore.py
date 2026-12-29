@@ -27,7 +27,7 @@ from html import unescape as html_unescape
 import logging
 import re
 import uuid
-from typing import Any, NamedTuple, TYPE_CHECKING
+from typing import Any, NamedTuple, Sequence, TYPE_CHECKING
 from urllib.parse import quote as url_quote, unquote as url_unquote
 
 import uno
@@ -35,11 +35,15 @@ import uno
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
+    cell_paragraphs,
     enumerable_range,
     go_right,
     iter_elements,
     iter_portions,
+    SKIP_CHAR_STYLE_NAME_PROPS,
+    set_para_props,
     textfield_service_name,
+    writable_char_names,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
@@ -515,6 +519,9 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         text = text_range.getText()
         cursor = text.createTextCursorByRange(text_range)
         placeholder = cursor.getString()
+        # StarWriter import paints the HTML size onto the placeholder run. Deleting that
+        # run and inserting the field would otherwise leave the field at the paragraph size.
+        char_props = direct_char_values(cursor)
         cursor.setString("")
         try:
             text.insertTextContent(cursor, field, False)
@@ -529,10 +536,68 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
                     title,
                 )
             raise
+        apply_char_values_to_field(text, cursor, char_props)
     except Exception as e:
         reraise_if_disposed(e)
         log.debug("_insert_restored_field failed title=%s", title, exc_info=True)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
+
+
+def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
+    """Direct writable Char* values on *rng*, for keeping a field or empty paragraph's size."""
+    names = writable_char_names(rng)
+    if not names:
+        return ()
+    states = rng.getPropertyStates(tuple(names))
+    values = rng.getPropertyValues(tuple(names))
+    return tuple(
+        (name, value)
+        for name, state, value in zip(names, states, values)
+        if state.value == "DIRECT_VALUE" and name not in SKIP_CHAR_STYLE_NAME_PROPS
+    )
+
+
+# Companions that become direct when the lead property is set, keyed by that lead.
+_LEAD_CHAR_COMPANIONS = (
+    ("CharFontName", ("CharFontFamily", "CharFontPitch")),
+    ("CharUnderline", ("CharUnderlineColor", "CharUnderlineHasColor")),
+)
+
+
+def _saved_char_props_after_import(
+    saved: Sequence[tuple[str, Any]], imported: Sequence[tuple[str, Any]],
+) -> tuple[tuple[str, Any], ...]:
+    """Saved Char* values the HTML import did not replace.
+
+    A name that is direct on the imported placeholder is treated as set by the HTML.
+    Font family, pitch, and underline colour ride with the font name and underline, so
+    they look imported even when the HTML never named them. When the imported lead
+    equals the saved lead, those saved companions stay.
+    """
+    imported_vals = dict(imported)
+    saved_vals = dict(saved)
+    keep_companions: set[str] = set()
+    for lead, companions in _LEAD_CHAR_COMPANIONS:
+        if lead in imported_vals and saved_vals.get(lead) == imported_vals[lead]:
+            keep_companions.update(companions)
+    return tuple(
+        (name, value)
+        for name, value in saved
+        if name not in imported_vals or name in keep_companions
+    )
+
+
+def apply_char_values_to_field(text: Any, cursor: Any, props: Sequence[tuple[str, Any]]) -> None:
+    """Paint *props* onto the field just inserted at *cursor*.
+
+    A field has no text run of its own. The cursor sits after the field; a field is one step.
+    ``set_para_props`` types ``CharInteropGrabBag``, which Writer rejects as an untyped sequence.
+    """
+    if not props:
+        return
+    run = text.createTextCursorByRange(cursor.getEnd())
+    run.goLeft(1, True)
+    set_para_props(run, dict(props))
 
 
 def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
@@ -876,7 +941,7 @@ def range_fields(model: Any, rng: Any) -> RangeFields | None:
     return RangeFields("\n".join(para_texts), tuple(fields))
 
 
-def _kept_field_offsets(
+def kept_field_offsets(
     old_text: str,
     spans: Sequence[tuple[int, int]],
     new_text: str,
@@ -968,20 +1033,21 @@ def _replace_span_after_end(
     return True
 
 
-def restore_flattened_fields(
+def _restore_flat_fields_in_elems(
     model: Any,
     text_obj: Any,
-    old: RangeFields,
+    old_text: str,
+    items: Sequence[tuple[int, str, Any]],
     new_elems: Sequence[Any],
-) -> None:
-    """Restore unchanged User and GetReference fields and fix their trailing export nbsp.
+    place_field: Callable[[Any, Any, str], Callable[[], None] | None],
+) -> list[Any]:
+    """Put flattened-kind fields back where the imported text still shows them.
 
-    Called by recorded whole-paragraph, ``full_document``, inline, and partial writes. Walks
-    *new_elems* with ``paragraph_portion_map`` (where already-restored fields appear as
-    ``\\x00`` so they never match), maps unchanged spans from *old*, and edits in reverse order
-    so later replacements never shift earlier positions. Fields in tables that a block write
-    re-imports stay static because a post-import cell edit splits the write's Insert redline per
-    section (``SwRedlineTable::InsertWithValidRanges``, ``sw/source/core/doc/docredln.cxx``).
+    Walks *new_elems* with ``paragraph_portion_map`` (already-restored fields appear as
+    ``\\x00`` so they never match), maps unchanged spans from *old_text*, and edits in reverse
+    order so later replacements never shift earlier positions. *place_field* inserts one field
+    at the span end and returns a rollback, or ``None`` when the copy cannot keep the shown text.
+    The trailing-nbsp swap runs for every path.
     """
     para_texts: list[str] = []
     para_bases: list[int] = []
@@ -995,15 +1061,16 @@ def restore_flattened_fields(
         para_bases.append(base)
         para_maps.append((offsets, portions))
         base += len(joined) + 1
+    restored: list[Any] = []
     if not para_texts:
-        return
+        return restored
     new_text = "\n".join(para_texts)
     # Old text spells every field as its presentation text while new text spells restored fields
     # (Date, PageNumber, ...) as one "\x00" so they never match. That mismatch produces only
     # local sub-edits around non-flattened fields, so a flattened field abutting one with no
     # separator between them stays static rather than touching the restored field.
-    spans = [(off, off + len(shown)) for off, _field, shown in old.fields]
-    mapped = _kept_field_offsets(old.text, spans, new_text)
+    spans = [(off, off + len(shown)) for off, shown, _payload in items]
+    mapped = kept_field_offsets(old_text, spans, new_text)
 
     def _insert_space(at_end: Any) -> Callable[[], None]:
         text_obj.insertString(at_end, " ", False)
@@ -1015,7 +1082,7 @@ def restore_flattened_fields(
 
         return _rollback_space
 
-    for (old_off, field, shown), new_off in reversed(list(zip(old.fields, mapped))):
+    for (old_off, shown, payload), new_off in reversed(list(zip(items, mapped))):
         if new_off is None:
             continue
         para_idx = bisect_right(para_bases, new_off) - 1
@@ -1031,8 +1098,8 @@ def restore_flattened_fields(
         # field because it lies after the field in the same paragraph; the swap stands on its
         # own if the field itself cannot be restored (the original had an ordinary space there).
         if (
-            old_end < len(old.text)
-            and old.text[old_end] == " "
+            old_end < len(old_text)
+            and old_text[old_end] == " "
             and new_end < len(new_text)
             and new_text[new_end] == "\xa0"
         ):
@@ -1048,32 +1115,248 @@ def restore_flattened_fields(
         if field_cur is None:
             continue
 
-        def _insert_field(at_end: Any, src: Any = field, expected: str = shown) -> Callable[[], None] | None:
-            created: list[Any] = []
-            if not copy_field_into(model, text_obj, at_end, src, created_out=created):
-                return None
-            if not created:
-                return None
-            new_field = created[0]
+        def _insert_field(
+            at_end: Any, src: Any = payload, expected: str = shown,
+        ) -> Callable[[], None] | None:
+            return place_field(at_end, src, expected)
 
-            def _remove_copy() -> None:
-                # SwXText::removeTextContent -> SwTextField::DeleteTextField
-                # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
-                # our own newly inserted field outright under recording. A failure propagates
-                # so the write's undo group rolls the whole write back.
-                text_obj.removeTextContent(new_field)
+        if _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field):
+            restored.append(payload)
+    return restored
 
+
+def restore_flattened_fields(
+    model: Any,
+    text_obj: Any,
+    old: RangeFields,
+    new_elems: Sequence[Any],
+) -> None:
+    """Restore unchanged User and GetReference fields and fix their trailing export nbsp.
+
+    Called by recorded whole-paragraph, ``full_document``, inline, and partial writes. Fields in
+    tables that a block write re-imports stay static because a post-import cell edit splits the
+    write's Insert redline per section (``SwRedlineTable::InsertWithValidRanges``,
+    ``sw/source/core/doc/docredln.cxx``).
+    """
+
+    def _place_copy(at_end: Any, src: Any, expected: str) -> Callable[[], None] | None:
+        created: list[Any] = []
+        if not copy_field_into(model, text_obj, at_end, src, created_out=created):
+            return None
+        if not created:
+            return None
+        new_field = created[0]
+
+        def _remove_copy() -> None:
+            # SwXText::removeTextContent -> SwTextField::DeleteTextField
+            # (sw/source/core/txtnode/atrfld.cxx:774) calls DeleteAndJoin, which removes
+            # our own newly inserted field outright under recording. A failure propagates
+            # so the write's undo group rolls the whole write back.
+            text_obj.removeTextContent(new_field)
+
+        if field_presentation(new_field) != expected:
+            # GetReference starts with an empty cached expansion until fields refresh
+            # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
+            # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
+            best_effort(
+                lambda: model.getTextFields().refresh(),
+                "restore_flattened_fields: refresh failed",
+            )
             if field_presentation(new_field) != expected:
-                # GetReference starts with an empty cached expansion until fields refresh
-                # (SwXTextField::attach, sw/source/core/unocore/unofield.cxx:1523-1541;
-                # SwGetRefField::ExpandImpl, sw/source/core/fields/reffld.cxx:447-450).
-                best_effort(
-                    lambda: model.getTextFields().refresh(),
-                    "restore_flattened_fields: refresh failed",
-                )
-                if field_presentation(new_field) != expected:
-                    _remove_copy()
-                    return None
-            return _remove_copy
+                _remove_copy()
+                return None
+        return _remove_copy
 
-        _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field)
+    _restore_flat_fields_in_elems(
+        model,
+        text_obj,
+        old.text,
+        [(off, shown, field) for off, field, shown in old.fields],
+        new_elems,
+        _place_copy,
+    )
+
+
+_FLAT_FIELD_PROPS: dict[str, tuple[str, ...]] = {
+    "com.sun.star.text.textfield.User": ("NumberFormat", "IsShowFormula", "IsFixedLanguage"),
+    "com.sun.star.text.textfield.GetReference": (
+        "SourceName",
+        "ReferenceFieldSource",
+        "ReferenceFieldPart",
+        "SequenceNumber",
+        "ReferenceFieldFlags",
+        "ReferenceFieldLanguage",
+    ),
+}
+
+
+class FlatField(NamedTuple):
+    """One User or GetReference field copied before an untracked clear."""
+
+    offset: int
+    shown: str
+    content: str
+    service: str
+    props: tuple[tuple[str, Any], ...]
+    master_name: str
+    visible: bool
+    char_props: tuple[tuple[str, Any], ...]
+
+
+class FlatFieldSnap(NamedTuple):
+    """Python snapshot of User and GetReference fields, safe to keep after the old text is cleared."""
+
+    text: str
+    fields: tuple[FlatField, ...]
+
+
+class FlatRegionSnap(NamedTuple):
+    """Untracked header or footer snapshot: top-level paragraphs, then each table cell."""
+
+    body: FlatFieldSnap | None
+    cells: tuple[tuple[int, str, FlatFieldSnap], ...]
+
+
+def _snapshot_flat_fields_in_paragraphs(paragraphs: Sequence[Any]) -> FlatFieldSnap | None:
+    """Copy User and GetReference fields in *paragraphs*. Live objects cannot be kept after a clear."""
+    para_texts: list[str] = []
+    fields: list[FlatField] = []
+    base = 0
+    for el in paragraphs:
+        para_fields: list[tuple[int, Any, str]] = []
+        joined, offsets, portions = paragraph_portion_map(
+            el, field_text=True, fields_out=para_fields,
+        )
+        # The field's own TextRange has no Char* properties; the TextField portion does.
+        portion_at = dict(zip(offsets, portions))
+        for off, field, shown in para_fields:
+            svc = _field_service(field)
+            if svc not in _FLATTENED_FIELD_SERVICES or not shown:
+                continue
+            props = tuple((name, field.getPropertyValue(name)) for name in _FLAT_FIELD_PROPS[svc])
+            master_name = ""
+            visible = True
+            if svc == "com.sun.star.text.textfield.User":
+                master = field.getTextFieldMaster()
+                master_name = str(master.getPropertyValue("Name"))
+                visible = bool(field.getPropertyValue("IsVisible"))
+            fields.append(FlatField(
+                base + off,
+                shown,
+                str(field.getPresentation(True)),
+                svc,
+                props,
+                master_name,
+                visible,
+                direct_char_values(portion_at[off]),
+            ))
+        para_texts.append(joined)
+        base += len(joined) + 1
+    if not fields:
+        return None
+    return FlatFieldSnap("\n".join(para_texts), tuple(fields))
+
+
+def snapshot_flattened_fields(text_obj: Any) -> FlatRegionSnap | None:
+    """Copy User and GetReference fields in *text_obj* and its table cells before an untracked clear.
+
+    Live field objects cannot be kept: an untracked header clear disposes them. Each cell is
+    snapshotted on its own text so offsets never cross a cell.
+    """
+    body_paras: list[Any] = []
+    cells: list[tuple[int, str, FlatFieldSnap]] = []
+    table_idx = 0
+    for el in iter_elements(text_obj.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            for cell_name in el.getCellNames():
+                snap = _snapshot_flat_fields_in_paragraphs(cell_paragraphs(el.getCellByName(cell_name)))
+                if snap is not None:
+                    cells.append((table_idx, cell_name, snap))
+            table_idx += 1
+            continue
+        body_paras.append(el)
+    body = _snapshot_flat_fields_in_paragraphs(body_paras)
+    if body is None and not cells:
+        return None
+    return FlatRegionSnap(body, tuple(cells))
+
+
+def _place_snapshot_field(
+    model: Any, text_obj: Any, at_end: Any, snap: FlatField, expected: str,
+) -> Callable[[], None] | None:
+    """Insert a field rebuilt from *snap* at *at_end*."""
+    created = model.createInstance(snap.service)
+    if snap.master_name:
+        created.attachTextFieldMaster(
+            model.getTextFieldMasters().getByName("com.sun.star.text.fieldmaster.User." + snap.master_name)
+        )
+    for name, value in snap.props:
+        created.setPropertyValue(name, value)
+    imported_char = direct_char_values(at_end)
+    text_obj.insertTextContent(at_end, created, False)
+    if snap.service == "com.sun.star.text.textfield.User" and not snap.visible:
+        created.setPropertyValue("IsVisible", False)
+    # The new HTML's own formatting wins, and saved values fill in what it does not set.
+    apply_char_values_to_field(
+        text_obj,
+        at_end,
+        _saved_char_props_after_import(snap.char_props, imported_char),
+    )
+    if field_presentation(created) != expected:
+        best_effort(
+            lambda: model.getTextFields().refresh(),
+            "restore_snapshot_flattened_fields: refresh failed",
+        )
+        if field_presentation(created) != expected:
+            text_obj.removeTextContent(created)
+            return None
+
+    def _remove_copy() -> None:
+        text_obj.removeTextContent(created)
+
+    return _remove_copy
+
+
+def restore_snapshot_flattened_fields(
+    model: Any, text_obj: Any, old: FlatRegionSnap, tables: Sequence[Any],
+) -> list[tuple[str, str]]:
+    """Put snapshotted User and GetReference fields back; return ``(presentation, content)`` of each restore.
+
+    *tables* is the region's tables in order when the table count is unchanged, otherwise empty.
+    Cell fields are matched by table position and cell name.
+    """
+    restored: list[tuple[str, str]] = []
+    if old.body is not None:
+        restored.extend(
+            (field.shown, field.content)
+            for field in _restore_flat_fields_in_elems(
+                model,
+                text_obj,
+                old.body.text,
+                [(field.offset, field.shown, field) for field in old.body.fields],
+                list(iter_elements(text_obj.createEnumeration())),
+                lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
+            )
+        )
+    for table_idx, cell_name, snap in old.cells:
+        if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
+            continue
+        cell = tables[table_idx].getCellByName(cell_name)
+
+        def _place_cell(
+            at_end: Any, field: Any, expected: str, dest: Any = cell,
+        ) -> Callable[[], None] | None:
+            return _place_snapshot_field(model, dest, at_end, field, expected)
+
+        restored.extend(
+            (field.shown, field.content)
+            for field in _restore_flat_fields_in_elems(
+                model,
+                cell,
+                snap.text,
+                [(field.offset, field.shown, field) for field in snap.fields],
+                cell_paragraphs(cell),
+                _place_cell,
+            )
+        )
+    return restored

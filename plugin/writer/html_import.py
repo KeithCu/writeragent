@@ -37,7 +37,7 @@ import itertools
 import logging
 import re
 import uuid
-from typing import Any, Callable, Collection, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -45,6 +45,7 @@ from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, Undo
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     FAILED,
+    SKIP_CHAR_STYLE_NAME_PROPS,
     PARA_FILL_PROPERTIES,
     DeletionState,
     TrackedDeletions,
@@ -1160,12 +1161,10 @@ def clear_html_paragraph_space(
     zeros) are reset too. ``data-lo-para`` margins and host restores are written afterwards and
     win.
     """
-    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
-    if fam is None:
+    styles = _paragraph_style_family(model)
+    if styles is None:
         return
-    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
-    if not element_names:
-        return
+    fam, element_names = styles
     with record_changes.record_changes(model, False):
         for idx, walk_cur in enumerate(_paragraph_starts(text_obj, start, end)):
             is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
@@ -1182,6 +1181,38 @@ def clear_html_paragraph_space(
                 if idx == 0:
                     skip = skip | first_skip
                 _reset_zero_indents(para, skip)
+
+
+def _paragraph_style_family(model: Any) -> tuple[Any, frozenset[str]] | None:
+    """ParagraphStyles family and its names, or ``None`` when the family cannot be read."""
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return None
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return None
+    return fam, element_names
+
+
+def clear_html_table_cell_paragraph_space(model: Any, elements: Iterable[Any]) -> None:
+    """Reset the HTML import's 499 bottom margin on paragraphs inside tables of *elements*.
+
+    ``_paragraph_starts`` walks only top-level paragraphs, so a header or footer table cell
+    would otherwise keep the imported 0.5 cm margin (``SwHTMLParser::AddParSpace``,
+    ``sw/source/filter/html/swhtml.cxx``). Nested tables are not walked.
+    """
+    styles = _paragraph_style_family(model)
+    if styles is None:
+        return
+    fam, element_names = styles
+    with record_changes.record_changes(model, False):
+        for el in elements:
+            if not supports_service(el, "com.sun.star.text.TextTable"):
+                continue
+            for cell_name in el.getCellNames():
+                for para in cell_paragraphs(el.getCellByName(cell_name)):
+                    if para.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE:
+                        _clear_one_html_paragraph_space(fam, element_names, para)
 
 
 def _run_char_props(para: Any, names: Sequence[str]) -> list[tuple[Any, dict[str, Any]]]:
@@ -1771,7 +1802,7 @@ def _direct_char_names(para: Any) -> tuple[str, ...]:
     return tuple(
         n
         for n in writable_char_names(para) or ()
-        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+        if n not in SKIP_CHAR_STYLE_NAME_PROPS
     )
 
 
@@ -2993,10 +3024,8 @@ def numbering_format(cursor: Any) -> dict[str, Any]:
     return fmt
 
 
-def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
-    """Restore *old_style* on the mandatory empty paragraph left after a trailing table."""
-    if not old_style or old_style == "Standard":
-        return
+def empty_paragraph_after_table(text_obj: Any) -> Any | None:
+    """The empty last paragraph after a table, or ``None``."""
     prev_el: Any = None
     last_el: Any = None
     for el in iter_elements(text_obj.createEnumeration()):
@@ -3005,8 +3034,19 @@ def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> N
     if (
         last_el is not None
         and supports_service(prev_el, "com.sun.star.text.TextTable")
+        and supports_service(last_el, "com.sun.star.text.Paragraph")
         and not last_el.getString()
     ):
+        return last_el
+    return None
+
+
+def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
+    """Restore *old_style* on the mandatory empty paragraph left after a trailing table."""
+    if not old_style or old_style == "Standard":
+        return
+    last_el = empty_paragraph_after_table(text_obj)
+    if last_el is not None:
         last_el.setPropertyValue("ParaStyleName", old_style)
 
 

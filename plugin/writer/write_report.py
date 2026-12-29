@@ -183,6 +183,8 @@ class WriteReport:
     deleted_notes: list[str] = field(default_factory=list)
     missing_pictures: list[str] = field(default_factory=list)
     dropped_datetimes: list[str] = field(default_factory=list)
+    restored_flat_fields: list[tuple[str, str]] = field(default_factory=list)
+    unplaced_controls: list[str] = field(default_factory=list)
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
         """Record the strongest formatting outcome: loss (flattened/remapped/reset) > kept > unchanged."""
@@ -207,6 +209,8 @@ class WriteReport:
         self.deleted_notes.extend(other.deleted_notes)
         self.missing_pictures.extend(other.missing_pictures)
         self.dropped_datetimes.extend(other.dropped_datetimes)
+        self.restored_flat_fields.extend(other.restored_flat_fields)
+        self.unplaced_controls.extend(other.unplaced_controls)
         self.note_formatting(other.formatting)
 
 
@@ -224,7 +228,7 @@ def attach_write_report(
     or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
     reason from the first style skip), STYLE_NOT_FOUND / AMBIGUOUS_NAME (deduped style or
     list token misses), math_objects + MATH_IMPORT_FAILED, LINK_TARGET_STALE,
-    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, FIELD_DATETIME_INVALID, IMAGE_FILE_MISSING, SHAPES_REMOVED, SHAPES_MOVED, then deleted_notes + NOTES_DELETED.
+    BOOKMARK_DUPLICATE_IGNORED, BOOKMARK_RANGE_LOST, FIELD_DATETIME_INVALID, IMAGE_FILE_MISSING, SHAPES_REMOVED, SHAPES_MOVED, CONTROL_NOT_RESTORED, then deleted_notes + NOTES_DELETED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
     exactly one data-lo-style token.
 
@@ -426,6 +430,16 @@ def attach_write_report(
                 f"Kept {', '.join(repr(n) for n in report.moved_shapes)}, now anchored to a different paragraph. "
                 "The position is measured from the anchor, so check it."
             ),
+        })
+
+    if report.unplaced_controls:
+        names = ", ".join(repr(n) for n in dict.fromkeys(report.unplaced_controls))
+        diags.append({
+            "code": "CONTROL_NOT_RESTORED",
+            "message": (
+                "The content was written, but these content controls could not be put back: %s. "
+                "To change text and keep them, use page_replace_header_footer_text."
+            ) % names,
         })
 
     if report.deleted_notes:

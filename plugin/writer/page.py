@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -1402,9 +1403,19 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                 flag_style_unreviewed(result, ctx.doc)
             flag_page_style_undo_cleared(result, ctx.doc, undo_before, cleared=undo_cleared)
             res = attach_write_report(result, report)
-            # Kept non-spec spans were refused above. What reaches here is either a dropped
-            # span or a field XHTML exports without a span (User, input, cross-reference),
-            # which no content can carry. This is the only notice for the latter.
+            # Kept non-spec spans were refused above. User and GetReference fields whose shown
+            # text survived are restored after import; remaining lost fields are a dropped span
+            # or a field XHTML still exports without a span (Input, conditional-text).
+            if lost and content.strip() and not recording:
+                remaining = Counter(report.restored_flat_fields)
+                still: list[dict[str, Any]] = []
+                for field in lost:
+                    key = (field.get("presentation"), field.get("content"))
+                    if remaining[key]:
+                        remaining[key] -= 1
+                    else:
+                        still.append(field)
+                lost = still
             if lost and content.strip():
                 names = "; ".join(
                     f"'{f['presentation']}' ({f['content'].strip()})"
