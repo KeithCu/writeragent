@@ -4287,6 +4287,29 @@ def test_header_writeback_drops_control_followed_by_text_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_header_writeback_drops_empty_control_uno(ctx, doc):
+    """An empty content control is named in CONTROL_NOT_RESTORED and is not put back."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Client: Acme")
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Empty")
+    header.insertTextContent(header.getEnd(), control, False)
+    del control
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert any(
+        w.get("code") == "CONTROL_NOT_RESTORED" and "Empty" in w.get("message", "")
+        for w in (res.get("warnings") or [])
+    ), res
+    assert _control_alias_inners(header) == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_writeback_keeps_dropdown_control_properties_uno(ctx, doc):
     """A locked dropdown bound to custom XML keeps its writable properties, including two list items."""
     style, _name = _style(doc)

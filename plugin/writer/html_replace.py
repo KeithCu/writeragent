@@ -862,7 +862,7 @@ def _controls_in_paragraph(para: Any, base: int) -> list[_ControlSnap]:
                 alias = str(control.getPropertyValue("Alias") or "")
                 inner = control.getAnchor().getString()
                 found.append(_ControlSnap(
-                    base + start, base + pos, alias or inner, _writable_control_props(control),
+                    base + start, base + pos, alias or inner or "(empty control)", _writable_control_props(control),
                 ))
                 continue
             if kind == "TextField":

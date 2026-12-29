@@ -437,7 +437,8 @@ def attach_write_report(
         diags.append({
             "code": "CONTROL_NOT_RESTORED",
             "message": (
-                "The content was written, but these content controls could not be put back: %s."
+                "The content was written, but these content controls could not be put back: %s. "
+                "To change text and keep them, use page_replace_header_footer_text."
             ) % names,
         })
 
