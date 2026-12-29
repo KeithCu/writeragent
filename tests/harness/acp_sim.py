@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 from plugin.acp import acp_backend, acp_connection
 from plugin.acp.registry import AGENT_BACKEND_REGISTRY
-from plugin.chatbot import send_handlers
+from plugin.chatbot import panel_events, send_handlers
 from plugin.chatbot.chat_session import OPEN_TRANSCRIPT
 from plugin.framework import config as config_mod
 from plugin.framework.i18n import _
@@ -38,6 +38,7 @@ from tests.harness.chat_sim import (
     _click_stop,
     _close_panel,
     _config_table,
+    _note_click,
     _wait_idle,
     check_quiet_world,
     world,
@@ -1025,50 +1026,46 @@ def _bind_box(acp: AcpWorld, box: dict[str, Any]) -> None:
             return
 
 
-def _show_approval(ctx: Any, description: str, tool_name: str = "", parent_frame: Any = None) -> bool:
-    del ctx, parent_frame, tool_name
+def _chat_for_events(acp: AcpWorld, controller: Any) -> Chat | None:
+    return next((chat for chat in acp.chat_world.chats.values() if chat.listener is not None and chat.listener._events is controller), None)
+
+
+def _begin_inline_approval(
+    self: Any,
+    query: str,
+    event: Any,
+    *,
+    allow_change: bool = True,
+    on_done: Callable[[bool], None] | None = None,
+) -> None:
     acp = _acp()
+    _ORIG_BEGIN_APPROVAL(self, query, event, allow_change=allow_change, on_done=on_done)
     title = _(_APPROVAL_TITLE)
-    box = {"title": title, "description": description, "answer": None, "opened_at": acp.sched.now, "closed_at": None}
+    box = {
+        "title": title,
+        "description": query,
+        "answer": None,
+        "opened_at": acp.sched.now,
+        "closed_at": None,
+        "chat": _chat_for_events(acp, self),
+        "event": event,
+    }
     acp.open_box = box
     acp.boxes.append(box)
     _bind_box(acp, box)
-    acp.chat_world.record(f"t={acp.sched.now:.3f} box open {title!r} {description!r}")
-    try:
-        while box["answer"] is None:
-            # Nested events stay on this thread's context, matching pyuno
-            # (pyuno_runtime.cxx:966 PyThreadAttach). Clicks wait: the real
-            # box is modal (gtkinst.cxx, run()).
-            acp.chat_world.vcl.pump_to_idle()
-            if box["answer"] is not None:
-                break
-            acp.sched.sleep(_IDLE_POLL_SEC)
-        return bool(box["answer"])
-    finally:
+    acp.chat_world.record(f"t={acp.sched.now:.3f} box open {title!r} {query!r}")
+
+
+def _finish_inline_approval(self: Any, approved: bool, query_override: str | None = None) -> None:
+    acp = _acp()
+    ev = self._panel._approval_event
+    box = next((b for b in reversed(acp.boxes) if b.get("event") is ev), None) if ev is not None else None
+    if box is not None:
         box["closed_at"] = acp.sched.now
         if acp.open_box is box:
             acp.open_box = None
         acp.chat_world.record(f"t={acp.sched.now:.3f} box close answer={box['answer']}")
-
-
-def _install_modal_vcl(acp: AcpWorld) -> None:
-    """Hold clicks while an approval box is open; pump only callbacks."""
-    vcl = acp.chat_world.vcl
-    orig = vcl._pop_event
-
-    def _pop_event(*, wait: bool) -> tuple[Callable[[], None] | None, Any, Any] | None:
-        if acp.open_box is None:
-            return orig(wait=wait)
-        with vcl._cond:
-            if wait:
-                while not vcl.callbacks and not vcl._closed:
-                    vcl._cond.wait()
-            if not vcl.callbacks:
-                return None
-            callback, data = vcl.callbacks.popleft()
-            return (None, callback, data)
-
-    vcl._pop_event = _pop_event  # type: ignore[method-assign]
+    _ORIG_FINISH_APPROVAL(self, approved, query_override=query_override)
 
 
 def _install_doc_urls(chat_world: ChatWorld, _ctx: FakeContext | None = None) -> None:
@@ -1093,12 +1090,13 @@ def _after_patch(chat_world: ChatWorld, sched: Scheduler) -> None:
 
 
 def _acp_mock_patches() -> list[Any]:
-    """Config and dialog fakes. ``world`` starts these after chat_sim's patches and stops them first."""
+    """Config and inline approval observers. ``world`` starts these after chat_sim's patches and stops them first."""
     return [
         patch.object(config_mod, "get_config", _fake_get_config),
         patch.object(send_handlers, "get_config", _fake_get_config),
         patch.object(send_handlers, "full_manual", _fake_manual),
-        patch.object(send_handlers, "show_approval_dialog", _show_approval),
+        patch.object(panel_events.PanelEventsController, "begin_inline_web_approval", _begin_inline_approval),
+        patch.object(panel_events.PanelEventsController, "finish_inline_web_approval", _finish_inline_approval),
         patch("plugin.mcp_server.is_mcp_server_running", _fake_mcp_running),
         patch("plugin.chatbot.agent_manual.full_manual", _fake_manual),
     ]
@@ -1110,15 +1108,29 @@ def _kill_leftover_agents(acp: AcpWorld) -> None:
             agent.die(0)
 
 
+def _click_permission_answer(chat: Chat, expected_event: Any, yes: bool) -> None:
+    """Click Accept or Reject for one specific ACP card without marking Reject as Stop."""
+    if chat.closed or chat.listener is None or chat.listener._approval_event is not expected_event:
+        return
+    if yes:
+        _note_click(chat, "Accept")
+        chat.listener.on_action_performed(None)
+    elif chat.clear_listener is not None:
+        _note_click(chat, "Reject")
+        chat.clear_listener.on_action_performed(None)
+
+
 def _answer_box(acp: AcpWorld, yes: bool) -> None:
     box = acp.open_box
     if box is None or box["answer"] is not None:
         return
     box["answer"] = yes
-    # Clicks resume as soon as the answer is in; the dialog loop still has to
-    # return, but the person must not spin waiting for a click that cannot run.
+    chat = box.get("chat")
+    event = box.get("event")
     acp.open_box = None
     acp.chat_world.record(f"t={acp.sched.now:.3f} person {'Yes' if yes else 'No'}")
+    if chat is not None and not chat.closed:
+        _acp_post_and_wait(acp.chat_world, lambda c=chat, ev=event, ok=yes: _click_permission_answer(c, ev, ok))
 
 
 def _maybe_answer_box(acp: AcpWorld) -> None:
@@ -1740,7 +1752,6 @@ def acp_world(seed: int, run: OrderRun, scenario: str) -> Generator[AcpWorld, No
         acp = AcpWorld(chat_world, scenario)
         acp_holder.append(acp)
         _ACTIVE[0] = acp
-        _install_modal_vcl(acp)
         _after_patch(chat_world, sched)
 
     try:
@@ -1788,6 +1799,8 @@ _ORIG_INIT = acp_backend._INITIALIZE_TIMEOUT_SEC
 _ORIG_SESSION = acp_backend._SESSION_NEW_TIMEOUT_SEC
 _ORIG_PROMPT = acp_backend._PROMPT_IDLE_SEC
 _ORIG_TIME = acp_connection.time
+_ORIG_BEGIN_APPROVAL = panel_events.PanelEventsController.begin_inline_web_approval
+_ORIG_FINISH_APPROVAL = panel_events.PanelEventsController.finish_inline_web_approval
 
 
 def run_acp_order(run: OrderRun, scenario: str) -> list[tuple[float, str, str]]:

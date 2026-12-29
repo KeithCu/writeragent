@@ -67,6 +67,7 @@ class DummyEventsPanel:
         self._mcp_turn_lock = threading.Lock()
         self._last_mcp_turn: dict[str, Any] = {}
         self._approval_event: Any = None
+        self._approval_on_done: Any = None
         self._approval_query_for_engine: str | None = None
         self._approval_ui_backup: dict[str, Any] | None = None
 
@@ -256,6 +257,50 @@ def test_inline_approval_does_not_restore_hung_label():
     finally:
         shared["hung_shown"] = saved
         logging_mod.update_activity_state("")
+
+
+def test_inline_approval_without_change_keeps_stop_and_runs_on_done():
+    panel = DummyEventsPanel()
+    panel.stop_control.model.Enabled = True
+    panel._stop_button_action = ButtonAction.IGNORE
+    controller = PanelEventsController(panel)
+    panel._events = controller
+
+    done_calls: list[tuple[bool, Any, str]] = []
+    ev = threading.Event()
+    controller.begin_inline_web_approval(
+        "run shell command",
+        ev,
+        allow_change=False,
+        on_done=lambda approved: done_calls.append((approved, panel._approval_event, panel.send_control.model.Label)),
+    )
+
+    assert panel._approval_event is ev
+    assert panel.send_control.model.Label == "Accept"
+    assert panel.stop_control.model.Label == "Stop"
+    assert panel._stop_button_action == ButtonAction.IGNORE
+    assert panel.clear_control.model.Label == "Reject"
+
+    controller.finish_inline_web_approval(True)
+    assert done_calls == [(True, None, "Send")]
+    assert panel._approval_on_done is None
+    assert panel.stop_control.model.Label == "Stop"
+    assert panel.clear_control.model.Label == "Clear"
+
+
+def test_inline_approval_finish_preserves_terminal_status():
+    panel = DummyEventsPanel()
+    controller = PanelEventsController(panel)
+    panel._events = controller
+
+    ev = threading.Event()
+    controller.begin_inline_web_approval("run shell command", ev, allow_change=False)
+    panel.status_control.setText("Ready")
+
+    controller.finish_inline_web_approval(False)
+    assert panel.status_control.text == "Ready"
+    assert panel._approval_event is None
+    assert panel.send_control.model.Label == "Send"
 
 
 def test_open_web_search_change_dialog():

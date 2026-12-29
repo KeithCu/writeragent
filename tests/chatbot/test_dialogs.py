@@ -18,21 +18,6 @@ from plugin.tests.testing_utils import DisposedException
 from tests.harness.strip_bundle import skip_if_release_build
 
 
-def test_show_approval_dialog_disposes_without_flipping_yes():
-    from plugin.chatbot.dialogs import show_approval_dialog
-
-    ctx = MagicMock()
-    frame = MagicMock()
-    box = MagicMock()
-    box.execute.return_value = 2
-    box.dispose.side_effect = RuntimeError("dispose failed")
-    ctx.getServiceManager.return_value.createInstanceWithContext.return_value.createMessageBox.return_value = box
-
-    assert show_approval_dialog(ctx, "do it", tool_name="web_search", parent_frame=frame) is True
-    box.execute.assert_called_once()
-    box.dispose.assert_called_once()
-
-
 def test_ask_yes_no_returns_true_only_for_yes():
     from plugin.chatbot.dialogs import ask_yes_no
 
@@ -64,76 +49,6 @@ def test_dialog_labels_have_no_backslash_n():
             for attr, value in elem.attrib.items():
                 if attr.endswith("}value") or attr.endswith("}label") or attr.endswith("}title") or attr in ("value", "label", "title"):
                     assert "\\n" not in value, f"{path.name} {elem.attrib} holds a backslash followed by n"
-
-
-def test_show_approval_dialog_reject_still_disposes():
-    from plugin.chatbot.dialogs import show_approval_dialog
-
-    ctx = MagicMock()
-    frame = MagicMock()
-    box = MagicMock()
-    box.execute.return_value = 3
-    ctx.getServiceManager.return_value.createInstanceWithContext.return_value.createMessageBox.return_value = box
-
-    assert show_approval_dialog(ctx, "do it", parent_frame=frame) is False
-    box.dispose.assert_called_once()
-
-
-def test_show_approval_dialog_is_not_reported_hung():
-    import time
-    import plugin.framework.logging as logging_mod
-    from plugin.chatbot.dialogs import show_approval_dialog
-
-    class Ctrl:
-        def __init__(self) -> None:
-            self.text = ""
-
-        def getText(self) -> str:
-            return self.text
-
-        def setText(self, value: str) -> None:
-            self.text = value
-
-    ctrl = Ctrl()
-    shared = logging_mod._shared()
-    saved = shared["hung_shown"]
-    recorded: list[str] = []
-
-    def fake_execute(*_args, **_kwargs):
-        with shared["activity_lock"]:
-            shared["activity"]["last_activity"] = time.monotonic() - 40
-        logging_mod._watchdog_check(ctrl)
-        recorded.append(ctrl.text)
-        return 2
-
-    ctx = MagicMock()
-    frame = MagicMock()
-    box = MagicMock()
-    box.execute.side_effect = fake_execute
-    ctx.getServiceManager.return_value.createInstanceWithContext.return_value.createMessageBox.return_value = box
-
-    try:
-        shared["hung_shown"] = False
-        logging_mod.update_activity_state("tool_execute", 1, "agent_tool", status_control=ctrl)
-        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
-            assert show_approval_dialog(ctx, "do it", parent_frame=frame) is True
-            assert recorded == [""]
-            with shared["activity_lock"]:
-                shared["activity"]["last_activity"] = time.monotonic() - 40
-            logging_mod._watchdog_check(ctrl)
-            assert ctrl.text.startswith("Hung:")
-
-        ctrl.text = ""
-        box.execute.side_effect = RuntimeError("dialog boom")
-        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
-            assert show_approval_dialog(ctx, "do it", parent_frame=frame) is False
-            with shared["activity_lock"]:
-                shared["activity"]["last_activity"] = time.monotonic() - 40
-            logging_mod._watchdog_check(ctrl)
-            assert ctrl.text.startswith("Hung:")
-    finally:
-        shared["hung_shown"] = saved
-        logging_mod.update_activity_state("")
 
 
 def test_uno_impl_to_control_type():

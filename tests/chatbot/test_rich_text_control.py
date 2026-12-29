@@ -513,6 +513,28 @@ class TestRichTextChatWidget:
         widget._formatted_len = formatted_len
         return widget
 
+    def test_stream_session_keeps_literal_command_when_approval_is_first_text(self):
+        """Two literal appends keep HTML-like command text out of plain_fallback_text."""
+        from plugin.chatbot.chat_session import ChatSession, fold_transcript_chunk
+        from plugin.chatbot.rich_text_control import RichTextChatWidget
+        from plugin.chatbot.rich_text_paste import plain_fallback_text
+
+        cmd = "sed -i 's/<b>/<i>/g' page.html"
+        painted: list[str] = []
+        widget = RichTextChatWidget(MagicMock(), MagicMock())
+        widget._append_plain = lambda rows: painted.extend(plain_fallback_text(text) for _role, text in rows)  # type: ignore[method-assign]
+
+        session = ChatSession("sys", session_id="acp-rich-literal")
+        with patch("plugin.chatbot.rich_text_control.get_control_text_length", return_value=0), \
+             patch("plugin.chatbot.rich_text_control.append_text_chunk", side_effect=lambda _c, text, **_kw: painted.append(text)), \
+             patch("plugin.chatbot.rich_text_control.ChatTheme"):
+            fold_transcript_chunk(session, "\nAgent requests approval:\n", "assistant")
+            widget.stream_session(session)
+            fold_transcript_chunk(session, cmd + "\nTool: execute\n", "assistant")
+            widget.stream_session(session)
+
+        assert cmd in "".join(painted)
+
     def test_stream_session_rewrites_only_the_plain_tail_when_a_row_is_replaced(self):
         """The committed message replacing the open row cuts at the prefix end; no clear, no paint."""
         widget = self._streaming_widget([("user", "q"), ("assistant", "<think>x</think>Hel")], 1, 10)

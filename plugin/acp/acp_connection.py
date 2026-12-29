@@ -198,7 +198,7 @@ class ACPConnection:
         self._writer_thread = None
         self._inbound_cv = threading.Condition()
         self._last_inbound_at = time.monotonic()
-        # True while a permission box is open. The agent is silent because the
+        # True while an approval card is open. The agent is silent because the
         # user has not answered yet, so that silence does not end the request.
         self.waiting_for_user = lambda: False
 
