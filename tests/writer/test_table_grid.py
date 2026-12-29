@@ -15,7 +15,6 @@ from plugin.writer.table_grid import (
     CellValueBackup,
     TableFormulaRefresh,
     WordTotalsZeroGuard,
-    _column_band_cells,
     _range_excludes_inserted_band,
     band_cell_names,
     band_insert_formula_notes,
@@ -74,7 +73,7 @@ def test_writer_named_cells_raises_on_a_failed_read() -> None:
 )
 def test_column_band_cells_merged_rows(cell_names, seps_by_row, idx, expected):
     table = FakeTable(2, 3, cell_names=cell_names, seps_by_row=seps_by_row)
-    assert set(_column_band_cells(table, idx)) == expected
+    assert set(band_cell_names(table, "column", idx)) == expected
 
 
 def _grid_from_seps(seps_per_row, cell_names):

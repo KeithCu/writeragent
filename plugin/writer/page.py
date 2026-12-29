@@ -174,12 +174,7 @@ def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
 
 def _in_text_table(cursor: Any) -> bool:
     """True when the cursor is positioned inside a table cell."""
-    try:
-        return cursor.getPropertyValue("TextTable") is not None
-    except Exception as e:
-        if is_disposal(e):
-            raise
-        return False
+    return uno_read(lambda: cursor.getPropertyValue("TextTable") is not None, False)
 
 
 _PAGE_SET_SPECS = (
@@ -876,10 +871,9 @@ def get_page_style_properties(doc: Any, style_name: str = "Standard") -> dict[st
 
     Shared by ``page_get_style_properties`` and ``style_get_info(family=PageStyles)``.
     """
-    try:
-        style = resolve_page_style(doc, style_name)
-    except ValueError as e:
-        return make_tool_error(str(e))
+    style = _resolve_page_style_target(doc, style_name)
+    if isinstance(style, dict):
+        return style
 
     props: dict[str, Any] = {"style_name": style_name}
     for kwarg, uno_prop, converter in _PAGE_SET_SPECS:
@@ -921,10 +915,9 @@ def _resolve_page_style_target(doc: Any, style_name: str) -> Any | dict[str, Any
 
 
 def _resolve_text_columns(doc: Any, style_name: str) -> tuple[Any, Any] | dict[str, Any]:
-    resolved = _resolve_page_style_target(doc, style_name)
-    if isinstance(resolved, dict):
-        return resolved
-    style = resolved
+    style = _resolve_page_style_target(doc, style_name)
+    if isinstance(style, dict):
+        return style
     text_columns = style.getPropertyValue("TextColumns")
     if not text_columns:
         return make_tool_error(f"TextColumns property not found on style '{style_name}'.")
@@ -1097,10 +1090,9 @@ class PageSetStyleProperties(ToolWriterPageBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
         style_name = page_style_name_for_tool(doc, kwargs.get("style"))
-        resolved = _resolve_page_style_target(doc, style_name)
-        if isinstance(resolved, dict):
-            return resolved
-        style = resolved
+        style = _resolve_page_style_target(doc, style_name)
+        if isinstance(style, dict):
+            return style
 
         # Turning a header/footer off deletes its content. Refuse while
         # content remains (same idea as LO's delete-header prompt); clear
@@ -1224,10 +1216,9 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
         region = kwargs["region"]
         include_images = kwargs["include_images"]
 
-        resolved = _resolve_page_style_target(ctx.doc, style_name)
-        if isinstance(resolved, dict):
-            return resolved
-        style = resolved
+        style = _resolve_page_style_target(ctx.doc, style_name)
+        if isinstance(style, dict):
+            return style
 
         _is_on_prop, text_prop = REGION_PROPS[region]
         is_on, auto_height = header_footer_layout(style, region)
@@ -1328,10 +1319,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         region = kwargs["region"]
         content = kwargs["content"]
 
-        resolved = _resolve_page_style_target(ctx.doc, style_name)
-        if isinstance(resolved, dict):
-            return resolved
-        style = resolved
+        style = _resolve_page_style_target(ctx.doc, style_name)
+        if isinstance(style, dict):
+            return style
 
         # Refuse before touching the page style: enabling turns sharing on, so an off
         # or mirrored first/left region would land in the shared header or footer.
@@ -1755,10 +1745,9 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             return self._tool_error(err)
         occurrence = 0 if parsed is None else parsed
 
-        resolved = _resolve_page_style_target(ctx.doc, style_name)
-        if isinstance(resolved, dict):
-            return resolved
-        style = resolved
+        style = _resolve_page_style_target(ctx.doc, style_name)
+        if isinstance(style, dict):
+            return style
 
         # A shared mirror is the same text as header/footer. Editing it would
         # surprise the caller who asked for the first or left page only.
@@ -1970,33 +1959,27 @@ class PageSetColumns(ToolWriterPageBase):
         style, text_columns = target
 
         effective_spacing_mm = resolve_column_spacing(text_columns, column_count, spacing_mm)
+        result: dict[str, Any] = {
+            "status": "ok",
+            "style_name": style_name,
+            "column_count": column_count,
+            "spacing_mm": (
+                column_spacing_mm(text_columns)
+                if effective_spacing_mm is None
+                else effective_spacing_mm
+            ),
+        }
         if effective_spacing_mm is None:
-            return {
-                "status": "ok",
-                "style_name": style_name,
-                "column_count": column_count,
-                "spacing_mm": column_spacing_mm(text_columns),
-            }
+            return result
         spacing_hmm = _mm_to_hmm(effective_spacing_mm)
         # Any page-style write empties the undo stack, so skip it when nothing would change.
         if _column_layout_matches(text_columns, column_count, spacing_hmm):
-            return {
-                "status": "ok",
-                "style_name": style_name,
-                "column_count": column_count,
-                "spacing_mm": effective_spacing_mm,
-            }
+            return result
 
         undo_before = undo_titles(ctx.doc)
         apply_column_layout(text_columns, column_count, spacing_hmm)
         style.setPropertyValue("TextColumns", text_columns)
 
-        result: dict[str, Any] = {
-            "status": "ok",
-            "style_name": style_name,
-            "column_count": column_count,
-            "spacing_mm": effective_spacing_mm,
-        }
         flag_style_unreviewed(result, ctx.doc)
         return flag_page_style_undo_cleared(result, ctx.doc, undo_before)
 
