@@ -464,21 +464,17 @@ class PythonSidebarController:
         self._diags = self._store.list_entries(key, filt=filt)
 
         # Attach addresses from cell list when codes match.
-        by_sheet: dict[tuple[str, str], list[str]] = {}
         by_code: dict[str, list[str]] = {}
         for cell in self._cells:
             prefix = _code_key(cell.code)
             if prefix:
                 by_code.setdefault(prefix, []).append(cell.address)
-                if cell.sheet:
-                    by_sheet.setdefault((cell.sheet, prefix), []).append(cell.address)
         enriched: list[DiagnosticEntry] = []
         for entry in self._diags:
             chosen = entry.address
             prefix = _code_key(entry.code)
             if not chosen and prefix:
-                sheet_hits = by_sheet.get((entry.sheet, prefix), []) if entry.sheet else []
-                hits = sheet_hits if len(sheet_hits) == 1 else by_code.get(prefix, [])
+                hits = by_code.get(prefix, [])
                 if len(hits) == 1:
                     chosen = hits[0]
             enriched.append(replace(entry, address=chosen) if chosen and chosen != entry.address else entry)
@@ -554,7 +550,7 @@ class PythonSidebarController:
             return
         navigate_to_cell(doc, cell.address)
         cell_key = _code_key(cell.code)
-        shown = next((entry for entry in self._diags if _code_key(entry.code) == cell_key and (entry.address == cell.address or (entry.sheet and entry.sheet == cell.sheet))), None)
+        shown = next((entry for entry in self._diags if _code_key(entry.code) == cell_key and entry.address == cell.address), None)
         if shown is None:
             shown = self._store.latest_for_code(diagnostics_workbook_key(doc), cell.code)
         if shown is not None:

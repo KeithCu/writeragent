@@ -128,19 +128,9 @@ def _illustration_category(doc: Any) -> str:
 
 def _index_has_no_entries(index: Any) -> bool:
     """True when an inserted document index holds at most its title and no entries."""
-    anchor = uno_read(index.getAnchor, None)
-    if anchor is None:
-        return False
-    full = uno_read(anchor.getString, None)
-    if not isinstance(full, str):
-        return False
+    full = index.getAnchor().getString()
     hdr = uno_read(lambda: index.getPropertyValue("HeaderSection"), None)
-    hdr_text = ""
-    if hdr is not None:
-        hdr_anchor = uno_read(hdr.getAnchor, None)
-        raw_hdr = uno_read(hdr_anchor.getString, None) if hdr_anchor is not None else None
-        if isinstance(raw_hdr, str):
-            hdr_text = raw_hdr
+    hdr_text = hdr.getAnchor().getString() if hdr is not None else ""
     body = full[len(hdr_text):] if hdr_text and full.startswith(hdr_text) else full
     return not body.strip()
 

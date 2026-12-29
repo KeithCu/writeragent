@@ -185,6 +185,10 @@ def _remember_block(sheet: Any, row: int, col: int, record: SpillRecord) -> Spil
     return record
 
 
+def _store_record(state: WorkbookState, sheet: Any, key: tuple[str, int, int], code: str, rows: int, cols: int) -> None:
+    state.spills[key] = _remember_block(sheet, key[1], key[2], SpillRecord(code=code, rows=rows, cols=cols))
+
+
 def _cell_ok(new: Any, old: Any) -> bool:
     """True when a cell is emptied or still equals its snapshot value."""
     return new == "" or new == old
@@ -586,12 +590,7 @@ def cleanup_orphans(
                                 _clear_rect(sheet, key[1], key[2], owned_r, owned_c)
                     for resize_key, (new_r, new_c) in to_resize:
                         resize_rec = state.spills[resize_key]
-                        state.spills[resize_key] = _remember_block(
-                            sheet,
-                            resize_key[1],
-                            resize_key[2],
-                            SpillRecord(code=resize_rec.code, rows=new_r, cols=new_c),
-                        )
+                        _store_record(state, sheet, resize_key, resize_rec.code, new_r, new_c)
                     remapped = [
                         (new_k, state.spills.pop(old_k))
                         for old_k, new_k in to_remap
@@ -965,12 +964,7 @@ def perform_deferred_spill(
 
                 values = _classify_spill_grid(grid, num_cols, null_dt)
                 _write_spill_values(sheet, formula_row, formula_col, values)
-                state.spills[reg_key] = _remember_block(
-                    sheet,
-                    formula_row,
-                    formula_col,
-                    SpillRecord(code=code, rows=num_rows, cols=num_cols),
-                )
+                _store_record(state, sheet, reg_key, code, num_rows, num_cols)
                 persist_spill_registry(doc, state)
                 _apply_spill_temporal_formats(doc, sheet, formula_row, formula_col, values)
                 _advance_used_end(state, sheet, sheet_name, before)
@@ -1320,11 +1314,6 @@ def adopt_copied_spills(ctx: Any, doc: Any, state: WorkbookState, code: str, ori
                 continue
             if _rect_values(origin.sheet, origin.row, origin.col, source.rows, source.cols) == source.values:
                 _arm_sheet(ctx, doc, state, origin.sheet, origin.sheet_name)
-                state.spills[key] = _remember_block(
-                    origin.sheet,
-                    origin.row,
-                    origin.col,
-                    SpillRecord(code=code, rows=source.rows, cols=source.cols),
-                )
+                _store_record(state, origin.sheet, key, code, source.rows, source.cols)
                 persist_spill_registry(doc, state)
                 break

@@ -317,13 +317,13 @@ def _verify_merge_column(
     if not data_source_name or not table_name or command_type not in ("table", "query"):
         return None, None
 
+    def _unverified(reason: str) -> tuple[None, str]:
+        return None, f"{reason}; inserted field without verifying column '{column_name}'."
+
     try:
         db_ctx = _create_global_service(ctx, "com.sun.star.sdb.DatabaseContext")
         if not db_ctx.hasByName(data_source_name):
-            return None, (
-                f"Data source '{data_source_name}' is not registered; "
-                f"inserted field without verifying column '{column_name}'."
-            )
+            return _unverified(f"Data source '{data_source_name}' is not registered")
         with _DataSourceConnection(db_ctx, data_source_name) as conn:
             container = conn.getTables() if command_type == "table" else conn.getQueries()
             if not container.hasByName(table_name):
@@ -347,10 +347,7 @@ def _verify_merge_column(
                 if not available_columns:
                     # A query whose SQL cannot run has no columns and raises nothing
                     # (OQuery::rebuildColumns, dbaccess/source/core/api/query.cxx).
-                    return None, (
-                        f"Could not read the columns of '{data_source_name}.{table_name}'; "
-                        f"inserted field without verifying column '{column_name}'."
-                    )
+                    return _unverified(f"Could not read the columns of '{data_source_name}.{table_name}'")
                 return (
                     make_tool_error(
                         f"Column '{column_name}' was not found in '{data_source_name}.{table_name}'. "
@@ -362,10 +359,7 @@ def _verify_merge_column(
                 )
     except Exception as exc:
         reraise_if_disposed(exc)
-        return None, (
-            f"Could not read data source '{data_source_name}' ({exc}); "
-            f"inserted field without verifying column '{column_name}'."
-        )
+        return _unverified(f"Could not read data source '{data_source_name}' ({exc})")
     return None, None
 
 

@@ -88,13 +88,13 @@ def is_follow(code_ref: str | None, code_cell: Any, cell: Any) -> TypeGuard[str]
     return bool(code_ref) and code_cell is not None and not _same_calc_cell(code_cell, cell)
 
 
-def _load_cell_editor_code(cell: Any, formulas: list[str]) -> tuple[str, PyFormula | None, str | None]:
-    """Return Monaco source: stripped PYTHON code or plain cell text."""
-    for raw in formulas:
+def _load_cell_editor_code(cell: Any) -> tuple[str, PyFormula | None]:
+    """Return editor source and parsed ``=PY()`` parts: stripped PYTHON code or plain cell text."""
+    for raw in _cell_formula_strings(cell):
         parts = PyFormula.parse(raw)
         if parts is not None:
-            return parts.code, parts, raw
-    return cell.getString(), None, None
+            return parts.code, parts
+    return cell.getString(), None
 
 
 def format_cell_a1(cell: Any) -> str:
@@ -189,16 +189,6 @@ def _maybe_apply_xl_static_rewrite(new_code: str, data_binding_text: str | None,
     return result.code, format_data_binding_text(result.data_args)
 
 
-def _apply_formula_save(cell: Any, *, parsed_parts: PyFormula | None, new_code: str, data_binding_text: str | None = None) -> dict[str, Any]:
-    new_formula = build_editor_formula_save(
-        parsed_parts=parsed_parts,
-        new_code=new_code,
-        data_binding_text=data_binding_text,
-    )
-    cell.setFormula(new_formula)
-    return {"type": "saved", "ok": True, "save_as_plain": False}
-
-
 def _apply_followed_ref_save(
     formula_cell: Any,
     *,
@@ -281,18 +271,19 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
             cell.setString(new_code)
             result = {"type": "saved", "ok": True, "save_as_plain": True, "status_ok_text": _("Saved without =PY().")}
         else:
-            result = _apply_formula_save(cell, parsed_parts=parsed_parts, new_code=new_code, data_binding_text=data_binding_text)
+            cell.setFormula(
+                build_editor_formula_save(
+                    parsed_parts=parsed_parts,
+                    new_code=new_code,
+                    data_binding_text=data_binding_text,
+                )
+            )
+            result = {"type": "saved", "ok": True, "save_as_plain": False}
         result.update(refreshed)
         # Plain-text downgrades must run after_py_cell_save to prune stale geometric registry rows.
         after_py_cell_save(doc, cell)
         best_effort(doc.calculateAll, "calculateAll after editor save")
         return result
-
-
-def _current_editor_parts(cell: Any) -> tuple[str, PyFormula | None]:
-    """Code and parsed ``=PY()`` parts now in *cell*, matching editor load."""
-    code, parts, _raw = _load_cell_editor_code(cell, _cell_formula_strings(cell))
-    return code, parts
 
 
 @dataclass(frozen=True)
@@ -334,7 +325,7 @@ def _editor_cell_snapshot(
     ``getFormula()`` so a displayed value cannot hide a formula edit.
     Load already resolved the ref, so the first snapshot can take that result.
     """
-    _code, parts = _current_editor_parts(cell)
+    _code, parts = _load_cell_editor_code(cell)
     if parts is None:
         kind = "formula" if cell.getType() == FORMULA else "plain"
         content = str(cell.getFormula() or "")
@@ -385,7 +376,7 @@ def load_python_cell_editor(doc: Any, cell: Any) -> tuple[str, PyFormula | None,
     A ``=PY($A$1)`` formula loads the referenced cell's text. A self-ref stays
     on the formula cell so Save does not overwrite the formula with code text.
     """
-    initial_code, parsed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+    initial_code, parsed_parts = _load_cell_editor_code(cell)
     code_cell: Any | None = None
     code_ref: str | None = None
     if parsed_parts is not None and parsed_parts.code_is_ref:
@@ -515,7 +506,7 @@ class CellEditorSave:
         # Read the written cell back so the next Save sees moved ranges and refs.
         # A later formula Save needs the old prefix and empty arguments.
         if self.follow or not save_as_plain:
-            _saved_code, saved_parts = _current_editor_parts(self.cell)
+            _saved_code, saved_parts = _load_cell_editor_code(self.cell)
             if saved_parts is not None:
                 self.parsed_parts = saved_parts
                 self.loaded_data = data_binding_display(saved_parts)
@@ -625,7 +616,7 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         try:
             return load_python_cell_editor(doc, cell)
         except Exception:
-            _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+            _code, failed_parts = _load_cell_editor_code(cell)
             if failed_parts is None or not failed_parts.code_is_ref:
                 raise
             log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
