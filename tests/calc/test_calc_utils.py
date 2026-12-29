@@ -377,6 +377,7 @@ def test_refuse_while_user_types_raises_when_insert_mode_is_enabled():
     with pytest.raises(CalcError) as raised:
         refuse_while_user_types(uno_ctx, doc)
     assert raised.value.code == "USER_IS_TYPING"
+    assert "or ask the user to press Enter" in str(raised.value)
     dispatch.removeStatusListener.assert_called()
 
 

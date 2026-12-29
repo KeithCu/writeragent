@@ -379,6 +379,20 @@ def test_resolve_kokoro_model_files_reports_download_failure(tmp_path, monkeypat
     ]
 
 
+def test_resolve_kokoro_download_failure_holds_os_speech_line_when_utterance_is_set(tmp_path, monkeypatch):
+    messages: list[str] = []
+    _kokoro_cache(tmp_path, monkeypatch)
+    utt = Utterance(SendCancellation(), on_status=messages.append)
+
+    with patch.dict("os.environ", {"KOKORO_MODEL_PATH": "", "KOKORO_VOICES_PATH": ""}), \
+         patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        resolve_kokoro_model_files(on_status=messages.append, utt=utt)
+
+    assert "Couldn't download Kokoro; using OS speech" not in messages
+    utt.tell_os_fallback()
+    assert messages[-1] == "Couldn't download Kokoro; using OS speech"
+
+
 def test_resolve_kokoro_model_files_downloads_multilingual_release(tmp_path, monkeypatch):
     cache_dir = _kokoro_cache(tmp_path, monkeypatch)
     downloaded: list[tuple[str, str]] = []

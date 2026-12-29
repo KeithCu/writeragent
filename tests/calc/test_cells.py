@@ -2463,7 +2463,7 @@ def test_insert_html_refuses_while_user_types():
     from plugin.calc.cells import InsertCellHtml
 
     ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
-    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment.", code="USER_IS_TYPING")
+    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment, or ask the user to press Enter.", code="USER_IS_TYPING")
     with (
         patch("plugin.calc.cells.refuse_while_user_types", side_effect=err),
         patch("plugin.calc.rich_html.insert_cell_html_rich") as mock_rich,

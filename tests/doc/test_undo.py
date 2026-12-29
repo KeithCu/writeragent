@@ -311,7 +311,7 @@ def test_calc_undo_keeps_user_is_typing_code():
     doc.getUndoManager.return_value = um
     ctx = MagicMock()
     ctx.doc = doc
-    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment.", code="USER_IS_TYPING")
+    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment, or ask the user to press Enter.", code="USER_IS_TYPING")
     with patch("plugin.calc.calc_utils.refuse_while_user_types", side_effect=err), pytest.raises(CalcError) as raised:
         Undo().execute(ctx)
     assert raised.value.code == "USER_IS_TYPING"

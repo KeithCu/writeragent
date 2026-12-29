@@ -331,7 +331,7 @@ def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
     )
     if typing:
         raise CalcError(
-            _("The user is typing in a cell. Nothing was changed; try again in a moment."),
+            _("The user is typing in a cell. Nothing was changed; try again in a moment, or ask the user to press Enter."),
             code="USER_IS_TYPING",
         )
 
