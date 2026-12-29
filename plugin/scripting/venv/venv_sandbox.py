@@ -17,9 +17,11 @@ harness / ``trusted_action_registry`` — not string stubs through this sandbox.
 from __future__ import annotations
 
 import ast
+import calendar
 import copy
 from collections import OrderedDict
 from dataclasses import dataclass
+import decimal
 import hashlib
 import logging
 import math
@@ -30,7 +32,7 @@ import threading
 import time
 import types
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -1023,10 +1025,58 @@ def _ensure_mpl_agg() -> None:
             _MPL_AGG_FAILED = True
 
 
-# Isolated cells share one worker process. pandas options and matplotlib
-# rcParams live on those modules, so a later isolated cell would otherwise
-# inherit them until the worker recycled. Shared sessions keep the settings.
-_ISOLATED_LIBRARY_SNAPSHOT: tuple[dict[str, Any] | None, Any | None] | None = None
+# Isolated cells share one worker process. Global library settings live on
+# those modules (and in decimal's contextvar), so a later isolated cell would
+# otherwise inherit them until the worker recycled. Shared sessions keep them.
+_NUMPY_DEFAULT_ERR: dict[str, str] = {
+    "divide": "warn",
+    "over": "warn",
+    "under": "ignore",
+    "invalid": "warn",
+}
+_NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
+    "edgeitems": 3,
+    "threshold": 1000,
+    "floatmode": "maxprec",
+    "precision": 8,
+    "suppress": False,
+    "linewidth": 75,
+    "nanstr": "nan",
+    "infstr": "inf",
+    "sign": "-",
+    "formatter": None,
+    "legacy": False,
+    "override_repr": None,
+}
+_SKLEARN_DEFAULT_CONFIG: dict[str, Any] = {
+    "assume_finite": False,
+    "working_memory": 1024,
+    "print_changed_only": True,
+    "display": "diagram",
+    "pairwise_dist_chunk_size": 256,
+    "enable_cython_pairwise_dist": True,
+    "array_api_dispatch": False,
+    "transform_output": "default",
+    "enable_metadata_routing": False,
+    "skip_parameter_validation": False,
+    "sparse_interface": "spmatrix",
+}
+
+
+@dataclass(frozen=True)
+class _IsolatedLibrarySnapshot:
+    pandas_options: dict[str, Any] | None
+    mpl_params: dict[str, Any] | None
+    numpy_err: dict[str, str] | None
+    numpy_printoptions: dict[str, Any] | None
+    sklearn_config: dict[str, Any] | None
+    decimal_context: decimal.Context
+    decimal_default_context: decimal.Context
+    warning_filters: list[Any]
+    calendar_firstweekday: int
+
+
+_ISOLATED_LIBRARY_SNAPSHOT: _IsolatedLibrarySnapshot | None = None
 
 
 def _snapshot_pandas_options(pd_mod: Any) -> dict[str, Any]:
@@ -1048,8 +1098,34 @@ def _snapshot_pandas_options(pd_mod: Any) -> dict[str, Any]:
     return found
 
 
+def _dict_differs_by_id(current: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Compare two option dicts by identity so custom objects with raising __ne__ cannot fail restore."""
+    if current.keys() != target.keys():
+        return True
+    for key, expected in target.items():
+        actual = current[key]
+        if isinstance(expected, dict) and isinstance(actual, dict):
+            if _dict_differs_by_id(actual, expected):
+                return True
+        elif actual is not expected:
+            return True
+    return False
+
+
+def _restore_decimal_context(target: decimal.Context, saved: decimal.Context) -> None:
+    target.prec = saved.prec
+    target.rounding = saved.rounding
+    target.Emin = saved.Emin
+    target.Emax = saved.Emax
+    target.capitals = saved.capitals
+    target.clamp = saved.clamp
+    # SignalDict forbids clear(), so overwrite every signal key in place.
+    target.flags.update(saved.flags)
+    target.traps.update(saved.traps)
+
+
 def _begin_isolated_library_guard() -> None:
-    """Remember pandas options and matplotlib rcParams already loaded in this process."""
+    """Remember stdlib and already-loaded library settings before an isolated cell runs."""
     global _ISOLATED_LIBRARY_SNAPSHOT
     pandas_options = None
     pd_mod = sys.modules.get("pandas")
@@ -1061,21 +1137,46 @@ def _begin_isolated_library_guard() -> None:
     mpl_mod = sys.modules.get("matplotlib")
     if mpl_mod is not None:
         mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
-    _ISOLATED_LIBRARY_SNAPSHOT = (pandas_options, mpl_params)
+    numpy_err = None
+    numpy_printoptions = None
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        numpy_err = dict(np_mod.geterr())
+        numpy_printoptions = {
+            k: dict(v) if isinstance(v, dict) else v
+            for k, v in np_mod.get_printoptions().items()
+        }
+    sklearn_config = None
+    sklearn_mod = sys.modules.get("sklearn")
+    if sklearn_mod is not None:
+        sklearn_config = dict(sklearn_mod.get_config())
+    _ISOLATED_LIBRARY_SNAPSHOT = _IsolatedLibrarySnapshot(
+        pandas_options=pandas_options,
+        mpl_params=mpl_params,
+        numpy_err=numpy_err,
+        numpy_printoptions=numpy_printoptions,
+        sklearn_config=sklearn_config,
+        decimal_context=decimal.getcontext().copy(),
+        decimal_default_context=decimal.DefaultContext.copy(),
+        warning_filters=list(warnings.filters),
+        calendar_firstweekday=calendar.firstweekday(),
+    )
 
 
 def _restore_isolated_library_settings() -> None:
-    """Put pandas options and matplotlib rcParams back after an isolated cell.
+    """Put process-global library settings back after an isolated cell.
 
-    A library that was not imported when the cell started is reset if the cell
-    imported it: pandas options to their defaults, matplotlib rcParams to the
-    settings loaded at import. Nothing is imported just to reset.
+    A third-party library that was not imported when the cell started is reset
+    if the cell imported it: pandas options, numpy error/print settings, and
+    scikit-learn config to their defaults, matplotlib rcParams to the settings
+    loaded at import. Nothing is imported just to reset.
     """
     snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None or RUNNER.still_running():
-        # A timed-out script can still be importing the library on the fallback thread; drain restores once it has ended.
+        # A timed-out script can still be importing a library on the fallback thread; drain restores once it has ended.
         return
-    pandas_options, mpl_params = snapshot
+    pandas_options = snapshot.pandas_options
+    mpl_params = snapshot.mpl_params
     pd_mod = sys.modules.get("pandas")
     if pd_mod is not None:
         with warnings.catch_warnings():
@@ -1098,6 +1199,44 @@ def _restore_isolated_library_settings() -> None:
         for key, value in mpl_params.items():
             if current[key] is not value:
                 current[key] = value
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        target_err = _NUMPY_DEFAULT_ERR if snapshot.numpy_err is None else snapshot.numpy_err
+        if _dict_differs_by_id(np_mod.geterr(), target_err):
+            np_mod.seterr(**target_err)
+        current_opts = np_mod.get_printoptions()
+        if snapshot.numpy_printoptions is None:
+            target_opts = {k: v for k, v in _NUMPY_DEFAULT_PRINTOPTIONS.items() if k in current_opts}
+        else:
+            target_opts = snapshot.numpy_printoptions
+        if _dict_differs_by_id(current_opts, target_opts):
+            np_mod.set_printoptions(**target_opts)
+    sklearn_mod = sys.modules.get("sklearn")
+    if sklearn_mod is not None:
+        current_config = sklearn_mod.get_config()
+        if snapshot.sklearn_config is None:
+            target_config = {k: v for k, v in _SKLEARN_DEFAULT_CONFIG.items() if k in current_config}
+        else:
+            target_config = snapshot.sklearn_config
+        # Pass only changed keys so array_api_dispatch is not re-validated unless a cell changed it.
+        changes = {k: v for k, v in target_config.items() if current_config.get(k) is not v}
+        if changes:
+            sklearn_mod.set_config(**changes)
+    decimal.setcontext(snapshot.decimal_context)
+    _restore_decimal_context(decimal.DefaultContext, snapshot.decimal_default_context)
+    saved_filters = snapshot.warning_filters
+    # Typeshed annotates warnings.filters as Sequence, though CPython stores a mutable list
+    # referenced directly by the C _warnings module.
+    current_filters = cast("list[Any]", warnings.filters)
+    if len(current_filters) != len(saved_filters) or any(
+        cur is not old for cur, old in zip(current_filters, saved_filters)
+    ):
+        current_filters[:] = saved_filters
+        filters_mutated = getattr(warnings, "_filters_mutated", None)
+        if filters_mutated is not None:
+            filters_mutated()
+    if calendar.firstweekday() != snapshot.calendar_firstweekday:
+        calendar.setfirstweekday(snapshot.calendar_firstweekday)
 
 
 def _clear_isolated_library_guard() -> None:

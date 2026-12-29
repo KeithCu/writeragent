@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import decimal
 import io
 import json
 import os
@@ -2969,3 +2970,146 @@ def test_isolated_inplace_font_sans_serif_does_not_leak(fresh_sandbox_sessions) 
     assert nxt["status"] == "ok", nxt
     assert nxt["result"] == default["result"]
     assert "Leaky" not in nxt["result"]
+
+
+_ISOLATED_SETTINGS_CASES = [
+    pytest.param(
+        "import decimal\ndecimal.getcontext().prec = 3\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        "import decimal\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        66.7,
+        None,
+        id="decimal_context",
+    ),
+    pytest.param(
+        (
+            "import decimal\n"
+            "decimal.DefaultContext.prec = 3\n"
+            "decimal.DefaultContext.traps[decimal.Inexact] = True\n"
+            "result = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]"
+        ),
+        "import decimal\nresult = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]",
+        [3, True],
+        None,
+        id="decimal_default_context",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.seterr(all='raise')\nresult = np.geterr()",
+        "import numpy as np\nresult = np.geterr()",
+        {"divide": "raise", "over": "raise", "under": "raise", "invalid": "raise"},
+        "numpy",
+        id="numpy_seterr",
+    ),
+    pytest.param(
+        (
+            "import warnings\n"
+            "warnings.simplefilter('error')\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        (
+            "import warnings\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        "raised",
+        None,
+        id="warnings_simplefilter",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.set_printoptions(precision=2)\nresult = np.get_printoptions()['precision']",
+        "import numpy as np\nresult = np.get_printoptions()['precision']",
+        2,
+        "numpy",
+        id="numpy_printoptions",
+    ),
+    pytest.param(
+        "import sklearn\nsklearn.set_config(transform_output='pandas')\nresult = sklearn.get_config()['transform_output']",
+        "import sklearn\nresult = sklearn.get_config()['transform_output']",
+        "pandas",
+        "sklearn",
+        id="sklearn_config",
+    ),
+    pytest.param(
+        "import calendar\ncalendar.setfirstweekday(6)\nresult = calendar.firstweekday()",
+        "import calendar\nresult = calendar.firstweekday()",
+        6,
+        None,
+        id="calendar_firstweekday",
+    ),
+]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_isolated_cells_do_not_leak_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    first = sandbox_run(mutate)
+    assert first["status"] == "ok", first
+    assert first["result"] == changed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_failed_isolated_cell_restores_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(mutate + "\nraise ValueError('boom')")
+    assert failed["status"] == "error", failed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+def test_shared_session_keeps_decimal_precision(fresh_sandbox_sessions) -> None:
+    saved_ctx = decimal.getcontext().copy()
+    sid = "calc:shared-decimal-precision"
+    try:
+        first = sandbox_run("import decimal\ndecimal.getcontext().prec = 3\nresult = 1", session_id=sid)
+        assert first["status"] == "ok", first
+        second = sandbox_run(
+            "import decimal\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+            session_id=sid,
+        )
+        assert second["status"] == "ok", second
+        assert second["result"] == 66.7
+    finally:
+        decimal.setcontext(saved_ctx)
+
+
+def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:
+    """The first isolated cell that imports numpy or sklearn must reset to library defaults."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+np_first = run("import numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+np_second = run("import numpy as np\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+sk_first = run("import sklearn\\nsklearn.set_config(transform_output='pandas')\\nresult = sklearn.get_config()['transform_output']")
+sk_second = run("import sklearn\\nresult = sklearn.get_config()['transform_output']")
+print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_first, "sk_second": sk_second}))
+"""
+    )
+    assert out["np_first"]["status"] == "ok", out["np_first"]
+    assert out["np_first"]["result"] == ["raise", 2]
+    assert out["np_second"]["status"] == "ok", out["np_second"]
+    assert out["np_second"]["result"] == ["warn", 8]
+    assert out["sk_first"]["status"] == "ok", out["sk_first"]
+    assert out["sk_first"]["result"] == "pandas"
+    assert out["sk_second"]["status"] == "ok", out["sk_second"]
+    assert out["sk_second"]["result"] == "default"
