@@ -37,7 +37,7 @@ import itertools
 import logging
 import re
 import uuid
-from typing import Any, Callable, Collection, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -1194,8 +1194,8 @@ def _paragraph_style_family(model: Any) -> tuple[Any, frozenset[str]] | None:
     return fam, element_names
 
 
-def clear_html_table_cell_paragraph_space(model: Any, text_obj: Any) -> None:
-    """Reset the HTML import's 499 bottom margin on paragraphs inside tables of *text_obj*.
+def clear_html_table_cell_paragraph_space(model: Any, elements: Iterable[Any]) -> None:
+    """Reset the HTML import's 499 bottom margin on paragraphs inside tables of *elements*.
 
     ``_paragraph_starts`` walks only top-level paragraphs, so a header or footer table cell
     would otherwise keep the imported 0.5 cm margin (``SwHTMLParser::AddParSpace``,
@@ -1206,7 +1206,7 @@ def clear_html_table_cell_paragraph_space(model: Any, text_obj: Any) -> None:
         return
     fam, element_names = styles
     with record_changes.record_changes(model, False):
-        for el in iter_elements(text_obj.createEnumeration()):
+        for el in elements:
             if not supports_service(el, "com.sun.star.text.TextTable"):
                 continue
             for cell_name in el.getCellNames():

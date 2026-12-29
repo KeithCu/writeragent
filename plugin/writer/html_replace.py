@@ -19,6 +19,7 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any, Iterator, Mapping, NamedTuple, Sequence, cast
 
 import uno
@@ -745,13 +746,16 @@ def _restore_kept_shape_anchors(
 ) -> None:
     """Put kept shapes back on the paragraph and offset they had before the rewrite.
 
-    A text frame is moved with ``SwXFrame::attach``, which records undo through
-    ``SetFlyFrameAttr`` (``sw/source/core/unocore/unoframe.cxx:3120``). A drawing shape
-    takes the new position through ``TextRange``; ``SwXShape::setPropertyValue`` writes
-    that anchor with ``pFormat->SetFormatAttr`` and records no undo
-    (``sw/source/core/unocore/unodraw.cxx:1189-1191``), so Redo is recorded with
-    ``add_undo_action``. Switching ``AnchorType`` to ``AT_PAGE`` and back would rewrite
-    alignment: ``SwDoc::ChgAnchor`` (``unodraw.cxx:1238``) calls
+    A text frame is moved with ``SwXFrame::attach``
+    (``sw/source/core/unocore/unoframe.cxx:3120``). A drawing shape takes the new
+    position through ``TextRange``; ``SwXShape::setPropertyValue`` writes that
+    anchor with ``pFormat->SetFormatAttr`` and records no undo
+    (``sw/source/core/unocore/unodraw.cxx:1189-1191``). LibreOffice's redo of
+    ``attach`` restores the paragraph but not the character offset. Each move is
+    recorded with ``add_undo_action``: Undo must first return the shape to where
+    the import left it, or reversing the import deletes it. Switching
+    ``AnchorType`` to ``AT_PAGE`` and back would rewrite alignment:
+    ``SwDoc::ChgAnchor`` (``unodraw.cxx:1238``) calls
     ``SwAnchoredDrawObject::AdjustPositioningAttr``
     (``sw/source/core/layout/anchoreddrawobject.cxx:814-815``).
     """
@@ -768,13 +772,12 @@ def _restore_kept_shape_anchors(
         if current.para == old.para and current.offset == old.offset:
             continue
         _move_shape_to_anchor(shape, old.para, old.offset)
-        if shape.getPropertySetInfo().hasPropertyByName("TextRange"):
-            para_idx, offset = old.para, old.offset
-
-            def _redo_move(moved: Any = shape, dest_para: int = para_idx, dest_off: int = offset) -> None:
-                _move_shape_to_anchor(moved, dest_para, dest_off)
-
-            add_undo_action(undo_manager, title, on_redo=_redo_move)
+        add_undo_action(
+            undo_manager,
+            title,
+            on_undo=partial(_move_shape_to_anchor, shape, current.para, current.offset),
+            on_redo=partial(_move_shape_to_anchor, shape, old.para, old.offset),
+        )
 
 
 def _region_texts(text_obj: Any) -> Iterator[tuple[int, str, Any]]:
@@ -894,14 +897,18 @@ def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
 
 
 def _restore_content_controls(
-    model: Any, text_obj: Any, saved: Sequence[_TextControlSnap],
+    model: Any, text_obj: Any, saved: Sequence[_TextControlSnap], tables_match: bool,
 ) -> list[str]:
     """Wrap each saved control that ends its paragraph. Returns names of controls that were not put back."""
     dropped: list[str] = []
-    tables = [
-        el for el in iter_elements(text_obj.createEnumeration())
-        if supports_service(el, "com.sun.star.text.TextTable")
-    ]
+    tables = (
+        [
+            el for el in iter_elements(text_obj.createEnumeration())
+            if supports_service(el, "com.sun.star.text.TextTable")
+        ]
+        if tables_match
+        else []
+    )
     for snap in saved:
         if snap.table < 0:
             xtext = text_obj
@@ -926,8 +933,9 @@ def _restore_content_controls(
         mapped = field_restore.kept_field_offsets(snap.text, spans, new_text)
         # Outer controls first: wrapping inserts hidden start and end characters, and an
         # outer selection that steps over an inner control's start character ends one short.
+        # The snapshot lists inner controls first, so the list is reversed before the stable sort.
         ordered = sorted(
-            zip(snap.controls, mapped),
+            reversed(list(zip(snap.controls, mapped))),
             key=lambda item: (item[0].start, -item[0].end),
         )
         for control, new_off in ordered:
@@ -1018,7 +1026,9 @@ def _clear_region(
     guard: Any | None = None
     if keep_shapes and not (recording and table_edge):
         # Shapes are not re-anchored instead: SwXShape::setPropertyValue (TextRange,
-        # sw/source/core/unocore/unodraw.cxx) records no undo, so a later restore records Redo.
+        # sw/source/core/unocore/unodraw.cxx) records no undo, so a later restore records
+        # Undo and Redo. Undo must first return the shape to where the import left it, or
+        # reversing the import deletes it.
         # Pictures stay while recording because Writer does not track that delete and Reject All could not undo it.
         if not recording:
             for shape, anchor in region_shapes(model, text_obj)[0]:
@@ -1659,17 +1669,24 @@ def replace_xtext_with_html(
             normalize_nbsp="\xa0" in prepared,
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
+        tables_match = bool(pairs)
         if saved_flat_fields is not None:
             report.restored_flat_fields = field_restore.restore_snapshot_flattened_fields(
-                model, text_obj, saved_flat_fields,
+                model, text_obj, saved_flat_fields, tables_match,
             )
         if saved_controls:
-            report.unplaced_controls = _restore_content_controls(model, text_obj, saved_controls)
+            report.unplaced_controls = _restore_content_controls(
+                model, text_obj, saved_controls, tables_match,
+            )
         if tables_obj is not None and not recording and old_table_looks:
             # Run after finish_html_import so cell paragraph pairing compares the final text:
             # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
             _restore_header_table_looks(model, tables_obj, old_table_looks, pairs, existing_table_names)
-        html_import.clear_html_table_cell_paragraph_space(model, text_obj)
+        html_import.clear_html_table_cell_paragraph_space(
+            model,
+            _elements_before_leftover(text_obj, leftover) if leftover is not None
+            else iter_elements(text_obj.createEnumeration()),
+        )
         if leftover is not None:
             struck_first: Any = None
             if extend_bms and prepared.strip():

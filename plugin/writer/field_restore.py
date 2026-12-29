@@ -1262,10 +1262,16 @@ def _place_snapshot_field(
         )
     for name, value in snap.props:
         created.setPropertyValue(name, value)
+    imported_names = frozenset(name for name, _value in direct_char_values(at_end))
     text_obj.insertTextContent(at_end, created, False)
     if snap.service == "com.sun.star.text.textfield.User" and not snap.visible:
         created.setPropertyValue("IsVisible", False)
-    apply_char_values_to_field(text_obj, at_end, snap.char_props)
+    # The new HTML's own formatting wins, and saved values fill in what it does not set.
+    apply_char_values_to_field(
+        text_obj,
+        at_end,
+        tuple((name, value) for name, value in snap.char_props if name not in imported_names),
+    )
     if field_presentation(created) != expected:
         best_effort(
             lambda: model.getTextFields().refresh(),
@@ -1282,7 +1288,7 @@ def _place_snapshot_field(
 
 
 def restore_snapshot_flattened_fields(
-    model: Any, text_obj: Any, old: FlatRegionSnap,
+    model: Any, text_obj: Any, old: FlatRegionSnap, tables_match: bool,
 ) -> list[tuple[str, str]]:
     """Put snapshotted User and GetReference fields back; return ``(presentation, content)`` of each restore."""
     restored: list[tuple[str, str]] = []
@@ -1298,10 +1304,14 @@ def restore_snapshot_flattened_fields(
                 lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
             )
         )
-    tables = [
-        el for el in iter_elements(text_obj.createEnumeration())
-        if supports_service(el, "com.sun.star.text.TextTable")
-    ]
+    tables = (
+        [
+            el for el in iter_elements(text_obj.createEnumeration())
+            if supports_service(el, "com.sun.star.text.TextTable")
+        ]
+        if tables_match
+        else []
+    )
     for table_idx, cell_name, snap in old.cells:
         if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
             continue
