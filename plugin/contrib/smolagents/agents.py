@@ -1005,10 +1005,21 @@ class ToolCallingAgent(MultiStepAgent):
 
         if chat_message.tool_calls is None or len(chat_message.tool_calls) == 0:
             raw_content = (chat_message.content or "").strip()
-            # Discussion #2262: a reply cut off by the output limit is not an answer. Return the
-            # partial text as a plain final output (no finish tool call) so callers report it
-            # as incomplete instead of wrapping it in a synthetic final-answer call.
-            if chat_message.finish_reason == "length":
+            # Discussion #2262: a reply cut off by the output limit, or a non-empty reply
+            # stopped by a content filter, is not an answer. Empty content-filter replies
+            # can still recover on the next step. Cut-off <tool_call> markup is refused so
+            # the model can retry instead of treating the markup as the answer. Other
+            # partial text is returned as a plain final output (no finish tool call) so
+            # callers report it as incomplete instead of wrapping it in a synthetic
+            # final-answer call.
+            if chat_message.finish_reason == "length" or (
+                raw_content and chat_message.finish_reason == "content_filter"
+            ):
+                if "<tool_call>" in raw_content:
+                    raise AgentToolExecutionError(
+                        f"The tool call did not run: {TOOL_CALL_CUT_OFF_MESSAGE}",
+                        self.logger,
+                    )
                 yield ActionOutput(output=raw_content, is_final_answer=True)
                 return
             implicit_final = (
@@ -1238,6 +1249,23 @@ class ToolCallingAgent(MultiStepAgent):
             }
         return arguments
 
+    def refuse_leftover_json_tool_arguments(self, tool_name: str, arguments: object) -> None:
+        """Refuse a leftover JSON object or array string so a cut-off argument is not a single tool input.
+
+        parse_json_if_needed leaves that text in place when finish_reason is tool_calls or stop.
+        Leading whitespace is ignored so a newline or space before the brace still refuses.
+        The cut-off text would otherwise be written into the document or sent as a search query.
+        The finish tool refuses only a leftover JSON object, so a plain answer that starts
+        with `[` is still returned; a cut-off finish call starts with `{`.
+        """
+        leftover_prefixes = ("{",) if tool_name == self.final_answer_tool_name else ("{", "[")
+        if isinstance(arguments, str) and arguments.lstrip().startswith(leftover_prefixes):
+            self.on_call_not_run(ToolCall(tool_name, arguments, ""), "its arguments aren't valid JSON")
+            raise AgentToolExecutionError(
+                f"Tool '{tool_name}' did not run because its arguments aren't valid JSON.",
+                self.logger,
+            )
+
     def execute_tool_call(self, tool_name: str, arguments: dict[str, str] | str) -> Any:
         """
         Execute a tool or managed agent with the provided arguments.
@@ -1258,6 +1286,7 @@ class ToolCallingAgent(MultiStepAgent):
         # Get the tool and substitute state variables in arguments
         tool = available_tools[tool_name]
         arguments = self._substitute_state_variables(arguments)
+        self.refuse_leftover_json_tool_arguments(tool_name, arguments)
         is_managed_agent = tool_name in self.managed_agents
 
         try:

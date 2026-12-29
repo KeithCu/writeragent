@@ -13,7 +13,17 @@ from typing import Any
 from plugin.framework.errors import NetworkError
 from plugin.framework.i18n import _
 from plugin.framework.url_utils import is_http_url
-from .shim_helpers import dict_parts, is_snapshot_block, normalize_usage, system_text, annotate_anthropic_cache, fold_trailing_user_message, split_snapshot_text, tool_call_delta
+from .shim_helpers import (
+    TRUNCATED_FINISH_REASONS,
+    dict_parts,
+    is_snapshot_block,
+    normalize_usage,
+    system_text,
+    annotate_anthropic_cache,
+    fold_trailing_user_message,
+    split_snapshot_text,
+    tool_call_delta,
+)
 from .base_provider_shim import (
     OUR_EFFORTS,
     BaseProviderShim,
@@ -304,7 +314,7 @@ def _tool_calls_from_content_blocks(
     """
     tool_calls: list[dict[str, Any]] = []
     last_index = len(content_parts) - 1
-    truncated = finish_reason in ("length", "content_filter")
+    truncated = finish_reason in TRUNCATED_FINISH_REASONS
     for idx, part in enumerate(content_parts):
         if part.get("type") != "tool_use":
             continue

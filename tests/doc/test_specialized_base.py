@@ -221,11 +221,14 @@ def _structural_registry(writer_gateway: DelegateToSubagent, tool: Any = None) -
     return ctx
 
 
-def test_delegate_length_truncated_reply_is_incomplete_not_finished(
+@pytest.mark.parametrize("finish_reason", ("length", "content_filter"))
+def test_delegate_truncated_reply_is_incomplete_not_finished(
     writer_gateway: DelegateToSubagent,
+    finish_reason: str,
 ) -> None:
-    """Discussion #2262: a plain-text reply cut off by finish_reason=length must not become a
-    synthetic workflow_finished call; the delegate reports incomplete with the partial text."""
+    """Discussion #2262: a plain-text reply cut off by finish_reason=length or content_filter
+    must not become a synthetic workflow_finished call; the delegate reports incomplete
+    with the partial text."""
 
     from plugin.chatbot.smol_agent import WriterAgentSmolModel
 
@@ -235,7 +238,7 @@ def test_delegate_length_truncated_reply_is_incomplete_not_finished(
     client.request_with_tools.return_value = {
         "content": partial,
         "tool_calls": None,
-        "finish_reason": "length",
+        "finish_reason": finish_reason,
         "images": None,
         "usage": {"prompt_tokens": 10, "completion_tokens": 16384},
     }

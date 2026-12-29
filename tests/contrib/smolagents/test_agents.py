@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from plugin.contrib.smolagents.agents import ToolCallingAgent, ToolOutput
 from plugin.contrib.smolagents.memory import ActionStep
 from plugin.contrib.smolagents.models import (
@@ -85,6 +87,63 @@ def test_none_tool_call_id_still_runs() -> None:
     assert tool.seen == ["ok"]
     assert [item.output for item in tool_outs] == ["ok"]
     assert isinstance(tool_outs[0].id, str) and tool_outs[0].id.strip()
+
+
+@pytest.mark.parametrize("raw_args", ['{"text": "Hello wor', '\n{"text": "Hello wor', '["half'])
+def test_execute_tool_call_refuses_leftover_json_arguments(raw_args: str) -> None:
+    from plugin.contrib.smolagents.utils import AgentToolExecutionError
+
+    tool = _EchoTool()
+    agent = ToolCallingAgent(tools=[tool], model=MagicMock(), verbosity_level=LogLevel.OFF)
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        agent.execute_tool_call("echo", raw_args)
+    assert str(exc_info.value) == "Tool 'echo' did not run because its arguments aren't valid JSON."
+    assert tool.seen == []
+
+
+def test_final_answer_accepts_bare_bracket_string() -> None:
+    agent = ToolCallingAgent(tools=[], model=MagicMock(), verbosity_level=LogLevel.OFF)
+    answer = "[1] Smith 2020 reports 4%."
+    assert agent.execute_tool_call("final_answer", answer) == answer
+
+
+def test_final_answer_refuses_cut_off_json_object() -> None:
+    from plugin.contrib.smolagents.utils import AgentToolExecutionError
+
+    agent = ToolCallingAgent(tools=[], model=MagicMock(), verbosity_level=LogLevel.OFF)
+    with pytest.raises(AgentToolExecutionError) as exc_info:
+        agent.execute_tool_call("final_answer", '{"answer": "half')
+    assert str(exc_info.value) == "Tool 'final_answer' did not run because its arguments aren't valid JSON."
+
+
+@pytest.mark.parametrize("finish_reason", ("length", "content_filter"))
+def test_cut_off_markup_tool_call_is_refused_then_retries(finish_reason: str) -> None:
+    tool = _EchoTool()
+    model = MagicMock()
+    model.generate.side_effect = [
+        ChatMessage(
+            role=MessageRole.ASSISTANT,
+            content='<tool_call>{"name": "echo", "arguments": {"text": "half of the cla',
+            finish_reason=finish_reason,
+        ),
+        ChatMessage(
+            role=MessageRole.ASSISTANT,
+            tool_calls=[
+                ChatMessageToolCall(
+                    function=ChatMessageToolCallFunction(
+                        name="final_answer",
+                        arguments={"answer": "Real report."},
+                    ),
+                    id="c2",
+                    type="function",
+                )
+            ],
+            finish_reason="tool_calls",
+        ),
+    ]
+    agent = ToolCallingAgent(tools=[tool], model=model, verbosity_level=LogLevel.OFF, max_steps=3)
+    assert agent.run("q") == "Real report."
+    assert tool.seen == []
 
 
 def test_provide_final_answer_error_is_plain_text() -> None:

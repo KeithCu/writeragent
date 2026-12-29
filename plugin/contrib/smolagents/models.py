@@ -150,7 +150,7 @@ class ChatMessage:
         if data.get("tool_calls"):
             tool_calls = [
                 ChatMessageToolCall(
-                    function=ChatMessageToolCallFunction(**tc["function"]), id=tc["id"], type=tc["type"]
+                    function=ChatMessageToolCallFunction(**tc["function"]), id=tc.get("id", ""), type=tc["type"]
                 )
                 for tc in data["tool_calls"]
             ]
