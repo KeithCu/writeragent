@@ -90,7 +90,7 @@ What to know for the next run:
 - **Tried fixes ran on the same files.** That caught one that was right for the bug and wrong for other cells.
 - **False alarms:** page numbers in headers, a header's shapes (listed once for each page that is laid out), a chart's missing subtitle that becomes an empty one, and column widths that differ by a hundredth of a millimeter after saving.
 
-On December 28, 2026, in LibreOffice 26.8.3, a throwaway probe wrote each of seven cells as its text plus one letter, then the original, compared, and undid both. Plain text, bold text, two paragraphs, leading and trailing blanks, a tab, a sentence, and a paragraph with a line break all came back the same, and the line-break paragraph stayed one paragraph. A Word cell whose runs were bold `Filled` and plain `4` came back as one bold `Filled4`; Undo restored it. That rewrite is a `known` line in the test, with that reason. Number and formula cells compared `hidden` after the original was written back, and Undo restored them.
+On December 28, 2026, in LibreOffice 26.8.3, a throwaway probe wrote each of seven cells as its text plus one letter, then the original, compared, and undid both. Plain text, bold text, two paragraphs, leading and trailing blanks, a tab, a sentence, and a paragraph with a line break all came back the same, and the line-break paragraph stayed one paragraph. When a cell's last run is one character, adding a letter gives that character the look of Word's paragraph mark (`w:pPr/w:rPr`). A Word cell whose runs were bold `Filled` and plain `4`, with a bold paragraph mark, came back as one bold `Filled4`; Undo restored it. That rewrite is a `known` line in the test: the last run was one character and only that character's look changed. The same happens for a cell holding just `A` with a bold mark. `Filled4` without a paragraph-mark look stays `same`. Number and formula cells compared `hidden` after the original was written back, and Undo restored them.
 
 ## Run it on your own files
 
@@ -103,7 +103,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 | `same` | Nothing changed. |
 | `hidden` | Something changed, but nothing a reader can see. |
 | `refused` | The tool turned the write down with a planned code, and nothing changed. A header or footer which reads as empty but holds a field, watermark, frame or shape is also counted here, and is not written, because writing the empty read back would remove those objects. |
-| `known` | A recorded cell-write difference; the line gives the reason. |
+| `known` | The last run was one character and only that character's look changed. The line gives that reason and what the compare saw. |
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 
