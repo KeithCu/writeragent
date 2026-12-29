@@ -45,8 +45,6 @@ from eval_2_headed import (  # noqa: E402
     LONG_DECISIONS_ODT_NAME,
     LONG_FACTS_ODT_NAME,
     LONG_PACK_NAME,
-    PYTHON_SHAPES_ODT_NAME,
-    PYTHON_SHAPES_STAMP_ODT,
     POPULATION_ODS_NAME,
     RAW_DATA_ODS_NAME,
     ROSTER_XLSX_NAME,
@@ -57,7 +55,6 @@ from eval_2_headed import (  # noqa: E402
     TASK_DRAW,
     TASK_GMP,
     TASK_LONG,
-    TASK_PYTHON_SHAPES,
     TASK_REVERSE,
     TASK_TENANT,
     TASK_WRITER_CALC,
@@ -70,7 +67,6 @@ from eval_2_headed import (  # noqa: E402
     _FLOORSTAND_DIR,
     _GMP_DIR,
     _LONG_DIR,
-    _PYTHON_SHAPES_DIR,
     _REVERSE_DIR,
     _TENANT_DIR,
     build_eval_subprocess_env,
@@ -86,7 +82,6 @@ from eval_2_headed import (  # noqa: E402
     stage_floorstand_trial,
     stage_gmp_trial,
     stage_long_writer_trial,
-    stage_python_shapes_flag_trial,
     stage_reverse_tenant_trial,
     stage_tenant_trial,
     task_max_tool_rounds,
@@ -364,7 +359,6 @@ def test_default_eval2_trial_dir_is_tmp_subdir() -> None:
         TASK_REVERSE,
         TASK_LONG,
         TASK_DRAW,
-        TASK_PYTHON_SHAPES,
     )
     dirs = [default_dir, *(default_eval2_trial_dir(task) for task in tasks)]
     assert all(path.parent == tmp_root for path in dirs)
@@ -377,7 +371,6 @@ def test_task_max_tool_rounds_routes_by_task() -> None:
     assert task_max_tool_rounds(TASK_CADAVER) == EVAL_2_MAX_TOOL_ROUNDS
     assert task_max_tool_rounds(TASK_LONG) == EVAL_2_MAX_TOOL_ROUNDS
     assert task_max_tool_rounds(TASK_DRAW) == EVAL_2_MAX_TOOL_ROUNDS
-    assert task_max_tool_rounds(TASK_PYTHON_SHAPES) == EVAL_2_MAX_TOOL_ROUNDS
     assert task_max_tool_rounds(TASK_GMP) == EVAL_2_GMP_MAX_TOOL_ROUNDS
     assert task_max_tool_rounds(TASK_WRITER_CALC) == EVAL_2_GMP_MAX_TOOL_ROUNDS
     assert task_max_tool_rounds(TASK_REVERSE) == EVAL_2_GMP_MAX_TOOL_ROUNDS
@@ -448,13 +441,6 @@ _STAGE_TRIAL_CASES: list[tuple[str, _StageTrialFn, Path, list[str], list[str]]] 
         _DRAW_DIR,
         [DRAW_PRIMARY_ODG_NAME],
         [DRAW_PRIMARY_ODG_NAME],
-    ),
-    (
-        "python_shapes_flag",
-        stage_python_shapes_flag_trial,
-        _PYTHON_SHAPES_DIR,
-        [PYTHON_SHAPES_ODT_NAME],
-        [PYTHON_SHAPES_ODT_NAME],
     ),
 ]
 
@@ -529,32 +515,6 @@ def test_launch_exit_snapshots_debug_log_into_run_dir(
     assert dest.is_file()
     assert dest.read_text(encoding="utf-8") == "Tool loop round 1: sending\n"
     assert "Eval env overrides for soffice:" in capsys.readouterr().out
-
-
-def test_python_shapes_launch_copies_odt_into_stamp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    run_dir = tmp_path / "runs" / "stamp"
-    trial_dir = tmp_path / "trial"
-    monkeypatch.setattr("eval_2_headed._soffice_is_running", lambda: False)
-    monkeypatch.setattr("eval_2_debug_log.debug_log_candidates", lambda: [tmp_path / "absent.log"])
-    monkeypatch.setattr("eval_2_headed.launch_office", lambda mode, fixture, **_kw: None)
-    monkeypatch.setattr("eval_2_headed._wait_for_finish", lambda rounds=50: None)
-    assert headed_main([
-        "--task",
-        TASK_PYTHON_SHAPES,
-        "--launch",
-        "--trial-dir",
-        str(trial_dir),
-        "--run-dir",
-        str(run_dir),
-    ]) == 0
-    staged = trial_dir / PYTHON_SHAPES_ODT_NAME
-    stamped = run_dir / PYTHON_SHAPES_STAMP_ODT
-    assert staged.is_file()
-    assert stamped.is_file()
-    assert stamped.read_bytes() == staged.read_bytes()
-    assert f"Saved {PYTHON_SHAPES_ODT_NAME}" in capsys.readouterr().out
 
 
 def test_launch_exit_warns_when_debug_log_missing(

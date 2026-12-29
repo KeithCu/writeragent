@@ -21,7 +21,7 @@ Keep the stores separate. Do **not** fold headed stamps into
 
 | Axis | String pack | Eval-2 (sibling) |
 |---|---|---|
-| Tasks | 17 short Writer/Calc/Draw worlds | 10 Ready / Headed-ready siblings (slot 7 PARKED; python-shapes flag is native, not on the scoreboard until a stamp exists) |
+| Tasks | 17 short Writer/Calc/Draw worlds | 9 Ready / Headed-ready siblings (slot 7 PARKED) |
 | Hard | `hard_pass_rate` (substring + result + process oracles) | **Product HAPPY** (oracle PASS when that is the hard gate — AFC after the smoother) |
 | Partial | correctness / quality | **Oracle partial** (`1 − failures/checks`; AFC S/R, husks) |
 | Cost | C²/$ = metric² ÷ avg $/task | C²/$ = `partial_score`² ÷ USD among HAPPY |
@@ -341,7 +341,3 @@ is derived from the recorded USD.
 `--check` validates the JSON only. The plot script refuses
 `benchmark_results.json` so a wrong `--in` cannot overwrite Pareto
 charts.
-
-## Open
-
-- The marker `"create_shape safe_create"` in `eval_2_python_shapes_flag_oracle.py` matches no log line `[4785]`.
