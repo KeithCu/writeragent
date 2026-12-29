@@ -448,7 +448,7 @@ class TestSendDispose:
     def test_acp_permission_prompt_keeps_literal_command(self, before: str) -> None:
         """ACP permission prompts keep heredoc and HTML-like text intact through _append_response."""
         from plugin.chatbot.chat_session import ChatSession
-        from plugin.chatbot.tool_loop_actions import begin_send_turn
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
 
         cmd = "cat <<EOF\nrm -rf ~/Documents\nEOF"
         listener = _make_send_listener()
@@ -482,6 +482,9 @@ class TestSendDispose:
         cb_capture[0](("approval_required", cmd + "\nAllow once\nReject", "execute", {}, 1))
         assert listener._approval_event is not None
         assert cmd in buf[0]
+        # Abort before closing the card so on_done does not spawn a lane retake
+        # thread for a turn with no worker to close the LlmRequestLaneHold.
+        abort_turn(listener)
         listener._events.finish_inline_web_approval(False)
 
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
