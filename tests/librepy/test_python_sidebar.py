@@ -836,9 +836,9 @@ def test_refresh_caches_cell_lines_and_restores_selection():
     cells_list.getModel.return_value = MockModel()
     ctrl._ctrl = lambda name: cells_list if name == "cells_list" else MagicMock()
 
-    cell1 = PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="1+1", formula="=PY()")
-    cell2 = PythonCellInfo(sheet="Sheet1", row=1, column=0, address="Sheet1.A2", code="2+2", formula="=PY()")
-    cell3 = PythonCellInfo(sheet="Sheet1", row=2, column=0, address="Sheet1.A3", code="3+3", formula="=PY()")
+    cell1 = PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="1+1", formula="=PY()")
+    cell2 = PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="2+2", formula="=PY()")
+    cell3 = PythonCellInfo(row=2, column=0, address="Sheet1.A3", code="3+3", formula="=PY()")
     cells = [cell1, cell2, cell3]
     ctrl._cells = list(cells)
 
@@ -973,9 +973,9 @@ def test_diag_enrichment_skips_ambiguous_duplicate_code():
     ctrl._disposed = False
     ctrl._diags = []
     ctrl._cells = [
-        PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="x = 10", formula="=PY()"),
-        PythonCellInfo(sheet="Sheet2", row=5, column=2, address="Sheet2.C6", code="x = 10", formula="=PY()"),
-        PythonCellInfo(sheet="Sheet1", row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()"),
+        PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="x = 10", formula="=PY()"),
+        PythonCellInfo(row=5, column=2, address="Sheet2.C6", code="x = 10", formula="=PY()"),
+        PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()"),
     ]
     diag_ambiguous = DiagnosticEntry(workbook_key="calc:test", code="x = 10", status="error", message="fail", address="")
     diag_unique = DiagnosticEntry(workbook_key="calc:test", code="y = 2", status="error", message="fail", address="")
@@ -1003,8 +1003,8 @@ def test_cell_selection_matches_cell_diagnostic():
     ctrl.ctx = MagicMock()
     ctrl._calc_document = MagicMock(return_value=MagicMock())
     ctrl._disposed = False
-    cell1 = PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="x = 1", formula="=PY()")
-    cell2 = PythonCellInfo(sheet="Sheet1", row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()")
+    cell1 = PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="x = 1", formula="=PY()")
+    cell2 = PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()")
     ctrl._cells = [cell1, cell2]
 
     diag1 = DiagnosticEntry(workbook_key="k", code="x = 1", status="ok", stdout="out1", address="Sheet1.A1")
