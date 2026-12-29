@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
 
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads, parse_content_length
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, RequestThreads, parse_content_length
 
 if TYPE_CHECKING:
     from compute_service.config import ComputeSettings
@@ -300,7 +300,7 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
     _park_lock: threading.Lock
     _park_queue: queue.SimpleQueue[ConnState]
     _parking_closed: bool
-    _health_lane: _RequestThreads
+    _health_lane: RequestThreads
     _last_park_error_warn: float = 0.0
 
     def __init__(self, host: str, port: int, *, listener_threads: int) -> None:
@@ -312,7 +312,7 @@ class WSGIDualStackServer(DualStackThreadPoolHTTPServer, WSGIServer):
         self._park_lock = threading.Lock()
         self._park_queue = queue.SimpleQueue()
         self._parking_closed = False
-        self._health_lane = _RequestThreads(1, "http-health")
+        self._health_lane = RequestThreads(1, "http-health")
         self.setup_environ()
 
     def _park_register(self, request: Any, client_address: Any) -> bool:

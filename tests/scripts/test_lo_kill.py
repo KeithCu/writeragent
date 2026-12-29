@@ -85,6 +85,15 @@ def test_main_profile_and_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         lo_kill.main([])
 
 
+def test_main_running_checks_without_killing(monkeypatch: pytest.MonkeyPatch) -> None:
+    killed = _fake(monkeypatch, [(20, "soffice", ["/Applications/LibreOffice.app/Contents/MacOS/soffice"])])
+    assert lo_kill.main(["--running"]) == 0
+    assert killed == []
+    killed = _fake(monkeypatch, [(14, "python3", ["python3", "-c", "pass"])])
+    assert lo_kill.main(["--running"]) == 1
+    assert killed == []
+
+
 def test_main_all_ignores_permission_error_but_profile_raises(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

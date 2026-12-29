@@ -8,7 +8,19 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from plugin.writer.locale.harper import normalize_harper_locale_to_bcp47
+
+
+@pytest.fixture(autouse=True)
+def _restore_fallback_ctx():
+    from plugin.framework.uno_context import set_fallback_ctx
+
+    prev = set_fallback_ctx(None)
+    set_fallback_ctx(prev)
+    yield
+    set_fallback_ctx(prev)
 
 
 def test_libreharper_config_always_uses_harper_and_ignores_json() -> None:
@@ -61,16 +73,22 @@ def test_harper_proofreader_identity_and_locale_check(monkeypatch) -> None:
 
 def test_harper_proofreader_initialization_starts_harper_warmup() -> None:
     from unittest.mock import MagicMock, patch
+    from plugin.framework.uno_context import get_ctx, set_fallback_ctx
     from plugin.writer.locale.harper_proofreader import HarperProofreader
 
     ctx = MagicMock()
-    with (
-        patch("plugin.writer.locale.harper_proofreader.init_config"),
-        patch("plugin.writer.locale.harper_proofreader.user_config_dir", return_value="/tmp/lo-user"),
-        patch("plugin.writer.locale.harper_proofreader.maybe_start_harper_async") as mock_start,
-    ):
-        HarperProofreader(ctx)
-        mock_start.assert_called_once_with("/tmp/lo-user")
+    prev = set_fallback_ctx(None)
+    try:
+        with (
+            patch("plugin.writer.locale.harper_proofreader.init_config"),
+            patch("plugin.writer.locale.harper_proofreader.user_config_dir", return_value="/tmp/lo-user"),
+            patch("plugin.writer.locale.harper_proofreader.maybe_start_harper_async") as mock_start,
+        ):
+            HarperProofreader(ctx)
+            mock_start.assert_called_once_with("/tmp/lo-user")
+            assert get_ctx() is ctx
+    finally:
+        set_fallback_ctx(prev)
 
 
 def test_harper_proofreader_skips_register_side_effects_on_no_vcl() -> None:

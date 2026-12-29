@@ -53,7 +53,7 @@ confirm_or_force() {
 }
 
 is_lo_running() {
-    pgrep -x "soffice.bin" >/dev/null 2>&1
+    python3 "$SCRIPT_DIR/lo_kill.py" --running
 }
 
 stop_libreoffice() {

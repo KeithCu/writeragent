@@ -3201,7 +3201,7 @@ class _WriterProxy:
             max_chars (optional): Maximum characters of exported HTML to return (approximate: the truncation marker adds about 20 characters).
             start (optional): Plain-text start offset (0-based, Unicode code points), same coordinate space as document_length. Required for scope 'range'; must be less than end.
             end (optional): Plain-text end offset (exclusive, Unicode code points), same coordinate space as document_length. Required for scope 'range'.
-            include_images (optional): Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id="Name"><img src=""/></...>); keep that wrapper in apply_content content to keep the picture there, drop it to delete the picture.
+            include_images (optional): Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id="Name"><img src=""/></...>); keep that wrapper in apply_content content to keep the picture there. Dropping it deletes the picture, except in an untracked HTML replace of the whole text of a single-paragraph header, footer, body, cell, or frame, which keeps AT_PARAGRAPH pictures (use image_delete to remove one).
         """
         return _result(call_host_tool("get_content", scope=scope, max_chars=max_chars, start=start, end=end, include_images=include_images))
 

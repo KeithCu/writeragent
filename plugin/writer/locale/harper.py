@@ -34,7 +34,7 @@ from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.quit_hooks import register_quit_hook
-from plugin.framework.stream_batch import DeadlineThread
+from plugin.framework.deadline_thread import DeadlineThread
 from plugin.scripting.sandbox import wrap_command_for_sandbox
 
 from plugin.contrib.lsp import json_rpc_framing
@@ -382,7 +382,7 @@ class HarperRuntime:
                 with self.lock:
                     self.state = HarperRuntimeState.READY
                     self.start_failures = 0
-            get_grammar_status().ready("Harper", result="Harper ready")
+            get_grammar_status().ready("Harper", result=_("Harper ready"))
             self.schedule_proofread_after_ready()
         except Exception as exc:
             log.exception("[harper] Background ensure failed")
@@ -641,7 +641,7 @@ class HarperLSClient:
             self._doc_opened = False
             out_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
             self.stdout_queue = out_queue
-            emit_progress(self.heartbeat_fn, "Starting harper-ls…")
+            emit_progress(self.heartbeat_fn, _("Starting harper-ls…"))
             # Explanations for non-default flags:
             # - inherit_env: Popen env=None and the sandbox wrapper sees env=None, so Flatpak does not
             #   pass --clear-env (host session, as wrap_command_for_sandbox documents for harper).
@@ -666,7 +666,7 @@ class HarperLSClient:
             self.stdout_thread.start()
 
             deadline = time.monotonic() + _INIT_BUDGET_SEC
-            emit_progress(self.heartbeat_fn, "Initializing Harper LSP…")
+            emit_progress(self.heartbeat_fn, _("Initializing Harper LSP…"))
             self._send_request(
                 "initialize",
                 {

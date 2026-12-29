@@ -133,7 +133,7 @@ done < <(find "$CACHE_DIR" -name "*.lock" -print0 2>/dev/null)
 # Also check the LO user profile lock
 LO_USER_DIR="$(dirname "$CACHE_DIR")"
 LO_LOCK="$LO_USER_DIR/../.lock"
-if [ -f "$LO_LOCK" ] && ! pgrep -x "soffice.bin" >/dev/null 2>&1; then
+if [ -f "$LO_LOCK" ] && ! python3 "$SCRIPT_DIR/lo_kill.py" --running; then
     rm -f "$LO_LOCK"
     echo "    Removed stale LO lock: $LO_LOCK"
     fixed=$((fixed + 1))

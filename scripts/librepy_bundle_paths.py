@@ -167,6 +167,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/framework/menu_icon_dpi.py",
     "plugin/framework/async_drain_guard.py",
     "plugin/framework/async_stream.py",
+    "plugin/framework/deadline_thread.py",
     "plugin/framework/stream_batch.py",
     "plugin/framework/stream_delta.py",
     "plugin/framework/blocking_wait.py",
