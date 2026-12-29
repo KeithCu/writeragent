@@ -173,24 +173,37 @@ class _KeptFrame(NamedTuple):
     anchor: Any
     transferable: Any
     in_replaced_range: bool = False
-    position: Any = None
+    position: dict[str, int] | None = None
 
 
-def _read_shape_position(obj: Any, kind: FrameKind) -> Any:
-    """Capture a manually positioned drawing shape's ``awt.Point`` before pasting resets it to ``(0, 0)``.
+def _read_shape_position(obj: Any, kind: FrameKind) -> dict[str, int] | None:
+    """Capture manual axis offsets (``HoriOrientPosition`` / ``VertOrientPosition``) for a drawing shape.
 
-    ``SwTransferable::PasteSdrFormat`` (``sw/source/uibase/dochdl/swdtflvr.cxx``) places a pasted
-    drawing shape at the anchor origin. Reading ``getPosition()`` when both ``HoriOrient`` and
-    ``VertOrient`` are ``NONE`` (0) preserves manual placement without overriding aligned shapes.
+    ``insertTransferable`` of the view's own transferable takes ``SwTransferable::Paste`` ->
+    ``EXCHG_OUT_ACTION_INSERT_PRIVATE`` -> ``PrivatePaste``
+    (``sw/source/uibase/dochdl/swdtflvr.cxx:1499-1501``, ``:1845-1848``), copying the frame format
+    via ``DocumentLayoutManager::CopyLayoutFormat``
+    (``sw/source/core/doc/DocumentLayoutManager.cxx:434-454``) and marking its orientation
+    attributes set in ``lcl_InitSelectFlyOrDrawFormat``
+    (``sw/source/core/frmedt/fecopy.cxx:805-839``). When the source shape was positioned via
+    ``setPosition`` and has not yet run first layout
+    (``SwAnchoredDrawObject::SetPositioningAttr``, ``sw/source/core/layout/anchoreddrawobject.cxx:850``),
+    those orientation-position attributes are still 0 so the paste lands at 0 along any manual
+    (``NONE`` / 0) axis. Recording each manual axis separately preserves one-axis alignment without
+    resetting the aligned axis to ``NONE``.
     """
     if kind != "shape":
         return None
-    if (
-        uno_read(lambda: obj.getPropertyValue("HoriOrient"), None) != 0
-        or uno_read(lambda: obj.getPropertyValue("VertOrient"), None) != 0
-    ):
-        return None
-    return uno_read(obj.getPosition, None)
+    pos = obj.getPosition()
+    manual = {
+        prop: coord
+        for prop, orient, coord in (
+            ("HoriOrientPosition", "HoriOrient", pos.X),
+            ("VertOrientPosition", "VertOrient", pos.Y),
+        )
+        if obj.getPropertyValue(orient) == 0
+    }
+    return manual or None
 
 
 def _draw_page_shapes(model: Any) -> list[Any]:
@@ -208,14 +221,12 @@ def _draw_page_shapes(model: Any) -> list[Any]:
     return uno_read(_collect, [])
 
 
-def _restore_shape_position(model: Any, before: Sequence[Any], position: Any) -> None:
+def _restore_shape_position(model: Any, before: Sequence[Any], position: dict[str, int]) -> None:
+    """Apply saved manual axis offsets to the draw-page shape added by the paste; no-op if none was added."""
     for shape in reversed(_draw_page_shapes(model)):
         if not any(uno_same(shape, old) is True for old in before):
-            try:
-                shape.setPosition(position)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                log.debug("restore_shape_position failed: %s", exc)
+            for prop, coord in position.items():
+                shape.setPropertyValue(prop, coord)
             return
 
 
@@ -950,11 +961,6 @@ class _UnshownFrames(NamedTuple):
     frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
-def _has_draw_shapes(model: Any) -> bool:
-    """True when *model*'s draw page holds at least one non-``FrameShape`` drawing shape."""
-    return bool(_draw_page_shapes(model))
-
-
 def _uncarried_frame_targets(
     model: Any,
     kept: Sequence[KeptPlaceholder],
@@ -976,7 +982,7 @@ def _uncarried_frame_targets(
         for name in model.getTextFrames().getElementNames()
         if name and name not in carried and not carries_frame_object(carried_ids, name)
     }
-    return frame_names, carried_ids, _has_draw_shapes(model)
+    return frame_names, carried_ids, bool(_draw_page_shapes(model))
 
 
 def _capture_slot_frames(
@@ -1606,14 +1612,7 @@ _CONTAINER_GETTERS: dict[Literal["image", "frame", "embedded"], Callable[[Any], 
 
 def _exists_in_model(model: Any, original: Any, name: str, kind: KeptKind) -> bool:
     if kind == "shape":
-        page = model.getDrawPage()
-        if page is None:
-            return False
-        for idx in range(page.getCount()):
-            shape = page.getByIndex(idx)
-            if shape.getShapeType() != "FrameShape" and uno_same(shape, original) is True:
-                return True
-        return False
+        return any(uno_same(shape, original) is True for shape in _draw_page_shapes(model))
     return bool(_CONTAINER_GETTERS[kind](model).hasByName(name))
 
 
@@ -1801,13 +1800,8 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
                     item.original.dispose()
                 before_shapes = _draw_page_shapes(model) if item.position is not None else ()
                 controller.select(found)
-                if is_recording_changes(model):
-                    # Keep the pasted frame's untouched internal text out of Track Changes.
-                    with record_changes(model, False):
-                        controller.insertTransferable(item.transferable)
-                        if item.position is not None:
-                            _restore_shape_position(model, before_shapes, item.position)
-                else:
+                # Keep the pasted frame's untouched internal text out of Track Changes.
+                with record_changes(model, False):
                     controller.insertTransferable(item.transferable)
                     if item.position is not None:
                         _restore_shape_position(model, before_shapes, item.position)

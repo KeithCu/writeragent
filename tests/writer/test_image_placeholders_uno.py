@@ -1148,6 +1148,26 @@ def test_partial_search_replace_keeps_unshown_frames_and_shapes_uno(ctx: Any, do
         assert doc.getDrawPage().getCount() == 1
         assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "New2"
 
+    # 2. One-axis aligned shape (horizontally centred, manually offset vertically) keeps both HoriOrient and Y.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    centred = _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_plain", "CentredCallout")
+    centred.setPropertyValue("HoriOrient", 2)
+    orig_y = centred.getPosition().Y
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="<p>New1</p><p>New2</p><p>New3</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getDrawPage().getCount() == 1
+    kept_centred = doc.getDrawPage().getByIndex(0)
+    assert _anchor_para_text(kept_centred) == "New2"
+    assert kept_centred.getPropertyValue("HoriOrient") == 2
+    assert kept_centred.getPosition().Y == orig_y, (kept_centred.getPosition().Y, orig_y)
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

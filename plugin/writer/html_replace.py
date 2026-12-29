@@ -424,7 +424,6 @@ def replace_single_range_with_content(
         raise_if_range_hosts_nested_table(text_range)
 
         if saved_fmt is not None:
-            recording = record_changes.is_recording_changes(model)
             saved_bms = bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
             kept_fields = field_restore.range_fields(model, text_range) if recording else None

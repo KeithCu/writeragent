@@ -952,7 +952,7 @@ def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
     orig.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
     pasted = MagicMock()
     pasted.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
-    pos = SimpleNamespace(X=1305, Y=499)
+    pos = {"HoriOrientPosition": 1305, "VertOrientPosition": 499}
     xfer = MagicMock()
 
     model = MagicMock()
@@ -989,7 +989,10 @@ def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
 
     orig.dispose.assert_called_once()
     ctrl.insertTransferable.assert_called_once_with(xfer)
-    pasted.setPosition.assert_called_once_with(pos)
+    assert [c.args for c in pasted.setPropertyValue.call_args_list] == [
+        ("HoriOrientPosition", 1305),
+        ("VertOrientPosition", 499),
+    ]
     found.setString.assert_called_once_with("")
 
     # Recording mode leaves a surviving drifted shape untouched (does not dispose it).

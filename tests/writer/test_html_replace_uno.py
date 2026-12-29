@@ -1066,12 +1066,12 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     undo_mgr.undo()
     assert body.getString() == "Solo1" and _dp_names() == ["KeepBox"] and doc.getFootnotes().getCount() == 1
 
-    # 4. Partial body multi-paragraph range deletes the anchored object with its paragraph, as on master.
+    # 4. Partial body multi-paragraph plain-text shrink keeps the anchored object on the surviving paragraph.
     _seed(body, ("Intro", "Mid1", "Mid2", "Mid3", "Tail"), "logo", anchor_para=2)
     res = apply_tool.execute(tctx, target="search", old_content="Mid1\nMid2\nMid3", content="Mid1\nMid3")
     assert res.get("status") == "ok", res
     assert body.getString() == "Intro\nMid1\nMid3\nTail"
-    assert _dp_names() == [], _dp_names()
+    assert _dp_names() == ["KeepLogo"], _dp_names()
 
     # 5. Body with AT_PARAGRAPH + AT_CHARACTER frames: HTML read-edit-write keeps both once without crashing.
     get_tool = GetDocumentContent()
