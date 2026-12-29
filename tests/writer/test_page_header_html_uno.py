@@ -4050,9 +4050,18 @@ def test_header_writeback_keeps_user_field_grab_bag_uno(ctx, doc):
     run = header.createTextCursorByRange(field.getAnchor())
     run.setPropertyValue("CharHeight", 7.0)
     run.setPropertyValue("CharStyleName", "Emphasis")
-    run.setPropertyValue(
-        "CharInteropGrabBag",
-        uno.Any("[]com.sun.star.beans.PropertyValue", (PropertyValue(Name="CharThemeColor", Value="accent1"),)),
+    # Writer rejects an untyped grab-bag sequence; PyUNO also rejects uno.Any
+    # outside uno.invoke.
+    uno.invoke(
+        run,
+        "setPropertyValue",
+        (
+            "CharInteropGrabBag",
+            uno.Any(
+                "[]com.sun.star.beans.PropertyValue",
+                (PropertyValue(Name="CharThemeColor", Value="accent1"),),
+            ),
+        ),
     )
     got = _get(doc, ctx, "header")
     res = _set(doc, ctx, "header", got["content"])

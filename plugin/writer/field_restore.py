@@ -1342,6 +1342,12 @@ def restore_snapshot_flattened_fields(
         if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
             continue
         cell = tables[table_idx].getCellByName(cell_name)
+
+        def _place_cell(
+            at_end: Any, field: Any, expected: str, dest: Any = cell,
+        ) -> Callable[[], None] | None:
+            return _place_snapshot_field(model, dest, at_end, field, expected)
+
         restored.extend(
             (field.shown, field.content)
             for field in _restore_flat_fields_in_elems(
@@ -1350,9 +1356,7 @@ def restore_snapshot_flattened_fields(
                 snap.text,
                 [(field.offset, field.shown, field) for field in snap.fields],
                 cell_paragraphs(cell),
-                lambda at_end, field, expected, dest=cell: _place_snapshot_field(
-                    model, dest, at_end, field, expected,
-                ),
+                _place_cell,
             )
         )
     return restored
