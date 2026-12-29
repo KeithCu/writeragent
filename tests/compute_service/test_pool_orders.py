@@ -76,7 +76,7 @@ _SPAWN_DELAY_SEC = 0.020
 _KILL_DELAY_SEC = 0.005
 _IDLE_TTL_SEC = 0.3
 _IDLE_DRAIN_SEC = 5.0
-_SHORT_DEADLINE_SEC = 0.120
+_SHORT_DEADLINE_SEC = 0.62
 _LONG_DEADLINE_SEC = 30.0
 _GAP_MAX_MS = 400
 _SHUTDOWN_MAX_MS = 200
@@ -350,8 +350,8 @@ def run_pool_order(
 
             def make_deadline(is_short: bool) -> tuple[float, Deadline]:
                 if is_short:
-                    # budget_sec=1.0 passes Deadline.usable()'s MIN_REQUEST_SEC floor while
-                    # expiring 120 ms from now on the virtual clock.
+                    # A 1.0 s budget with 0.62 s left still has 0.12 s of queue wait
+                    # after the half cutoff, so the cell can reach the gate, the lease, and a worker.
                     return _SHORT_DEADLINE_SEC, Deadline.from_absolute(
                         1.0, child_runtime.time.monotonic() + _SHORT_DEADLINE_SEC
                     )

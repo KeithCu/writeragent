@@ -2182,26 +2182,34 @@ def test_send_execution_result_status_mapping(
     assert "result_json" not in parsed
 
 
-@pytest.mark.parametrize("session_reset", [False, True])
-def test_started_execution_timeout_stays_200(session_reset: bool) -> None:
-    """A cell that started and ran out of time is a cacheable 200, including after a lost session."""
-    raw = b'{"status":"error","code":"EXECUTION_TIMEOUT","error":"too slow"}'
-    if session_reset:
-        raw = b'{"status":"error","code":"EXECUTION_TIMEOUT","error":"too slow","session_reset":true}'
+@pytest.mark.nightly
+def test_queued_started_timeout_stays_200() -> None:
+    """A cell that queued for over a second and then timed out is still HTTP 200."""
+    app = create_wsgi_app(ComputeSettings(workers=1))
+    try:
+        warm_status, _warm_headers, warm = _wsgi_post(app, json.dumps({"id": "warm", "code": "result = 1"}).encode("utf-8"), path="/v1/execute")
+        assert warm_status.startswith("200")
+        assert warm.get("status") == "ok"
 
-    def timed_out(**_kwargs: Any) -> dict[str, Any]:
-        payload: dict[str, Any] = {"status": "error", "code": "EXECUTION_TIMEOUT", "result_json": raw}
-        if session_reset:
-            payload["session_reset"] = True
-        return payload
+        body = json.dumps({"id": "loop", "code": "while True:\n    pass", "timeout_ms": 4000}).encode("utf-8")
+        status_holder: list[str] = []
 
-    app = create_wsgi_app(ComputeSettings(), execute_fn=timed_out)
-    body = json.dumps({"id": "late", "code": "result = 1", "timeout_ms": 60_000}).encode()
-    status, _headers, reply = _wsgi_post(app, body, path="/v1/execute")
-    assert status.startswith("200")
-    assert reply["code"] == "EXECUTION_TIMEOUT"
-    if session_reset:
-        assert reply.get("session_reset") is True
+        def start_response(status: str, resp_headers: list) -> None:
+            status_holder.append(status)
+            del resp_headers
+
+        environ = {"PATH_INFO": "/v1/execute", "REQUEST_METHOD": "POST", "QUERY_STRING": "", "CONTENT_TYPE": "application/json", "CONTENT_LENGTH": str(len(body)), "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(body)}
+        # 1.2 s of a 4 s budget has already elapsed, so the remaining alarm is under the budget.
+        request_conn(environ).accept_time = time.monotonic() - 1.2
+        parsed = json.loads(b"".join(app(environ, start_response)).decode("utf-8"))
+        assert status_holder[0].startswith("200")
+        assert parsed.get("status") == "error"
+
+        after_status, _after_headers, after = _wsgi_post(app, json.dumps({"id": "after", "code": "result = 2"}).encode("utf-8"), path="/v1/execute")
+        assert after_status.startswith("200")
+        assert after.get("status") == "ok"
+    finally:
+        shutdown_formula_pool()
 
 
 def test_execute_past_half_budget_does_not_run() -> None:

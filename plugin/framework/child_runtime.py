@@ -114,6 +114,10 @@ class Deadline:
         """Seconds this request may still wait and still start with half the budget left."""
         return self.left() - self.budget_sec / 2.0
 
+    def can_start(self) -> bool:
+        """True when the request is still usable and half the budget remains."""
+        return self.usable() is not None and self.queue_wait_left() >= 0.0
+
 
 def ready_payload() -> dict[str, int | str]:
     return {"status": "ready", "pid": os.getpid()}

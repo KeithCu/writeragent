@@ -803,7 +803,7 @@ def _gated(
             # A cell that cannot start with half the budget left never runs.
             wait_sec = admission.deadline.queue_wait_left()
             if wait_sec < 0.0:
-                return _error(_start, ec.QUEUE_TIMEOUT, "Request deadline expired before execution.", req_id=req_id, extra_headers=[("Retry-After", "1")])
+                return _error(_start, ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id, extra_headers=[("Retry-After", "1")])
 
         # A results poll that finds every poll permit taken answers 503 at once instead of holding a listener thread.
         if not semaphore.acquire(timeout=0 if route.use_poll_semaphore else wait_sec):

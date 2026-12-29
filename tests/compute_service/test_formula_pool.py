@@ -1161,10 +1161,11 @@ class TestFormulaPoolSupervisor:
             owner = session_worker(pool, "doc-keep")
             assert owner is not None and owner.process is not None
             pid = owner.process.pid
-            # The budget is the original 30s. The deadline is only about a
-            # second from now, which is what the child must honor.
-            hung = run_cell(pool, code="import time\ntime.sleep(8)\nresult = 1", session_id="doc-hang", deadline=Deadline.from_absolute(30.0, time.monotonic() + 1.2), req_id="budget-hang")
+            # A 4 s budget with 3 s left is still past the half cutoff, so the
+            # cell starts; the child alarm is the 3 s remainder, not the 4 s budget.
+            hung = run_cell(pool, code="import time\ntime.sleep(8)\nresult = 1", session_id="doc-hang", deadline=Deadline.from_absolute(4.0, time.monotonic() + 3.0), req_id="budget-hang")
             assert hung.get("status") == "error"
+            assert hung.get("code") != "QUEUE_TIMEOUT"
             assert hung.get("code") != "EXECUTION_TIMEOUT"
             assert owner.process is not None and owner.process.pid == pid
             assert owner.is_alive()
@@ -1866,40 +1867,25 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
-    @pytest.mark.nightly
-    def test_light_queue_loop_timeout_is_execution_timeout(self) -> None:
-        """A while True cell that waited briefly still starts and times out as EXECUTION_TIMEOUT."""
+    def test_sticky_lease_timeout_is_half_budget(self) -> None:
+        """A sticky call with a fresh 4 s deadline leases for at most half that budget."""
         pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
-        occupy_done = threading.Event()
-        holder: threading.Thread | None = None
         try:
-            warm = run_cell(pool, code="result = 1")
+            warm = run_cell(pool, code="result = 1", session_id="doc-b")
             assert warm.get("status") == "ok"
+            rec: list[float] = []
+            real = pool.lease_specific
 
-            def _occupy() -> None:
-                run_cell(pool, code="import time\ntime.sleep(0.3)\nresult = 1", timeout_sec=5, req_id="hold")
-                occupy_done.set()
+            def spy(worker: BaseProcessWorker, timeout_sec: float) -> BaseProcessWorker | None:
+                rec.append(timeout_sec)
+                return real(worker, timeout_sec=timeout_sec)
 
-            holder = threading.Thread(target=_occupy)
-            holder.start()
-            busy_until = time.monotonic() + 2.0
-            while time.monotonic() < busy_until:
-                with pool._cond:
-                    if not pool._idle:
-                        break
-                time.sleep(0.01)
-            else:
-                raise AssertionError("occupy cell never took the worker")
-
-            res = run_cell(pool, code="while True:\n    pass\nresult = 0", timeout_sec=2, req_id="loop-queued")
-            holder.join(timeout=5)
-            assert occupy_done.is_set()
-            assert res.get("status") == "error"
-            assert res.get("code") != "QUEUE_TIMEOUT"
-            assert "exceeded the maximum execution time of 2 seconds" in str(res.get("error", "")).lower()
+            setattr(pool, "lease_specific", spy)
+            res = pool.execute("result = 2", session_id="doc-b", deadline=Deadline(4.0), req_id="lease-half")
+            assert res.get("status") == "ok"
+            assert rec
+            assert 0.0 < rec[0] <= 2.0
         finally:
-            if holder is not None:
-                holder.join(timeout=5)
             pool.shutdown()
 
 

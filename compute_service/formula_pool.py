@@ -422,8 +422,8 @@ class FormulaProcessPool(BaseProcessPool):
         The HTTP server forwards ``result_json`` directly without a second dumps.
         *deadline* is the admission clock checked before and after the lease.
         A cell that cannot start with half of ``deadline.budget_sec`` left is
-        ``QUEUE_TIMEOUT`` and never runs, so a started cell keeps at least half
-        the arrival budget.
+        ``QUEUE_TIMEOUT`` or ``WORKER_POOL_BUSY`` and never runs, so a started
+        cell keeps at least half the arrival budget.
         A non-empty *session_id* selects the sticky shared kernel; without one the
         call is isolated. When *reset_to_init* is True on a sticky call, the worker
         clears cell-defined names and re-seeds from the cached post-init namespace
@@ -443,8 +443,8 @@ class FormulaProcessPool(BaseProcessPool):
         # Before select, so a miss does not reserve a session or consume the
         # lost-session marker. Half the budget is the start cutoff: a later
         # start would leave the cell too little of the arrival clock.
-        if deadline.usable() is None or deadline.queue_wait_left() < 0.0:
-            return error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
+        if not deadline.can_start():
+            return error_dict(ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id)
 
         payload: dict[str, Any] = {
             "id": req_id,
@@ -492,8 +492,8 @@ class FormulaProcessPool(BaseProcessPool):
             result: dict[str, Any] | None = None
             try:
                 # The lease wait spent part of the clock.
-                if deadline.usable() is None or deadline.queue_wait_left() < 0.0:
-                    result = error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
+                if not deadline.can_start():
+                    result = error_dict(ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id)
                     return result
                 result = self._run_execution(
                     leased,
