@@ -23,6 +23,7 @@ from plugin.writer.locale.harper import (
     HarperLockTimeoutError,
     HarperLSClient,
     HarperRuntimeState,
+    HarperSuggestionsError,
     _harper_lsp_settings,
     harper_try_lint,
     lsp_range_to_offset,
@@ -1453,7 +1454,7 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
 
 
 def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list[str]) -> None:
-    """After two stalled suggestion fetches, the last try keeps the underline without suggestions."""
+    """After two stalled suggestion fetches, the last try gives up and keeps the underline."""
     sentence = "this is text."
     results: list[dict[str, Any] | None] = []
     for _ in range(3):
@@ -1467,12 +1468,13 @@ def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list
     assert results[1] is None
     last = results[2]
     assert last is not None
-    assert last.get("gave_up") is not True
+    assert last.get("gave_up") is True
     errors = last["errors"]
     assert len(errors) == 1
     assert errors[0]["wrong"] == "this"
     assert errors[0]["suggestions"] == []
     assert errors[0]["correct"] == ""
+    assert ensure_jobs == ["harper-ensure-ready"] * 3
 
 
 def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
@@ -1529,54 +1531,77 @@ def _publish_one_diagnostic(client: HarperLSClient) -> None:
 
 
 def test_lint_eof_after_publish_diagnostics_raises() -> None:
-    """EOF during codeAction must fail the lint instead of storing empty suggestions."""
+    """EOF during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     client.stdout_queue.put(None)
-    with patch.object(client, "_write", lambda _payload: None), pytest.raises(RuntimeError, match="closed before textDocument/codeAction response"):
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US")
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert "closed before textDocument/codeAction response" in str(raised.value.__cause__)
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
     assert client.proc is None
 
 
 def test_lint_code_action_timeout_raises() -> None:
-    """Timeout during codeAction must fail the lint instead of storing empty suggestions."""
+    """Timeout during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     sent: list[str] = []
-    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
+    assert isinstance(raised.value.__cause__, TimeoutError)
     assert "textDocument/codeAction" in sent
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
     assert client.proc is None
 
 
-def test_lint_last_try_eof_keeps_errors_without_suggestions() -> None:
-    """On the last try, EOF during codeAction still returns the published diagnostic."""
+def test_lint_second_code_action_failure_keeps_first_suggestion() -> None:
+    """A later codeAction stall keeps suggestions that already arrived on earlier diagnostics."""
     client = _bare_harper_client()
-    _publish_one_diagnostic(client)
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": client.uri,
+                "version": 1,
+                "diagnostics": [
+                    {
+                        "code": "One",
+                        "message": "first",
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+                    },
+                    {
+                        "code": "Two",
+                        "message": "second",
+                        "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                    },
+                ],
+            },
+        }
+    )
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": [
+                {
+                    "kind": "quickfix",
+                    "edit": {"changes": {client.uri: [{"newText": "FIX"}]}},
+                }
+            ],
+        }
+    )
     client.stdout_queue.put(None)
-    with patch.object(client, "_write", lambda _payload: None):
-        results = client.lint("this is text.", bcp47="en-US", keep_errors_without_suggestions=True)
-    assert len(results) == 1
-    assert results[0]["diagnostic"]["code"] == "SentenceCapitalization"
-    assert results[0]["suggestions"] == []
-    assert client.proc is None
-
-
-def test_lint_last_try_code_action_timeout_keeps_errors_without_suggestions() -> None:
-    """On the last try, a codeAction timeout still returns the published diagnostic."""
-    client = _bare_harper_client()
-    _publish_one_diagnostic(client)
-    sent: list[str] = []
-    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])):
-        results = client.lint(
-            "this is text.",
-            bcp47="en-US",
-            deadline=time.monotonic() + 0.5,
-            keep_errors_without_suggestions=True,
-        )
-    assert "textDocument/codeAction" in sent
-    assert len(results) == 1
-    assert results[0]["suggestions"] == []
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
+        client.lint("one two.", bcp47="en-US")
+    results = raised.value.results
+    assert len(results) == 2
+    assert results[0]["suggestions"] == ["FIX"]
+    assert results[1]["suggestions"] == []
     assert client.proc is None
 
 
