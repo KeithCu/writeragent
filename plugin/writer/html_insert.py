@@ -577,15 +577,23 @@ def _insert_at_selection(
             # Accept keeps the first paragraph's style rather than the last's
             # (sw_GetJoinFlags in sw/source/core/doc/docedt.cxx).
             cursor = rng.getText().createTextCursorByRange(rng.getEnd())
-        deleted_keep = (
-            html_import.uniform_direct_char_props(rng)
-            if not recording and html_import.content_needs_html_import(content) and html_import.range_covers_whole_paragraphs(rng)
-            else None
-        )
+        needs_import = html_import.content_needs_html_import(content)
+        deleted_keep: dict[str, Any] | None = None
+        deleted_mixed: frozenset[str] = frozenset()
+        if not recording and needs_import:
+            deleted_keep, deleted_mixed = html_import.uniform_direct_char_look(rng)
         _delete_selection(model, rng, recording=recording)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
-        if html_import.content_needs_html_import(content):
-            with html_import.IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
+        if needs_import:
+            # A selection has no old_content that could ask for emphasis to go, so bold,
+            # italic, underline and strikethrough stay unless the new HTML turns them off.
+            with html_import.IsolateInlineImportCursor(
+                model,
+                cursor.getText(),
+                cursor,
+                deleted_keep=deleted_keep,
+                deleted_mixed=deleted_mixed,
+            ):
                 report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         else:
             report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
