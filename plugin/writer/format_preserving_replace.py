@@ -46,7 +46,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import enum_has_more, supports_service
-from . import hyperlink_fixup, record_changes
+from . import hyperlink_fixup, image_placeholders, record_changes
 from .bookmark_restore import extend_bookmarks_over_insert, recorded_range_bookmarks
 from .edit_locks import (
     BREAK_CHECK_PROPS,
@@ -1217,6 +1217,7 @@ def _note_labels(portions: Iterable[Any]) -> list[str]:
 
 
 def _replace_untracked_multi_para(
+    model: Any,
     text: Any,
     target_range: Any,
     parsed_paras: list[_ParsedPara],
@@ -1249,7 +1250,8 @@ def _replace_untracked_multi_para(
             clear_range_keeping_para_objects(text, text.createTextCursorByRange(guarded))
             drop_guard_paragraph(text, guard)
         else:
-            text.createTextCursorByRange(target_range).setString("")
+            with image_placeholders.keep_placeholder_images(model, "", unshown_frames_range=target_range):
+                text.createTextCursorByRange(target_range).setString("")
         return []
 
     pairing = _pair_paragraphs([p.text for p in parsed_paras], new_text)
@@ -1298,7 +1300,8 @@ def _replace_untracked_multi_para(
         if whole_text:
             clear_range_keeping_para_objects(text, span)
         else:
-            span.setString("")
+            with image_placeholders.keep_placeholder_images(model, "", unshown_frames_range=span):
+                span.setString("")
     return []
 
 
@@ -1825,6 +1828,7 @@ def _replace_untracked_astral_clipped(
 
 
 def _replace_untracked(
+    model: Any,
     text: Any,
     target_range: Any,
     old_text: str,
@@ -1942,7 +1946,7 @@ def _replace_untracked(
             return
     else:
         doomed = _replace_untracked_multi_para(
-            text, target_range, parsed_paras, new_text, deleted_notes, before_write=before_write
+            model, text, target_range, parsed_paras, new_text, deleted_notes, before_write=before_write
         )
 
     if deleted_notes is None or not doomed:
@@ -1972,7 +1976,7 @@ def _replace_untracked(
     for note in notes:
         text.createTextCursorByRange(note.getAnchor()).setString("")
     next_text = _relabel_kept_notes(old_text, new_text, kept_notes)
-    _replace_untracked(text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
+    _replace_untracked(model, text, target_range, _normalize(target_range.getString()), next_text, remapped=remapped)
     if guard is not None:
         drop_guard_paragraph(text, guard)
 
@@ -2094,6 +2098,7 @@ def replace_preserving_format(
                 )
         else:
             _replace_untracked(
+                model,
                 text,
                 target_range,
                 old_text,
