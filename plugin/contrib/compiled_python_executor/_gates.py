@@ -35,6 +35,7 @@ import _string
 import sys
 import threading
 import typing
+import warnings
 import functools
 import weakref
 from collections import ChainMap
@@ -1754,6 +1755,33 @@ def get_safe_module(raw_module: Any, authorized_imports: list[str] | None = None
     return raw_module
 
 
+_IMPORT_WARNING_FILTERS: list[Any] = []
+
+
+def clear_import_warning_filters() -> None:
+    _IMPORT_WARNING_FILTERS.clear()
+
+
+def import_warning_filters() -> list[Any]:
+    return list(_IMPORT_WARNING_FILTERS)
+
+
+def _record_import_warning_filters(do_import: Callable[[], Any]) -> Any:
+    """Record warning filters installed while importing a module through the script gate.
+
+    A library first imported lazily inside a host helper does not pass through this gate.
+    """
+    # Hold the pre-import tuples alive so CPython cannot reuse their ids during the import.
+    before = list(warnings.filters)
+    before_ids = {id(item) for item in before}
+    try:
+        return do_import()
+    finally:
+        added = [item for item in warnings.filters if id(item) not in before_ids]
+        if added:
+            _IMPORT_WARNING_FILTERS[:0] = added
+
+
 def evaluate_import(
     expression: ast.Import | ast.ImportFrom,
     state: dict[str, Any],
@@ -1767,7 +1795,7 @@ def evaluate_import(
             if not check_import_authorized(alias.name, authorized_imports):
                 # Raise ImportError before loading so optional-import fallbacks run; do not echo authorized_imports (leaks duckdb paths).
                 raise ImportError(f"Import of {alias.name} is not allowed.", name=alias.name)
-            raw_leaf = import_module(alias.name)
+            raw_leaf = _record_import_warning_filters(lambda name=alias.name: import_module(name))
             if alias.asname:
                 target_name = alias.asname
                 if target_name in tools:
@@ -1787,7 +1815,11 @@ def evaluate_import(
         if expression.level != 0 or expression.module is None:
             raise InterpreterError("Relative imports are not allowed.")
         if check_import_authorized(expression.module, authorized_imports):
-            raw_module = __import__(expression.module, fromlist=[alias.name for alias in expression.names])
+            module_name = expression.module
+            fromlist = [alias.name for alias in expression.names]
+            raw_module = _record_import_warning_filters(
+                lambda: __import__(module_name, fromlist=fromlist)
+            )
             module = get_safe_module(raw_module, authorized_imports)
             if expression.names[0].name == "*":  # Handle "from module import *"
                 if hasattr(module, "__all__"):  # If module has __all__, import only those names

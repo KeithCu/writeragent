@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import decimal
 import io
 import json
 import os
@@ -2969,3 +2970,219 @@ def test_isolated_inplace_font_sans_serif_does_not_leak(fresh_sandbox_sessions) 
     assert nxt["status"] == "ok", nxt
     assert nxt["result"] == default["result"]
     assert "Leaky" not in nxt["result"]
+
+
+_ISOLATED_SETTINGS_CASES = [
+    pytest.param(
+        "import decimal\ndecimal.getcontext().prec = 3\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        "import decimal\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        66.7,
+        None,
+        id="decimal_context",
+    ),
+    pytest.param(
+        (
+            "import decimal\n"
+            "decimal.DefaultContext.prec = 3\n"
+            "decimal.DefaultContext.traps[decimal.Inexact] = True\n"
+            "result = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]"
+        ),
+        "import decimal\nresult = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]",
+        [3, True],
+        None,
+        id="decimal_default_context",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.seterr(all='raise')\nresult = np.geterr()",
+        "import numpy as np\nresult = np.geterr()",
+        {"divide": "raise", "over": "raise", "under": "raise", "invalid": "raise"},
+        "numpy",
+        id="numpy_seterr",
+    ),
+    pytest.param(
+        (
+            "import warnings\n"
+            "warnings.simplefilter('error')\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        (
+            "import warnings\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        "raised",
+        None,
+        id="warnings_simplefilter",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.set_printoptions(precision=2)\nresult = np.get_printoptions()['precision']",
+        "import numpy as np\nresult = np.get_printoptions()['precision']",
+        2,
+        "numpy",
+        id="numpy_printoptions",
+    ),
+    pytest.param(
+        "import sklearn\nsklearn.set_config(transform_output='pandas')\nresult = sklearn.get_config()['transform_output']",
+        "import sklearn\nresult = sklearn.get_config()['transform_output']",
+        "pandas",
+        "sklearn",
+        id="sklearn_config",
+    ),
+    pytest.param(
+        "import calendar\ncalendar.setfirstweekday(6)\nresult = calendar.firstweekday()",
+        "import calendar\nresult = calendar.firstweekday()",
+        6,
+        None,
+        id="calendar_firstweekday",
+    ),
+]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_isolated_cells_do_not_leak_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    first = sandbox_run(mutate)
+    assert first["status"] == "ok", first
+    assert first["result"] == changed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_failed_isolated_cell_restores_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(mutate + "\nraise ValueError('boom')")
+    assert failed["status"] == "error", failed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+def test_shared_session_keeps_decimal_precision(fresh_sandbox_sessions) -> None:
+    saved_ctx = decimal.getcontext()
+    saved_copy = saved_ctx.copy()
+    sid = "calc:shared-decimal-precision"
+    try:
+        first = sandbox_run(
+            "import decimal\nctx = decimal.getcontext()\nctx.prec = 10\nresult = ctx.prec",
+            session_id=sid,
+        )
+        assert first["status"] == "ok", first
+        assert first["result"] == 10
+        isolated = sandbox_run("result = 1")
+        assert isolated["status"] == "ok", isolated
+        second = sandbox_run(
+            "import decimal\nctx.prec = 4\nresult = str(decimal.Decimal(1) / decimal.Decimal(3))",
+            session_id=sid,
+        )
+        assert second["status"] == "ok", second
+        assert second["result"] == "0.3333"
+    finally:
+        decimal.setcontext(saved_ctx)
+        saved_ctx.prec = saved_copy.prec
+
+
+def test_failed_isolated_cell_exception_str_does_not_leak_decimal_prec(fresh_sandbox_sessions) -> None:
+    baseline = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(
+        "import decimal\n"
+        "class Boom(BaseException):\n"
+        "    def __str__(self):\n"
+        "        decimal.getcontext().prec = 3\n"
+        "        return 'boom'\n"
+        "raise Boom()"
+    )
+    assert failed["status"] == "error", failed
+    after = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert after["status"] == "ok", after
+    assert after["result"] == baseline["result"]
+
+
+def test_isolated_import_installed_warning_filter_persists() -> None:
+    """A warning filter installed when a module is first imported must stay for later isolated cells."""
+    pytest.importorskip("statsmodels")
+    out = _run_fresh_sandbox_script(
+        """
+code = (
+    "import warnings\\n"
+    "import numpy as np\\n"
+    "import statsmodels.api as sm\\n"
+    "rng = np.random.default_rng(0)\\n"
+    "x = sm.add_constant(rng.normal(size=(60, 2)))\\n"
+    "y = (x[:, 1] + rng.normal(size=60) > 0).astype(float)\\n"
+    "with warnings.catch_warnings(record=True) as w:\\n"
+    "    for _i in range(3):\\n"
+    "        sm.Logit(y, x).fit(maxiter=1, disp=0)\\n"
+    "result = [str(i.category.__name__) for i in w]\\n"
+)
+first = run("import warnings\\nwarnings.simplefilter('error')\\n" + code)
+second = run(code)
+probe = run("import warnings\\ntry:\\n    warnings.warn('probe', UserWarning)\\n    result = 'warned'\\nexcept UserWarning:\\n    result = 'raised'")
+print(json.dumps({"first": first, "second": second, "probe": probe}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["probe"]["status"] == "ok", out["probe"]
+    assert out["probe"]["result"] == "warned"
+
+
+def test_isolated_first_sklearn_import_preserves_env_defaults() -> None:
+    """First-import sklearn reset must preserve SKLEARN_* environment defaults."""
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import sklearn\\norig = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]\\nsklearn.set_config(working_memory=512, assume_finite=False)\\nresult = orig")
+second = run("import sklearn\\nresult = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]")
+print(json.dumps({"first": first, "second": second}))
+""",
+        extra_env={"SKLEARN_WORKING_MEMORY": "256", "SKLEARN_ASSUME_FINITE": "1"},
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == [256, True]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == [256, True]
+
+
+def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:
+    """The first isolated cell that imports numpy or sklearn must reset to library defaults."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+np_first = run("import numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+np_second = run("import numpy as np\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+sk_first = run("import sklearn\\nsklearn.set_config(transform_output='pandas')\\nresult = sklearn.get_config()['transform_output']")
+sk_second = run("import sklearn\\nresult = sklearn.get_config()['transform_output']")
+print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_first, "sk_second": sk_second}))
+"""
+    )
+    assert out["np_first"]["status"] == "ok", out["np_first"]
+    assert out["np_first"]["result"] == ["raise", 2]
+    assert out["np_second"]["status"] == "ok", out["np_second"]
+    assert out["np_second"]["result"] == ["warn", 8]
+    assert out["sk_first"]["status"] == "ok", out["sk_first"]
+    assert out["sk_first"]["result"] == "pandas"
+    assert out["sk_second"]["status"] == "ok", out["sk_second"]
+    assert out["sk_second"]["result"] == "default"
