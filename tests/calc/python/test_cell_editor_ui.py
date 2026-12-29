@@ -114,13 +114,27 @@ def teardown_function() -> None:
     _reset_native_editor()
 
 
+def _stub_calc():
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    return doc, cell
+
+
 def _open_native(**kwargs):
     dlg = _FakeDialog()
+    doc = kwargs.get("doc")
+    cell = kwargs.get("cell")
+    if doc is None or cell is None:
+        stub_doc, stub_cell = _stub_calc()
+        doc = stub_doc if doc is None else doc
+        cell = stub_cell if cell is None else cell
     with patch.object(ui, "load_writeragent_dialog_detail", return_value=(dlg, None)):
         opened, detail = ui.show_native_python_cell_editor(
             MagicMock(),
-            doc=kwargs.get("doc", MagicMock()),
-            cell=kwargs.get("cell", MagicMock()),
+            doc=doc,
+            cell=cell,
             initial_code=kwargs.get("initial_code", "print(1)"),
             parsed_parts=kwargs.get("parsed_parts", None),
             code_cell=kwargs.get("code_cell"),
@@ -201,10 +215,10 @@ def test_native_save_error_status():
 
 def test_native_retarget_reloads_code():
     dlg, inst = _open_native(initial_code="a = 1", parsed_parts=None)
-    cell_b = MagicMock()
-    inst.retarget(doc=MagicMock(), cell=cell_b, initial_code="a = 2", parsed_parts=None)
+    doc_b, cell_b = _stub_calc()
+    inst.retarget(doc=doc_b, cell=cell_b, initial_code="a = 2", parsed_parts=None)
     assert dlg.controls["CodeEdit"].getText() == "a = 2"
-    assert inst._cell is cell_b
+    assert inst._session.cell is cell_b
 
 
 def test_native_cancel_disposes():
@@ -304,16 +318,22 @@ def test_native_dirty_retarget_discard_loads_new_cell():
 
 
 def test_native_dirty_retarget_names_followed_code_cell():
-    formula_cell = MagicMock()
-    formula_cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
-    code_cell = MagicMock()
-    code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=0)
+    from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(1, 0)
+    code_cell.setString("result = 1")
+    formula_cell.setFormula("=PY($A$1)")
     dlg, inst = _open_native(
+        doc=doc,
         cell=formula_cell,
         code_cell=code_cell,
         code_ref="$A$1",
         initial_code="result = 1",
-        parsed_parts=None,
+        parsed_parts=PyFormula.parse(formula_cell.getFormula()),
     )
     assert dlg.controls["CellAddr"].getText() == "A1"
     inst._dirty = True
@@ -331,9 +351,12 @@ def test_native_dirty_retarget_names_followed_code_cell():
 
 
 def test_native_dirty_retarget_names_selection_when_not_following():
-    cell = MagicMock()
-    cell.getCellAddress.return_value = SimpleNamespace(Column=2, Row=4, Sheet=0)
-    dlg, inst = _open_native(cell=cell, initial_code="print(1)", parsed_parts=None)
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(2, 4)
+    cell.setString("print(1)")
+    dlg, inst = _open_native(doc=doc, cell=cell, initial_code="print(1)", parsed_parts=None)
     assert dlg.controls["CellAddr"].getText() == "C5"
     inst._dirty = True
     with patch("plugin.calc.python.editor.confirm_unsaved_cell_edit", return_value="cancel") as ask:
@@ -348,22 +371,24 @@ def test_native_dirty_retarget_names_selection_when_not_following():
 
 
 def test_native_follow_ref_keeps_data_enabled_and_saves_code_cell():
-    formula_cell = MagicMock()
-    formula_cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
-    code_cell = MagicMock()
-    code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=0)
-    parts = SimpleNamespace(data_suffix="; C1:C10)")
-    with patch(
-        "plugin.calc.python.formula_edit.format_data_binding_display",
-        return_value="C1:C10",
-    ):
-        dlg, inst = _open_native(
-            cell=formula_cell,
-            code_cell=code_cell,
-            code_ref="$A$1",
-            initial_code="result = 42",
-            parsed_parts=parts,
-        )
+    from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(1, 0)
+    code_cell.setString("result = 42")
+    formula_cell.setFormula("=PY($A$1; C1:C10)")
+    parts = PyFormula.parse(formula_cell.getFormula())
+    dlg, inst = _open_native(
+        doc=doc,
+        cell=formula_cell,
+        code_cell=code_cell,
+        code_ref="$A$1",
+        initial_code="result = 42",
+        parsed_parts=parts,
+    )
     assert inst is not None
     assert inst._following_ref() is True
     assert dlg.controls["ChkPlainText"].getState() == 1
@@ -399,13 +424,17 @@ def test_monaco_calc_cell_save_keeps_data_binding_in_follow_mode():
 
 def test_native_follow_two_data_ranges_shown_and_saved():
     from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
 
-    formula_cell = MagicMock()
-    formula_cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
-    code_cell = MagicMock()
-    code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=0)
-    parts = PyFormula.parse("=PY($A$1; B1:B10; C1:C10)")
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(1, 0)
+    code_cell.setString("result = data")
+    formula_cell.setFormula("=PY($A$1; B1:B10; C1:C10)")
+    parts = PyFormula.parse(formula_cell.getFormula())
     dlg, inst = _open_native(
+        doc=doc,
         cell=formula_cell,
         code_cell=code_cell,
         code_ref="$A$1",
@@ -430,13 +459,17 @@ def test_native_follow_two_data_ranges_shown_and_saved():
 
 def test_native_follow_python_alias_and_clear_data():
     from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
 
-    formula_cell = MagicMock()
-    formula_cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
-    code_cell = MagicMock()
-    code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=0)
-    parts = PyFormula.parse("=PYTHON($A$1; C1:C10)")
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(1, 0)
+    code_cell.setString("result = data")
+    formula_cell.setFormula("=PYTHON($A$1; C1:C10)")
+    parts = PyFormula.parse(formula_cell.getFormula())
     dlg, inst = _open_native(
+        doc=doc,
         cell=formula_cell,
         code_cell=code_cell,
         code_ref="$A$1",
@@ -560,6 +593,57 @@ def test_native_save_shows_rewritten_code_and_binding():
     assert dlg.controls["CodeEdit"].getText() == "result = data"
     assert dlg.controls["DataEdit"].getText() == "C1"
     assert inst._dirty is False
+
+
+def test_native_save_keeps_moved_ranges_when_data_unchanged():
+    from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(3, 4)
+    cell.setFormula('=PY("result=1";A1:A2)')
+    parts = PyFormula.parse(cell.getFormula())
+    dlg, inst = _open_native(
+        doc=doc,
+        cell=cell,
+        initial_code="result=1",
+        parsed_parts=parts,
+    )
+    assert inst is not None
+    cell.setFormula('=PY("result=1";A2:A3)')
+    dlg.controls["CodeEdit"].setText("result=2")
+    inst._save()
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "result=2"
+    assert parsed.data_args() == ["A2:A3"]
+    assert dlg.controls["DataEdit"].getText() == "A2:A3"
+
+
+def test_native_save_refuses_changed_cell_until_second_save():
+    from plugin.calc.python.formula_edit import PyFormula
+    from plugin.tests.testing_utils import CalcDocStub
+
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(5, 5)
+    cell.setFormula('=PY("old")')
+    parts = PyFormula.parse(cell.getFormula())
+    dlg, inst = _open_native(
+        doc=doc,
+        cell=cell,
+        initial_code="old",
+        parsed_parts=parts,
+    )
+    assert inst is not None
+    cell.setString("neighbour")
+    dlg.controls["CodeEdit"].setText("new")
+    inst._save()
+    assert "moved or changed" in dlg.controls["StatusEdit"].getText()
+    assert cell.getString() == "neighbour"
+    inst._save()
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "new"
 
 
 def test_native_follow_save_change_then_revert_updates_formula():
