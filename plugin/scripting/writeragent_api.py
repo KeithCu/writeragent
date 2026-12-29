@@ -1195,7 +1195,7 @@ class _DocumentProxy:
 
         Args:
             steps (optional): Number of steps to undo (default: 1).
-            user_asked (optional): Set to true only when the user asked to undo their own change.
+            user_asked (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
         """
         return _result(call_host_tool("document_undo", steps=steps, user_asked=user_asked))
 

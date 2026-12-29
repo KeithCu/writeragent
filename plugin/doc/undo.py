@@ -225,7 +225,10 @@ class Undo(ToolBase):
             "steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."},
             "user_asked": {
                 "type": "boolean",
-                "description": "Set to true only when the user asked to undo their own change.",
+                "description": (
+                    "Set to true only when the user asks to undo their own manual edits. "
+                    "'Undo your last edit' means your edit; leave this false."
+                ),
             },
         },
         "required": [],
