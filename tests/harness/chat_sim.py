@@ -39,7 +39,7 @@ from plugin.chatbot.panel_events import PanelEventsController
 from plugin.chatbot.selection import StreamCompletionTask, bind_selection_cancel, end_selection_cancel, stream_completion_tasks
 from plugin.chatbot.send_state import SendEvent, SendEventKind
 from plugin.doc.peer_message import PeerPendingTurn, peer_queue, schedule_peer_turn
-from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
+from plugin.framework import async_drain_guard, async_stream, blocking_wait, config as config_mod, deadline_thread, llm_lanes, queue_executor, send_cancellation, stream_batch, thread_guard, tool as tool_mod, vcl_pumping
 from plugin.framework.async_stream import set_drain_scheduler_override
 from plugin.framework.client import model_fetcher
 from plugin.framework.client.auth import AuthError
@@ -62,6 +62,7 @@ from tests.harness.vcl_sim import FakeCallback, FakeContext, FakeVclLoop
 _LINE_FILES = (
     os.path.realpath(async_stream.__file__),
     os.path.realpath(stream_batch.__file__),
+    os.path.realpath(deadline_thread.__file__),
     os.path.realpath(async_drain_guard.__file__),
     os.path.realpath(queue_executor.__file__),
     os.path.realpath(send_cancellation.__file__),
@@ -80,7 +81,7 @@ _SERVER_LIMIT_PCTS = (100, 80, 60)
 _FILLER = "pad"
 _SEND_LIMIT_SEC = 60.0
 _IDLE_POLL_SEC = 0.020
-_PATCH_MODULES = (panel_mod, send_handlers, tool_loop, tool_loop_actions, panel_voice, async_stream, stream_batch, async_drain_guard, blocking_wait, vcl_pumping, queue_executor, send_cancellation, llm_lanes, tool_mod)
+_PATCH_MODULES = (panel_mod, send_handlers, tool_loop, tool_loop_actions, panel_voice, async_stream, stream_batch, deadline_thread, async_drain_guard, blocking_wait, vcl_pumping, queue_executor, send_cancellation, llm_lanes, tool_mod)
 _TOOL_NAMES = ("doc_edit", "fetch_insert", "web_research")
 _HIST_WRITE_ERRORS = (
     "attempt to write a readonly database",
