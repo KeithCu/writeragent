@@ -27,7 +27,7 @@ from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.stream_batch import BatchingStreamQueue, StreamQueueKind
 from plugin.framework.async_stream import DrainOutcome, StreamQueue, defer_until_drain_done, run_stream_drain_loop
 from plugin.framework.logging import agent_log, update_activity_state
-from plugin.framework.errors import BlockingWaitStopped, best_effort, format_error_payload, is_disposal, resolve_exception_message, suppress_disposed, UnoObjectError
+from plugin.framework.errors import BlockingWaitStopped, best_effort, format_error_message, format_error_payload, is_disposal, resolve_exception_message, suppress_disposed, UnoObjectError
 from plugin.framework.client.errors import (
     is_local_model_server_crash,
     local_model_overflow_message,
@@ -39,10 +39,16 @@ from plugin.framework.config import (
     fill_api_key,
     get_api_config,
     get_config,
+    has_api_key_for_endpoint,
     validate_api_config,
     get_current_endpoint,
 )
-from plugin.framework.client.auth import resolve_auth_for_config
+from plugin.framework.client.auth import (
+    AuthError,
+    provider_id_for_config,
+    provider_requires_api_key,
+    resolve_auth_for_config,
+)
 from plugin.framework.client import model_fetcher
 from plugin.framework.client.model_fetcher import (
     resolve_context_window,
@@ -559,6 +565,22 @@ class ToolCallingMixin:
         if not ok:
             self._fail_before_user_row(
                 "[%s]" % err_msg,
+                user_transcript_text or query_text,
+                skip_append_user=skip_append_user,
+            )
+            return
+        # Check key presence without reading the OS keystore: a locked keyring
+        # unlock prompt must wait for the worker thread, not block LibreOffice.
+        # A stored key that turns out locked, missing or blank still fails on
+        # the worker, after the user row is stored.
+        provider_id = provider_id_for_config(api_config)
+        if provider_requires_api_key(provider_id) and not has_api_key_for_endpoint(
+            str(api_config.get("endpoint") or "")
+        ):
+            self._fail_before_user_row(
+                "[%s]" % format_error_message(
+                    AuthError("No API key configured.", provider=provider_id, code="missing_api_key")
+                ),
                 user_transcript_text or query_text,
                 skip_append_user=skip_append_user,
             )
