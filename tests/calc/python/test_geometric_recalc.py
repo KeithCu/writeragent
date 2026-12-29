@@ -31,7 +31,6 @@ from plugin.calc.python.geometric_recalc import (
     maybe_strip_geometric_eval_args,
     notify_geometric_cap_hit,
     reconcile,
-    reconcile_geometric_sheet,
     replace_geometric_strip_safe,
     reset_geometric_runtime_for_tests,
     save_geometric_registry_for_doc,
@@ -1883,7 +1882,7 @@ def test_unreadable_sheet_name_is_not_attached(monkeypatch):
     monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
 
-    reconcile_geometric_sheet("ctx", doc, sheet)
+    reconcile("ctx", doc, sheet=sheet)
 
     assert sheet.getCellByPosition(0, 1).getFormula() == '=PY("second")'
     assert all(sname not in ("Sheet", "") for (_wk, sname, _addr) in _RUNTIME.records)

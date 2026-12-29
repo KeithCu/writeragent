@@ -676,7 +676,7 @@ def test_geometric_repair_setformula_does_not_reenter(ctx, doc):
     """§10 re-entrancy: repair ``setFormula`` must not nest a second repair.
 
     ``_RUNTIME.repairing`` is the mechanism. A modify listener (and an
-    explicit nested ``reconcile_geometric_sheet``) during apply must no-op.
+    explicit nested ``reconcile(..., sheet=)``) during apply must no-op.
     Call reconcile directly so ``_DISPATCHING`` is not the thing that
     prevents the nest — the geometric flag is.
     """
@@ -696,7 +696,7 @@ def test_geometric_repair_setformula_does_not_reenter(ctx, doc):
         apply_enters.append(len(patches))
         assert geo.is_geometric_repairing() is True
         # Nested repair while the flag is up must not apply a second time.
-        geo.reconcile_geometric_sheet(ctx, doc, sheet)
+        geo.reconcile(ctx, doc, sheet=sheet)
         return orig_apply(sheet, patches)
 
     def _counting_repair(*args, **kwargs):
@@ -713,7 +713,7 @@ def test_geometric_repair_setformula_does_not_reenter(ctx, doc):
                 return
             self.repairing_hits += 1
             before = len(apply_enters)
-            geo.reconcile_geometric_sheet(ctx, doc, sheet)
+            geo.reconcile(ctx, doc, sheet=sheet)
             if len(apply_enters) != before:
                 self.nested_apply_growth += 1
 

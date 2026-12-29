@@ -213,6 +213,9 @@ Empty defaults + `_catch_and_log` so Python exceptions do not leak into the C++ 
 | `BaseMouseClickHandler` | `XMouseClickHandler` |
 | `BaseModifyListener` | `XModifyListener` |
 | `BaseTerminateListener` | `XTerminateListener` |
+| `BaseStatusListener` | `XStatusListener` |
+
+`query_dispatch_state(uno_ctx, frame, command)` returns the synchronous `FeatureStateEvent` for a `.uno:` command, or `None` when parse or dispatch fails.
 
 Dummy parents when PyUNO is absent (unit tests). Subclass overrides of UNO callbacks are wrapped by scanning base methods marked `_CATCH_LOGGED_ATTR`. There is no hand-maintained callback name list. New listeners should subclass these, not raw `unohelper.Base`.
 

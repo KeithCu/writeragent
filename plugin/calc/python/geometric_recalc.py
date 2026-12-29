@@ -20,6 +20,7 @@ import threading
 from typing import TYPE_CHECKING, Any, Mapping, final
 
 from plugin.calc.address_utils import local_a1, parse_local
+from plugin.calc.calc_utils import iter_sheets
 from plugin.calc.python.cell_discovery import (
     MAX_PYTHON_CELLS_FOUND,
     discover_python_cells_on_sheet,
@@ -251,8 +252,7 @@ def _read_code_ref_text(doc: Any, default_sheet: Any, ref: str) -> str:
 
 def _resolved_code_for_discovered(doc: Any, sheet: Any, formula: str) -> str:
     parts = PyFormula.parse(formula)
-    if parts is None:
-        return ""
+    assert parts is not None
     if parts.code_is_ref:
         return _read_code_ref_text(doc, sheet, parts.code)
     return parts.code
@@ -277,28 +277,16 @@ def geometric_cells_on_sheet(doc: Any, sheet: Any) -> tuple[list[GeometricCell],
     return cells, name, discovery.truncated
 
 
-def _iter_sheets(doc: Any) -> list[Any]:
+def _readable_sheets(doc: Any) -> list[Any]:
+    """Sheets read so far; a failed walk is logged and those sheets are still used; disposal re-raises."""
     out: list[Any] = []
     try:
-        sheets = doc.getSheets()
-        for i in range(sheets.getCount()):
-            out.append(sheets.getByIndex(i))
+        out.extend(iter_sheets(doc))
     except Exception as exc:
         if is_disposal(exc):
             raise
         log.warning("geometric_recalc: sheet walk failed", exc_info=True)
     return out
-
-
-def _sheet_of_cell(cell: Any, doc: Any) -> Any | None:
-    if cell is not None and hasattr(cell, "getSpreadsheet"):
-        sheet = uno_read(cell.getSpreadsheet, None)
-        if sheet is not None:
-            return sheet
-    ctrl = uno_read(doc.getCurrentController, None) if doc is not None else None
-    if ctrl is not None:
-        return uno_read(ctrl.getActiveSheet, None)
-    return None
 
 
 def _cell_on_sheet(sheet: Any, address: str) -> Any | None:
@@ -316,13 +304,7 @@ def _apply_patches_to_sheet(sheet: Any, patches: tuple[GeometricPatch, ...]) -> 
         cell = _cell_on_sheet(sheet, patch.address)
         if cell is None:
             continue
-        try:
-            current = cell.getFormula()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.warning("geometric_recalc: getFormula failed at %s", patch.address, exc_info=True)
-            continue
+        current = cell.getFormula()
         if current != patch.old_formula:
             # Stale: user or Calc changed the cell since we computed the patch.
             continue
@@ -347,7 +329,7 @@ def _rebuild_strip_safe_from_doc(
     all_cells: list[GeometricCell] = []
     all_records: dict[str, GeometricRecord] = {}
     known = known_sheets or {}
-    for sheet in _iter_sheets(doc):
+    for sheet in _readable_sheets(doc):
         sheet_name = sheet_name_of(sheet)
         if not sheet_name:
             continue
@@ -438,7 +420,7 @@ def reconcile(
     repaired_sheets: dict[str, list[GeometricCell]] = {}
     try:
         with UndoLock(doc, hide=True):
-            sheet_list = _iter_sheets(doc) if sheet is None else [sheet]
+            sheet_list = _readable_sheets(doc) if sheet is None else [sheet]
             for one_sheet in sheet_list:
                 ensure_sheet_modify_listener(ctx, doc, one_sheet)
                 repaired = _repair_one_sheet(ctx, doc, one_sheet, workbook_key)
@@ -451,20 +433,15 @@ def reconcile(
         _RUNTIME.repairing = False
 
 
-def reconcile_geometric_sheet(ctx: Any, doc: Any, sheet: Any) -> None:
-    """Save-path attach for one sheet. Neighbors on this sheet may retarget."""
-    reconcile(ctx, doc, sheet=sheet)
-
-
 def after_py_cell_save(doc: Any, cell: Any) -> None:
     """Primary attach path: Monaco / native Save is already outside recalc."""
     if not geometric_flag_enabled() or doc is None:
         return
     ctx = uno_read(get_ctx, None)
-    sheet = _sheet_of_cell(cell, doc)
+    sheet = uno_read(cell.getSpreadsheet, None)
     if sheet is None:
         return
-    reconcile_geometric_sheet(ctx, doc, sheet)
+    reconcile(ctx, doc, sheet=sheet)
 
 
 def maybe_geometric_on_document_open(ctx: Any, doc: Any) -> None:

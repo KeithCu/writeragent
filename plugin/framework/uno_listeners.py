@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 HAVE_UNO = False
 
 if TYPE_CHECKING:
+    uno: Any
 
     class _BaseParent:
         pass
@@ -104,6 +105,7 @@ else:
     # Each fallback is its own class. One shared stub is a duplicate base
     # on BaseListener(_BaseParent, _XEventListenerParent).
     try:
+        import uno
         import unohelper
         from com.sun.star.lang import XEventListener as _XEventListenerParent
         from com.sun.star.awt import (
@@ -640,6 +642,46 @@ class BaseStatusListener(BaseListener, _XStatusListenerParent):
 
     def on_status_changed(self, Event: Any) -> None:
         pass
+
+
+class _StatusCapture(BaseStatusListener):
+    """Holds the FeatureStateEvent from a synchronous addStatusListener call.
+
+    Defined at module level so PyUNO's type table keeps one class, not one per query.
+    """
+
+    event: Any = None
+
+    def on_status_changed(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
+        self.event = Event
+
+
+def query_dispatch_state(uno_ctx: Any, frame: Any, command: str) -> Any:
+    """Return the FeatureStateEvent for *command* on *frame*, or None.
+
+    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
+    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
+    calls ``QueryState`` and delivers ``statusChanged`` synchronously
+    (``sfx2/source/control/unoctitm.cxx``).
+    """
+    url = uno.createUnoStruct("com.sun.star.util.URL")
+    url.Complete = command
+    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.URLTransformer", uno_ctx
+    )
+    parsed, url = transformer.parseStrict(url)
+    if not parsed:
+        return None
+    dispatch = frame.queryDispatch(url, "", 0)
+    if dispatch is None:
+        return None
+
+    listener = _StatusCapture()
+    dispatch.addStatusListener(listener, url)
+    try:
+        return listener.event
+    finally:
+        dispatch.removeStatusListener(listener, url)
 
 
 def controller_alive(controller: Any) -> bool:

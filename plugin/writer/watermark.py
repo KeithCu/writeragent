@@ -26,16 +26,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
-import uno
-import unohelper
-from com.sun.star.frame import XStatusListener
-
 from plugin.doc.compound_undo import UndoLock, undo_titles
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
+from plugin.framework.uno_listeners import query_dispatch_state
 from .page import flag_page_style_undo_cleared, page_style_write_cleared_undo
 from .recorded_edit import flag_style_unreviewed
 from .shape_text_search import iter_draw_shapes
@@ -61,19 +58,6 @@ _WATERMARK_LOOK_PROPS = (
 )
 
 
-class _WatermarkStateListener(unohelper.Base, XStatusListener):  # type: ignore[misc]
-    """Collects the synchronous FeatureStateEvent sent by ``addStatusListener``."""
-
-    def __init__(self) -> None:
-        self.event: Any = None
-
-    def statusChanged(self, State: Any) -> None:
-        self.event = State
-
-    def disposing(self, Source: Any) -> None:
-        pass
-
-
 def read_watermark(uno_ctx: Any, doc: Any) -> dict[str, Any] | None:
     """Read LibreOffice's ``SwEditShell::GetWatermark`` via the ``.uno:Watermark`` status.
 
@@ -89,28 +73,7 @@ def read_watermark(uno_ctx: Any, doc: Any) -> dict[str, Any] | None:
     if frame is None:
         return None
 
-    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
-    url.Complete = WATERMARK_COMMAND
-    smgr = uno_ctx.getServiceManager()
-    transformer = smgr.createInstanceWithContext("com.sun.star.util.URLTransformer", uno_ctx)
-    # SfxBaseController::queryDispatch matches on aURL.Protocol == ".uno:", which requires parseStrict.
-    parsed, url = transformer.parseStrict(url)
-    if not parsed:
-        return None
-
-    dispatch = frame.queryDispatch(url, "", 0)
-    if dispatch is None:
-        return None
-
-    listener = _WatermarkStateListener()
-    # SfxDispatchController_Impl::addStatusListener calls QueryState and delivers
-    # statusChanged synchronously (sfx2/source/control/unoctitm.cxx).
-    dispatch.addStatusListener(listener, url)
-    try:
-        event = listener.event
-    finally:
-        dispatch.removeStatusListener(listener, url)
-
+    event = query_dispatch_state(uno_ctx, frame, WATERMARK_COMMAND)
     if event is None or not event.IsEnabled:
         return None
     state = event.State

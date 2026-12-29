@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from plugin.calc.calc_utils import CELL_FLAG_FORMULA
+from plugin.calc.calc_utils import CELL_FLAG_FORMULA, iter_sheets
 from plugin.calc.python.formula_edit import match_py_alias
 from plugin.calc.python.formula_locator_cache import iter_range_formula_texts
 from plugin.doc.compound_undo import ControllerLock, UndoLock
@@ -149,9 +149,8 @@ def maybe_rewrite_collabora_py_formulas(doc: Any) -> int:
     try:
         # UndoLock(hide=True) hides the rewrite inside the existing undo action (or locks an empty stack), so opening the file adds no undo step.
         with ControllerLock(doc), UndoLock(doc, hide=True):
-            sheets = doc.getSheets()
-            for i in range(int(sheets.getCount())):
-                changed += _rewrite_sheet_formulas(sheets.getByIndex(i))
+            for sheet in iter_sheets(doc):
+                changed += _rewrite_sheet_formulas(sheet)
     finally:
         if changed:
             log.info("collabora PY rewrite: updated %s formula cell(s) to writeragent PY", changed)

@@ -208,7 +208,7 @@ def run_sheet_modify_pass(
     """UI-thread jobs after the shared debounce. Spill and geometric stay separate.
 
     Spill: ``cleanup_orphans`` on ``state.spills`` only.
-    Geometric: own ``discover_python_cells_on_sheet`` via ``reconcile_geometric_sheet``.
+    Geometric: own ``discover_python_cells_on_sheet`` via ``reconcile(..., sheet=)``.
     ``schedule_sheet_modify_pass`` refuses a None *doc*, so *doc* is non-None here.
     """
     if _skip_sheet_modify():
@@ -235,10 +235,10 @@ def run_sheet_modify_pass(
         # Job 2 — geometric list-diff. Own discovery; skip when flag is off.
         try:
             # Lazy: geometric_recalc imports this module at its top.
-            from plugin.calc.python.geometric_recalc import geometric_flag_enabled, reconcile_geometric_sheet
+            from plugin.calc.python.geometric_recalc import geometric_flag_enabled, reconcile
 
             if geometric_flag_enabled():
-                reconcile_geometric_sheet(ctx, doc, sheet)
+                reconcile(ctx, doc, sheet=sheet)
         except Exception:
             log.exception("Error in geometric sheet modify pass (%s)", name)
 
