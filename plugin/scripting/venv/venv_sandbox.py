@@ -1072,7 +1072,8 @@ def _restore_isolated_library_settings() -> None:
     settings loaded at import. Nothing is imported just to reset.
     """
     snapshot = _ISOLATED_LIBRARY_SNAPSHOT
-    if snapshot is None:
+    if snapshot is None or RUNNER.still_running():
+        # A timed-out script can still be importing the library on the fallback thread; drain restores once it has ended.
         return
     pandas_options, mpl_params = snapshot
     pd_mod = sys.modules.get("pandas")
@@ -1080,8 +1081,9 @@ def _restore_isolated_library_settings() -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             if pandas_options is None:
-                # reset_option("all") imports matplotlib through the plotting.matplotlib callback.
-                pd_mod.reset_option("all" if "matplotlib" in sys.modules else r"^(?!plotting\.matplotlib\.)")
+                # Skip plotting.matplotlib: its callback imports matplotlib, and it
+                # registers pandas' date converters for the rest of the process.
+                pd_mod.reset_option(r"^(?!plotting\.matplotlib\.)")
             else:
                 for key, value in pandas_options.items():
                     if pd_mod.get_option(key) is not value:
@@ -1377,8 +1379,9 @@ def _clean_up_failed_cell(executor: SandboxExecutor, prior_result: Any, deadline
             _close_open_figures()
     except BaseException:
         log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
-    # A timeout on the fallback thread can still change pandas options or
-    # rcParams after the request returned; drain runs this cleanup again.
+    # Restore waits until drain: a timed-out script on the fallback thread
+    # can still be importing pandas or matplotlib, and touching a half-imported
+    # library from this thread would break the timeout reply and later imports.
     _restore_isolated_library_settings()
 
 

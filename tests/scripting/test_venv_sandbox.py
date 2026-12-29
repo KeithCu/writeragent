@@ -2859,6 +2859,68 @@ print(json.dumps({"first": first, "second": second}))
     assert out["second"]["result"] == out["first"]["result"][0]
 
 
+def test_timeout_during_matplotlib_import_keeps_the_timeout_reply() -> None:
+    """A fallback-thread timeout during import matplotlib must still return EXECUTION_TIMEOUT."""
+    pytest.importorskip("matplotlib")
+    out = _run_fresh_sandbox_script(
+        """
+import sys
+import threading
+import time
+
+box = {}
+
+def cells():
+    try:
+        # The first cell on a worker can spend the 1 s limit before the script starts.
+        warm = run_sandboxed_code(SandboxRequest(code="result = 0", timeout_sec=10))
+        assert not RUNNER.drain()
+        box["warm"] = warm
+
+        class Slow:
+            def find_spec(self, name, path=None, target=None):
+                if name == "matplotlib.rcsetup":
+                    time.sleep(2.5)
+                return None
+
+        sys.meta_path.insert(0, Slow())
+        timed = run_sandboxed_code(SandboxRequest(code="import matplotlib", timeout_sec=1))
+        box["timed"] = timed
+        box["drained"] = RUNNER.drain()
+        box["next"] = run_sandboxed_code(SandboxRequest(code="result = 1", timeout_sec=10))
+        assert not RUNNER.drain()
+    except BaseException as exc:
+        box["error"] = repr(exc)
+
+thread = threading.Thread(target=cells)
+thread.start()
+thread.join()
+print(json.dumps(box))
+"""
+    )
+    assert "error" not in out, out
+    assert out["warm"]["status"] == "ok", out["warm"]
+    assert out["timed"]["code"] == "EXECUTION_TIMEOUT", out["timed"]
+    assert out["drained"] is False
+    assert out["next"]["status"] == "ok", out["next"]
+
+
+def test_first_pandas_and_pyplot_cell_keeps_matplotlib_date_converter() -> None:
+    """Resetting pandas after the first pandas+pyplot cell must leave matplotlib's date converter."""
+    pytest.importorskip("pandas")
+    pytest.importorskip("matplotlib")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import pandas as pd\\nimport matplotlib.pyplot as plt\\npd.set_option('display.max_rows', 7)\\nresult = 1")
+second = run("import datetime as dt\\nimport matplotlib.pyplot as plt\\nplt.rcParams['date.converter'] = 'concise'\\nfig, ax = plt.subplots()\\nax.plot([dt.datetime(2026, 1, 1), dt.datetime(2026, 6, 1)], [1, 2])\\nfig.canvas.draw()\\nresult = [t.get_text() for t in ax.get_xticklabels()]\\nplt.close('all')")
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert "Feb" in out["second"]["result"]
+
+
 def test_isolated_first_pyplot_import_keeps_matplotlibrc_and_restores_timezone(tmp_path: pathlib.Path) -> None:
     """A first pyplot import must keep matplotlibrc and undo a timezone change."""
     pytest.importorskip("matplotlib")
