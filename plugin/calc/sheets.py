@@ -675,13 +675,13 @@ def _restore_copied_conditional_formats(
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
                 if sf and sf != df:
-                    new_f = _retarget_native_formula_str(
+                    native_f = _retarget_native_formula_str(
                         native_parser, sf, df, spos, dpos, src_idx, dst_idx, keeps_rel_sheet=keeps_rel_sheet
                     )
-                    if new_f is None:
+                    if native_f is None:
                         cf_unfixed = True
-                    elif new_f != df:
-                        de.setPropertyValue(prop, new_f)
+                    elif native_f != df:
+                        de.setPropertyValue(prop, native_f)
         if cf_unfixed:
             unfixed.append(f"conditional format on {rng_label}")
     return unfixed, unchecked
