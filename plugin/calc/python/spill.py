@@ -172,7 +172,12 @@ def _rect_values(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[
 
 
 def _remember_block(sheet: Any, row: int, col: int, record: SpillRecord) -> SpillRecord:
-    """Snapshot neighbour values and hold an XCellRange over the full spill rectangle."""
+    """Snapshot neighbour values and hold an XCellRange over the full spill rectangle.
+
+    Both fields are updated together so the value snapshot and held range never go out of step.
+    ``uno_read`` guards the range lookup because a record can name cells past the edge of a file
+    saved with a smaller sheet.
+    """
     record.values = _rect_values(sheet, row, col, record.rows, record.cols)
     record.block = uno_read(
         lambda: sheet.getCellRangeByPosition(col, row, col + record.cols - 1, row + record.rows - 1), None
@@ -318,8 +323,9 @@ def _surviving_shape(
     A negative used-area delta may shrink the rectangle when a row or column delete pulls user
     cells in. A positive delta on one axis may grow it only when the held ``XCellRange`` grew to
     that exact rectangle (``ScCellRangesBase::Notify`` updates ranges on structural inserts,
-    ``sc/source/ui/unoobj/cellsuno.cxx:1549``, but not on cell drags) and the remaining snapshot
-    cells shifted by ``delta``. Typed-over values at ``delta == (0, 0)`` stay ours.
+    ``sc/source/ui/unoobj/cellsuno.cxx:1549``, but not when part of the block is dragged away) and
+    the remaining snapshot cells shifted by ``delta``. Typed-over values at ``delta == (0, 0)``
+    stay ours.
     """
     if delta is None or delta == (0, 0) or record.values is None:
         return (record.rows, record.cols)

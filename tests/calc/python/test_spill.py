@@ -2157,6 +2157,20 @@ def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
     rec.block = sheet.getCellRangeByPosition(0, 0, 0, 3)
     assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
 
+    # 10. Same layout as case 2, held range has the grown size but wrong start -> stays (4, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = sheet.getCellRangeByPosition(0, 1, 0, 5)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
+    # 11. Same layout as case 2, missing held range -> stays (4, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    rec.block = None
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
 
 def test_cleanup_orphans_grows_record_on_insert_inside_block(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
