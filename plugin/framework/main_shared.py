@@ -40,27 +40,6 @@ def set_action_error_ui(fn: Callable[[Any, str, str, BaseException], None] | Non
     _action_error_ui = fn
 
 
-def _helper_parent_window(ctx: Any) -> Any:
-    # get_desktop() returns None in the uno helper on purpose, so a
-    # parentless msgbox would show nothing. ctx is soffice's context;
-    # take the current frame window from Desktop on that ctx.
-    desktop = ctx.getServiceManager().createInstanceWithContext(
-        "com.sun.star.frame.Desktop", ctx
-    )
-    return desktop.getCurrentFrame().getContainerWindow()
-
-
-def _show_helper_restart_message(ctx: Any, product_title: str) -> None:
-    from plugin.chatbot.dialogs import msgbox
-
-    msgbox(
-        ctx,
-        product_title,
-        i18n._("Restart LibreOffice to finish installing the extension."),
-        parent_window=_helper_parent_window(ctx),
-    )
-
-
 def _defer_ui_command(ctx: Any, run: Callable[[], None]) -> None:
     from plugin.framework.queue_executor import main as queue_main
 
@@ -90,22 +69,16 @@ def _report_dispatch_error(ctx: Any, e: Exception) -> None:
         log.exception("dispatch error report failed")
 
 
-def run_guarded_ui_command(ctx: Any, product_title: str, run: Callable[[], None]) -> None:
-    """Run *run* after the helper-process and uninitialized-thread checks.
+def run_guarded_ui_command(ctx: Any, run: Callable[[], None]) -> None:
+    """Run *run*, or post it to the UI thread when called off the Python main thread before bootstrap.
 
-    Live .oxt install runs menu dispatch and XJobExecutor shortcuts in the
-    uno helper, which has no VCL thread. A posted command comes back to a
-    bridge worker thread in this process, never to a UI thread, so posting
-    does not help. Bootstrap there can segfault even when
-    ``on_python_main_thread()`` looks true.
+    Menu dispatch and shortcut trigger can arrive on a PyUNO Dummy thread when
+    bootstrap has not completed. ``bootstrap_extension`` refuses that thread,
+    so this posts *run* to LibreOffice's UI (VCL) thread. ``post`` is
+    non-blocking: a synchronous host dispatch waiting on ``main.call`` would
+    deadlock.
 
-    Menu dispatch and shortcut trigger can also arrive on a PyUNO Dummy
-    thread when bootstrap has not completed. ``bootstrap_extension`` refuses
-    that thread, so this posts *run* to LibreOffice's UI (VCL) thread.
-    ``post`` is non-blocking: a synchronous host dispatch waiting on
-    ``main.call`` would deadlock.
-
-    Failures of the guard and of *run* go to ``_report_dispatch_error``, so a
+    Failures of deferral and of *run* go to ``_report_dispatch_error``, so a
     posted command's failure is not lost in the queue log and a shortcut that
     fails before bootstrap still shows a box.
     """
@@ -117,21 +90,17 @@ def run_guarded_ui_command(ctx: Any, product_title: str, run: Callable[[], None]
             _report_dispatch_error(ctx, e)
 
     try:
-        if uno_context.desktop_create_is_unsafe():
-            _show_helper_restart_message(ctx, product_title)
-            return
         if bootstrap_must_defer():
             _defer_ui_command(ctx, _run_and_report)
             return
         _run_and_report()
-    except Exception as e:  # UNO boundary: helper restart or defer
+    except Exception as e:  # UNO boundary: defer failure
         _report_dispatch_error(ctx, e)
 
 
 class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XInitialization, XServiceInfo):
     EXTENSION_ID: ClassVar[str]
     IMPL_NAME: ClassVar[str]
-    PRODUCT_TITLE: ClassVar[str]
     SERVICE_NAMES: ClassVar[tuple[str, ...]] = ("com.sun.star.frame.ProtocolHandler",)
     ctx: Any
 
@@ -145,11 +114,7 @@ class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XIn
         raise NotImplementedError
 
     def dispatch(self, URL: Any, Arguments: Any) -> None:
-        run_guarded_ui_command(
-            self.ctx,
-            self.PRODUCT_TITLE,
-            lambda: self._run_dispatch(URL),
-        )
+        run_guarded_ui_command(self.ctx, lambda: self._run_dispatch(URL))
 
     def getImplementationName(self) -> str:
         return self.IMPL_NAME
