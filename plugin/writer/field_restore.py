@@ -519,11 +519,10 @@ def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
     names = writable_char_names(rng)
     if not names:
         return ()
-    states = rng.getPropertyStates(tuple(names))
-    values = rng.getPropertyValues(tuple(names))
+    # A selection is a SwXTextRange, which has no XMultiPropertySet (sw/inc/unotextrange.hxx, SwXTextRange_Base).
     return tuple(
-        (name, value)
-        for name, state, value in zip(names, states, values)
+        (name, rng.getPropertyValue(name))
+        for name, state in zip(names, rng.getPropertyStates(tuple(names)))
         if state.value == "DIRECT_VALUE" and name not in SKIP_CHAR_STYLE_NAME_PROPS
     )
 

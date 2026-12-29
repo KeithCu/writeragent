@@ -1091,9 +1091,7 @@ _HTML_INDENT_STYLES = _HTML_HEADING_STYLES | {"Text body"}
 def _zero_direct_indents(para: Any, props: Sequence[str]) -> frozenset[str]:
     """Return the names in *props* set directly to ``0`` on *para*."""
     return frozenset(
-        name
-        for name, val in direct_para_values(para, props).items()
-        if name in props and val == 0
+        name for name, val in direct_para_values(para, props).items() if val == 0
     )
 
 

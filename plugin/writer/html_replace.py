@@ -1696,6 +1696,7 @@ def replace_xtext_with_html(
             _elements_before_leftover(text_obj, leftover) if leftover is not None
             else iter_elements(text_obj.createEnumeration()),
         )
+
         def restore_hosts(elements: Iterable[Any]) -> None:
             if host_para_props.hosts_have_props(hosts) and prepared.strip():
                 host_para_props.restore_host_para_props(
