@@ -724,6 +724,27 @@ def _cf_formulas_by_row(sheet) -> dict[int, str]:
     return out
 
 
+def _add_cf_entries(doc, sheet, rng_str: str, entries: list[tuple[str, str]]) -> None:
+    """Create a sheet-level conditional format on *rng_str* without replacing overlapping rules."""
+    ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    ranges.addRangeAddress(sheet.getCellRangeByName(rng_str).getRangeAddress(), False)
+    cf_id = sheet.ConditionalFormats.createByRange(ranges)
+    cf_obj = [c for c in sheet.ConditionalFormats.getConditionalFormats() if int(c.ID) == int(cf_id)][0]
+    for i, (formula, style) in enumerate(entries):
+        cf_obj.createEntry(0, i)  # ConditionEntryType.CONDITION
+        entry = cf_obj.getByIndex(i)
+        entry.setPropertyValue("Operator", 9)  # ConditionOperator2.FORMULA
+        entry.setPropertyValue("StyleName", style)
+        entry.setPropertyValue("Formula1", formula)
+
+
+def _cf_formula_by_range_str(sheet, rng_label: str) -> str:
+    for cf in sheet.ConditionalFormats.getConditionalFormats():
+        if str(cf.Range.getRangeAddressesAsString()).endswith(rng_label):
+            return str(cf.getByIndex(0).getPropertyValue("Formula1"))
+    raise AssertionError(f"No conditional format on {rng_label}")
+
+
 @native_test
 def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx):
     """Overlapping conditional formats preserve document syntax across Calc A1, Excel A1, and R1C1."""
@@ -886,6 +907,36 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             assert res_zero.get("status") == "ok", res_zero
             assert r0 in res_zero.get("message", ""), res_zero
             assert r_span in res_zero.get("message", ""), res_zero
+        finally:
+            TestingFactory.close_doc(doc)
+
+        # Merged duplicates overlapping the next format (repros A and B) must not shift or crash.
+        for code, sep in ((0, "."), (1, "!")):
+            _set_grammar(code)
+            doc, sheets, costs = _new_book()
+            try:
+                _add_cf_entries(doc, costs, "A1:A3", [(f"Sales{sep}A1>1", "Accent")])
+                _add_cf_entries(doc, costs, "C1:C3", [(f"Sales{sep}C1>1", "Accent")])
+                _add_cf_entries(doc, costs, "C1:C5", [(f"Sales{sep}B9>5", "Good")])
+                res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyDupOverlap"})
+                assert res.get("status") == "ok", res
+                assert "Could not adjust" not in res.get("message", ""), res
+                got_c1c5 = _cf_formula_by_range_str(sheets.getByName("CopyDupOverlap"), "C1:C5")
+                assert got_c1c5 == f"Sales{sep}B9>5", (code, got_c1c5)
+            finally:
+                TestingFactory.close_doc(doc)
+
+        _set_grammar(0)
+        doc, sheets, costs = _new_book()
+        try:
+            _add_cf_entries(doc, costs, "A1:A3", [("Sales.A1>1", "Accent"), ("Sales.A1>2", "Good")])
+            _add_cf_entries(doc, costs, "C1:C3", [("Sales.C1>1", "Accent"), ("Sales.C1>2", "Good")])
+            _add_cf_entries(doc, costs, "C1:C5", [("Sales.B9>5", "Good")])
+            res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyMultiDup"})
+            assert res.get("status") == "ok", res
+            assert "Could not adjust" not in res.get("message", ""), res
+            got_c1c5 = _cf_formula_by_range_str(sheets.getByName("CopyMultiDup"), "C1:C5")
+            assert got_c1c5 == "Sales.B9>5", got_c1c5
         finally:
             TestingFactory.close_doc(doc)
     finally:

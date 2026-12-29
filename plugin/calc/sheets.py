@@ -521,6 +521,24 @@ def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
     return any(CellRect.from_address(a).overlaps(b) for a in addrs_a for b in rects_b)
 
 
+def _entry_types(cf: Any) -> list[int]:
+    return [int(cf.getByIndex(i).getType()) for i in range(int(cf.getCount()))]
+
+
+def _condition_key(cf: Any, parser: Any, src_idx: int) -> list[Any] | None:
+    """Position-independent content of *cf*, or None when an entry is not a plain condition."""
+    col, row = min((int(a.StartColumn), int(a.StartRow)) for a in cf.Range.getRangeAddresses())
+    at = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=src_idx, Column=col, Row=row)
+    key: list[Any] = []
+    for i in range(int(cf.getCount())):
+        entry = cf.getByIndex(i)
+        if int(entry.getType()) != _CF_TYPE_CONDITION:
+            return None
+        formulas = [parser.parseFormula(str(entry.getPropertyValue(p)), at) for p in ("Formula1", "Formula2")]
+        key.append((entry.getPropertyValue("StyleName"), entry.getPropertyValue("Operator"), formulas))
+    return key
+
+
 def _restore_copied_conditional_formats(
     src_sheet: Any,
     dst_sheet: Any,
@@ -542,20 +560,27 @@ def _restore_copied_conditional_formats(
     dst_cfs = dst_sheet.ConditionalFormats.getConditionalFormats()
     dst_rngs = [cf.Range for cf in dst_cfs]
     dst_addrs_list = [rng.getRangeAddresses() for rng in dst_rngs]
-    # ScTable::CopyConditionalFormat merges equal formats into one
-    # (sc/source/core/data/table2.cxx:693-717), so pair by position rather than zipping directly.
+    # LibreOffice merges equal formats during copy (ScTable::CopyConditionalFormat,
+    # sc/source/core/data/table2.cxx:693-717), so the copy's list can be shorter; pairing
+    # the wrong formats writes one rule's formula onto another or raises on mismatched entries.
     kept: list[Any] = []
+    kept_keys: list[Any] = []
     for cf in src_cfs:
         if len(kept) == len(dst_cfs):
             break
         a = cf.Range.getRangeAddresses()[0]
-        if any(
-            d.StartColumn <= a.StartColumn <= d.EndColumn and d.StartRow <= a.StartRow <= d.EndRow
-            for d in dst_addrs_list[len(kept)]
-        ):
+        holds = [
+            any(d.StartColumn <= a.StartColumn <= d.EndColumn and d.StartRow <= a.StartRow <= d.EndRow for d in addrs)
+            for addrs in dst_addrs_list[: len(kept) + 1]
+        ]
+        key = _condition_key(cf, native_parser, src_idx) if len(src_cfs) > len(dst_cfs) else None
+        if key is not None and any(h and key == k for h, k in zip(holds, kept_keys)):
+            continue
+        if holds[-1] and _entry_types(cf) == _entry_types(dst_cfs[len(kept)]):
             kept.append(cf)
+            kept_keys.append(key)
     keeps_rel_sheet = int(native_parser.FormulaConvention) == 0
-    unfixed: list[str] = []
+    unfixed: list[str] = [f"conditional format on {rng.getRangeAddressesAsString()}" for rng in dst_rngs[len(kept) :]]
     unchecked: list[str] = []
 
     for cf_idx, (src_cf, dst_cf) in enumerate(zip(kept, dst_cfs)):
