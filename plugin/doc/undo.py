@@ -215,9 +215,9 @@ class Undo(ToolBase):
 
     name: str | None = "document_undo"
     description: str = (
-        "Undo the last change(s) you made in the document (all document types). Only your own "
-        "edits are undone; if the user changed the document afterwards, nothing is undone unless "
-        "user_asked is true. Result reports undone plus can_undo/can_redo."
+        "Undo the last change(s) you made in the document (all document types). By default only "
+        "your own edits are undone; if the user changed the document afterwards, nothing is "
+        "undone. Result reports undone plus can_undo/can_redo."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
