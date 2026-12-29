@@ -693,7 +693,6 @@ def test_insert_stdout_paragraph_does_not_split_long_stdout_in_empty_paragraph()
     with (
         patch("plugin.notebook.notebook_runner._split_if_stdout_mashed_onto_chrome") as split,
         patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
-        patch("plugin.notebook.notebook_runner._collapse_leading_empty_paragraphs"),
     ):
         _insert_stdout_paragraph(doc, cell, cursor, "x" * 40_000, "Preformatted Text", "WriterAgent Notebook In")
 

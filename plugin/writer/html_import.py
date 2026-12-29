@@ -71,7 +71,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
-from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
+from plugin.framework.html_stripper import HTML_TAG_RE, escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.uno_context import create_property_value, supports_service
 from . import (
     field_restore,
@@ -1356,7 +1356,7 @@ def _drop_orphan_color_flags(props: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in props.items() if k not in _COLOR_FLAG_OWNERS or _COLOR_FLAG_OWNERS[k] in props}
 
 
-def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
+def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any] | None, frozenset[str]]:
     """Shared direct look of *rng*, plus names that are direct on some run but not shared.
 
     Uses the same intersection rule as ``_surviving_neighbor_char_props``. Inline
@@ -1364,6 +1364,9 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
     word that is its own run keeps its underline, colour, size and font. A name
     in the mixed set is direct on some deleted run and missing or different on
     another, so the overlay can keep the neighbours' shared value for that group.
+    Returns ``(None, frozenset())`` when *rng* holds no text portions (for example
+    only a footnote or endnote number): no text was deleted, so there is no look
+    to keep and the neighbours' shared look stays untouched.
     """
     span = enumerable_range(rng)
     samples: list[dict[str, Any]] = []
@@ -1375,7 +1378,7 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
                 continue
             samples.append(_sample_direct_char_props(portion, para=para))
     if not samples:
-        return language_at_start(rng), frozenset()
+        return None, frozenset()
     shared = samples[0]
     seen = set(shared)
     for sample in samples[1:]:
@@ -1389,7 +1392,8 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any], frozenset[str]]:
 
 def uniform_direct_char_props(rng: Any) -> dict[str, Any]:
     """The shared look alone, for callers that do not need the mixed names."""
-    return uniform_direct_char_look(rng)[0]
+    look = uniform_direct_char_look(rng)[0]
+    return language_at_start(rng) if look is None else look
 
 
 def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:
@@ -1593,7 +1597,7 @@ def _apply_missing_char_props(
                         portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.debug("apply surviving neighbor char props failed: %s", exc)
+        log.exception("apply surviving neighbor char props failed")
 
 
 @final
@@ -1856,11 +1860,14 @@ def set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
     """Park the paragraph at *cursor* in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
 
-    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) starts in the target node
-    and leaves out imported formatting that the node's style already has, so bold content put
-    before a bold heading would come out plain. It also splits the node twice: an empty target
-    stamps with the style two ``FollowStyle`` hops away (``SwTextNode::MakeNewTextNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a target with text keeps its own style.
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:563-598``) splits the target
+    node twice and collects the target's character attributes, including those from its style.
+    ``SetTextCollAttrs`` (``swhtml.cxx:4648``, ``:4835-4856``) stamps them onto imported blocks, and
+    ``SwpHints::BuildPortions`` (``sw/source/core/txtnode/thints.cxx:894-914``, ``:928-967``) omits
+    run formatting that matches those stamped paragraph attributes, so bold content put before a
+    bold heading would come out plain. An empty target stamps with the style two ``FollowStyle``
+    hops away (``SwTextNode::MakeNewTextNode``, ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a
+    target with text keeps its own style.
     Only a collapsed cursor at paragraph start is handled. An empty target that restarts
     numbering is skipped so switching styles does not disturb restart state. Two numbered targets
     with text are skipped too, and bold is lost there, because the style change would damage
@@ -2056,11 +2063,11 @@ def capture_split_start_attrs(model: Any, cursor: Any) -> dict[str, Any]:
     (``sw/source/core/txtnode/ndtxt.cxx:474-476``, ``:3134-3163``, ``:3205-3206``) copy these
     items to the new preceding node and reset or clear them on the original node. Direct
     ``RES_BREAK`` and ``RES_PAGEDESC`` items (``BREAK_CHECK_PROPS``) are captured only when
-    Track Changes is not recording, including for an empty paragraph, which an empty import
-    such as ``<p></p>`` (or the empty paragraph opened for a bold-start target) would otherwise
-    lose; keep, split, and numbering attributes are captured for non-empty paragraphs in both
-    recording states because a block insert fills an empty target, so its first block should
-    keep them.
+    Track Changes is not recording, including for an empty paragraph, which an import that
+    adds no paragraph (inline markup, or the empty paragraph opened for a bold-start target)
+    would otherwise lose; keep, split, and numbering attributes are captured for non-empty
+    paragraphs in both recording states because a block insert fills an empty target, so its
+    first block should keep them.
     """
     if not cursor.isStartOfParagraph() or not cursor.isCollapsed():
         return {}
@@ -2102,9 +2109,8 @@ def restore_split_start_attrs(
     value that differs from the target's is left alone.
 
     Direct break and page-style properties (``BREAK_CHECK_PROPS``) are restored on the target
-    paragraph only when no paragraph was added before *tail* (inline markup or an empty import
-    such as ``<p></p>``), because an insert that adds a paragraph moves the break onto the first
-    added paragraph.
+    paragraph only when no paragraph was added before *tail* (inline markup), because an insert
+    that adds a paragraph moves the break onto the first added paragraph.
     """
     span = text_obj.createTextCursorByRange(first.getStart())
     span.gotoRange(tail.getStart(), True)
@@ -2261,6 +2267,9 @@ def insert_mixed_or_plain_html(
 ) -> write_report.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
+    Content that adds nothing (``<p></p>``, an HTML comment, empty wrappers) returns
+    immediately so StarWriter never splits the host paragraph.
+
     data-lo-style, data-lo-list*, and data-lo-para paragraph styling is applied via UNO after
     import when *apply_styles* is True (``full_document``, ``beginning``/``end`` after absorb
     prep, caret and before/after block inserts, and whole-paragraph ``selection``/``search``
@@ -2274,6 +2283,8 @@ def insert_mixed_or_plain_html(
     New headings take their style's font size, not the one at the insert point.
     Returns the WriteReport for this import.
     """
+    if content_adds_nothing(unescaped_content):
+        return write_report.WriteReport(added_content=False)
     prepped = prep_import_html(
         unescaped_content,
         model,
@@ -2806,6 +2817,9 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
         if edge:
             text.insertString(cursor, edge, False)
         return []
+    # A comment-only fragment adds no text, but CallParser still splits the host paragraph.
+    if content_adds_nothing(inline_html):
+        return []
     # The HTML import drops whitespace at the edges of a fragment, so "<b>muito</b> " would lose
     # its trailing space and fuse with the next word. Put horizontal edge whitespace in as text;
     # runs containing CR/LF are dropped as the HTML filter did, avoiding line breaks or splits.
@@ -3144,6 +3158,52 @@ def content_needs_html_import(content: str | None) -> bool:
     object while plain-text guards (such as TOC entries) still accept it.
     """
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
+
+
+_HTML_COMMENT_RE = re.compile(r"<!--(?:(?!-->)[\s\S])*-->")
+# Tags and attributes whose import adds a paragraph, object, field, or bookmark even
+# when the fragment has no visible text. A lone ``<li>`` is included: StarWriter
+# still opens a list item for it. ``id`` on any element becomes a bookmark
+# (``SwHTMLParser::InsertIDOption``, ``sw/source/filter/html/swhtml.cxx:5160-5177``);
+# ``name`` does so only on ``<a>``.
+_IMPORT_ADDS_MARKUP_RE = re.compile(
+    r"<(?:img|table|hr|br|li|math|object|embed|svg|iframe|ruby)\b"
+    r"|<[A-Za-z][^>]*\sid\s*="
+    r"|<a\b[^>]*\sname\s*="
+    r"|<span\b[^>]*\btitle\s*=",
+    re.IGNORECASE,
+)
+_IGNORABLE_IMPORT_WS = frozenset(" \r\n\f\v")
+
+
+def content_adds_nothing(content: str | None) -> bool:
+    """Return True when importing *content* would add no text, paragraph, object, or bookmark.
+
+    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, and HTML comments,
+    but ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) still
+    splits the host paragraph. Insert callers skip that import so the document and undo
+    stack stay unchanged. Comments are removed first so a tag or ``$$`` inside them does
+    not count as content. Remaining prose angle brackets are escaped the same way the
+    import path does, so text such as ``<Client>`` is kept. A no-break space, tab, list
+    item, line break, table, picture, field, formula, or bookmark still counts as content.
+    Spaces around a comment stay content: the inline path writes them as text.
+    """
+    if not content:
+        return True
+    without_comments = _HTML_COMMENT_RE.sub("", content)
+    if without_comments == "":
+        return True
+    escaped = escape_prose_angle_brackets(without_comments)
+    if (
+        _IMPORT_ADDS_MARKUP_RE.search(escaped)
+        or html_fragment_contains_tex_math(escaped)
+        or "$$" in escaped
+    ):
+        return False
+    without_tags = HTML_TAG_RE.sub("", escaped)
+    if without_tags == escaped:
+        return False
+    return all(ch in _IGNORABLE_IMPORT_WS for ch in without_tags)
 
 
 _PLAIN_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>", re.IGNORECASE)

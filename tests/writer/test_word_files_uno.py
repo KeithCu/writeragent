@@ -7,13 +7,13 @@
 For every ``.docx`` in the folder, the whole document and then one paragraph of each kind are
 read with ``get_content`` and written back unchanged with ``apply_content``. Each header and
 footer that is on is read with ``page_get_header_footer_text`` and written back with
-``page_set_header_footer_text``. Up to 60 table cells with text are read with ``table_get_cells``
-and written back with ``table_set_cell``. ``table_set_cell`` leaves a cell alone when it already
-holds the text, so the cell lines check the read and that early return. A printed line per write
+``page_set_header_footer_text``. Up to 60 table cells with text are read with ``table_get_cells``.
+Each cell is written with ``table_set_cell`` as its text plus one letter, then as the original
+text; the document is compared, and both writes are undone. A printed line per write
 says ``same``, ``hidden`` (only properties no reader can see changed), ``refused`` with the tool's
-code, ``FAILED`` with an error the tool did not plan for, or ``VISIBLE`` with what changed. The
-test fails on those last two. The files stay out of the repository: see
-docs/tests/word-files-round-trip.md.
+code, ``FAILED`` with an error the tool did not plan for, ``known`` with a recorded difference, or
+``VISIBLE`` with what changed. The test fails on ``VISIBLE`` and ``FAILED``. The files stay out of the
+repository: see docs/tests/word-files-round-trip.md.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from plugin.framework.uno_context import supports_service, uno_same
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
-from tests.writer.doc_builders import body_elements
+from tests.writer.doc_builders import body_elements, body_texts, load_word_docx, word_run
 from tests.writer.roundtrip import (
     SnapshotParts,
     _field_services,
@@ -63,6 +63,12 @@ from tests.writer.test_corpus_uno import _opened, _tool
 _PARAGRAPHS_PER_FILE = 8
 _CELLS_PER_FILE = 60
 _CELLS_PER_COMPARE = 15
+_CELL_EXTRA_LETTER = "x"
+# Adding a letter to a cell whose last run is one character writes that character at the
+# paragraph end, where it takes Word's paragraph-mark look (w:pPr/w:rPr). Writing the
+# original back leaves that look. The compare still runs; a match after dropping that
+# last character from both snapshots is reported as known and does not fail the suite.
+_KNOWN_CELL_LAST_CHAR = "the last run was one character and only that character's look changed"
 _PAGE_NUMBER_SIGN = "#"
 _HTML_TAG = re.compile(r"<[^>]+>")
 _HTML_OBJECT = re.compile(r"<(img|table|span)\b", re.I)
@@ -325,10 +331,10 @@ def _mask_xtext_page_numbers(text_obj: Any) -> tuple[str, bool]:
 def _store_masked_region_text(text: Any, elements: list[dict[str, Any]]) -> None:
     """Write each live paragraph's text, with page numbers as ``#``, into the snapshot.
 
-    The snapshot records a content control as one run with empty text, so offsets counted
-    from those runs miss the words inside the control. ``iter_portions`` looks inside
-    content controls, so the live paragraph owns the masked text. ``body_elements`` is the
-    same walk the snapshot uses, so the order matches.
+    In-content metadata and metadata fields record no inner words, while ``iter_portions``
+    looks inside them, so offsets counted from snapshot runs miss those words. The live
+    paragraph owns the masked text. ``body_elements`` is the same walk the snapshot uses,
+    so the order matches.
     """
     for item, live in zip(elements, body_elements(text)):
         if "table" in item:
@@ -411,12 +417,102 @@ def _compared(snap: dict[str, Any]) -> Any:
     return _without_theme_links(visible(_stable_snapshot(snap)))
 
 
-def _outcome(before: dict[str, Any], doc: Any, wrote: dict[str, Any]) -> tuple[str, str]:
+def _drop_last_char_of_compared_run(para: dict[str, Any]) -> None:
+    """Drop the last character of *para*'s last compared text run, or the run if it was one character."""
+    runs = para["runs"]
+    if not runs or runs[-1][0] != "text":
+        return
+    *rest, last = runs
+    short = last[2][:-1]
+    para["runs"] = [*rest, [*last[:2], short]] if short else rest
+
+
+def _drop_last_one_char_runs_in_cell(before_raw: list[dict[str, Any]], *snaps: list[Any]) -> bool:
+    """Drop last characters in compared paragraphs of one cell whose last raw text run is one character.
+
+    Nested tables recurse. Returns False when a compared tree no longer lines up, so the
+    original differences stay ``VISIBLE``.
+    """
+    if any(len(snap) != len(before_raw) for snap in snaps):
+        return False
+    aligned = True
+    for idx, item in enumerate(before_raw):
+        compared_items = [snap[idx] for snap in snaps]
+        if "table" in item:
+            if not _drop_last_one_char_runs_in_table(item, *compared_items):
+                aligned = False
+            continue
+        raw_text = [run[2] for run in item["runs"] if run[0] == "text" and run[2]]
+        if raw_text and len(raw_text[-1]) == 1:
+            for other in compared_items:
+                if "runs" not in other:
+                    return False
+                _drop_last_char_of_compared_run(other)
+    return aligned
+
+
+def _drop_last_one_char_runs_in_table(before_table: dict[str, Any], *compared_tables: Any) -> bool:
+    """Walk a raw table and the matching compared tables, dropping last characters inside cells.
+
+    Compared tables have no ``table`` key, so the raw table owns the walk.
+    """
+    if any("cells" not in other or len(other["cells"]) != len(before_table["cells"]) for other in compared_tables):
+        return False
+    aligned = True
+    for cell_idx, cell in enumerate(before_table["cells"]):
+        inners = [other["cells"][cell_idx][2] for other in compared_tables]
+        if not _drop_last_one_char_runs_in_cell(cell[3], *inners):
+            aligned = False
+    return aligned
+
+
+def _drop_last_one_char_cell_runs(before_body: list[dict[str, Any]], *compared_bodies: list[Any]) -> bool:
+    """Drop last characters only in table cells; body paragraphs keep their last character."""
+    if any(len(body) != len(before_body) for body in compared_bodies):
+        return False
+    aligned = True
+    for idx, item in enumerate(before_body):
+        if "table" not in item:
+            continue
+        if not _drop_last_one_char_runs_in_table(item, *[body[idx] for body in compared_bodies]):
+            aligned = False
+    return aligned
+
+
+def _only_cell_last_char_look_changed(
+    before: dict[str, Any], compared_before: Any, compared_after: Any
+) -> bool:
+    """True when nothing differs after dropping each one-character last cell run from both compared snapshots."""
+    left = copy.deepcopy(compared_before)
+    right = copy.deepcopy(compared_after)
+    if not _drop_last_one_char_cell_runs(before["body"], left["body"], right["body"]):
+        return False
+    return not differences(left, right)
+
+
+def _printed_differences(seen: list[str], wrote: dict[str, Any]) -> str:
+    """Join *seen* for the printed line, and keep a refusal or error code when the write was not ok."""
+    detail = "; ".join(seen)[:600]
+    if wrote.get("status") != "ok":
+        code = wrote.get("code") or wrote.get("message")
+        if code:
+            detail = "; ".join(part for part in (detail, str(code)) if part)
+    return detail
+
+
+def _outcome(
+    before: dict[str, Any], doc: Any, wrote: dict[str, Any], *, cell_write: bool = False
+) -> tuple[str, str]:
     _refresh_fields_and_layout(doc)
     after = _snapshot(doc)
-    seen = differences(_compared(before), _compared(after))
+    compared_before = _compared(before)
+    compared_after = _compared(after)
+    seen = differences(compared_before, compared_after)
     if seen:
-        return "VISIBLE", "; ".join(seen)[:600]
+        # Classify on the full snapshots; only the printed line is shortened.
+        if cell_write and _only_cell_last_char_look_changed(before, compared_before, compared_after):
+            return "known", "; ".join((_KNOWN_CELL_LAST_CHAR, "; ".join(seen)[:600]))
+        return "VISIBLE", _printed_differences(seen, wrote)
     if wrote.get("code") == "TOOL_EXECUTION_ERROR":
         return "FAILED", str(wrote.get("message"))
     if wrote.get("status") != "ok":
@@ -447,12 +543,12 @@ def _restored(before: dict[str, Any], doc: Any) -> tuple[bool, str]:
 
 
 def _write_then_undo(
-    doc: Any, before: dict[str, Any], write: Callable[[], dict[str, Any]]
+    doc: Any, before: dict[str, Any], write: Callable[[], dict[str, Any]], *, cell_write: bool = False
 ) -> tuple[str, str, bool]:
     """Write, judge the document, undo, and say whether the document came back."""
     undo_at = _undo_count(doc)
     wrote = write()
-    outcome, detail = _outcome(before, doc, wrote)
+    outcome, detail = _outcome(before, doc, wrote, cell_write=cell_write)
     _undo_back(doc, undo_at)
     restored, undo_detail = _restored(before, doc)
     if not restored:
@@ -521,10 +617,18 @@ def _check_regions(ctx: Any, path: Path, regions: list[tuple[str, str]]) -> Iter
                 doc = None
 
 
+def _write_cell_for_real(ctx: Any, doc: Any, name: str, cell: str, text: str) -> list[dict[str, Any]]:
+    """Write *text* plus one letter, then *text*, so ``table_set_cell`` cannot skip the cell."""
+    return [
+        _tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text + _CELL_EXTRA_LETTER),
+        _tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text),
+    ]
+
+
 def _write_cell_batch(ctx: Any, doc: Any, batch: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
     written: list[dict[str, Any]] = []
     for name, cell, text in batch:
-        written.append(_tool(ctx, doc, "table_set_cell", name=name, cell=cell, text=text))
+        written.extend(_write_cell_for_real(ctx, doc, name, cell, text))
     return written
 
 
@@ -547,6 +651,7 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 doc,
                 before,
                 lambda batch=batch: _batch_wrote(_write_cell_batch(ctx, doc, batch)),
+                cell_write=True,
             )
             if outcome == "same":
                 for name, cell, _text in batch:
@@ -564,9 +669,10 @@ def _check_cells(ctx: Any, path: Path, cells: list[tuple[str, str, str]]) -> Ite
                 one, one_detail, _one_restored = _write_then_undo(
                     doc,
                     before,
-                    lambda name=name, cell=cell, text=text: _tool(
-                        ctx, doc, "table_set_cell", name=name, cell=cell, text=text
+                    lambda name=name, cell=cell, text=text: _batch_wrote(
+                        _write_cell_for_real(ctx, doc, name, cell, text)
                     ),
+                    cell_write=True,
                 )
                 yield f"{name} {cell}", one, one_detail
                 alone.add(one)
@@ -699,6 +805,56 @@ def test_header_page_number_is_masked_uno(ctx: Any) -> None:
         assert compared_after["shapes"] == compared_before["shapes"]
         assert compared_after["frames"] == compared_before["frames"]
         assert compared_after["page_regions"] == compared_before["page_regions"]
+
+
+@native_test
+def test_table_cell_letter_then_original_uno(ctx: Any) -> None:
+    """Writing a letter and then the original leaves plain, line-break and two-paragraph cells; a one-character last run that takes the paragraph mark's look is known."""
+    mark = "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"
+    wdoc = load_word_docx(
+        ctx,
+        [[
+            word_run("Hello"),
+            word_run("Cover") + "<w:r><w:br/></w:r>" + word_run("Page"),
+            word_run("one") + "</w:p><w:p>" + word_run("two"),
+            mark + word_run("Filled", "<w:b/>") + word_run("4"),
+            mark + word_run("A"),
+            word_run("Filled", "<w:b/>") + word_run("4"),
+        ]],
+    )
+    try:
+        wdoc.setPropertyValue("RecordChanges", False)
+        table = wdoc.getTextTables().getByIndex(0)
+        name = table.getName()
+        listed = _tool(ctx, wdoc, "table_get_cells", name=name)
+        assert listed.get("status") == "ok", listed
+        before = _snapshot(wdoc)
+        expect = {
+            "A1": ("same", ["Hello"]),
+            "B1": ("same", ["Cover\nPage"]),
+            "C1": ("same", ["one", "two"]),
+            "D1": ("known", ["Filled4"]),
+            "E1": ("known", ["A"]),
+            "F1": ("same", ["Filled4"]),
+        }
+        for cell_name, text in listed["cells"].items():
+            cell = table.getCellByName(cell_name)
+            undo_at = _undo_count(wdoc)
+            plus = _tool(ctx, wdoc, "table_set_cell", name=name, cell=cell_name, text=text + _CELL_EXTRA_LETTER)
+            assert plus.get("status") == "ok", plus
+            # The extra letter has to land; otherwise the original write is the old early return.
+            assert cell.getString().endswith(_CELL_EXTRA_LETTER), cell.getString()
+            orig = _tool(ctx, wdoc, "table_set_cell", name=name, cell=cell_name, text=text)
+            outcome, detail = _outcome(before, wdoc, orig, cell_write=True)
+            want, paras = expect[cell_name]
+            assert outcome == want, (cell_name, outcome, detail)
+            assert body_texts(cell) == paras, (cell_name, body_texts(cell))
+            _undo_back(wdoc, undo_at)
+            restored, undo_detail = _restored(before, wdoc)
+            assert restored, undo_detail
+            before = _snapshot(wdoc)
+    finally:
+        TestingFactory.close_doc(wdoc)
 
 
 @native_test(timeout=7200)

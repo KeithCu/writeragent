@@ -298,7 +298,7 @@ def _pipe_reader_loop(stdin: IO[bytes]) -> None:
             kind = message_type(msg)
             # Queue for poll_messages. Do not call evaluate_js here: this thread
             # is the stdin reader, and evaluate_js deadlocks GTK / WebView2.
-            # scripts_manager.js already feeds poll_messages into
+            # editor_shell.js feeds polled messages into
             # handleScriptsManagerMessage, so a direct call also applied load twice.
             if kind == "flush":
                 # Reply on this pipe so flushed sits behind every message the

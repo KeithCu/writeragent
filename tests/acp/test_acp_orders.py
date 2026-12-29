@@ -81,13 +81,13 @@ def test_same_seed_gives_identical_trace() -> None:
 def test_planted_cancel_wire_skips_session_cancel() -> None:
     with planted(ACPBackend, "_cancel_wire", 'conn.send_notification("session/cancel", {"sessionId": session_id})', "pass"):
         with pytest.raises(OrderFailure, match="session/cancel"):
-            _run_scenario("faults", (5, 8))
+            _run_scenario("faults", (11, 20))
 
 
 def test_planted_submit_approval_always_allows() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, True)"):
         with pytest.raises(OrderFailure, match="allowed without a Yes"):
-            _run_scenario("calm", (1, 4))
+            _run_scenario("calm", (9, 11))
 
 
 def test_planted_cancel_pending_permissions_sends_nothing() -> None:
@@ -105,7 +105,7 @@ def test_planted_cancel_grace_skips_kill() -> None:
 def test_planted_ensure_connection_keeps_dead_agent() -> None:
     with planted(ACPBackend, "_ensure_connection", "if existing is not None and existing.is_healthy and self._ready:", "if existing is not None and self._ready:"):
         with pytest.raises(OrderFailure, match="missing its answer"):
-            _run_scenario("calm", (4, 5))
+            _run_scenario("calm", (3, 12))
 
 
 def test_planted_ensure_session_ignores_address() -> None:
@@ -155,7 +155,7 @@ def test_planted_dispatch_skips_unknown_request_answer() -> None:
         "pass",
     ):
         with pytest.raises(OrderFailure, match="got 0 answers"):
-            _run_scenario("faults", (2, 7))
+            _run_scenario("faults", (3, 10))
 
 
 def test_planted_refusal_shown_as_success() -> None:
@@ -166,7 +166,7 @@ def test_planted_refusal_shown_as_success() -> None:
         "queue.put((StreamQueueKind.STREAM_DONE, None))",
     ):
         with pytest.raises(OrderFailure, match="shows no error"):
-            _run_scenario("faults", (2, 20))
+            _run_scenario("faults", (7, 22))
 
 
 def test_planted_chunks_stored_twice() -> None:
@@ -193,10 +193,9 @@ def test_planted_yes_becomes_reject() -> None:
 
 
 def test_planted_yes_becomes_cancelled() -> None:
-    # In these seeds the first boxed permission that shows the fault belongs to a later handshake.
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=cancelled_permission()"):
         with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
-            _run_scenario("faults", (135, 187))
+            _run_scenario("faults", (10, 17))
 
 
 def test_reply_marks_the_prompt_that_owns_the_request() -> None:
@@ -290,7 +289,7 @@ def test_planted_silence_counted_during_box() -> None:
         "                if True:\n                    return False",
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
-            _run_scenario("away", (2, 87))
+            _run_scenario("away", (1, 19))
 
 
 def test_planted_thought_stored_as_answer() -> None:

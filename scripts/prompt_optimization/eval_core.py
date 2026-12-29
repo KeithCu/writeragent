@@ -422,8 +422,9 @@ def run_eval_on_examples_llm(
         task_id = getattr(ex, "task_id", "") or f"example_{i}"
         rounds = max_tool_rounds
         if task_id == "python_shapes_flag":
-            # Headed eval-2 uses 50 for this Ask. Do not change the chat default.
-            rounds = max(int(max_tool_rounds), 50)
+            from flag_eval import FLAG_MAX_TOOL_ROUNDS
+
+            rounds = max(int(max_tool_rounds), FLAG_MAX_TOOL_ROUNDS)
         category = getattr(ex, "category", "structural")
         doc = getattr(ex, "document_content", "")
         question = getattr(ex, "user_question", "")

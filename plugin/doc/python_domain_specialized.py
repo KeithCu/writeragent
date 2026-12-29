@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 from typing import Any, ClassVar
 
-from plugin.chatbot.smol_agent import InnerCallRecorder, run_inner_tool_agent
+from plugin.chatbot.smol_agent import InnerCallRecorder, run_inner_tool_agent, unwrap_failed_final_request
 from plugin.doc.document_research import filter_document_research_discovery_tools
 from plugin.doc.peer_message import filter_peer_tools_for_specialized
 from plugin.doc.specialized_catalog import (
@@ -272,16 +272,18 @@ def run_inner_domain_tool_agent(parent_ctx: ToolContext, domains: list[str], tas
         if sc:
             sc(f"Domain tool: {step.name}...")
 
-    final_ans = run_inner_tool_agent(
-        inner_ctx,
-        smol_tools,
-        instructions=instructions,
-        examples_key=examples_key,
-        final_answer_tool_name=FINISH_TOOL_NAME,
-        task=task,
-        stop_message=_DOMAIN_STOPPED_MSG,
-        error_prefix="Domain tool agent failed",
-        tool_call_handler=tool_call_handler,
+    final_ans = unwrap_failed_final_request(
+        run_inner_tool_agent(
+            inner_ctx,
+            smol_tools,
+            instructions=instructions,
+            examples_key=examples_key,
+            final_answer_tool_name=FINISH_TOOL_NAME,
+            task=task,
+            stop_message=_DOMAIN_STOPPED_MSG,
+            error_prefix="Domain tool agent failed",
+            tool_call_handler=tool_call_handler,
+        )
     )
     return normalize_inner_result(final_ans, domains, inner_calls)
 

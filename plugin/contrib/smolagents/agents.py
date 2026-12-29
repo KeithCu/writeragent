@@ -101,6 +101,9 @@ from .utils import (
 
 logger = getLogger(__name__)
 
+# WriterAgent: SmolAgentExecutor treats wrap-up text that starts with this as a failed last request.
+FAILED_FINAL_REQUEST_PREFIX = "Error in generating final LLM output:"
+
 
 def _render_toolcalling_system_prompt(
     template_str: str,
@@ -850,7 +853,7 @@ You have been provided with these additional arguments, that you can access dire
             # WriterAgent: A list of content parts would be shown as a Python list in the sidebar.
             return ChatMessage(
                 role=MessageRole.ASSISTANT,
-                content=f"Error in generating final LLM output: {e}",
+                content=f"{FAILED_FINAL_REQUEST_PREFIX} {e}",
             )
 
     def __call__(self, task: str, **kwargs):

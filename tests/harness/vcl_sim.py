@@ -144,14 +144,16 @@ class FakeVclLoop:
         return box.get("value")
 
 
-class _FakeServiceManager:
+class FakeServiceManager:
     """Fake UNO ServiceManager returning the pretend AsyncCallback service."""
 
-    def __init__(self, vcl: FakeVclLoop) -> None:
+    def __init__(self, vcl: Any, *, expected_ctx: Any = None) -> None:
         self._vcl = vcl
+        self._expected_ctx = expected_ctx
 
     def createInstanceWithContext(self, name: str, ctx: Any) -> Any:
-        del ctx
+        if self._expected_ctx is not None:
+            assert ctx is self._expected_ctx, "unexpected component context"
         if name == "com.sun.star.awt.AsyncCallback":
             return self._vcl
         if name == "com.sun.star.awt.Toolkit":
@@ -171,9 +173,9 @@ class FakeContext:
     """Component context whose ServiceManager is the pretend VCL host."""
 
     def __init__(self, vcl: FakeVclLoop) -> None:
-        self.ServiceManager = _FakeServiceManager(vcl)
+        self.ServiceManager = FakeServiceManager(vcl)
 
-    def getServiceManager(self) -> _FakeServiceManager:
+    def getServiceManager(self) -> FakeServiceManager:
         return self.ServiceManager
 
     def getValueByName(self, name: str) -> None:

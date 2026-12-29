@@ -12,12 +12,13 @@ import weakref
 
 from plugin.framework.errors import best_effort
 from plugin.framework.queue_executor import main
-from plugin.framework.stream_batch import DeadlineThread
+from plugin.framework.deadline_thread import DeadlineThread
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
 from plugin.framework.uno_context import get_runtime_uid
 from plugin.scripting.session_manager import calc_workbook_base_session_id
 
 if TYPE_CHECKING:
+    from plugin.calc.python.deferred_results import DeferredResult
     from plugin.calc.python.spill import SpillRecord
 
 log = logging.getLogger(__name__)
@@ -124,9 +125,10 @@ class WorkbookState:
     _dirty_spill_doc: Any = field(default=None, repr=False)
     prior_keys: set[str] = field(default_factory=set)
     # Pending spill generations keyed by (sheet, row, col) so an already-posted write
-    # cannot overwrite a newer result; off-main codes track pending posts before locate.
+    # cannot overwrite a newer result.
     pending_spills: dict[tuple[str, int, int], int] = field(default_factory=dict)
-    pending_off_main_codes: set[str] = field(default_factory=set)
+    # Results of =PY() calls whose cell is not known yet, by code; UI thread only.
+    deferred_results: dict[str, list["DeferredResult"]] = field(default_factory=dict)
     _spill_seq: int = 0
     # The document's settings block for =PY() calls (plugin.calc.python.doc_settings), read once;
     # None until then.
@@ -174,17 +176,13 @@ class WorkbookState:
         with _LOCK:
             return reg_key in self.pending_spills
 
-    def mark_off_main_spill(self, code: str) -> None:
-        with _LOCK:
-            self.pending_off_main_codes.add(code)
-
-    def clear_off_main_spill(self, code: str) -> None:
-        with _LOCK:
-            self.pending_off_main_codes.discard(code)
+    def may_have_spill(self, code: str) -> bool:
+        """True when a cell with *code* may have spilled values beside it, a write is still queued, or the registry is not loaded yet."""
+        return not self.loaded or bool(self.pending_spills) or any(r.code == code and r.rows * r.cols > 1 for r in self.spills.values())
 
     def has_spill_activity(self) -> bool:
         with _LOCK:
-            return bool(self.spills or self.pending_spills or self.pending_off_main_codes)
+            return bool(self.spills or self.pending_spills)
 
     def scheduled_key_matches(self, scheduled: str) -> bool:
         """True when *scheduled* is this workbook's current or superseded lifecycle id."""
@@ -207,10 +205,10 @@ class WorkbookState:
         self.used_ends.clear()
         self.listeners.clear()
         self._dirty_spill_doc = None
+        self.deferred_results.clear()
         self.debounce.cancel_all()
         with _LOCK:
             self.pending_spills.clear()
-            self.pending_off_main_codes.clear()
         self.loaded = False
 
     @classmethod

@@ -7,6 +7,7 @@
 
     python scripts/lo_kill.py --profile DIR   # only soffice/oosplash with -env:UserInstallation=<DIR url>
     python scripts/lo_kill.py --all           # every LibreOffice process
+    python scripts/lo_kill.py --running       # exit 0 if any LibreOffice process is running, 1 otherwise
 
 ``--profile`` matches the exact ``-env:UserInstallation=`` argument, so an office the
 user has open on their own profile is never touched. Standard library only: ``ps`` on
@@ -146,7 +147,10 @@ def main(argv: list[str]) -> int:
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--profile", help="profile dir passed to soffice as -env:UserInstallation")
     which.add_argument("--all", action="store_true", help="every LibreOffice process, whatever its profile")
+    which.add_argument("--running", action="store_true", help="exit 0 if any LibreOffice process is running, 1 otherwise")
     args = parser.parse_args(argv)
+    if args.running:
+        return 0 if office_pids(None) else 1
     pids = office_pids(None if args.all else profile_url(args.profile))
     try:
         kill(pids)

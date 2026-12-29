@@ -1191,11 +1191,11 @@ class _DocumentProxy:
         return _result(call_host_tool("document_set_properties", title=title, subject=subject, author=author, description=description, keywords=keywords, user_defined=user_defined, remove_user_defined=remove_user_defined))
 
     def undo(self, *, steps: int | None = None, user_asked: bool | None = None) -> _Item:
-        """Undo the last change(s) you made in the document (all document types). Only your own edits are undone; if the user changed the document afterwards, nothing is undone unless user_asked is true. Result reports undone plus can_undo/can_redo.
+        """Undo the last change(s) you made in the document (all document types). By default only your own edits are undone; if the user changed the document afterwards, nothing is undone. Result reports undone plus can_undo/can_redo.
 
         Args:
             steps (optional): Number of steps to undo (default: 1).
-            user_asked (optional): Set to true only when the user asked to undo their own change.
+            user_asked (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
         """
         return _result(call_host_tool("document_undo", steps=steps, user_asked=user_asked))
 
@@ -1564,7 +1564,7 @@ class _ImageProxy:
         """
         return _result(call_host_tool("image_get_info", name=name, sheet_index=sheet_index))
 
-    def insert(self, path: str, *, locator: str | None = None, paragraph: int | None = None, page: int | None = None, x_mm: float | None = None, y_mm: float | None = None, width_mm: float | None = None, height_mm: float | None = None, target: str = 'body', style: str = 'Standard', auto_height: bool = True) -> _Item:
+    def insert(self, path: str, *, locator: str | None = None, paragraph: int | None = None, page: int | None = None, x_mm: float | None = None, y_mm: float | None = None, width_mm: float | None = None, height_mm: float | None = None, target: str = 'body', style: str | None = None, auto_height: bool = True) -> _Item:
         """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs the header (or footer) on and first_is_shared=false set together via the page domain first so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the insert is refused. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
 
         Args:
@@ -1577,7 +1577,7 @@ class _ImageProxy:
             width_mm (optional): Width in millimetres (must be positive; omitted derives from aspect ratio).
             height_mm (optional): Height in millimetres (must be positive; omitted derives from aspect ratio).
             target (optional): Writer insertion target. header/footer write the shared page-style region. header_first/footer_first write the first-page letterhead (set the header or footer on and first_is_shared=false together via the page domain first, or the insert is refused). One of: body, header, footer, header_first, footer_first.
-            style (optional): Page style for header/footer target.
+            style (optional): Page style for header/footer target. Omit to use Standard when a page uses it, otherwise the style of the first page.
             auto_height (optional): When target is a header/footer region, grow the region with the image so a taller logo does not overlap the body. Set false to keep a fixed header/footer height.
         """
         return _result(call_host_tool("image_insert", path=path, locator=locator, paragraph=paragraph, page=page, x_mm=x_mm, y_mm=y_mm, width_mm=width_mm, height_mm=height_mm, target=target, style=style, auto_height=auto_height))
@@ -2390,7 +2390,7 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_align", page=page, indices=indices, alignment=alignment))
 
-    def connect(self, start: int | str, end: int | str, *, page: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None) -> _Item:
+    def connect(self, start: int | str, end: int | str, *, page: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None, start_side: str | None = None, end_side: str | None = None, LineStyle: str | None = None) -> _Item:
         """Connect two shapes on the same page with a connector. Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
@@ -2401,8 +2401,11 @@ class _ShapeProxy:
             line_width (optional): Line width, 1/100 mm.
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.
+            start_side (optional): StartGluePointIndex side. Omit to auto-route. One of: top, right, bottom, left.
+            end_side (optional): EndGluePointIndex side. Omit to auto-route. One of: top, right, bottom, left.
+            LineStyle (optional): Connector LineStyle. One of: SOLID, DASH.
         """
-        return _result(call_host_tool("shape_connect", start=start, end=end, page=page, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end))
+        return _result(call_host_tool("shape_connect", start=start, end=end, page=page, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end, start_side=start_side, end_side=end_side, LineStyle=LineStyle))
 
     def count(self, *, page: int | None = None, match: str | None = None) -> _Item:
         """Without match, top-level shapes (a group counts once); with match, every shape at any depth whose Name fits the pattern.
@@ -3201,7 +3204,7 @@ class _WriterProxy:
             max_chars (optional): Maximum characters of exported HTML to return (approximate: the truncation marker adds about 20 characters).
             start (optional): Plain-text start offset (0-based, Unicode code points), same coordinate space as document_length. Required for scope 'range'; must be less than end.
             end (optional): Plain-text end offset (exclusive, Unicode code points), same coordinate space as document_length. Required for scope 'range'.
-            include_images (optional): Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id="Name"><img src=""/></...>); keep that wrapper in apply_content content to keep the picture there, drop it to delete the picture.
+            include_images (optional): Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id="Name"><img src=""/></...>); keep that wrapper in apply_content content to keep the picture there. To delete a picture use image_delete (images domain); leaving the wrapper out does not reliably remove it (a floating picture usually stays when its paragraph is rewritten).
         """
         return _result(call_host_tool("get_content", scope=scope, max_chars=max_chars, start=start, end=end, include_images=include_images))
 

@@ -6,8 +6,12 @@
 
 from __future__ import annotations
 
+import decimal
 import io
+import json
+import os
 import pathlib
+import subprocess
 import sys
 import threading
 from datetime import date, datetime, time, timedelta
@@ -2721,3 +2725,464 @@ def test_file_grant_follows_a_copied_context_into_a_thread(tmp_path: pathlib.Pat
     res = sandbox_run(code, sandbox_policy={"files": True})
     assert res["status"] == "ok", res
     assert res["result"] == "data"
+
+
+def test_isolated_cells_do_not_share_pandas_options_or_matplotlib_rcparams(
+    fresh_sandbox_sessions,
+) -> None:
+    """A later isolated cell must not inherit pandas options or rcParams from an earlier one."""
+    pytest.importorskip("pandas")
+    pytest.importorskip("matplotlib")
+
+    default_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert default_rows["status"] == "ok", default_rows
+    changed_rows = sandbox_run("pd.set_option('display.max_rows', 7)\nresult = pd.get_option('display.max_rows')")
+    assert changed_rows["status"] == "ok", changed_rows
+    assert changed_rows["result"] == 7
+    next_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert next_rows["status"] == "ok", next_rows
+    assert next_rows["result"] == default_rows["result"]
+
+    default_font = sandbox_run("result = float(plt.rcParams['font.size'])")
+    assert default_font["status"] == "ok", default_font
+    changed_font = sandbox_run("plt.rcParams['font.size'] = 33\nresult = float(plt.rcParams['font.size'])")
+    assert changed_font["status"] == "ok", changed_font
+    assert changed_font["result"] == 33.0
+    next_font = sandbox_run("result = float(plt.rcParams['font.size'])")
+    assert next_font["status"] == "ok", next_font
+    assert next_font["result"] == default_font["result"]
+
+
+def test_failed_isolated_cell_restores_pandas_options(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("pandas")
+    default_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert default_rows["status"] == "ok", default_rows
+    failed = sandbox_run("pd.set_option('display.max_rows', 7)\nraise ValueError('boom')")
+    assert failed["status"] == "error", failed
+    next_rows = sandbox_run("result = pd.get_option('display.max_rows')")
+    assert next_rows["status"] == "ok", next_rows
+    assert next_rows["result"] == default_rows["result"]
+
+
+def test_shared_session_keeps_pandas_options_and_matplotlib_rcparams(fresh_sandbox_sessions) -> None:
+    pd = pytest.importorskip("pandas")
+    mpl = pytest.importorskip("matplotlib")
+    saved_rows = pd.get_option("display.max_rows")
+    saved_font = mpl.rcParams["font.size"]
+    sid = "calc:shared-library-settings"
+    try:
+        sandbox_run("pd.set_option('display.max_rows', 9)\nplt.rcParams['font.size'] = 21", session_id=sid)
+        kept = sandbox_run(
+            "result = (pd.get_option('display.max_rows'), float(plt.rcParams['font.size']))",
+            session_id=sid,
+        )
+        assert kept["status"] == "ok", kept
+        assert kept["result"] == [9, 21.0]
+    finally:
+        pd.set_option("display.max_rows", saved_rows)
+        mpl.rcParams["font.size"] = saved_font
+
+
+def test_isolated_init_pandas_options_survive_the_next_cell(fresh_sandbox_sessions) -> None:
+    """Init settings are the isolated baseline; a cell that changes them must not leak."""
+    pytest.importorskip("pandas")
+    init_sid = "isolated:library-options:init"
+    init_code = "pd.set_option('display.max_rows', 5)"
+    kwargs = {
+        "session_id": None,
+        "init_script": init_code,
+        "init_session_id": init_sid,
+        "init_script_hash": "library-options",
+    }
+    first = sandbox_run("result = pd.get_option('display.max_rows')", **kwargs)
+    assert first["status"] == "ok", first
+    assert first["result"] == 5
+    sandbox_run("pd.set_option('display.max_rows', 11)", **kwargs)
+    second = sandbox_run("result = pd.get_option('display.max_rows')", **kwargs)
+    assert second["status"] == "ok", second
+    assert second["result"] == 5
+
+
+_FRESH_SANDBOX_PRELUDE = """
+import json
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.script_runner import RUNNER
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+def run(code):
+    reply = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=10))
+    assert not RUNNER.drain()
+    return reply
+"""
+
+
+def _run_fresh_sandbox_script(script: str, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run isolated cells in a new interpreter so first-import restore is visible."""
+    root = str(pathlib.Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.run(
+        [sys.executable, "-c", _FRESH_SANDBOX_PRELUDE + script],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_isolated_first_pandas_import_without_matplotlib_restores_options() -> None:
+    """The first isolated cell that imports pandas must succeed when matplotlib is missing."""
+    pytest.importorskip("pandas")
+    out = _run_fresh_sandbox_script(
+        """
+import sys
+
+class _BlockMatplotlib:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "matplotlib" or fullname.startswith("matplotlib."):
+            raise ModuleNotFoundError("No module named 'matplotlib'")
+        return None
+
+sys.meta_path.insert(0, _BlockMatplotlib())
+first = run("import pandas as pd\\ndefault = pd.get_option('display.max_rows')\\npd.set_option('display.max_rows', 7)\\nresult = (default, pd.get_option('display.max_rows'))")
+second = run("import pandas as pd\\nresult = pd.get_option('display.max_rows')")
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"][1] == 7
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == out["first"]["result"][0]
+
+
+def test_timeout_during_matplotlib_import_keeps_the_timeout_reply() -> None:
+    """A fallback-thread timeout during import matplotlib must still return EXECUTION_TIMEOUT."""
+    pytest.importorskip("matplotlib")
+    out = _run_fresh_sandbox_script(
+        """
+import sys
+import threading
+import time
+
+box = {}
+
+def cells():
+    try:
+        # The first cell on a worker can spend the 1 s limit before the script starts.
+        warm = run_sandboxed_code(SandboxRequest(code="result = 0", timeout_sec=10))
+        assert not RUNNER.drain()
+        box["warm"] = warm
+
+        class Slow:
+            def find_spec(self, name, path=None, target=None):
+                if name == "matplotlib.rcsetup":
+                    time.sleep(2.5)
+                return None
+
+        sys.meta_path.insert(0, Slow())
+        timed = run_sandboxed_code(SandboxRequest(code="import matplotlib", timeout_sec=1))
+        box["timed"] = timed
+        box["drained"] = RUNNER.drain()
+        box["next"] = run_sandboxed_code(SandboxRequest(code="result = 1", timeout_sec=10))
+        assert not RUNNER.drain()
+    except BaseException as exc:
+        box["error"] = repr(exc)
+
+thread = threading.Thread(target=cells)
+thread.start()
+thread.join()
+print(json.dumps(box))
+"""
+    )
+    assert "error" not in out, out
+    assert out["warm"]["status"] == "ok", out["warm"]
+    assert out["timed"]["code"] == "EXECUTION_TIMEOUT", out["timed"]
+    assert out["drained"] is False
+    assert out["next"]["status"] == "ok", out["next"]
+
+
+def test_first_pandas_and_pyplot_cell_keeps_matplotlib_date_converter() -> None:
+    """Resetting pandas after the first pandas+pyplot cell must leave matplotlib's date converter."""
+    pytest.importorskip("pandas")
+    pytest.importorskip("matplotlib")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import pandas as pd\\nimport matplotlib.pyplot as plt\\npd.set_option('display.max_rows', 7)\\nresult = 1")
+second = run("import datetime as dt\\nimport matplotlib.pyplot as plt\\nplt.rcParams['date.converter'] = 'concise'\\nfig, ax = plt.subplots()\\nax.plot([dt.datetime(2026, 1, 1), dt.datetime(2026, 6, 1)], [1, 2])\\nfig.canvas.draw()\\nresult = [t.get_text() for t in ax.get_xticklabels()]\\nplt.close('all')")
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert "Feb" in out["second"]["result"]
+
+
+def test_isolated_first_pyplot_import_keeps_matplotlibrc_and_restores_timezone(tmp_path: pathlib.Path) -> None:
+    """A first pyplot import must keep matplotlibrc and undo a timezone change."""
+    pytest.importorskip("matplotlib")
+    rc_path = tmp_path / "matplotlibrc"
+    rc_path.write_text("font.size: 17\n", encoding="utf-8")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import matplotlib.pyplot as plt\\norig = plt.rcParams['timezone']\\nplt.rcParams['timezone'] = 'Asia/Tokyo'\\nresult = orig")
+second = run("import matplotlib.pyplot as plt\\nresult = (float(plt.rcParams['font.size']), plt.rcParams['timezone'])")
+print(json.dumps({"first": first, "second": second}))
+""",
+        extra_env={"MATPLOTLIBRC": str(rc_path)},
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == [17.0, out["first"]["result"]]
+
+
+def test_isolated_raising_ne_option_does_not_break_later_cells(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("pandas")
+    changed = sandbox_run(
+        "class G:\n"
+        "    def __call__(self, x): return 'x'\n"
+        "    def __ne__(self, o): raise ValueError('ne')\n"
+        "pd.set_option('display.float_format', G())\n"
+        "result = 1"
+    )
+    assert changed["status"] == "ok", changed
+    nxt = sandbox_run("result = 2")
+    assert nxt["status"] == "ok", nxt
+    assert nxt["result"] == 2
+    restored = sandbox_run("result = pd.get_option('display.float_format')")
+    assert restored["status"] == "ok", restored
+    assert restored["result"] is None
+
+
+def test_isolated_inplace_font_sans_serif_does_not_leak(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("matplotlib")
+    loaded = sandbox_run("result = len(plt.rcParams)")
+    assert loaded["status"] == "ok", loaded
+    default = sandbox_run("result = list(plt.rcParams['font.sans-serif'][:2])")
+    assert default["status"] == "ok", default
+    changed = sandbox_run("plt.rcParams['font.sans-serif'].insert(0, 'Leaky')\nresult = 1")
+    assert changed["status"] == "ok", changed
+    nxt = sandbox_run("result = list(plt.rcParams['font.sans-serif'][:2])")
+    assert nxt["status"] == "ok", nxt
+    assert nxt["result"] == default["result"]
+    assert "Leaky" not in nxt["result"]
+
+
+_ISOLATED_SETTINGS_CASES = [
+    pytest.param(
+        "import decimal\ndecimal.getcontext().prec = 3\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        "import decimal\nresult = float(decimal.Decimal(200) / decimal.Decimal(3))",
+        66.7,
+        None,
+        id="decimal_context",
+    ),
+    pytest.param(
+        (
+            "import decimal\n"
+            "decimal.DefaultContext.prec = 3\n"
+            "decimal.DefaultContext.traps[decimal.Inexact] = True\n"
+            "result = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]"
+        ),
+        "import decimal\nresult = [decimal.DefaultContext.prec, decimal.DefaultContext.traps[decimal.Inexact]]",
+        [3, True],
+        None,
+        id="decimal_default_context",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.seterr(all='raise')\nresult = np.geterr()",
+        "import numpy as np\nresult = np.geterr()",
+        {"divide": "raise", "over": "raise", "under": "raise", "invalid": "raise"},
+        "numpy",
+        id="numpy_seterr",
+    ),
+    pytest.param(
+        (
+            "import warnings\n"
+            "warnings.simplefilter('error')\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        (
+            "import warnings\n"
+            "try:\n"
+            "    warnings.warn('probe', UserWarning)\n"
+            "    result = 'warned'\n"
+            "except UserWarning:\n"
+            "    result = 'raised'"
+        ),
+        "raised",
+        None,
+        id="warnings_simplefilter",
+    ),
+    pytest.param(
+        "import numpy as np\nnp.set_printoptions(precision=2)\nresult = np.get_printoptions()['precision']",
+        "import numpy as np\nresult = np.get_printoptions()['precision']",
+        2,
+        "numpy",
+        id="numpy_printoptions",
+    ),
+    pytest.param(
+        "import sklearn\nsklearn.set_config(transform_output='pandas')\nresult = sklearn.get_config()['transform_output']",
+        "import sklearn\nresult = sklearn.get_config()['transform_output']",
+        "pandas",
+        "sklearn",
+        id="sklearn_config",
+    ),
+    pytest.param(
+        "import calendar\ncalendar.setfirstweekday(6)\nresult = calendar.firstweekday()",
+        "import calendar\nresult = calendar.firstweekday()",
+        6,
+        None,
+        id="calendar_firstweekday",
+    ),
+]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_isolated_cells_do_not_leak_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    first = sandbox_run(mutate)
+    assert first["status"] == "ok", first
+    assert first["result"] == changed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+@pytest.mark.parametrize("mutate,read,changed,module", _ISOLATED_SETTINGS_CASES)
+def test_failed_isolated_cell_restores_settings(
+    fresh_sandbox_sessions, mutate: str, read: str, changed: Any, module: str | None
+) -> None:
+    if module is not None:
+        pytest.importorskip(module)
+    baseline = sandbox_run(read)
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(mutate + "\nraise ValueError('boom')")
+    assert failed["status"] == "error", failed
+    second = sandbox_run(read)
+    assert second["status"] == "ok", second
+    assert second["result"] == baseline["result"]
+
+
+def test_shared_session_keeps_decimal_precision(fresh_sandbox_sessions) -> None:
+    saved_ctx = decimal.getcontext()
+    saved_copy = saved_ctx.copy()
+    sid = "calc:shared-decimal-precision"
+    try:
+        first = sandbox_run(
+            "import decimal\nctx = decimal.getcontext()\nctx.prec = 10\nresult = ctx.prec",
+            session_id=sid,
+        )
+        assert first["status"] == "ok", first
+        assert first["result"] == 10
+        isolated = sandbox_run("result = 1")
+        assert isolated["status"] == "ok", isolated
+        second = sandbox_run(
+            "import decimal\nctx.prec = 4\nresult = str(decimal.Decimal(1) / decimal.Decimal(3))",
+            session_id=sid,
+        )
+        assert second["status"] == "ok", second
+        assert second["result"] == "0.3333"
+    finally:
+        decimal.setcontext(saved_ctx)
+        saved_ctx.prec = saved_copy.prec
+
+
+def test_failed_isolated_cell_exception_str_does_not_leak_decimal_prec(fresh_sandbox_sessions) -> None:
+    baseline = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert baseline["status"] == "ok", baseline
+    failed = sandbox_run(
+        "import decimal\n"
+        "class Boom(BaseException):\n"
+        "    def __str__(self):\n"
+        "        decimal.getcontext().prec = 3\n"
+        "        return 'boom'\n"
+        "raise Boom()"
+    )
+    assert failed["status"] == "error", failed
+    after = sandbox_run("import decimal\nresult = decimal.getcontext().prec")
+    assert after["status"] == "ok", after
+    assert after["result"] == baseline["result"]
+
+
+def test_isolated_import_installed_warning_filter_persists() -> None:
+    """A warning filter installed when a module is first imported must stay for later isolated cells."""
+    pytest.importorskip("statsmodels")
+    out = _run_fresh_sandbox_script(
+        """
+code = (
+    "import warnings\\n"
+    "import numpy as np\\n"
+    "import statsmodels.api as sm\\n"
+    "rng = np.random.default_rng(0)\\n"
+    "x = sm.add_constant(rng.normal(size=(60, 2)))\\n"
+    "y = (x[:, 1] + rng.normal(size=60) > 0).astype(float)\\n"
+    "with warnings.catch_warnings(record=True) as w:\\n"
+    "    for _i in range(3):\\n"
+    "        sm.Logit(y, x).fit(maxiter=1, disp=0)\\n"
+    "result = [str(i.category.__name__) for i in w]\\n"
+)
+first = run("import warnings\\nwarnings.simplefilter('error')\\n" + code)
+second = run(code)
+probe = run("import warnings\\ntry:\\n    warnings.warn('probe', UserWarning)\\n    result = 'warned'\\nexcept UserWarning:\\n    result = 'raised'")
+print(json.dumps({"first": first, "second": second, "probe": probe}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == ["ConvergenceWarning"] * 3
+    assert out["probe"]["status"] == "ok", out["probe"]
+    assert out["probe"]["result"] == "warned"
+
+
+def test_isolated_first_sklearn_import_preserves_env_defaults() -> None:
+    """First-import sklearn reset must preserve SKLEARN_* environment defaults."""
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import sklearn\\norig = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]\\nsklearn.set_config(working_memory=512, assume_finite=False)\\nresult = orig")
+second = run("import sklearn\\nresult = [sklearn.get_config()['working_memory'], sklearn.get_config()['assume_finite']]")
+print(json.dumps({"first": first, "second": second}))
+""",
+        extra_env={"SKLEARN_WORKING_MEMORY": "256", "SKLEARN_ASSUME_FINITE": "1"},
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"] == [256, True]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == [256, True]
+
+
+def test_isolated_first_numpy_and_sklearn_import_restore_defaults() -> None:
+    """The first isolated cell that imports numpy or sklearn must reset to library defaults."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("sklearn")
+    out = _run_fresh_sandbox_script(
+        """
+np_first = run("import numpy as np\\nnp.seterr(all='raise')\\nnp.set_printoptions(precision=2)\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+np_second = run("import numpy as np\\nresult = (np.geterr()['divide'], np.get_printoptions()['precision'])")
+sk_first = run("import sklearn\\nsklearn.set_config(transform_output='pandas')\\nresult = sklearn.get_config()['transform_output']")
+sk_second = run("import sklearn\\nresult = sklearn.get_config()['transform_output']")
+print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_first, "sk_second": sk_second}))
+"""
+    )
+    assert out["np_first"]["status"] == "ok", out["np_first"]
+    assert out["np_first"]["result"] == ["raise", 2]
+    assert out["np_second"]["status"] == "ok", out["np_second"]
+    assert out["np_second"]["result"] == ["warn", 8]
+    assert out["sk_first"]["status"] == "ok", out["sk_first"]
+    assert out["sk_first"]["result"] == "pandas"
+    assert out["sk_second"]["status"] == "ok", out["sk_second"]
+    assert out["sk_second"]["result"] == "default"

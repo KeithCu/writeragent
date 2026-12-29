@@ -54,7 +54,7 @@ Only cells that convert are written. Formats, colors, widths, names, charts and 
 
 A conversion is one undo step, and one that fails partway is rolled back.
 
-The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and neither updates its spill until you delete the copy. To keep the copy instead, delete the original and clear the old spilled cells on the copy. Copying a sheet by hand does the same.
+The copy also holds the `=PY()` cells the sheet already had. If such a cell spills its result into the cells next to it, there are now two with the same code, and each updates its own spill. Copying a sheet by hand does the same. Two cases cannot pair a cell with its own result: an argument that is not a plain cell, range, or name, and a workbook with Precision as shown. With Precision as shown, two or more cells with the same code get no spill or plot. A cell with such an argument gets none when another cell with the same code has plain arguments, or when another such cell shows the same value. A plot cell then has a note that says why.
 
 ## What converts and what stays
 

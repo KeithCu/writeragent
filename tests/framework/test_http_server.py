@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads, parse_content_length
+from plugin.framework.http_server import DualStackThreadPoolHTTPServer, RequestThreads, parse_content_length
 from tests.harness.strip_bundle import skip_if_release_build
 
 
@@ -270,7 +270,7 @@ def test_request_workers_are_daemon_and_not_on_executor_atexit() -> None:
 
 def test_burst_submit_runs_every_call_until_cap() -> None:
     for _iteration in range(40):
-        pool = _RequestThreads(max_workers=8, thread_name_prefix=f"test_burst_{_iteration}")
+        pool = RequestThreads(max_workers=8, thread_name_prefix=f"test_burst_{_iteration}")
         entered = 0
         lock = threading.Lock()
         hold = threading.Event()
@@ -317,7 +317,7 @@ def test_burst_submit_runs_every_call_until_cap() -> None:
 
 
 def test_serial_submit_reuses_the_idle_thread() -> None:
-    pool = _RequestThreads(max_workers=4, thread_name_prefix="test_serial")
+    pool = RequestThreads(max_workers=4, thread_name_prefix="test_serial")
     try:
         fut1 = pool.submit(lambda: 1)
         assert fut1.result(timeout=2) == 1
@@ -336,7 +336,7 @@ def test_serial_submit_reuses_the_idle_thread() -> None:
 
 
 def test_pool_cap_queues_the_overflow() -> None:
-    pool = _RequestThreads(max_workers=1, thread_name_prefix="test_cap")
+    pool = RequestThreads(max_workers=1, thread_name_prefix="test_cap")
     entered = 0
     lock = threading.Lock()
     hold = threading.Event()
@@ -556,7 +556,7 @@ def test_handle_error_connection_error_does_not_call_super(caplog: pytest.LogCap
 
 
 def test_request_worker_logs_base_exception_and_survives(caplog: pytest.LogCaptureFixture) -> None:
-    pool = _RequestThreads(max_workers=1, thread_name_prefix="test_worker_base_exc")
+    pool = RequestThreads(max_workers=1, thread_name_prefix="test_worker_base_exc")
     try:
         def raise_system_exit() -> None:
             raise SystemExit(42)
@@ -576,7 +576,7 @@ def test_request_worker_logs_base_exception_and_survives(caplog: pytest.LogCaptu
 
 
 def test_worker_start_failure_leaves_queue_empty_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
-    pool = _RequestThreads(max_workers=2, thread_name_prefix="test_start_fail")
+    pool = RequestThreads(max_workers=2, thread_name_prefix="test_start_fail")
     fail = True
     real_start = pool._start_one_locked
 
@@ -604,7 +604,7 @@ def test_worker_start_failure_leaves_queue_empty_and_recovers(monkeypatch: pytes
 
 
 def test_worker_start_failure_with_live_worker_queues_and_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    pool = _RequestThreads(max_workers=2, thread_name_prefix="test_start_fallback")
+    pool = RequestThreads(max_workers=2, thread_name_prefix="test_start_fallback")
     started = threading.Event()
     release = threading.Event()
 

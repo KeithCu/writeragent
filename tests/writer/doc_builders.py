@@ -918,3 +918,48 @@ def load_word_docx(ctx: Any, *tables: list[list[str]]) -> Any:
     finally:
         if os.path.exists(path):
             os.unlink(path)
+
+
+_ITALIC = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
+# com.sun.star.awt.FontUnderline.SINGLE and com.sun.star.style.CaseMap.SMALLCAPS;
+# raw ints keep this module importable under pytest without full UNO stubs.
+_UNDERLINE_SINGLE = 1
+_SMALLCAPS = 4
+
+OWN_LOOK: dict[str, Any] = {
+    "CharFontName": "DejaVu Sans",
+    "CharHeight": 15.0,
+    "CharColor": 0xFF0000,
+    "CharHighlight": 0xFFFF00,
+    "CharCaseMap": _SMALLCAPS,
+    "CharUnderline": _UNDERLINE_SINGLE,
+    "CharPosture": _ITALIC,
+}
+
+
+def apply_own_look(rng: Any) -> None:
+    """Apply ``OWN_LOOK`` direct character formatting to *rng*."""
+    for name, value in OWN_LOOK.items():
+        rng.setPropertyValue(name, value)
+
+
+def word_look(doc: Any, word: str) -> dict[str, Any]:
+    """Read ``OWN_LOOK`` properties plus ``CharWeight`` on the first match of *word*."""
+    rng = find_first(doc, word)
+    assert rng is not None, word
+    return {name: rng.getPropertyValue(name) for name in (*OWN_LOOK, "CharWeight")}
+
+
+def assert_kept_look(look: dict[str, Any], *, bold: bool, label: str) -> None:
+    """Assert that *look* kept every property in ``OWN_LOOK`` and has the expected weight."""
+    assert look["CharFontName"] == "DejaVu Sans", f"{label}: {look}"
+    assert float(look["CharHeight"]) == 15.0, f"{label}: {look}"
+    assert int(look["CharColor"]) == 0xFF0000, f"{label}: {look}"
+    assert int(look["CharHighlight"]) == 0xFFFF00, f"{label}: {look}"
+    assert int(look["CharCaseMap"]) == _SMALLCAPS, f"{label}: {look}"
+    assert int(look["CharUnderline"]) == _UNDERLINE_SINGLE, f"{label}: {look}"
+    assert look["CharPosture"] == _ITALIC, f"{label}: {look}"
+    if bold:
+        assert float(look["CharWeight"]) >= 150.0, f"{label}: {look}"
+    else:
+        assert float(look["CharWeight"]) == 100.0, f"{label}: {look}"

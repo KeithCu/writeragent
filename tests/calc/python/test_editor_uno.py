@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
 from com.sun.star.container import NoSuchElementException
 
 from plugin.testing_runner import native_test
@@ -467,6 +469,54 @@ def test_cell_editor_save_refuses_deleted_copied_sheet(ctx, doc):
     assert refused.get("message") == "This cell was moved or changed since you opened it"
     stored, parts = _parsed_formula(sheets.getByIndex(0).getCellByPosition(0, 0))
     assert parts.code == "result=1", stored
+
+
+def _launched_editor(doc, cell):
+    from plugin.calc.python import editor as ed
+
+    code, parts, code_cell, code_ref = ed.load_python_cell_editor(doc, cell)
+    with patch.object(ed, "launch_monaco_editor") as launch:
+        ed._launch_editor_with_code(
+            MagicMock(), doc, cell, initial_code=code, parsed_parts=parts, exe="python", code_cell=code_cell, code_ref=code_ref
+        )
+    return launch.call_args.kwargs["load_message"], launch.call_args.kwargs["on_save"]
+
+
+@native_test
+@with_native_doc("calc")
+def test_refreshed_load_refuses_deleted_row(ctx, doc):
+    """A row deleted before the load is re-read leaves the UNO object on the neighbour; first Save refuses."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(5, 5)
+    cell.setFormula('=PY("result=1")')
+    sheet.getCellByPosition(5, 6).setFormula('=PY("neighbour=1")')
+    load, save = _launched_editor(doc, cell)
+    sheet.getRows().removeByIndex(5, 1)
+    load = load["_refresh"](load)
+    assert load["code"] == "result=1"
+    refused = save("result=2", False, "")
+    assert refused.get("type") == "error", refused
+    stored, parts = _parsed_formula(sheet.getCellByPosition(5, 5))
+    assert parts.code == "neighbour=1", stored
+
+
+@native_test
+@with_native_doc("calc")
+def test_refreshed_load_refuses_deleted_sheet(ctx, doc):
+    """A sheet deleted before the load is re-read leaves the UNO object on another sheet; first Save refuses."""
+    sheets = doc.getSheets()
+    if not sheets.hasByName("Sheet2"):
+        sheets.insertNewByName("Sheet2", sheets.getCount())
+    sheets.getByIndex(0).getCellByPosition(0, 0).setString("sheet1-A1")
+    cell = sheets.getByName("Sheet2").getCellByPosition(0, 0)
+    cell.setFormula('=PY("result=1")')
+    load, save = _launched_editor(doc, cell)
+    sheets.removeByName("Sheet2")
+    load = load["_refresh"](load)
+    assert load["code"] == "result=1"
+    refused = save("result=2", False, "")
+    assert refused.get("type") == "error", refused
+    assert sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "sheet1-A1"
 
 
 @native_test

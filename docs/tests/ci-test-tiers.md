@@ -59,7 +59,7 @@ real time limit (`compute_service`, `scripting`). `make pytest` runs both tiers;
 
 | Job | What it runs |
 |---|---|
-| `Test & Typecheck (<os>)` | Python 3.11 import check (`scripts/check_plugin_imports.py`), `make typecheck` with every checker, PR-tier unit tests (`make pytest PYTEST_TIER=pr`), Excel to Python round trip, script integration tests (non-Windows), LibrePy and LibreHarper packaging |
+| `Test & Typecheck (<os>)` | Python 3.11 import check (`scripts/check_plugin_imports.py`), `make typecheck` with every checker, `scripts/generate_open_index.py --check` so a stale `docs/OPEN.md` cannot merge, PR-tier unit tests (`make pytest PYTEST_TIER=pr`), Excel to Python round trip, script integration tests (non-Windows), LibrePy and LibreHarper packaging |
 | `UNO Shard N/2 (<os>)` | PR-tier UNO tests; how they are split is in [uno-test-lifecycle.md](../framework/uno-test-lifecycle.md#ci-shards) |
 
 The jobs run side by side, so the longest one sets the time. Setup is about 75 seconds of each.

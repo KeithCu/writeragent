@@ -12,7 +12,7 @@ it asks for again at a later recalculation.
 Most cells sleep instead of computing, so the length of the queue doesn't depend on the machine.
 For a bigger storm: ``WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8`` (cells per document) with
 ``--timeout=120``. The number of documents sets how long a cell waits: at 40, longer than the 30 s limit for
-reading a request body. With many more documents or cells, some cells run out of their own 60 s.
+reading a request body. Waiting cells are served in arrival order. With many more documents or cells, some cells still run out of their own 60 s.
 """
 
 from __future__ import annotations

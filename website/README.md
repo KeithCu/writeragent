@@ -25,10 +25,10 @@ Then point **writeragent.org** at your host (e.g. nginx reverse proxy to port 80
 
 ## Optional images
 
-If you have `Sonnet46Spreadsheet.png` and `Sonnet46ArchDiagram.jpg` in the repo root (as referenced in the main README), copy them into `static/images/` so the home page screenshots and architecture diagram display:
+If you have `Sonnet46Spreadsheet.png` and `Sonnet56ArchDiagram.jpg` in the repo root (as referenced in the main README), copy them into `static/images/` so the home page screenshots and architecture diagram display:
 
 ```bash
-cp ../Sonnet46Spreadsheet.png ../Sonnet46ArchDiagram.jpg static/images/
+cp ../Sonnet46Spreadsheet.png ../Sonnet56ArchDiagram.jpg static/images/
 ```
 
 ## Logo & favicons

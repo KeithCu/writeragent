@@ -38,6 +38,7 @@ _ALLOWED: dict[tuple[str, str], str] = {
     ("form_create_control", "shape_upsert"): "Negative contrast for paper-form blanks.",
     ("frame_set_properties", "shape_upsert"): "Negative contrast for Word text boxes.",
     ("get_content", "apply_content"): "Core reader param explains round-trip contract with apply_content.",
+    ("get_content", "image_delete"): "Explicitly labeled '(images domain)'; core reader explains why omitting a wrapper does not delete a picture.",
     ("image_extract_structure", "image_list"): "Explicitly labeled '(images domain)' as source of image_name.",
     ("image_get", "get_content"): "Cross-app description explicitly qualified 'on Writer/Calc'.",
     ("image_get", "get_sheet_summary"): "Cross-app description explicitly qualified 'on Writer/Calc'.",

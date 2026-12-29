@@ -137,10 +137,16 @@ def test_librepy_first_start_scripts_call_nothing_librepy_lacks(monkeypatch):
         "wa.calc",
         "wa.shape",
         "import writeragent",
+        "sp.",
+        "sympy",
+        "WriterAgent",
     )
+    assert "Hello LibrePy" in scripts
+    assert "Hello WriterAgent" not in scripts
     for name, code in scripts.items():
         for token in blocked:
             assert token not in code, f"{name} calls {token}, which LibrePy lacks"
+        exec(code, {"__name__": "__main__"})
 
 
 def test_librepy_migrates_unedited_writeragent_universal_sample(monkeypatch):

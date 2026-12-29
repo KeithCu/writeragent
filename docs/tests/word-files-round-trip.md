@@ -13,11 +13,11 @@ An assistant that reads a Word file and sends the same words back should leave t
 ## How it works
 
 1. LibreOffice opens a copy of the file, and `get_content` reads the document as HTML. `test_word_files_uno.py` first turns Track Changes off and brings fields and layout up to date, so cross-references and page numbers match before the read and after each write.
-2. [`roundtrip.snapshot`](../../tests/writer/roundtrip.py) records the whole document: every paragraph with its style, list label, spacing and runs of formatted text, tables with their cells and borders, pictures, shapes, frames, charts, headers, footers, notes, comments, fields, bookmarks, sections and page styles. Because `test_word_files_uno.py` takes its snapshot after `get_content`, it does not check changes made by the read itself (such as a chart changing size slightly).
+2. [`roundtrip.snapshot`](../../tests/writer/roundtrip.py) records the whole document: every paragraph with its style, list label, spacing and runs of formatted text (also inside a content control), tables with their cells and borders, pictures, shapes, frames, charts, headers, footers, notes, comments, fields, bookmarks, sections and page styles. Because `test_word_files_uno.py` takes its snapshot after `get_content`, it does not check changes made by the read itself (such as a chart changing size slightly).
 3. `apply_content` writes that same HTML back: the whole document first, then up to eight paragraphs one at a time. They are the first of each kind, by place (body or table cell), style, list, alignment, mix of formatting, and tabs.
 4. A second snapshot is compared with the first. `visible` keeps only what a reader can see, so a changed style name or a font for a script the text doesn't use is reported apart from a lost bold. `test_word_files_uno.py` leaves out links from colors to the document's theme.
 
-`test_word_files_uno.py` also writes back each header and footer, and up to 60 table cells of a file with their own text, with the tools for those. Cells are written 15 at a time, and one by one when a batch is not `same`. `table_set_cell` leaves a cell alone when it already holds the text, so the cell lines check the read and that early return. Page numbers count as equal there, because they follow the page that was laid out last.
+`test_word_files_uno.py` also writes back each header and footer, and up to 60 table cells of a file, with the tools for those. Each cell is written as its text plus one letter, then as the original text, then compared, and both writes are undone. Cells are written 15 at a time, and one by one when a batch is not `same`. Page numbers count as equal there, because they follow the page that was laid out last.
 
 ### The APIs it exercises
 
@@ -67,7 +67,7 @@ The first runs over the real files wrote back body text and a few cells. On Dece
 |---|---|
 | Each header and footer read and written back (`page_get_header_footer_text`, `page_set_header_footer_text`), then Undo | 624 in 226 files, 445 of them with content |
 | Table cell paragraphs written back with `apply_content`, one of each kind, then Undo | 667 in 131 files |
-| Cells written back with their own text (`table_get_cells`, `table_set_cell`), up to 60 in a file | 5,400 in 138 files |
+| Cells written back with their own text (`table_get_cells`, `table_set_cell`), up to 60 in a file | 5,400 in 138 files. That write was a no-op: `table_set_cell` leaves a cell alone when it already holds the text. |
 | One edit at a time, then Undo: a word, a line, a new text, bold or a color in a cell or header, rows and columns added and deleted | 1,050 in 137 files |
 | Chains of 10 and 20 of the same edits, then saved as `.docx` and opened again, then undone step by step | 227 chains of up to 10, one a file, and 135 of up to 20 on files of up to 400 paragraphs: 3,900 edits, because files with few cells and no header end a chain early |
 | Bold, italic, another word or more words on text that is a run of its own | 2,600 in 139 files |
@@ -90,6 +90,8 @@ What to know for the next run:
 - **Tried fixes ran on the same files.** That caught one that was right for the bug and wrong for other cells.
 - **False alarms:** page numbers in headers, a header's shapes (listed once for each page that is laid out), a chart's missing subtitle that becomes an empty one, and column widths that differ by a hundredth of a millimeter after saving.
 
+On December 28, 2026, in LibreOffice 26.8.3, a throwaway probe wrote each of seven cells as its text plus one letter, then the original, compared, and undid both. Plain text, bold text, two paragraphs, leading and trailing blanks, a tab, a sentence, and a paragraph with a line break all came back the same, and the line-break paragraph stayed one paragraph. When a cell's last run is one character, adding a letter gives that character the look of Word's paragraph mark (`w:pPr/w:rPr`). A Word cell whose runs were bold `Filled` and plain `4`, with a bold paragraph mark, came back as one bold `Filled4`; Undo restored it. That rewrite is a `known` line in the test: the last run was one character and only that character's look changed. The same happens for a cell holding just `A` with a bold mark. `Filled4` without a paragraph-mark look stays `same`. Number and formula cells compared `hidden` after the original was written back, and Undo restored them.
+
 ## Run it on your own files
 
 ```bash
@@ -101,6 +103,7 @@ WRITERAGENT_WORD_FILES=~/word-files make test-uno-full FILTER=tests/writer/test_
 | `same` | Nothing changed. |
 | `hidden` | Something changed, but nothing a reader can see. |
 | `refused` | The tool turned the write down with a planned code, and nothing changed. A header or footer which reads as empty but holds a field, watermark, frame or shape is also counted here, and is not written, because writing the empty read back would remove those objects. |
+| `known` | The last run was one character and only that character's look changed. The line gives that reason and what the compare saw. |
 | `VISIBLE` | A reader would see a change; the line says what. |
 | `FAILED` | An error the tool did not plan for. |
 

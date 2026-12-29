@@ -42,11 +42,11 @@ def test_declared_backend_defaults_string_and_flag_is_lo() -> None:
     assert kinds["py_refuse_overlap"] == "string"
 
 
-def test_flag_ask_matches_headed_prompt_file() -> None:
+def test_flag_ask_matches_prompt_file() -> None:
     flag = next(ex for ex in ALL_EXAMPLES if ex["task_id"] == "python_shapes_flag")
     prompt = (
         Path(__file__).resolve().parents[2]
-        / "docs/eval/eval-2/python-shapes-flag/prompt.writeragent.txt"
+        / "docs/eval/python-shapes-flag/prompt.writeragent.txt"
     )
     assert prompt.read_text(encoding="utf-8").strip() == PYTHON_SHAPES_FLAG_ASK
     assert flag["user_question"] == PYTHON_SHAPES_FLAG_ASK

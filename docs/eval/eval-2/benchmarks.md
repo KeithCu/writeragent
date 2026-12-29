@@ -21,7 +21,7 @@ Keep the stores separate. Do **not** fold headed stamps into
 
 | Axis | String pack | Eval-2 (sibling) |
 |---|---|---|
-| Tasks | 17 short Writer/Calc/Draw worlds | 10 Ready / Headed-ready siblings (slot 7 PARKED; python-shapes flag is native, not on the scoreboard until a stamp exists) |
+| Tasks | 17 short Writer/Calc/Draw worlds | 9 Ready / Headed-ready siblings (slot 7 PARKED) |
 | Hard | `hard_pass_rate` (substring + result + process oracles) | **Product HAPPY** (oracle PASS when that is the hard gate — AFC after the smoother) |
 | Partial | correctness / quality | **Oracle partial** (`1 − failures/checks`; AFC S/R, husks) |
 | Cost | C²/$ = metric² ÷ avg $/task | C²/$ = `partial_score`² ÷ USD among HAPPY |
@@ -46,7 +46,7 @@ is **BLOCKED** infra (Send never ran) — not NOT_HAPPY. The
 catalog-wide headed
 sweep has **not** happened.
 
-## Snapshot ranking (2026-09-12)
+## Snapshot ranking (2026-12-28)
 
 Seeded from the autopsy, sibling notes, and Scrolly AFC catalog
 stamps (`20260912-0142-gpt-oss-120b`, `20260912-0150-gpt-5.6-luna`,
@@ -75,20 +75,26 @@ untracked —
 eval-2 CI job. Mercury 2.5 Preview is the first HAPPY cell with
 recorded USD.
 
+Updated 2026-12-28 with Claude Sonnet 5.5 runs from 2026-12-14 and the
+Claude Sonnet 5.6 Draw-primary run from 2026-12-28 (direct Anthropic API).
+Each cell shows the latest valid run. Several December passes depended on
+local oracle-only or product changes, identified in the cell notes and in
+each JSON row's `patches` field.
+
 Artifacts: [`eval2_benchmark_results.json`](eval2_benchmark_results.json)
 (+ [schema](eval2_benchmark_results.schema.json)).
 
-| # | Task | Gemini 3.8 Flash | GPT-OSS 120B | GPT-5.6 Luna | GPT-OSS 20B | Gemini 3.5 Flash Lite | Gemma 4 31B | Gemma 4 26B A4B | Nemotron 3.5 Lightning | Mercury 2.5 Preview | Grok 4.6 | Muse Glimmer 30B | Muse Spark 1.3 | Laguna S 2.1 | Laguna XS 2.1 | Qwen3.8 27B | Qwen3.8 Flash | GLM 5.3 Flash | Solar Pro 4 | Granite 4.2 8B | Mistral Small 4 | Seed 2.0 Mini | MiniMax M3 | DeepSeek V4 Flash 0731 | DeepSeek V4.1 Flash | Nemotron 3 Ultra 550B | Nemotron 3 Super 120B |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Tenant Retention | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 2 | Cadaver Proposal | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 3 | AFC Population | HAPPY / oracle PASS | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | HAPPY / oracle PASS | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | BLOCKED / unscored | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL |
-| 4 | GMP Change Control | — | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 5 | Floorstand Writer→Calc | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 6 | Calc-primary model | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 8 | Draw-primary | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 9 | Reverse Tenant | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
-| 10 | Long Writer pack | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
+| # | Task | Gemini 3.8 Flash | GPT-OSS 120B | GPT-5.6 Luna | GPT-OSS 20B | Gemini 3.5 Flash Lite | Gemma 4 31B | Gemma 4 26B A4B | Nemotron 3.5 Lightning | Mercury 2.5 Preview | Grok 4.6 | Muse Glimmer 30B | Muse Spark 1.3 | Laguna S 2.1 | Laguna XS 2.1 | Qwen3.8 27B | Qwen3.8 Flash | GLM 5.3 Flash | Solar Pro 4 | Granite 4.2 8B | Mistral Small 4 | Seed 2.0 Mini | MiniMax M3 | DeepSeek V4 Flash 0731 | DeepSeek V4.1 Flash | Nemotron 3 Ultra 550B | Nemotron 3 Super 120B | Claude Sonnet 5.5 | Claude Sonnet 5.6 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Tenant Retention | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | NOT_HAPPY / oracle FAIL | — |
+| 2 | Cadaver Proposal | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
+| 3 | AFC Population | HAPPY / oracle PASS | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | HAPPY / oracle PASS | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | BLOCKED / unscored | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | HAPPY / oracle PASS | — |
+| 4 | GMP Change Control | — | HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
+| 5 | Floorstand Writer→Calc | NOT_HAPPY / oracle FAIL | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
+| 6 | Calc-primary model | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
+| 8 | Draw-primary | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS |
+| 9 | Reverse Tenant | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
+| 10 | Long Writer pack | — | NOT_HAPPY / oracle FAIL | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | HAPPY / oracle PASS | — |
 
 <img src="eval2-heatmap.svg" alt="Eval-2 headed task by model heatmap. Green HAPPY, orange NOT_HAPPY, blue BLOCKED infra, gray no data." />
 
@@ -98,7 +104,15 @@ Artifacts: [`eval2_benchmark_results.json`](eval2_benchmark_results.json)
 
 | # | Task | Model | Cost (USD) | Tokens | Wall (s) | C²/$ |
 | --- | --- | --- | --- | --- | --- | --- |
+| 2 | Cadaver Proposal | Claude Sonnet 5.5 | 0.4100 | — | 237 | 2.44 |
 | 3 | AFC Population | Mercury 2.5 Preview | 0.0047 | 118650 | 479 | 213.68 |
+| 3 | AFC Population | Claude Sonnet 5.5 | 0.4000 | — | 297 | 2.50 |
+| 4 | GMP Change Control | Claude Sonnet 5.5 | 0.8400 | — | 336 | 1.19 |
+| 5 | Floorstand Writer→Calc | Claude Sonnet 5.5 | 2.4100 | — | 1262 | 0.41 |
+| 6 | Calc-primary model | Claude Sonnet 5.5 | 1.9600 | — | 1040 | 0.51 |
+| 8 | Draw-primary | Claude Sonnet 5.6 | 1.1473 | 585952 | 299 | 0.87 |
+| 9 | Reverse Tenant | Claude Sonnet 5.5 | 1.9900 | — | 1127 | 0.50 |
+| 10 | Long Writer pack | Claude Sonnet 5.5 | 0.3200 | — | 180 | 3.12 |
 
 <img src="eval2-partial.svg" alt="Eval-2 headed partial/cost view. Bars only when oracle PASS or recorded fails/checks; no invented ratios." />
 
@@ -201,6 +215,15 @@ Artifacts: [`eval2_benchmark_results.json`](eval2_benchmark_results.json)
 | Draw-primary | GPT-OSS 120B | `20260909-0411-gpt-oss-120b` | Garbled layout; missing Clearbend / failure / triage. |
 | Reverse Tenant | GPT-OSS 120B | `20260909-0414-gpt-oss-120b` | Talk-not-write; 0 cells + PreContractError. |
 | Long Writer pack | GPT-OSS 120B | `20260909-0419-gpt-oss-120b` | Invented $12.5M / wrong dates; 0 comments. |
+| Tenant Retention | Claude Sonnet 5.5 | 2026-12-14 | NOT_HAPPY / oracle FAIL. USD 0.33. 2026-12-14, direct Anthropic API. Confirmation run: FAIL(3) under the locally fixed oracle. Real agent misses: omitted Stamford and counted rent as 8/20 (40%) instead of 9/20 (45%); misfiled Resident 6's comment. 25 requests. The cell passed 1 of 2 valid runs. Earlier baseline: FAIL(2) on the master 461505c92 oracle, PASS when rescored with the local oracle-only fix (93b711419) accepting 'six months' and enumerated events; 232 s, 30 requests, $0.52. Cell total for the two valid runs $0.85; separate aborted setup runs cost $0.18. |
+| Cadaver Proposal | Claude Sonnet 5.5 | 2026-12-14 | HAPPY / oracle PASS. USD 0.41. 2026-12-14, direct Anthropic API. Oracle-only pass: confirmation run FAILed (1) on the master oracle because of the formula layout, and passed only after a local oracle fix accepting the same two-step arithmetic. No WriterAgent product change. 22 requests. Earlier baseline: FAIL(3) on master, still FAIL(1) with the fixed oracle because the model gave 30-48 simple procedures instead of 40-48; 347 s, 46 requests, $1.10. Cell total $1.51. |
+| AFC Population | Claude Sonnet 5.5 | 2026-12-14 | HAPPY / oracle PASS. USD 0.40. 2026-12-14, direct Anthropic API. Oracle-only pass: confirmation run FAILed (1) on the master oracle, which did not recognize qualified 'Required sample size' labels; PASS with the local oracle fix, S=24 and R=22. No WriterAgent product change. 27 requests. Earlier baseline: FAIL(1) on master with S=65, R=None; rescored PASS with R=65; 377 s, 29 requests, $0.54. Invalid first attempt without pandas cost $0.15. Cell total $1.09. |
+| GMP Change Control | Claude Sonnet 5.5 | `20261214-1425-gmp-sonnet-baseline` | HAPPY / oracle PASS. USD 0.84. 2026-12-14, direct Anthropic API. PASS on the master oracle with no change (regression check). Memo 1412 words; 10 Draw form fields filled. 32 requests. Wall time is Send to both documents idle. |
+| Reverse Tenant | Claude Sonnet 5.5 | 2026-12-14 | HAPPY / oracle PASS. USD 1.99. 2026-12-14, direct Anthropic API. Confirmation run PASS with a local general WriterAgent retry when reasoning consumes the whole output budget; retry fired 3 times. 5 sheets, 1641 formulas, 0 errors, all 7 payroll categories and 9 instruments. 46 requests. Earlier baseline on master 461505c92: FAIL, empty workbook after the build turn hit the 16384 max_tokens limit; 296 s, 19 requests, $0.44. Cell total $2.43. |
+| Long Writer pack | Claude Sonnet 5.5 | `20261214-1510-long-sonnet-baseline` | HAPPY / oracle PASS. USD 0.32. 2026-12-14, direct Anthropic API. PASS on the master oracle with no fix; single run. Brief of 540 words, 9 headings, a TOC and 3 comments. 28 requests. The local low-effort retry change did not fire. |
+| Floorstand Writer→Calc | Claude Sonnet 5.5 | 2026-12-14 | HAPPY / oracle PASS. USD 2.41. 2026-12-14, direct Anthropic API. Final confirmation run PASS with the one-clause peer prompt fix and max_tokens 32768; slower run, 89 requests, n=1. Earlier runs: baseline FAIL at max_tokens 16384 (workbook had 2 cells, needs at least 8; no original/revised comparison), 590 s, 68 requests, $1.34 (run 20261214-1516-floor-sonnet-baseline); replay $0.04; superseded first prompt fix 8442feaad PASS, 479 s, 43 requests, $0.99. Cell total $4.78. |
+| Calc-primary model | Claude Sonnet 5.5 | 2026-12-14 | HAPPY / oracle PASS. USD 1.96. 2026-12-14, direct Anthropic API. Oracle-only pass: the master oracle FAILed only on 'missing Regions A–G'; the same output passed after a local oracle fix accepting a Region column with A–G. 6 sheets, 8072 formulas. 57 requests, max_tokens 32768. Product gap not checked by the v1 oracle: no branch dropdowns (0 data validations), because WriterAgent had no tool to set cell data validation. |
+| Draw-primary | Claude Sonnet 5.6 | 2026-12-28 | HAPPY / oracle PASS. USD 1.1473. 2026-12-28, direct Anthropic API, debug OXT from master 532ad1b31. First run PASS on the master oracle: 32 labeled shapes, 28 connectors, 1083 labeled characters. Visual check showed a readable swimlane process map with intake, automation and manual lanes, decisions and failure routing. Limitation reported by the agent: only 5 of 20 connections created by the shapes delegate are glued connectors; the other 15 are fixed lines. 18 requests. Tokens: 269252 uncached input, 29151 cache write, 239809 cache read, 47740 output. Cost calculated from these tokens at Anthropic's Claude Sonnet 5.6 rates. Wall time from first request to final response. |
 
 ## Scoring approach
 
@@ -318,7 +341,3 @@ is derived from the recorded USD.
 `--check` validates the JSON only. The plot script refuses
 `benchmark_results.json` so a wrong `--in` cannot overwrite Pareto
 charts.
-
-## Open
-
-- The marker `"create_shape safe_create"` in `eval_2_python_shapes_flag_oracle.py` matches no log line `[4785]`.

@@ -15,7 +15,7 @@ _STATIC_DIR = _REPO_ROOT / "website" / "static"
 
 _STATIC_RE = re.compile(r"""url_for\(\s*['"]static['"]\s*,\s*filename\s*=\s*['"]([^'"]+)['"]\s*\)""")
 # Optional screenshots documented in website/README.md (not tracked in git).
-_OPTIONAL_STATIC = {"images/Sonnet46Spreadsheet.png", "images/Sonnet46ArchDiagram.jpg"}
+_OPTIONAL_STATIC = {"images/Sonnet46Spreadsheet.png", "images/Sonnet56ArchDiagram.jpg"}
 
 
 def test_website_template_static_files_exist() -> None:

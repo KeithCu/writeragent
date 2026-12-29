@@ -914,3 +914,115 @@ def test_draw_shapes_by_id_skips_writer_layout_copies():
     ):
         kept = image_placeholders._draw_shapes_by_id(model)
         assert kept["Logo"] == [("Logo", copy_1), ("Logo", copy_2), ("Logo", master)]
+
+
+def test_deleted_by_the_edit_matches_shapes_by_identity():
+    from plugin.writer import image_placeholders
+
+    def _shape(name: str) -> MagicMock:
+        s = MagicMock()
+        s.getName.return_value = name
+        s.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+        return s
+
+    unnamed = _shape("")
+    deleted_dup = _shape("Text Box 1")
+    surviving_dup = _shape("Text Box 1")
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    page = model.getDrawPage.return_value
+    live = [unnamed, surviving_dup]
+    page.getCount.side_effect = lambda: len(live)
+    page.getByIndex.side_effect = lambda idx: live[idx]
+
+    with patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b):
+        # Unnamed surviving shape is still live; deleted duplicate-named shape counts as deleted
+        # even while another shape with the same name remains on the draw page.
+        assert image_placeholders._deleted_by_the_edit(model, unnamed, "", kind="shape") is False
+        assert image_placeholders._deleted_by_the_edit(model, deleted_dup, "Text Box 1", kind="shape") is True
+        live.remove(unnamed)
+        assert image_placeholders._deleted_by_the_edit(model, unnamed, "", kind="shape") is True
+
+
+def test_restore_moves_drifted_at_paragraph_shape_via_text_range():
+    from plugin.writer import image_placeholders
+
+    orig = MagicMock()
+    orig.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    pos = {"HoriOrientPosition": 1305, "VertOrientPosition": 499}
+    xfer = MagicMock()
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    um = model.getUndoManager.return_value
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
+    live = [orig]
+    page = model.getDrawPage.return_value
+    page.getCount.side_effect = lambda: len(live)
+    page.getByIndex.side_effect = lambda idx: live[idx]
+
+    found = MagicMock()
+    found.getString.return_value = "wa12345678frm0"
+    marker_cursor = found.getText.return_value.createTextCursorByRange.return_value
+    model.findFirst.return_value = found
+
+    ctrl = model.getCurrentController.return_value
+
+    item = image_placeholders._KeptFrame(
+        "wa12345678frm0",
+        "Callout1",
+        "shape",
+        orig,
+        SimpleNamespace(value="AT_PARAGRAPH"),
+        xfer,
+        in_replaced_range=True,
+        position=pos,
+    )
+
+    with (
+        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(image_placeholders, "_same_paragraph", return_value=False),
+    ):
+        image_placeholders._restore_image_placeholders(model, [item])
+
+    orig.setPropertyValue.assert_called_once_with("TextRange", marker_cursor.getStart.return_value)
+    orig.dispose.assert_not_called()
+    ctrl.insertTransferable.assert_not_called()
+    found.setString.assert_called_once_with("")
+    um.addUndoAction.assert_called_once()
+    action = um.addUndoAction.call_args.args[0]
+    action.redo()
+    assert orig.setPropertyValue.call_count == 2
+    assert orig.setPropertyValue.call_args.args == ("TextRange", marker_cursor.getStart.return_value)
+
+    # A failed shape move propagates so callers roll back the write.
+    orig_fail = MagicMock()
+    orig_fail.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    orig_fail.setPropertyValue.side_effect = RuntimeError("move failed")
+    live[:] = [orig_fail]
+    with (
+        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(image_placeholders, "_same_paragraph", return_value=False),
+        pytest.raises(RuntimeError, match="move failed"),
+    ):
+        image_placeholders._restore_image_placeholders(model, [item._replace(original=orig_fail)])
+
+    # Recording mode leaves a surviving drifted shape untouched (does not move or dispose it).
+    orig_rec = MagicMock()
+    orig_rec.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    live[:] = [orig_rec]
+    model.getPropertyValue.return_value = True
+    ctrl.insertTransferable.reset_mock()
+    item_rec = item._replace(original=orig_rec)
+    with (
+        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(image_placeholders, "_same_paragraph", return_value=False),
+        patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False),
+    ):
+        image_placeholders._restore_image_placeholders(model, [item_rec])
+
+    orig_rec.setPropertyValue.assert_not_called()
+    orig_rec.dispose.assert_not_called()
+    ctrl.insertTransferable.assert_not_called()
