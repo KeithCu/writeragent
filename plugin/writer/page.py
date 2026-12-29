@@ -1407,14 +1407,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             # text survived are restored after import; remaining lost fields are a dropped span
             # or a field XHTML still exports without a span (Input, conditional-text).
             if lost and content.strip() and not recording:
-                after = _empty_scan()
-                uno_read(
-                    lambda: _scan_xtext(ctx.doc, text_obj, TrackedDeletions(ctx.doc).state_at(text_obj), after, []),
-                    0,
-                )
-                remaining = Counter(
-                    (f.get("presentation"), f.get("content")) for f in after["unrestorable_fields"]
-                )
+                remaining = Counter(report.restored_flat_fields)
                 still: list[dict[str, Any]] = []
                 for field in lost:
                     key = (field.get("presentation"), field.get("content"))

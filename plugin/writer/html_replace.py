@@ -19,14 +19,15 @@ they call lives in ``html_import``, the host-paragraph snapshot and restore in
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterator, Mapping, NamedTuple, Sequence
+from typing import Any, Iterator, Mapping, NamedTuple, Sequence, cast
 
+import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_PRINT_AREA_BOTTOM, PAGE_PRINT_AREA_TOP  # type: ignore
-from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
-from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
+from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action, next_agent_edit_undo_title
 from plugin.doc.text_helpers import (
+    PROPERTY_READONLY,
     anchors_paragraph_objects,
     append_guard_paragraph,
     cell_paragraphs,
@@ -39,10 +40,11 @@ from plugin.doc.text_helpers import (
     iter_elements,
     paragraph_cursor,
     reset_direct_char_formatting,
+    set_para_props,
     uniform_language,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
+from plugin.framework.uno_context import enum_has_more, supports_service, uno_any, uno_same
 from . import (
     field_restore,
     host_para_props,
@@ -677,30 +679,85 @@ class _ShapeAnchor(NamedTuple):
     page_positioned: bool
 
 
+def _anchor_offset_in_para(para: Any, anchor_start: Any) -> int:
+    """Offset of *anchor_start* in *para*'s ``paragraph_portion_map`` text."""
+    joined, offsets, portions = field_restore.paragraph_portion_map(para)
+    text = para.getText()
+    if text.compareRegionStarts(anchor_start, para.getEnd()) == 0:
+        return len(joined)
+    for idx, portion in enumerate(portions):
+        # compareRegionStarts is 1 when the first start is earlier (SwXText::ComparePositions,
+        # sw/source/core/unocore/unotext.cxx:925-935).
+        if text.compareRegionStarts(portion.getStart(), anchor_start) < 0:
+            continue
+        if text.compareRegionStarts(portion.getEnd(), anchor_start) >= 0:
+            continue
+        if text.compareRegionStarts(portion.getStart(), anchor_start) == 0:
+            return offsets[idx]
+        if portion.getPropertyValue("TextPortionType") == "TextField":
+            return offsets[idx]
+        cur = text.createTextCursorByRange(portion.getStart())
+        cur.gotoRange(anchor_start, True)
+        return offsets[idx] + len(cur.getString())
+    return len(joined)
+
+
+def _cursor_at_para_offset(text_obj: Any, para: Any, offset: int) -> Any:
+    """Collapsed cursor at *offset* in *para*, counting a field as one step."""
+    joined, offsets, portions = field_restore.paragraph_portion_map(para)
+    offset = min(max(offset, 0), len(joined))
+    matched = field_restore.paragraph_match_cursor(text_obj, offsets, portions, offset, 0)
+    if matched is not None:
+        return text_obj.createTextCursorByRange(matched.getStart())
+    return text_obj.createTextCursorByRange(para.getEnd())
+
+
 def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
-    """Paragraph index, character offset, and anchor type of *shape* in *text_obj*."""
+    """Paragraph index, portion-map offset, and anchor type of *shape* in *text_obj*."""
     para = _anchor_paragraph(text_obj, shape)
     page_positioned = shape.getPropertyValue("VertOrientRelation") in _PAGE_RELATIONS
     offset = 0
     if para >= 0:
         elems = list(iter_elements(text_obj.createEnumeration()))
         if para < len(elems) and supports_service(elems[para], "com.sun.star.text.Paragraph"):
-            cur = text_obj.createTextCursorByRange(elems[para].getStart())
-            cur.gotoRange(shape.getAnchor().getStart(), True)
-            offset = len(cur.getString())
+            offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
     return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
 
 
-def _restore_kept_shape_anchors(text_obj: Any, kept: Sequence[tuple[Any, str, _ShapeAnchor]]) -> None:
+def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:
+    """Move *shape* to *para_idx* and *offset* in the text its anchor currently sits in."""
+    text_obj = shape.getAnchor().getText()
+    elems = list(iter_elements(text_obj.createEnumeration()))
+    if para_idx < 0 or para_idx >= len(elems):
+        return
+    target_para = elems[para_idx]
+    if not supports_service(target_para, "com.sun.star.text.Paragraph"):
+        return
+    cursor = _cursor_at_para_offset(text_obj, target_para, offset)
+    if shape.getPropertySetInfo().hasPropertyByName("TextRange"):
+        shape.setPropertyValue("TextRange", cursor)
+    else:
+        shape.attach(cursor)
+
+
+def _restore_kept_shape_anchors(
+    model: Any, text_obj: Any, kept: Sequence[tuple[Any, str, _ShapeAnchor]],
+) -> None:
     """Put kept shapes back on the paragraph and offset they had before the rewrite.
 
-    ``SwXShape::setPropertyValue`` for ``TextRange`` (``sw/source/core/unocore/unodraw.cxx``)
-    records no undo. Changing ``AnchorType`` does, so the type is switched away and back
-    before the move. Drawing shapes take the new position through ``TextRange``; a text
-    frame has no ``TextRange`` and is moved with ``SwXFrame::attach``
-    (``sw/source/core/unocore/unoframe.cxx``).
+    A text frame is moved with ``SwXFrame::attach``, which records undo through
+    ``SetFlyFrameAttr`` (``sw/source/core/unocore/unoframe.cxx:3120``). A drawing shape
+    takes the new position through ``TextRange``; ``SwXShape::setPropertyValue`` writes
+    that anchor with ``pFormat->SetFormatAttr`` and records no undo
+    (``sw/source/core/unocore/unodraw.cxx:1189-1191``), so Redo is recorded with
+    ``add_undo_action``. Switching ``AnchorType`` to ``AT_PAGE`` and back would rewrite
+    alignment: ``SwDoc::ChgAnchor`` (``unodraw.cxx:1238``) calls
+    ``SwAnchoredDrawObject::AdjustPositioningAttr``
+    (``sw/source/core/layout/anchoreddrawobject.cxx:814-815``).
     """
     elems = list(iter_elements(text_obj.createEnumeration()))
+    undo_manager = model.getUndoManager()
+    title = next_agent_edit_undo_title()
     for shape, _name, old in kept:
         if old.page_positioned or old.para < 0 or old.para >= len(elems):
             continue
@@ -710,80 +767,194 @@ def _restore_kept_shape_anchors(text_obj: Any, kept: Sequence[tuple[Any, str, _S
         current = _shape_anchor(text_obj, shape)
         if current.para == old.para and current.offset == old.offset:
             continue
-        cursor = text_obj.createTextCursorByRange(target_para.getStart())
-        steps = min(old.offset, len(target_para.getString()))
-        if steps:
-            cursor.goRight(steps, False)
-        shape.setPropertyValue("AnchorType", AT_PAGE)
-        shape.setPropertyValue("AnchorType", old.anchor_type)
+        _move_shape_to_anchor(shape, old.para, old.offset)
         if shape.getPropertySetInfo().hasPropertyByName("TextRange"):
-            shape.setPropertyValue("TextRange", cursor)
-        else:
-            shape.attach(cursor)
+            para_idx, offset = old.para, old.offset
+
+            def _redo_move(moved: Any = shape, dest_para: int = para_idx, dest_off: int = offset) -> None:
+                _move_shape_to_anchor(moved, dest_para, dest_off)
+
+            add_undo_action(undo_manager, title, on_redo=_redo_move)
 
 
-def _region_paragraphs(text_obj: Any) -> Iterator[Any]:
-    """Top-level paragraphs of *text_obj* and of each table cell."""
+def _region_texts(text_obj: Any) -> Iterator[tuple[int, str, Any]]:
+    """``(table index, cell name, XText)`` for the region and each table cell. Region is ``(-1, "")``."""
+    yield -1, "", text_obj
+    table_idx = 0
     for el in iter_elements(text_obj.createEnumeration()):
-        if supports_service(el, "com.sun.star.text.TextTable"):
-            for cell_name in el.getCellNames():
-                yield from cell_paragraphs(el.getCellByName(cell_name))
-        elif supports_service(el, "com.sun.star.text.Paragraph"):
-            yield el
+        if not supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        for cell_name in el.getCellNames():
+            yield table_idx, cell_name, el.getCellByName(cell_name)
+        table_idx += 1
 
 
-def _snapshot_content_controls(text_obj: Any) -> list[tuple[str, str, str]]:
-    """Inner text, alias, and tag of each content control in *text_obj*."""
-    saved: list[tuple[str, str, str]] = []
-    for para in _region_paragraphs(text_obj):
-        enum = para.createEnumeration()
-        while enum_has_more(enum):
-            portion = enum.nextElement()
-            if portion.getPropertyValue("TextPortionType") != "ContentControl":
+def _text_paragraphs(xtext: Any, *, region: bool) -> list[Any]:
+    """Paragraphs of *xtext*. Region text skips tables; a cell uses ``cell_paragraphs``."""
+    if region:
+        return [
+            el for el in iter_elements(xtext.createEnumeration())
+            if supports_service(el, "com.sun.star.text.Paragraph")
+        ]
+    return cell_paragraphs(xtext)
+
+
+def _joined_para_text(paragraphs: Sequence[Any]) -> str:
+    return "\n".join(field_restore.paragraph_portion_map(para)[0] for para in paragraphs)
+
+
+class _ControlSnap(NamedTuple):
+    """Where a content control sat, and the writable properties to put back."""
+
+    para: int
+    start: int
+    end: int
+    inner: str
+    name: str
+    props: tuple[tuple[str, Any], ...]
+
+
+class _TextControlSnap(NamedTuple):
+    table: int
+    cell: str
+    text: str
+    controls: tuple[_ControlSnap, ...]
+
+
+def _writable_control_props(control: Any) -> tuple[tuple[str, Any], ...]:
+    """Writable properties of *control*. ``DateString`` is the only read-only name."""
+    info = control.getPropertySetInfo()
+    return tuple(
+        (prop.Name, control.getPropertyValue(prop.Name))
+        for prop in info.getProperties()
+        if not (prop.Attributes & PROPERTY_READONLY)
+    )
+
+
+def _apply_control_props(control: Any, props: Sequence[tuple[str, Any]]) -> None:
+    """Write *props* onto *control*. ``ListItems`` needs a typed sequence or Writer stores none."""
+    for name, value in props:
+        if name == "ListItems":
+            uno.invoke(
+                control,
+                "setPropertyValue",
+                cast("Any", (name, uno_any("[][]com.sun.star.beans.PropertyValue", value))),
+            )
+        else:
+            control.setPropertyValue(name, value)
+
+
+def _controls_in_paragraph(para: Any, para_idx: int, base: int) -> list[_ControlSnap]:
+    """Content controls in *para*, including nested ones, with portion-map offsets."""
+    found: list[_ControlSnap] = []
+
+    def _walk(portion_enum: Any, pos: int) -> int:
+        while enum_has_more(portion_enum):
+            portion = portion_enum.nextElement()
+            kind = portion.getPropertyValue("TextPortionType")
+            if kind == "ContentControl":
+                control = portion.getPropertyValue("ContentControl")
+                start = pos
+                # Nested controls sit inside this span; walk them before advancing past the inner text.
+                pos = _walk(control.createEnumeration(), pos)
+                alias = str(control.getPropertyValue("Alias") or "")
+                inner = control.getAnchor().getString()
+                if inner:
+                    found.append(_ControlSnap(
+                        para_idx, base + start, base + pos, inner, alias or inner, _writable_control_props(control),
+                    ))
                 continue
-            control = portion.getPropertyValue("ContentControl")
-            saved.append((
-                control.getAnchor().getString(),
-                str(control.getPropertyValue("Alias") or ""),
-                str(control.getPropertyValue("Tag") or ""),
-            ))
+            if kind == "TextField":
+                pos += 1
+            else:
+                pos += len(portion.getString())
+        return pos
+
+    _walk(para.createEnumeration(), 0)
+    return found
+
+
+def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
+    """Record each content control's text, paragraph, offsets, and writable properties."""
+    saved: list[_TextControlSnap] = []
+    for table, cell, xtext in _region_texts(text_obj):
+        paragraphs = _text_paragraphs(xtext, region=table < 0)
+        controls: list[_ControlSnap] = []
+        bases: list[int] = []
+        base = 0
+        texts: list[str] = []
+        for para_idx, para in enumerate(paragraphs):
+            joined = field_restore.paragraph_portion_map(para)[0]
+            texts.append(joined)
+            bases.append(base)
+            controls.extend(_controls_in_paragraph(para, para_idx, base))
+            base += len(joined) + 1
+        if controls:
+            saved.append(_TextControlSnap(table, cell, "\n".join(texts), tuple(controls)))
     return saved
 
 
-def _restore_content_controls(model: Any, text_obj: Any, saved: Sequence[tuple[str, str, str]]) -> None:
-    """Wrap the first unused copy of each saved control's inner text."""
-    used: list[Any] = []
-    for inner, alias, tag in saved:
-        if not inner:
+def _restore_content_controls(
+    model: Any, text_obj: Any, saved: Sequence[_TextControlSnap],
+) -> list[str]:
+    """Wrap each saved control at its mapped position. Returns names of controls that could not be placed."""
+    dropped: list[str] = []
+    tables = [
+        el for el in iter_elements(text_obj.createEnumeration())
+        if supports_service(el, "com.sun.star.text.TextTable")
+    ]
+    for snap in saved:
+        if snap.table < 0:
+            xtext = text_obj
+        elif snap.table < len(tables) and snap.cell in tables[snap.table].getCellNames():
+            xtext = tables[snap.table].getCellByName(snap.cell)
+        else:
+            dropped.extend(control.name for control in snap.controls)
             continue
-        found = None
-        for para in _region_paragraphs(text_obj):
-            text = para.getString()
-            start = 0
-            while True:
-                idx = text.find(inner, start)
-                if idx < 0:
-                    break
-                cursor = para.getText().createTextCursorByRange(para.getStart())
-                cursor.goRight(idx, False)
-                cursor.goRight(len(inner), True)
-                if cursor.getString() == inner and not any(
-                    para.getText().compareRegionStarts(cursor.getStart(), other.getStart()) == 0
-                    and para.getText().compareRegionEnds(cursor.getEnd(), other.getEnd()) == 0
-                    for other in used
-                ):
-                    found = cursor
-                    break
-                start = idx + 1
-            if found is not None:
-                break
-        if found is None:
-            continue
-        control = model.createInstance("com.sun.star.text.ContentControl")
-        control.setPropertyValue("Alias", alias)
-        control.setPropertyValue("Tag", tag)
-        found.getText().insertTextContent(found, control, True)
-        used.append(found)
+        paragraphs = _text_paragraphs(xtext, region=snap.table < 0)
+        new_text = _joined_para_text(paragraphs)
+        spans = [(control.start, control.end) for control in snap.controls]
+        mapped = field_restore.kept_field_offsets(snap.text, spans, new_text)
+        para_bases: list[int] = []
+        base = 0
+        para_maps: list[tuple[Any, list[int], list[Any], str]] = []
+        for para in paragraphs:
+            joined, offsets, portions = field_restore.paragraph_portion_map(para)
+            para_bases.append(base)
+            para_maps.append((para, offsets, portions, joined))
+            base += len(joined) + 1
+        # Last to first so wrapping a later control does not shift an earlier one's offsets.
+        ordered = sorted(
+            zip(snap.controls, mapped),
+            key=lambda item: item[0].start,
+            reverse=True,
+        )
+        for control, new_off in ordered:
+            if new_off is None:
+                dropped.append(control.name)
+                continue
+            para_idx = 0
+            while para_idx + 1 < len(para_bases) and para_bases[para_idx + 1] <= new_off:
+                para_idx += 1
+            if para_idx >= len(para_maps):
+                dropped.append(control.name)
+                continue
+            para, offsets, portions, joined = para_maps[para_idx]
+            local = new_off - para_bases[para_idx]
+            length = control.end - control.start
+            cursor = field_restore.paragraph_match_cursor(
+                xtext, offsets, portions, local, length,
+            )
+            if cursor is None:
+                dropped.append(control.name)
+                continue
+            placed = model.createInstance("com.sun.star.text.ContentControl")
+            cursor.getText().insertTextContent(cursor, placed, True)
+            _apply_control_props(placed, control.props)
+            # Rebuild maps: wrapping adds a hidden start character that cursor steps count.
+            joined, offsets, portions = field_restore.paragraph_portion_map(para)
+            para_maps[para_idx] = (para, offsets, portions, joined)
+    return dropped
 
 
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
@@ -837,7 +1008,7 @@ def _clear_region(
     guard: Any | None = None
     if keep_shapes and not (recording and table_edge):
         # Shapes are not re-anchored instead: SwXShape::setPropertyValue (TextRange,
-        # sw/source/core/unocore/unodraw.cxx) records no undo and Redo would then delete them.
+        # sw/source/core/unocore/unodraw.cxx) records no undo, so a later restore records Redo.
         # Pictures stay while recording because Writer does not track that delete and Reject All could not undo it.
         if not recording:
             for shape, anchor in region_shapes(model, text_obj)[0]:
@@ -1357,10 +1528,18 @@ def replace_xtext_with_html(
         )
     old_anchors = [_shape_anchor(text_obj, shape) for shape, _name in uncarried]
     old_paragraphs = [anchor.para for anchor in old_anchors]
-    saved_controls = [] if recording or clearing else uno_read(lambda: _snapshot_content_controls(text_obj), [])
-    saved_flat_fields = None if recording or clearing else uno_read(
-        lambda: field_restore.snapshot_flattened_fields(text_obj), None
-    )
+    saved_controls = [] if recording or clearing else _snapshot_content_controls(text_obj)
+    saved_flat_fields = None if recording or clearing else field_restore.snapshot_flattened_fields(text_obj)
+    old_trailing_chars: tuple[tuple[str, Any], ...] = ()
+    if not recording:
+        elems = list(iter_elements(text_obj.createEnumeration()))
+        if (
+            len(elems) >= 2
+            and supports_service(elems[-2], "com.sun.star.text.TextTable")
+            and supports_service(elems[-1], "com.sun.star.text.Paragraph")
+            and not elems[-1].getString()
+        ):
+            old_trailing_chars = field_restore.direct_char_values(elems[-1])
     saved_bms = bookmarks_in_range(text_obj)
     extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
@@ -1476,9 +1655,11 @@ def replace_xtext_with_html(
         )
         report.unplaced_bookmarks.extend(placed.unplaced)
         if saved_flat_fields is not None:
-            field_restore.restore_snapshot_flattened_fields(model, text_obj, saved_flat_fields)
+            report.restored_flat_fields = field_restore.restore_snapshot_flattened_fields(
+                model, text_obj, saved_flat_fields,
+            )
         if saved_controls:
-            _restore_content_controls(model, text_obj, saved_controls)
+            report.unplaced_controls = _restore_content_controls(model, text_obj, saved_controls)
         if tables_obj is not None and not recording and old_table_looks:
             # Run after finish_html_import so cell paragraph pairing compares the final text:
             # tabs, fields, and empty paragraphs hold import tokens until finish_html_import.
@@ -1564,9 +1745,23 @@ def replace_xtext_with_html(
                                 and supports_service(survivor, "com.sun.star.text.Paragraph")
                                 and not survivor.getString()
                             ):
-                                field_restore.apply_char_values(survivor, kept_empty_chars)
-            elif old_style:
-                html_import.restore_trailing_table_para_style(text_obj, old_style)
+                                set_para_props(survivor, dict(kept_empty_chars))
+            else:
+                if old_style:
+                    html_import.restore_trailing_table_para_style(text_obj, old_style)
+                if old_trailing_chars:
+                    last_el = None
+                    prev_el = None
+                    for el in iter_elements(text_obj.createEnumeration()):
+                        prev_el = last_el
+                        last_el = el
+                    if (
+                        last_el is not None
+                        and supports_service(prev_el, "com.sun.star.text.TextTable")
+                        and supports_service(last_el, "com.sun.star.text.Paragraph")
+                        and not last_el.getString()
+                    ):
+                        set_para_props(last_el, dict(old_trailing_chars))
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
@@ -1610,14 +1805,10 @@ def replace_xtext_with_html(
             mutate()
         # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
         if not clearing and not recording and uncarried:
-            live = [shape for shape, _anchor in region_shapes(model, text_obj)[0]]
             _restore_kept_shape_anchors(
+                model,
                 text_obj,
-                [
-                    (shape, name, old)
-                    for (shape, name), old in zip(uncarried, old_anchors)
-                    if any(uno_same(shape, other) for other in live)
-                ],
+                [(shape, name, old) for (shape, name), old in zip(uncarried, old_anchors)],
             )
         if not clearing:
             report.moved_shapes = _moved_shapes(

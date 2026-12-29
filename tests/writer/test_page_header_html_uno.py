@@ -16,7 +16,7 @@ import tempfile
 import uno
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import cell_paragraphs, iter_elements, iter_portions, set_para_props
+from plugin.doc.text_helpers import PROPERTY_READONLY, cell_paragraphs, iter_elements, iter_portions, set_para_props
 from plugin.framework import i18n
 from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.testing_runner import native_test
@@ -3766,12 +3766,64 @@ def _header_portion_types(header):
     return kinds
 
 
-def _shape_anchor_pos(doc, header, name):
-    live = next(
+def _region_controls(text):
+    found = []
+
+    def _walk_para(para, where):
+        enum = para.createEnumeration()
+        while enum_has_more(enum):
+            portion = enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") != "ContentControl":
+                continue
+            control = portion.getPropertyValue("ContentControl")
+            found.append((where, control.getPropertyValue("Alias"), control.getAnchor().getString(), control))
+
+    for el in iter_elements(text.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            for cell_name in el.getCellNames():
+                for para in cell_paragraphs(el.getCellByName(cell_name)):
+                    _walk_para(para, cell_name)
+        elif supports_service(el, "com.sun.star.text.Paragraph"):
+            _walk_para(el, "")
+    return found
+
+
+def _control_props(control):
+    info = control.getPropertySetInfo()
+    values = {}
+    for prop in info.getProperties():
+        if prop.Attributes & PROPERTY_READONLY:
+            continue
+        value = control.getPropertyValue(prop.Name)
+        if prop.Name == "ListItems":
+            value = tuple(
+                tuple((item.Name, item.Value) for item in entry)
+                for entry in (value or ())
+            )
+        values[prop.Name] = value
+    return values
+
+
+def _shape_by_name(doc, name):
+    return next(
         doc.getDrawPage().getByIndex(i)
         for i in range(doc.getDrawPage().getCount())
         if doc.getDrawPage().getByIndex(i).getName() == name
     )
+
+
+_ORIENT_PROPS = (
+    "HoriOrient", "HoriOrientRelation", "HoriOrientPosition",
+    "VertOrient", "VertOrientRelation", "VertOrientPosition",
+)
+
+
+def _shape_orient(shape):
+    return {name: shape.getPropertyValue(name) for name in _ORIENT_PROPS}
+
+
+def _shape_anchor_pos(doc, header, name):
+    live = _shape_by_name(doc, name)
     paras = [el for el in iter_elements(header.createEnumeration())]
     para_idx = max(
         i for i, el in enumerate(paras) if header.compareRegionStarts(el.getStart(), live.getAnchor().getStart()) >= 0
@@ -3779,6 +3831,16 @@ def _shape_anchor_pos(doc, header, name):
     cur = header.createTextCursorByRange(paras[para_idx].getStart())
     cur.gotoRange(live.getAnchor().getStart(), True)
     return para_idx, len(cur.getString())
+
+
+def _insert_user_field(doc, text, name, content):
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", name)
+    master.setPropertyValue("Content", content)
+    field = doc.createInstance("com.sun.star.text.textfield.User")
+    field.attachTextFieldMaster(master)
+    text.insertTextContent(text.getEnd(), field, False)
+    return field
 
 
 @native_test
@@ -3800,7 +3862,8 @@ def test_header_writeback_keeps_content_control_uno(ctx, doc):
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     header = _region_text(doc, "header")
-    assert "ContentControl" in _header_portion_types(header), _header_portion_types(header)
+    controls = _region_controls(header)
+    assert [(alias, inner) for _where, alias, inner, _ctrl in controls] == [("Head", "Letterhead")], controls
 
 
 @native_test
@@ -3816,13 +3879,20 @@ def test_header_writeback_keeps_styleref_uno(ctx, doc):
     ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
     ref.setPropertyValue("ReferenceFieldSource", REF_STYLE)
     ref.setPropertyValue("SourceName", "Heading 1")
+    ref.setPropertyValue("ReferenceFieldFlags", 1)
     header.insertTextContent(header.getStart(), ref, False)
     doc.getTextFields().refresh()
     got = _get(doc, ctx, "header")
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     header = _region_text(doc, "header")
-    assert "TextField" in _header_portion_types(header), _header_portion_types(header)
+    field = next(
+        portion.getPropertyValue("TextField")
+        for para in iter_elements(header.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "TextField"
+    )
+    assert field.getPropertyValue("ReferenceFieldFlags") == 1, field.getPropertyValue("ReferenceFieldFlags")
     assert not any(w.get("code") == "FIELD_NOT_RESTORED" for w in (res.get("warnings") or [])), res
 
 
@@ -3838,6 +3908,10 @@ def test_footer_writeback_keeps_seven_point_field_and_blank_line_uno(ctx, doc):
     footer.insertTextContent(footer.getEnd(), field, False)
     run = footer.createTextCursorByRange(field.getAnchor())
     run.setPropertyValue("CharHeight", 7.0)
+    footer.insertString(footer.getEnd(), " tail", False)
+    tail = footer.createTextCursorByRange(footer.getEnd())
+    tail.goLeft(5, True)
+    tail.setPropertyValue("CharHeight", 7.0)
     footer.insertControlCharacter(footer.getEnd(), PARAGRAPH_BREAK, False)
     last = list(iter_elements(footer.createEnumeration()))[-1]
     last.setPropertyValue("CharHeight", 7.0)
@@ -3868,46 +3942,271 @@ def test_header_table_writeback_clears_imported_cell_margin_uno(ctx, doc):
     table.initialize(1, 1)
     header.insertTextContent(header.getStart(), table, False)
     table.getCellByName("A1").setString("Cell")
+    cell_para = next(iter_elements(table.getCellByName("A1").createEnumeration()))
+    before = int(cell_para.getPropertyValue("ParaBottomMargin"))
     got = _get(doc, ctx, "header")
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     header = _region_text(doc, "header")
     table = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
     cell_para = next(iter_elements(table.getCellByName("A1").createEnumeration()))
-    assert int(cell_para.getPropertyValue("ParaBottomMargin")) != 499, cell_para.getPropertyValue("ParaBottomMargin")
+    assert int(cell_para.getPropertyValue("ParaBottomMargin")) == before, (
+        before, cell_para.getPropertyValue("ParaBottomMargin"),
+    )
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_header_writeback_restores_shape_anchors_uno(ctx, doc):
-    """Shapes anchored at the start of the header text stay there after an identity write, including Undo and Redo."""
+    """A drawing shape and a text frame keep their anchor and alignment after write, Undo, and Redo."""
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
     header.setString("Letterhead line")
     header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
     header.insertString(header.getEnd(), "Second", False)
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "Third", False)
     shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
     shape.setSize(Size(2000, 800))
-    shape.setPropertyValue("AnchorType", AT_CHARACTER)
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
     header.insertTextContent(header.getStart(), shape, False)
-    shape.setName("AtStart")
-    shape2 = doc.createInstance("com.sun.star.drawing.RectangleShape")
-    shape2.setSize(Size(2000, 800))
-    shape2.setPropertyValue("AnchorType", AT_PARAGRAPH)
-    header.insertTextContent(header.getStart(), shape2, False)
-    shape2.setName("ParaStart")
+    shape.setName("Logo")
+    shape.setPropertyValue("HoriOrient", 2)
+    shape.setPropertyValue("HoriOrientRelation", 1)
+    frame = _add_frame(doc, header, header.getStart(), "Box", AT_PARAGRAPH)
+    frame.setPropertyValue("HoriOrient", 1)
+    frame.setPropertyValue("HoriOrientRelation", 1)
+    before = {name: (_shape_anchor_pos(doc, header, name), _shape_orient(_shape_by_name(doc, name))) for name in ("Logo", "Box")}
     got = _get(doc, ctx, "header")
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     header = _region_text(doc, "header")
-    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0), _shape_anchor_pos(doc, header, "AtStart")
-    assert _shape_anchor_pos(doc, header, "ParaStart") == (0, 0), _shape_anchor_pos(doc, header, "ParaStart")
+
+    def _now():
+        return {name: (_shape_anchor_pos(doc, header, name), _shape_orient(_shape_by_name(doc, name))) for name in ("Logo", "Box")}
+
+    assert _now() == before, (_now(), before)
     assert not any(w.get("code") == "SHAPES_MOVED" for w in (res.get("warnings") or [])), res
     doc.getUndoManager().undo()
     header = _region_text(doc, "header")
-    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0)
+    assert _now() == before, (_now(), before)
     doc.getUndoManager().redo()
     header = _region_text(doc, "header")
-    assert _shape_anchor_pos(doc, header, "AtStart") == (0, 0)
-    assert _shape_anchor_pos(doc, header, "ParaStart") == (0, 0)
+    assert _now() == before, (_now(), before)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_keeps_user_field_grab_bag_uno(ctx, doc):
+    """A User field whose run carries a grab bag and a character style survives an identity header write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Ref ")
+    field = _insert_user_field(doc, header, "Client", "Acme")
+    header.insertString(header.getEnd(), ", tail", False)
+    run = header.createTextCursorByRange(field.getAnchor())
+    run.setPropertyValue("CharHeight", 7.0)
+    run.setPropertyValue("CharStyleName", "Emphasis")
+    run.setPropertyValue(
+        "CharInteropGrabBag",
+        uno.Any("[]com.sun.star.beans.PropertyValue", (PropertyValue(Name="CharThemeColor", Value="accent1"),)),
+    )
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    portion = next(
+        portion
+        for para in iter_elements(header.createEnumeration())
+        for portion, kind in iter_portions(para.createEnumeration())
+        if kind == "TextField"
+    )
+    assert float(portion.getPropertyValue("CharHeight")) == 7.0
+    assert portion.getPropertyValue("CharStyleName") == "Emphasis"
+    bag = portion.getPropertyValue("CharInteropGrabBag")
+    assert any(item.Name == "CharThemeColor" and item.Value == "accent1" for item in bag), bag
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_places_content_controls_by_position_uno(ctx, doc):
+    """Content controls stay on the same span when inner text repeats, a field precedes them, two share a line, or a table cell holds the same text."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+
+    def _identity():
+        got = _get(doc, ctx, "header")
+        res = _set(doc, ctx, "header", got["content"])
+        assert res["status"] == "ok", res
+        return _region_text(doc, "header")
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Rev 1 of 1")
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getEnd())
+    cur.goLeft(1, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Total")
+    header.insertTextContent(cur, control, True)
+    header = _identity()
+    assert [(alias, inner) for _w, alias, inner, _c in _region_controls(header)] == [("Total", "1")]
+    para = next(iter_elements(header.createEnumeration()))
+    text = para.getString()
+    assert text == "Rev 1 of 1", text
+    wrapped = [
+        control.getAnchor().getString()
+        for _w, _a, _i, control in _region_controls(header)
+    ]
+    assert wrapped == ["1"]
+    # The first "1" is earlier in the line; the control must stay on the last one.
+    start = header.createTextCursorByRange(para.getStart())
+    start.goRight(4, True)
+    assert start.getString() == "Rev ", start.getString()
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+    _insert_user_field(doc, header, "Title", "Master Services Agreement")
+    header.insertString(header.getEnd(), " - ", False)
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getEnd())
+    header.insertString(header.getEnd(), "Acme Corp", False)
+    cur = header.createTextCursorByRange(header.getEnd())
+    cur.goLeft(9, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Client")
+    header.insertTextContent(cur, control, True)
+    header = _identity()
+    assert [(alias, inner) for _w, alias, inner, _c in _region_controls(header)] == [("Client", "Acme Corp")]
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Client: Acme Matter: 1234")
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getStart())
+    cur.goRight(8, False)
+    cur.goRight(4, True)
+    first = doc.createInstance("com.sun.star.text.ContentControl")
+    first.setPropertyValue("Alias", "Client")
+    header.insertTextContent(cur, first, True)
+    para = next(iter_elements(header.createEnumeration()))
+    joined_end = header.createTextCursorByRange(para.getEnd())
+    joined_end.goLeft(4, True)
+    second = doc.createInstance("com.sun.star.text.ContentControl")
+    second.setPropertyValue("Alias", "Matter")
+    header.insertTextContent(joined_end, second, True)
+    header = _identity()
+    assert [(alias, inner) for _w, alias, inner, _c in _region_controls(header)] == [
+        ("Client", "Acme"), ("Matter", "1234"),
+    ]
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    header.insertTextContent(header.getStart(), table, False)
+    table.getCellByName("A1").setString("Acme")
+    cell = table.getCellByName("B1")
+    cell.setString("Client: Acme")
+    para = next(iter_elements(cell.createEnumeration()))
+    cur = cell.createTextCursorByRange(para.getEnd())
+    cur.goLeft(4, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Client")
+    cell.insertTextContent(cur, control, True)
+    header = _identity()
+    assert [(where, alias, inner) for where, alias, inner, _c in _region_controls(header)] == [
+        ("B1", "Client", "Acme"),
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_keeps_dropdown_control_properties_uno(ctx, doc):
+    """A locked dropdown bound to custom XML keeps its writable properties, including two list items."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Status: Open")
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getStart())
+    cur.goRight(8, False)
+    cur.goRight(4, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    header.insertTextContent(cur, control, True)
+    items = (
+        (PropertyValue(Name="DisplayText", Value="Open"), PropertyValue(Name="Value", Value="open")),
+        (PropertyValue(Name="DisplayText", Value="Closed"), PropertyValue(Name="Value", Value="closed")),
+    )
+    uno.invoke(control, "setPropertyValue", ("ListItems", uno.Any("[][]com.sun.star.beans.PropertyValue", items)))
+    control.setPropertyValue("DropDown", True)
+    control.setPropertyValue("Alias", "Status")
+    control.setPropertyValue("Tag", "st")
+    control.setPropertyValue("Id", 4242)
+    control.setPropertyValue("Lock", "sdtLocked")
+    control.setPropertyValue("DataBindingXpath", "/ns0:root/ns0:status")
+    before = _control_props(control)
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    restored = _region_controls(header)
+    assert len(restored) == 1, restored
+    assert _control_props(restored[0][3]) == before, (_control_props(restored[0][3]), before)
+    assert len(before["ListItems"]) == 2, before["ListItems"]
+
+
+@native_test(nightly=True)
+@with_native_doc("writer", reuse=False)
+def test_footer_table_writeback_keeps_trailing_blank_line_size_uno(ctx, doc):
+    """A 7pt blank paragraph after a footer table stays 7pt after an identity write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    footer.insertTextContent(footer.getStart(), table, False)
+    cell = table.getCellByName("B1")
+    cell.setString("Page ")
+    field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    cell.insertTextContent(cell.getEnd(), field, False)
+    run = cell.createTextCursorByRange(field.getAnchor())
+    run.setPropertyValue("CharHeight", 7.0)
+    last = list(iter_elements(footer.createEnumeration()))[-1]
+    last.setPropertyValue("CharHeight", 7.0)
+    got = _get(doc, ctx, "footer")
+    res = _set(doc, ctx, "footer", got["content"])
+    assert res["status"] == "ok", res
+    footer = style.getPropertyValue("FooterText")
+    last = list(iter_elements(footer.createEnumeration()))[-1]
+    assert float(last.getPropertyValue("CharHeight")) == 7.0, last.getPropertyValue("CharHeight")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_table_writeback_restores_cell_user_field_uno(ctx, doc):
+    """A User field in a header table cell is put back after an identity write."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    header.insertTextContent(header.getStart(), table, False)
+    table.getCellByName("A1").setString("Left")
+    cell = table.getCellByName("B1")
+    cell.setString("Ref ")
+    _insert_user_field(doc, cell, "Client", "Acme")
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    table = next(el for el in iter_elements(header.createEnumeration()) if supports_service(el, "com.sun.star.text.TextTable"))
+    kinds = [
+        kind
+        for para in cell_paragraphs(table.getCellByName("B1"))
+        for _portion, kind in iter_portions(para.createEnumeration())
+    ]
+    assert "TextField" in kinds, kinds
+    assert not any(w.get("code") == "FIELD_NOT_RESTORED" for w in (res.get("warnings") or [])), res

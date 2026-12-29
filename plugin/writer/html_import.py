@@ -674,16 +674,7 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any) -> No
     """Clear ``[[WA-EMPTY:<nonce>]]`` tokens that held empty paragraphs and line breaks during import."""
     token = html_import_prep.empty_paragraph_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
-        # StarWriter paints the empty paragraph's size onto the paragraph while the token is
-        # still there; the token run itself reads CharHeight as default. Deleting the token
-        # drops that paragraph size, so copy the paragraph's direct Char* first and put them back.
-        para = paragraph_at(cursor.getText(), cursor)
-        props = field_restore.direct_char_values(para) if para is not None else ()
-        if not props:
-            props = field_restore.direct_char_values(cursor)
         cursor.setString("")
-        if para is not None and not para.getString() and props:
-            field_restore.apply_char_values(para, props)
 
 
 def _replace_token(cursor: Any, value: str) -> None:
@@ -1169,12 +1160,10 @@ def clear_html_paragraph_space(
     zeros) are reset too. ``data-lo-para`` margins and host restores are written afterwards and
     win.
     """
-    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
-    if fam is None:
+    styles = _paragraph_style_family(model)
+    if styles is None:
         return
-    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
-    if not element_names:
-        return
+    fam, element_names = styles
     with record_changes.record_changes(model, False):
         for idx, walk_cur in enumerate(_paragraph_starts(text_obj, start, end)):
             is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
@@ -1193,19 +1182,28 @@ def clear_html_paragraph_space(
                 _reset_zero_indents(para, skip)
 
 
+def _paragraph_style_family(model: Any) -> tuple[Any, frozenset[str]] | None:
+    """ParagraphStyles family and its names, or ``None`` when the family cannot be read."""
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return None
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return None
+    return fam, element_names
+
+
 def clear_html_table_cell_paragraph_space(model: Any, text_obj: Any) -> None:
     """Reset the HTML import's 499 bottom margin on paragraphs inside tables of *text_obj*.
 
     ``_paragraph_starts`` walks only top-level paragraphs, so a header or footer table cell
     would otherwise keep the imported 0.5 cm margin (``SwHTMLParser::AddParSpace``,
-    ``sw/source/filter/html/swhtml.cxx``).
+    ``sw/source/filter/html/swhtml.cxx``). Nested tables are not walked.
     """
-    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
-    if fam is None:
+    styles = _paragraph_style_family(model)
+    if styles is None:
         return
-    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
-    if not element_names:
-        return
+    fam, element_names = styles
     with record_changes.record_changes(model, False):
         for el in iter_elements(text_obj.createEnumeration()):
             if not supports_service(el, "com.sun.star.text.TextTable"):

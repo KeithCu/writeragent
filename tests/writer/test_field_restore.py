@@ -1128,35 +1128,35 @@ def test_insert_restored_field_resolves_number_format():
 
 
 def test_kept_field_offsets_unchanged_with_nbsp_separator():
-    from plugin.writer.field_restore import _kept_field_offsets
+    from plugin.writer.field_restore import kept_field_offsets
 
     old = "HOST client Acme Ltd end."
     new = "HOSTx client Acme Ltd\xa0end."
     span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
-    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+    assert kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
 
 
 def test_kept_field_offsets_edited_word_or_inner_separator_returns_none():
-    from plugin.writer.field_restore import _kept_field_offsets
+    from plugin.writer.field_restore import kept_field_offsets
 
     old = "client Acme Ltd end."
     span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
-    assert _kept_field_offsets(old, [span], "client Acme Ltdx end.") == [None]
-    assert _kept_field_offsets(old, [span], "client Beta Inc end.") == [None]
-    assert _kept_field_offsets(old, [span], "client Acme  Ltd end.") == [None]
+    assert kept_field_offsets(old, [span], "client Acme Ltdx end.") == [None]
+    assert kept_field_offsets(old, [span], "client Beta Inc end.") == [None]
+    assert kept_field_offsets(old, [span], "client Acme  Ltd end.") == [None]
 
 
 def test_kept_field_offsets_inserted_prefix_shifts_offset():
-    from plugin.writer.field_restore import _kept_field_offsets
+    from plugin.writer.field_restore import kept_field_offsets
 
     old = "client Acme Ltd end."
     new = "Note: client Acme Ltd\xa0end."
     span = (old.index("Acme Ltd"), old.index("Acme Ltd") + len("Acme Ltd"))
-    assert _kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
+    assert kept_field_offsets(old, [span], new) == [new.index("Acme Ltd")]
 
 
 def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
-    from plugin.writer.field_restore import _kept_field_offsets
+    from plugin.writer.field_restore import kept_field_offsets
 
     old_mid = " ".join(f"a{i}" for i in range(2100))
     new_mid = " ".join(f"b{i}" for i in range(2100))
@@ -1167,10 +1167,10 @@ def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
         (old.index("Beta Inc"), old.index("Beta Inc") + len("Beta Inc")),
         (old.index("a5"), old.index("a5") + len("a5")),
     ]
-    assert _kept_field_offsets(old, spans, new) == [new.index("Acme Ltd"), new.index("Beta Inc"), None]
+    assert kept_field_offsets(old, spans, new) == [new.index("Acme Ltd"), new.index("Beta Inc"), None]
 
     new_nbsp = f"client Acme Ltd\xa0{new_mid} more tail Beta Inc\xa0end."
-    assert _kept_field_offsets(old, spans, new_nbsp) == [new_nbsp.index("Acme Ltd"), new_nbsp.index("Beta Inc"), None]
+    assert kept_field_offsets(old, spans, new_nbsp) == [new_nbsp.index("Acme Ltd"), new_nbsp.index("Beta Inc"), None]
 
     old_two = f"client Acme Ltd and Foo Bar {old_mid} tail Beta Inc end."
     new_two = f"client Acme Ltd\xa0and Foo Bar\xa0{new_mid} more tail Beta Inc\xa0end."
@@ -1179,7 +1179,7 @@ def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
         (old_two.index("Foo Bar"), old_two.index("Foo Bar") + len("Foo Bar")),
         (old_two.index("Beta Inc"), old_two.index("Beta Inc") + len("Beta Inc")),
     ]
-    assert _kept_field_offsets(old_two, spans_two, new_two) == [
+    assert kept_field_offsets(old_two, spans_two, new_two) == [
         new_two.index("Acme Ltd"),
         new_two.index("Foo Bar"),
         new_two.index("Beta Inc"),
@@ -1187,8 +1187,8 @@ def test_kept_field_offsets_over_word_cap_keeps_prefix_and_suffix_fields():
 
     old_prefix = f"client Acme Ltd {old_mid}"
     prefix_span = (old_prefix.index("Acme Ltd"), old_prefix.index("Acme Ltd") + len("Acme Ltd"))
-    assert _kept_field_offsets(old_prefix, [prefix_span], f"client Acme Ltdx {new_mid}") == [None]
-    assert _kept_field_offsets(old_prefix, [prefix_span], f"client Acme  Ltd {new_mid}") == [None]
+    assert kept_field_offsets(old_prefix, [prefix_span], f"client Acme Ltdx {new_mid}") == [None]
+    assert kept_field_offsets(old_prefix, [prefix_span], f"client Acme  Ltd {new_mid}") == [None]
 
 
 def test_paragraph_portion_map_field_text_and_deleted_mask():
