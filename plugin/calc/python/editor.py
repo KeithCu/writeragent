@@ -289,21 +289,6 @@ def apply_cell_save(doc: Any, cell: Any, *, parsed_parts: PyFormula | None, new_
         return result
 
 
-def parts_after_save(parsed_parts: PyFormula | None, outcome: dict[str, Any], data_binding_text: str | None) -> PyFormula | None:
-    """Formula parts whose ranges are the Data text just saved; the next follow save compares with these.
-
-    The Data text is kept as typed (with $). Reading the cell back would pick up shifted or appended refs.
-    """
-    saved = outcome.get("data_binding", data_binding_text)
-    if parsed_parts is None or outcome.get("type") != "saved" or saved is None:
-        return parsed_parts
-    args = data_args_from_binding_text(parsed_parts, saved)
-    if "" in args:
-        # Only Data text left alone keeps an empty argument, and parsed_parts already matches that text.
-        return parsed_parts
-    return replace(parsed_parts, data_suffix=f";{format_data_binding_text(args)})" if args else ")")
-
-
 def _current_editor_parts(cell: Any) -> tuple[str, PyFormula | None]:
     """Code and parsed ``=PY()`` parts now in *cell*, matching editor load."""
     code, parts, _raw = _load_cell_editor_code(cell, _cell_formula_strings(cell))
@@ -415,11 +400,10 @@ def load_python_cell_editor(doc: Any, cell: Any) -> tuple[str, PyFormula | None,
 class CellEditorSave:
     """Save handler for one open Python cell editor session.
 
-    The web editor stays open after Save, so the sheet can move under it. Unchanged
-    Data keeps the formula's current ranges; a first mismatch refuses the write.
-    After a successful Save this handler reads the cell back: the built-in dialog
-    can keep typed Data via ``parts_after_save``, but this session must see ranges
-    and refs as they are on the sheet for the next Save.
+    The web editor and the built-in dialog stay open after Save, so the sheet can
+    move under them. Unchanged Data keeps the formula's current ranges; a first
+    mismatch refuses the write. After a successful Save this handler reads the
+    cell back so the next Save sees ranges and refs as they are on the sheet.
     """
 
     def __init__(
@@ -529,15 +513,13 @@ class CellEditorSave:
         self.code_ref = code_ref
         self._refused = None
         # Read the written cell back so the next Save sees moved ranges and refs.
+        # A later formula Save needs the old prefix and empty arguments.
         if self.follow or not save_as_plain:
             _saved_code, saved_parts = _current_editor_parts(self.cell)
             if saved_parts is not None:
                 self.parsed_parts = saved_parts
                 self.loaded_data = data_binding_display(saved_parts)
                 outcome["data_binding"] = self.loaded_data
-        else:
-            self.parsed_parts = None
-            self.loaded_data = ""
         self._loaded = _editor_cell_snapshot(
             self.doc, self.cell, follow=self.follow, code_cell=self.code_cell
         )[0]
