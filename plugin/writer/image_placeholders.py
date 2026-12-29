@@ -1687,15 +1687,11 @@ def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
     Reject All would not return the object to its prior offset (FRAMES-02 therefore remains
     open while recording). Text frames and pictures use ``SwXFrame::attach`` (accepts
     ``AT_PARAGRAPH`` and ``AT_CHARACTER``, rejects ``AS_CHARACTER``;
-    ``sw/source/core/unocore/unoframe.cxx:3111-3116``). Drawing shapes use ``TextRange``
-    (``SwXShape::setPropertyValue``, ``FN_TEXT_RANGE``,
-    ``sw/source/core/unocore/unodraw.cxx:1126``) because ``SwXShape::attach`` re-adds to the
-    DrawPage (``unodraw.cxx:2080``); moving the existing shape in place keeps glued connectors
-    and z-order intact, and registers a Redo action because LibreOffice's own Undo restores the
-    original anchor while Redo would leave it drifted. Restricted to objects that started in the
-    replaced range (which can drift after a leftover-paragraph join) or ``AT_CHARACTER`` anchors
-    still in *found*'s paragraph, so writing a block elsewhere never steals an object from its
-    original paragraph.
+    ``sw/source/core/unocore/unoframe.cxx:3111-3116``). Drawing shapes move through
+    ``TextRange`` because ``SwXShape::attach`` re-adds to the DrawPage (``unodraw.cxx:2080``).
+    Restricted to objects that started in the replaced range (which can drift after a
+    leftover-paragraph join) or ``AT_CHARACTER`` anchors still in *found*'s paragraph, so
+    writing a block elsewhere never steals an object from its original paragraph.
     """
     anchor_val = item.anchor.value
     if anchor_val not in ("AT_CHARACTER", "AT_PARAGRAPH") or is_recording_changes(model):
@@ -1720,12 +1716,14 @@ def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
             return
     if is_shape:
         # SwXShape::setPropertyValue (FN_TEXT_RANGE, sw/source/core/unocore/unodraw.cxx:1126)
-        # moves the anchor on the existing shape without recording its own undo step;
-        # LibreOffice's Undo restores the original anchor, while Redo needs this callback.
+        # moves the anchor on the existing shape in place (keeping glued connectors and z-order)
+        # without recording its own undo step; LibreOffice's Undo restores the original anchor,
+        # while Redo needs this callback.
+        shape = item.original
         cursor = found.getText().createTextCursorByRange(found.getStart())
 
         def _move_shape_anchor() -> None:
-            item.original.setPropertyValue("TextRange", cursor.getStart())
+            shape.setPropertyValue("TextRange", cursor.getStart())
 
         _move_shape_anchor()
         add_undo_action(model.getUndoManager(), _("Edit shape"), on_redo=_move_shape_anchor)

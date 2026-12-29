@@ -1210,29 +1210,50 @@ def test_partial_search_replace_anchor_inline_drift_and_edited_wrapper_uno(ctx: 
     assert doc.getTextFrames().getElementNames() == ("InlineBox",)
     assert _anchor_para_text(doc.getTextFrames().getByName("InlineBox")) == "Combined"
 
-    # 4. Partial-edge HTML search replace re-anchors a drifted AT_PARAGRAPH CustomShape onto the last block.
-    _clear_draw_page(doc)
-    seed_styled_body(doc, five)
-    _add_at_para_object(doc, body_paragraphs(doc.getText())[3], "custom_plain", "EdgeCallout")
-    wrote = get_tools().execute(
-        "apply_content",
-        tctx,
-        target="search",
-        old_content="id1\nMid2\nMi",
-        content="<p>ID1</p><p>NEW2</p><p>MI</p>",
-    )
-    assert wrote.get("status") == "ok", wrote
-    assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
-    assert doc.getDrawPage().getCount() == 1
-    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "MId3"
-    undo_mgr.undo()
-    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
-    assert doc.getDrawPage().getCount() == 1
-    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Mid3"
-    undo_mgr.redo()
-    assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
-    assert doc.getDrawPage().getCount() == 1
-    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "MId3"
+    # 4. Partial-edge HTML search replace re-anchors a drifted AT_PARAGRAPH CustomShape (plain and
+    #    TextBox) onto the last block, keeping its position and text across Undo, Redo, and Undo.
+    for kind, name in (("custom_plain", "EdgeCallout"), ("custom_tb", "EdgeTB")):
+        _clear_draw_page(doc)
+        seed_styled_body(doc, five)
+        seeded = _add_at_para_object(doc, body_paragraphs(doc.getText())[3], kind, name)
+        orig_pos = (seeded.getPosition().X, seeded.getPosition().Y)
+        wrote = get_tools().execute(
+            "apply_content",
+            tctx,
+            target="search",
+            old_content="id1\nMid2\nMi",
+            content="<p>ID1</p><p>NEW2</p><p>MI</p>",
+        )
+        assert wrote.get("status") == "ok", (kind, wrote)
+        assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "MId3", (kind, _anchor_para_text(kept))
+        assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos, (kind, kept.getPosition(), orig_pos)
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.undo()
+        assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "Mid3", (kind, _anchor_para_text(kept))
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.redo()
+        assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "MId3", (kind, _anchor_para_text(kept))
+        assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos, (kind, kept.getPosition(), orig_pos)
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.undo()
+        assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "Mid3", (kind, _anchor_para_text(kept))
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
 
     # 5. Partial multi-paragraph HTML search replace carrying an edited frame wrapper leaves one updated frame.
     _clear_draw_page(doc)
