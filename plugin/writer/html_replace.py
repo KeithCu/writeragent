@@ -27,14 +27,15 @@ from com.sun.star.text.RelOrientation import PAGE_FRAME, PAGE_PRINT_AREA, PAGE_P
 from plugin.doc.compound_undo import UndoStepOrRollback, next_agent_edit_undo_title
 from plugin.doc.text_helpers import (
     anchors_paragraph_objects,
+    append_guard_paragraph,
     cell_paragraphs,
+    clear_whole_text_keeping_shapes,
     drop_guard_paragraph,
     enumerable_range,
     guard_whole_text,
     imported_span,
     insert_start_anchor,
     iter_elements,
-    iter_portions,
     paragraph_cursor,
     reset_direct_char_formatting,
     uniform_language,
@@ -323,6 +324,7 @@ def replace_full_document(
             host_para_props.raise_if_direct_breaks_lost(
                 hosts,
                 (lambda: html_block_replace.elements_in_span(text, anchor, cursor, skip=skip)) if new_elems is None else new_elems,
+                first_host_kept=False,
                 full_document=True,
             )
         if recording and extend_bms and report.added_content:
@@ -377,8 +379,14 @@ def replace_single_range_with_content(
                 (shape, name, _anchor_paragraph(text_obj, shape))
                 for shape, name in _uncarried_shapes(model, text_obj)
             ]
-            if not html_import.within_one_paragraph(text_range):
-                _dispose_replaced_at_para_objects(text_range, prepared)
+            # One-paragraph HTML keeps a floating picture whose wrapper was dropped.
+            # Rebuilt frames are disposed either way so an edited text box is not imported
+            # beside the original.
+            _dispose_replaced_at_para_objects(
+                text_range,
+                prepared,
+                pictures=not html_import.within_one_paragraph(text_range),
+            )
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this
@@ -572,20 +580,23 @@ def replace_single_range_with_content(
     return rep
 
 
-def _dispose_replaced_at_para_objects(text_range: Any, prepared: str) -> None:
-    """Dispose ``AT_PARAGRAPH`` pictures and rebuilt frames in *text_range* before a stepped clear.
+def _dispose_replaced_at_para_objects(text_range: Any, prepared: str, *, pictures: bool) -> None:
+    """Dispose rebuilt frames in *text_range*, and ``AT_PARAGRAPH`` pictures when *pictures* is true.
 
     ``keep_placeholder_images`` has already captured carried pictures and swapped unchanged frames
-    for markers in *prepared*. Disposing ``AT_PARAGRAPH`` pictures and frames whose wrappers remain
-    in *prepared* (rebuilt by the HTML import because their inner text changed) prevents dropped
-    picture wrappers from surviving and edited frames or new ``<img>`` tags from leaving duplicates.
+    for markers in *prepared*. Disposing frames whose wrappers remain in *prepared* (rebuilt by
+    the HTML import because their inner text changed) keeps an edited text box from landing
+    beside the original. When *pictures* is true, dropping a picture wrapper also deletes the
+    live picture, and a new ``<img>`` does not leave a duplicate.
     """
     rebuilt = image_placeholders.carried_frame_ids(prepared)
     for el in iter_elements(enumerable_range(text_range).createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
-            if is_graphic(obj) or image_placeholders.carries_frame_object(rebuilt, shape_name(obj)):
+            if (pictures and is_graphic(obj)) or image_placeholders.carries_frame_object(
+                rebuilt, shape_name(obj)
+            ):
                 obj.dispose()
 
 
@@ -656,57 +667,8 @@ def _moved_shapes(text_obj: Any, kept: Sequence[tuple[Any, str, int]]) -> list[s
     ]
 
 
-def _clear_around_shapes(model: Any, text_obj: Any) -> Any | None:
-    """Delete the text of *text_obj* so that floating shapes anchored in it stay.
-
-    One delete over the whole text takes every anchored shape with it. LibreOffice keeps a shape
-    when the delete covers one character, one paragraph break, or a paragraph's text with no shape
-    anchored inside it, and does not cover the whole text (``IsDestroyFrameAnchoredAtChar`` and
-    ``IsSelectFrameAnchoredAtPara``, sw/source/core/undo/undobj.cxx). So this deletes in such
-    steps in front of a temporary last paragraph. Returns a cursor in that paragraph for
-    ``_drop_guard_paragraph`` to remove after the import, or None when there was no text to delete.
-    The shapes are not re-anchored instead, because ``SwXShape::setPropertyValue`` (TextRange,
-    sw/source/core/unocore/unodraw.cxx) records no undo and Redo would then delete them.
-    Floating pictures are deleted here, because the imported HTML brings them back. While
-    recording they stay, because Writer does not track that delete and Reject All could not undo it.
-    """
-    recording = record_changes.is_recording_changes(model)
-    if not recording:
-        for shape, anchor in region_shapes(model, text_obj)[0]:
-            if (
-                is_graphic(shape)
-                and shape.getPropertyValue("AnchorType").value != "AS_CHARACTER"
-                and uno_same(anchor.getText(), text_obj)
-            ):
-                shape.dispose()
-    if not text_obj.createTextCursorByRange(text_obj.getStart()).goRight(1, False):
-        return None
-    with record_changes.record_changes(model, False):
-        text_obj.insertControlCharacter(text_obj.getEnd(), PARAGRAPH_BREAK, False)
-    guard = text_obj.createTextCursorByRange(text_obj.getEnd())
-    for para in list(iter_elements(text_obj.createEnumeration())):
-        if supports_service(para, "com.sun.star.text.Paragraph") and not any(
-            kind == "Frame" for _portion, kind in iter_portions(para.createEnumeration())
-        ):
-            paragraph_cursor(text_obj, para).setString("")
-    cursor = text_obj.createTextCursorByRange(guard)
-    cursor.goLeft(1, False)
-    while cursor.goLeft(1, True):
-        cursor.setString("")
-        cursor.collapseToStart()
-    # A fieldmark's start, separator and end characters are only deleted together
-    # (sw::CalcBreaks, sw/source/core/doc/DocumentContentOperationsManager.cxx).
-    rest = paragraph_cursor(text_obj, text_obj)
-    if not rest.isCollapsed():
-        rest.setString("")
-        # While recording, the struck text is still there.
-        if not recording and not rest.isCollapsed():
-            raise ToolExecutionError("The old text of the region could not be cleared around its shapes.")
-    return guard
-
-
 def _drop_guard_paragraph(model: Any, text_obj: Any, guard: Any) -> None:
-    """Remove the empty last paragraph, holding *guard*, that ``_clear_around_shapes`` or ``guard_whole_text`` added."""
+    """Remove the empty last paragraph, holding *guard*, that ``append_guard_paragraph`` added."""
     with record_changes.record_changes(model, False):
         drop_guard_paragraph(text_obj, guard)
 
@@ -716,8 +678,10 @@ def _clear_region(
 ) -> tuple[Any, Any, str | None, Any | None]:
     """Clear *text_obj* and return ``(import_cursor, leftover_cursor, old_style, guard)``.
 
-    With *keep_shapes* the text is cleared by ``_clear_around_shapes``, and *guard* is the
-    cursor it returned, which the caller passes to ``_drop_guard_paragraph`` after the import.
+    With *keep_shapes* the text is cleared by ``clear_whole_text_keeping_shapes`` in front of
+    a guard paragraph from ``append_guard_paragraph``, and *guard* is that cursor, which the
+    caller passes to ``_drop_guard_paragraph`` after the import. Floating pictures are disposed
+    first when Track Changes is off, because the imported HTML brings them back.
 
     When *text_obj* starts or ends with a table, a text cursor cannot span it, so
     ``SwXText::setString`` (``sw/source/core/unocore/unotext.cxx``) is used. It
@@ -753,7 +717,26 @@ def _clear_region(
             reset_direct_char_formatting(whole, {})
     guard: Any | None = None
     if keep_shapes and not (recording and table_edge):
-        guard = _clear_around_shapes(model, text_obj)
+        # Shapes are not re-anchored instead: SwXShape::setPropertyValue (TextRange,
+        # sw/source/core/unocore/unodraw.cxx) records no undo and Redo would then delete them.
+        # Pictures stay while recording because Writer does not track that delete and Reject All could not undo it.
+        if not recording:
+            for shape, anchor in region_shapes(model, text_obj)[0]:
+                if (
+                    is_graphic(shape)
+                    and shape.getPropertyValue("AnchorType").value != "AS_CHARACTER"
+                    and uno_same(anchor.getText(), text_obj)
+                ):
+                    shape.dispose()
+        if text_obj.createTextCursorByRange(text_obj.getStart()).goRight(1, False):
+            with record_changes.record_changes(model, False):
+                guard = append_guard_paragraph(text_obj)[1]
+            clear_whole_text_keeping_shapes(text_obj)
+            # While recording, the struck text is still there.
+            if not recording and not paragraph_cursor(text_obj, text_obj).isCollapsed():
+                raise ToolExecutionError(
+                    "The old text of the region could not be cleared around its shapes."
+                )
     elif not recording or table_edge:
         text_obj.setString("")
     else:

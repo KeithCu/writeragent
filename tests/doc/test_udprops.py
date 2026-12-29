@@ -9,6 +9,7 @@ import pytest
 
 from plugin.doc.udprops import (
     get_document_property,
+    keep_unmodified,
     list_user_defined_document_properties,
     read_builtin_document_properties,
     remove_document_property,
@@ -264,3 +265,36 @@ def test_read_json_dict_property_outcomes(monkeypatch):
     )
     with pytest.raises(DocumentDisposedError):
         read_json_dict_property(doc, "Disposed")
+
+
+class _FlagDoc:
+    def __init__(self, *, modified: bool = False) -> None:
+        self._modified = modified
+
+    def isModified(self) -> bool:
+        return self._modified
+
+    def setModified(self, modified: bool) -> None:
+        self._modified = bool(modified)
+
+
+def test_keep_unmodified_restores_a_clean_document() -> None:
+    doc = _FlagDoc()
+    with keep_unmodified(doc):
+        doc.setModified(True)
+    assert doc.isModified() is False
+
+
+def test_keep_unmodified_leaves_an_already_modified_document_modified() -> None:
+    doc = _FlagDoc(modified=True)
+    with keep_unmodified(doc):
+        doc.setModified(True)
+    assert doc.isModified() is True
+
+
+def test_keep_unmodified_treats_a_failed_is_modified_read_as_modified() -> None:
+    doc = MagicMock()
+    doc.isModified.side_effect = RuntimeError("cannot read modified")
+    with keep_unmodified(doc):
+        pass
+    doc.setModified.assert_not_called()

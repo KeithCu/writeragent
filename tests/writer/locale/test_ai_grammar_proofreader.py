@@ -591,6 +591,45 @@ class TestTypingIntegration:
         gc.grammar_registry.sentence_cache.clear()
         assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") is None
 
+    def test_harper_fast_path_gave_up_with_errors_caches_memory_only(self, mock_config_fixture) -> None:
+        """A give-up with published errors paints those errors and does not save them with the document."""
+        pr = _make_proofreader()
+        pr._profile = GrammarProfile("harper", "harper", False)
+        doc_id = "test-doc"
+        sentence = "This is text."
+        error = {
+            "wrong": "This",
+            "correct": "",
+            "n_error_start": 0,
+            "n_error_length": 4,
+            "rule_identifier": "harper||SentenceCapitalization",
+            "suggestions": [],
+            "reason": "Start with capital letter",
+            "type": "SentenceCapitalization",
+            "short_comment": "Start with capital letter",
+            "full_comment": "Start with capital letter",
+        }
+        dp = DocumentPersistence(doc_id, model=MagicMock())
+        gc.grammar_registry.doc_persistence_instances[doc_id] = dp
+        combined: list[dict[str, Any]] = []
+
+        with patch(
+            "plugin.writer.locale.harper.harper_try_lint",
+            return_value={"errors": [error], "gave_up": True},
+        ):
+            pr._try_harper_fast_path(doc_id, "en-US", [(0, len(sentence), sentence)], combined, "harper")
+
+        assert len(combined) == 1
+        assert combined[0]["n_error_start"] == 0
+        assert combined[0]["n_error_length"] == 4
+        assert combined[0]["rule_identifier"] == "harper||SentenceCapitalization"
+        cached = gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper")
+        assert cached is not None
+        assert len(cached) == 1
+        # Dropping L1 proves no L2 row was saved in DocumentPersistence.
+        gc.grammar_registry.sentence_cache.clear()
+        assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") is None
+
     def test_harper_skips_non_english_locale_before_lint(
         self, mock_config_fixture, mock_queue_fixture
     ) -> None:

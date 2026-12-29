@@ -90,8 +90,11 @@ project does not turn it on for these tests.
     instead of flattening sub-items to level 0. A table-cell list read omits that
     token, so write-back shifts later items that have no level token by the first
     item's kept level minus the nesting the parsed record already gives that first
-    item, but only when the written list has one item or as many items as it
-    replaces (`first_block_layout`).
+    item when the written list is the only same-kind list (`first_block_layout`),
+    including when the item count changes. A level token on the first written
+    item means the content states its levels, so a later item no deeper than
+    that first item without a token is level 0 and is not shifted; deeper items
+    without a token are still shifted.
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
     `NumberingIsNumber=False` on write-back. A list paragraph written without
@@ -134,11 +137,12 @@ project does not turn it on for these tests.
   instead of letting `SwHTMLParser::CallParser`'s split move or clear them, both with
   Track Changes off and while Track Changes is recording (except the uncounted flag
   on block inserts before a paragraph that starts with bold text or a character
-  style). With Track Changes off, inline
-  markup and empty imports (such as `<p></p>`) at the start of a paragraph (including
-  an empty paragraph) also keep direct `BreakType`, `PageDescName`, and
+  style). With Track Changes off, inline markup at the start of a paragraph (including
+  an empty paragraph) also keeps direct `BreakType`, `PageDescName`, and
   `PageNumberOffset` values, while block inserts that add a paragraph still move them
-  onto the first added block.
+  onto the first added block. An insert before or after a paragraph, or at a caret
+  inside text, whose content adds nothing (`<p></p>` or an HTML comment) returns
+  before import, so it does not split the host paragraph or add an undo step.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

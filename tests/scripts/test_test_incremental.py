@@ -192,7 +192,7 @@ def test_main_exits_zero_when_nothing_maps(
     assert "no matching pytest files" in capsys.readouterr().out
 
 
-def test_conftest_change_selects_only_pytest_files_directly_beside_it(tmp_path: Path) -> None:
+def test_conftest_change_selects_nothing(tmp_path: Path) -> None:
     for rel in (
         "tests/conftest.py",
         "tests/test_root.py",
@@ -206,10 +206,8 @@ def test_conftest_change_selects_only_pytest_files_directly_beside_it(tmp_path: 
 
     assert tst.find_full_fallback_trigger(["tests/conftest.py"]) is None
     assert tst.find_full_fallback_trigger(["tests/writer/conftest.py"]) is None
-    assert tst.select_pytest_files(["tests/conftest.py"], repo_root=tmp_path) == ["tests/test_root.py"]
-    assert tst.select_pytest_files(["tests/writer/conftest.py"], repo_root=tmp_path) == [
-        "tests/writer/test_writer.py"
-    ]
+    assert tst.select_pytest_files(["tests/conftest.py"], repo_root=tmp_path) == []
+    assert tst.select_pytest_files(["tests/writer/conftest.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["tests/conftest.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["tests/writer/conftest.py"], repo_root=tmp_path) == []
 
@@ -447,60 +445,29 @@ def test_main_fallback_is_not_sticky_after_conftest_commit_and_handles_no_base_r
     _write(tmp_path, "tests/test_alpha.py", "x = 1\n")
     rc = tst.main(["--print-filter"], repo_root=tmp_path)
     assert rc == 0
-    assert capsys.readouterr().out.strip() == "tests/test_alpha.py tests/test_base.py"
+    assert capsys.readouterr().out.strip() == "tests/test_alpha.py"
 
     # When neither origin/master nor master exists, falls back to uncommitted changes.
     git(tmp_path, "branch", "-D", "master")
     assert tst.get_branch_changed_files(tmp_path) == ["plugin/alpha.py", "tests/test_alpha.py"]
 
 
-def test_select_helper_imports_relative_plugin_tests_patch_and_transitive(
-    tmp_path: Path,
-) -> None:
-    _write(tmp_path, "tests/conftest.py", "from tests.harness.global_hook import setup\n")
-    _write(tmp_path, "tests/harness/global_hook.py", "from .global_dep import val\ndef setup(): return val\n")
-    _write(tmp_path, "tests/harness/global_dep.py", "val = 1\n")
-    _write(tmp_path, "tests/edit_checks/base.py", "def helper(): return 1\n")
-    _write(tmp_path, "tests/edit_checks/mid.py", "from . import base\n")
+def test_helper_change_selects_only_its_own_test_not_importers(tmp_path: Path) -> None:
+    _write(tmp_path, "tests/conftest.py", "from tests.testing_utils import setup\n")
+    _write(tmp_path, "tests/testing_utils.py", "def setup(): return 1\n")
+    _write(tmp_path, "tests/test_testing_utils.py", "from tests.testing_utils import setup\n")
+    _write(tmp_path, "tests/test_testing_utils_uno.py", "from tests.testing_utils import setup\n")
+    _write(tmp_path, "tests/writer/test_importer.py", "from tests.testing_utils import setup\n")
+    _write(tmp_path, "tests/writer/test_importer_uno.py", "from tests.testing_utils import setup\n")
     _write(tmp_path, "tests/edit_checks/unused.py", "x = 1\n")
-    _write(tmp_path, "tests/edit_checks/calc.py", "x = 1\n")
-    _write(tmp_path, "tests/edit_checks/test_direct_from.py", "from tests.edit_checks import base\n")
-    _write(tmp_path, "tests/edit_checks/test_direct_import.py", "import tests.edit_checks.base\n")
-    _write(tmp_path, "tests/edit_checks/test_relative.py", "from .base import helper\n")
-    _write(tmp_path, "tests/edit_checks/test_plugin_prefix.py", "from plugin.tests.edit_checks.base import helper\n")
-    _write(tmp_path, "tests/edit_checks/test_patch_ref.py", 'TARGET = "tests.edit_checks.base.helper"\n')
-    _write(tmp_path, "tests/edit_checks/test_transitive.py", "from tests.edit_checks.mid import base\n")
-    _write(tmp_path, "tests/edit_checks/test_transitive_uno.py", "from tests.edit_checks import mid\n")
-    _write(tmp_path, "tests/calc/test_calc_unrelated.py", "x = 1\n")
-    _write(tmp_path, "tests/sub/conftest.py", "from tests.edit_checks.base import helper\n")
-    _write(tmp_path, "tests/sub/test_via_conftest.py", "x = 1\n")
-    _write(tmp_path, "tests/sub/test_via_conftest_uno.py", "x = 1\n")
-    _write(tmp_path, "tests/test_root_level.py", "x = 1\n")
 
-    # Helpers used (directly or transitively) by root tests/conftest.py select only the tests beside it.
-    for helper in ("tests/harness/global_hook.py", "tests/harness/global_dep.py", "tests/edit_checks/base.py"):
-        assert tst.find_full_fallback_trigger([helper]) is None
-    assert tst.select_pytest_files(["tests/harness/global_hook.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
-    assert tst.select_pytest_files(["tests/harness/global_dep.py"], repo_root=tmp_path) == ["tests/test_root_level.py"]
-
-    assert tst.select_pytest_files(["tests/edit_checks/base.py"], repo_root=tmp_path) == [
-        "tests/edit_checks/test_direct_from.py",
-        "tests/edit_checks/test_direct_import.py",
-        "tests/edit_checks/test_patch_ref.py",
-        "tests/edit_checks/test_plugin_prefix.py",
-        "tests/edit_checks/test_relative.py",
-        "tests/edit_checks/test_transitive.py",
-        "tests/sub/test_via_conftest.py",
-    ]
-    assert tst.select_uno_files(["tests/edit_checks/base.py"], repo_root=tmp_path) == [
-        "tests/edit_checks/test_transitive_uno.py",
-    ]
-    # Unreferenced helpers select nothing extra and do not stem-match unrelated packages.
+    assert tst.find_full_fallback_trigger(["tests/testing_utils.py"]) is None
+    assert tst.select_pytest_files(["tests/testing_utils.py"], repo_root=tmp_path) == ["tests/test_testing_utils.py"]
+    assert tst.select_uno_files(["tests/testing_utils.py"], repo_root=tmp_path) == ["tests/test_testing_utils_uno.py"]
     assert tst.select_pytest_files(["tests/edit_checks/unused.py"], repo_root=tmp_path) == []
-    assert tst.select_pytest_files(["tests/edit_checks/calc.py"], repo_root=tmp_path) == []
 
 
-def test_main_committed_helper_selects_users_without_fallback(
+def test_main_committed_helper_selects_own_test_without_fallback(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _init_repo(tmp_path)
@@ -522,7 +489,7 @@ def test_main_committed_helper_selects_users_without_fallback(
 
     rc_uno = tst.main(["--uno", "--print-filter"], repo_root=tmp_path)
     assert rc_uno == 0
-    assert capsys.readouterr().out.strip() == "tests/edit_checks/test_actions_uno.py"
+    assert capsys.readouterr().out.strip() == ""
 
 
 def test_merge_base_prefers_descendant_when_origin_master_is_stale(tmp_path: Path) -> None:

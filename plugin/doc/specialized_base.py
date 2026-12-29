@@ -59,7 +59,7 @@ from plugin.doc.specialized_catalog import (
     start_inner_payload,
 )
 from plugin.framework.i18n import _
-from plugin.chatbot.smol_agent import InnerCallRecorder, run_inner_tool_agent
+from plugin.chatbot.smol_agent import InnerCallRecorder, run_inner_tool_agent, unwrap_failed_final_request
 from plugin.chatbot.web_research_chat import document_open_step_chat_text
 # Module imports, not name imports: tests patch plugin.doc.document_research.*
 # and plugin.doc.peer_message.* at the owner, and peer_message.list_v1_peers
@@ -542,16 +542,18 @@ class DelegateToSubagent(ToolBase):
                 if ctx.status_callback:
                     ctx.status_callback(f"Tool: {step.name}...")
 
-            final_ans = run_inner_tool_agent(
-                ctx,
-                smol_tools,
-                instructions=instructions,
-                examples_key=examples_key,
-                final_answer_tool_name=FINISH_TOOL_NAME,
-                task=cast("str", task),
-                stop_message="Specialized task stopped by user.",
-                error_prefix="Specialized agent failed",
-                tool_call_handler=tool_call_handler,
+            final_ans = unwrap_failed_final_request(
+                run_inner_tool_agent(
+                    ctx,
+                    smol_tools,
+                    instructions=instructions,
+                    examples_key=examples_key,
+                    final_answer_tool_name=FINISH_TOOL_NAME,
+                    task=cast("str", task),
+                    stop_message="Specialized task stopped by user.",
+                    error_prefix="Specialized agent failed",
+                    tool_call_handler=tool_call_handler,
+                )
             )
         finally:
             ctx.active_domain = prev_active_domain

@@ -28,7 +28,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from compute_service.worker_stdio import unpack_restricted_pickle_frame
@@ -140,6 +140,7 @@ class BaseProcessPool:
     _is_shutdown: bool
     _lock: threading.RLock
     _cond: threading.Condition
+    _any_waiters: deque[object]
     _reaper_stop_event: threading.Event
 
     def __init__(
@@ -172,6 +173,8 @@ class BaseProcessPool:
         # the next lease respawns it.
         self._leased: set[BaseProcessWorker] = set()
         self._cond = threading.Condition(self._lock)
+        # Isolated leases take workers in the order they called lease_any.
+        self._any_waiters = deque()
         self._reaper_stop_event = threading.Event()
 
         try:
@@ -311,27 +314,40 @@ class BaseProcessPool:
                     return None
                 self._cond.wait(remaining)
 
+    def _pick_any_worker(self) -> BaseProcessWorker | None:
+        """Pop one idle worker, or a dead slot the caller will respawn.
+
+        Caller holds ``self._cond``. The dead slot is not idle. ``execute``
+        performs the handshake; release idles the worker only after that
+        handshake or after a response frame is consumed.
+        """
+        claimed = self._pick_idle_worker()
+        if claimed is not None:
+            return claimed
+        # Process has exited and nobody holds the slot. Idle is only a
+        # successful handshake or a consumed response frame.
+        for worker in self.workers:
+            if worker in self._idle or worker in self._leased:
+                continue
+            if not worker.is_alive():
+                return worker
+        return None
+
     def lease_any(self, timeout_sec: float) -> BaseProcessWorker | None:
         """Acquire a protocol-ready worker, or a dead slot the caller will respawn.
 
-        The dead slot is not idle. ``execute`` performs the handshake;
-        release idles the worker only after that handshake or after a
-        response frame is consumed.
+        Waiters are served in arrival order. ``threading.Condition`` wake-up
+        order is not enough: a later caller can take a free worker while an
+        earlier waiter is still blocked, and that earlier cell can 503.
         """
-        def _pick() -> BaseProcessWorker | None:
-            claimed = self._pick_idle_worker()
-            if claimed is not None:
-                return claimed
-            # Process has exited and nobody holds the slot. Idle is only a
-            # successful handshake or a consumed response frame.
-            for worker in self.workers:
-                if worker in self._idle or worker in self._leased:
-                    continue
-                if not worker.is_alive():
-                    return worker
-            return None
-
-        return self._lease(_pick, timeout_sec)
+        ticket = object()
+        with self._cond:
+            self._any_waiters.append(ticket)
+            try:
+                return self._lease(lambda: self._pick_any_worker() if self._any_waiters[0] is ticket else None, timeout_sec)
+            finally:
+                self._any_waiters.remove(ticket)
+                self._cond.notify_all()  # another idle worker may be free for the next waiter
 
     def lease_specific(self, worker: BaseProcessWorker, timeout_sec: float) -> BaseProcessWorker | None:
         """Acquire *worker* when it is idle, or once its process has exited."""

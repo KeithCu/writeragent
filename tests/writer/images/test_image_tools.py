@@ -4,7 +4,10 @@ import tempfile
 import types
 from unittest.mock import MagicMock, patch
 
+from plugin.framework.tool import prepare_tool_call
+from plugin.tests.testing_utils import TestingFactory
 from plugin.writer.images import image_tools
+from plugin.writer.images.images import ImageInsert
 from plugin.doc import visual_helpers
 
 
@@ -335,7 +338,8 @@ class TestWriterImageCursorConversion:
 
 class TestReplaceGraphicSource:
     def test_embed_path_sets_graphic_url(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -352,7 +356,8 @@ class TestReplaceGraphicSource:
         graphic.setPropertyValue.assert_any_call("GraphicURL", "file:////tmp/new.png")
 
     def test_user_path_updates_graphic_url_in_place(self):
-        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize"])
+        graphic = MagicMock(spec=["getPropertyValue", "setPropertyValue", "getPropertySetInfo", "getSize", "supportsService"])
+        graphic.supportsService.return_value = False
         graphic.getSize.return_value = MagicMock(Width=5000, Height=4000)
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
@@ -389,6 +394,24 @@ class TestReplaceGraphicSource:
 
         assert not ok
 
+    def test_replace_failure_on_draw_page_picture_adds_no_undo_step(self):
+        graphic = MagicMock()
+        # Like SvxGraphicObject, every read of Graphic is a new object.
+        graphic.getPropertyValue.side_effect = lambda name: object() if name == "Graphic" else 0
+        model = MagicMock()
+        undo_manager = model.getUndoManager.return_value
+        undo_manager.isLocked.return_value = False
+        undo_manager.getAllUndoActionTitles.return_value = ()
+
+        with (
+            patch.object(image_tools.visual_helpers, "get_visual_doc_type", return_value="writer"),
+            patch.object(image_tools, "_assign_graphic_source", return_value=False),
+        ):
+            ok = image_tools.replace_graphic_source(MagicMock(), model, graphic, "/tmp/corrupt.png")
+
+        assert not ok
+        undo_manager.addUndoAction.assert_not_called()
+
     def test_replace_with_title_keeps_anchor_type(self):
         graphic = MagicMock()
         psi = MagicMock()
@@ -411,6 +434,7 @@ class TestReplaceGraphicSource:
 
     def test_replace_without_size_leaves_size_alone(self):
         graphic = MagicMock()
+        graphic.supportsService.return_value = False
         psi = MagicMock()
         psi.hasPropertyByName.return_value = True
         graphic.getPropertySetInfo.return_value = psi
@@ -666,6 +690,77 @@ def test_insert_image_into_header_footer_reports_resolved_style_name():
     ):
         result = image_tools.insert_image_into_header_footer(MagicMock(), "/tmp/logo.png", "header", style_name="Default Page Style")
     assert result["style_name"] == "Standard"
+
+
+def _enum_of(items):
+    """UNO-style enumeration over *items* (hasMoreElements/nextElement)."""
+    enum = MagicMock()
+    rest = list(items)
+    enum.hasMoreElements.side_effect = lambda: bool(rest)
+    enum.nextElement.side_effect = lambda: rest.pop(0)
+    return enum
+
+
+def _header_style_choice_doc(*, first_page_style: str, in_use: dict[str, bool]):
+    """Writer mock whose pages use *in_use*; omitted header inserts resolve against it."""
+    styles = {}
+    for name, used in in_use.items():
+        style = MagicMock()
+        style.isInUse.return_value = used
+        style.getName.return_value = name
+        props = {"HeaderIsOn": True, "HeaderIsDynamicHeight": True, "HeaderText": MagicMock()}
+        style.getPropertyValue.side_effect = lambda n, props=props: props.get(n, MagicMock())
+        styles[name] = style
+    family = MagicMock()
+    family.hasByName.side_effect = lambda name: name in styles
+    family.getByName.side_effect = lambda name: styles[name]
+    family.getElementNames.return_value = tuple(styles)
+    families = MagicMock()
+    families.getByName.return_value = family
+    doc = MagicMock()
+    doc.getStyleFamilies.return_value = families
+    para = MagicMock()
+    para.supportsService.side_effect = lambda name: name == "com.sun.star.text.Paragraph"
+    para.getPropertyValue.side_effect = lambda prop: first_page_style if prop == "PageStyleName" else None
+    text = MagicMock()
+    text.createEnumeration.side_effect = lambda: _enum_of([para])
+    doc.getText.return_value = text
+    return doc
+
+
+def test_insert_image_into_header_footer_omitted_style_uses_first_page_when_standard_unused():
+    """When no page uses Standard, an omitted header insert writes the first page's style."""
+    doc = _header_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    with patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()):
+        result = image_tools.insert_image_into_header_footer(doc, "/tmp/logo.png", "header")
+    assert result["style_name"] == "Converted1"
+
+
+def test_image_insert_named_unused_style_notes_that_nothing_shows():
+    """A named unused page style still receives the header image, and the result says nothing shows."""
+    doc = _header_style_choice_doc(
+        first_page_style="Converted1",
+        in_use={"Standard": False, "Converted1": True},
+    )
+    ctx = TestingFactory.create_context(doc_type="writer", doc=doc)
+    prep = prepare_tool_call(
+        ImageInsert(),
+        ctx,
+        "image_insert",
+        {"path": "/tmp/l.png", "target": "header", "style": "Standard", "width_mm": 10, "height_mm": 10},
+    )
+    assert prep.error is None, prep.error
+    with (
+        patch("os.path.isfile", return_value=True),
+        patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=MagicMock()),
+    ):
+        result = ImageInsert().execute(ctx, **prep.kwargs)
+    assert result["status"] == "ok", result
+    assert result["style_name"] == "Standard"
+    assert "Converted1" in result["note"]
 
 
 class _FakePropertySetInfo:

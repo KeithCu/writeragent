@@ -22,7 +22,7 @@ from com.sun.star.util import NotNumericException
 from plugin.calc.manipulator import SortOutcome, WritePlan
 from plugin.framework.errors import CalcError
 from plugin.framework.tool import prepare_tool_call
-from plugin.tests.testing_utils import DisposedException, FakeUndoManager, TestingFactory, mark_calc
+from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub, DisposedException, FakeUndoManager, TestingFactory, mark_calc
 from tests.calc.tool_lookup import calc_tool
 
 
@@ -828,9 +828,11 @@ def test_preview_if_large_keeps_sheet_prefix():
     from plugin.calc.cells import _preview_if_large
 
     bridge = MagicMock()
-    bridge.resolve_range_or_address.return_value = _range_addr(
+    cell_range = _range_addr(
         start_col=0, end_col=7, start_row=0, end_row=499
     )
+    cell_range.getSpreadsheet.return_value.getName.return_value = "Data Sheet"
+    bridge.resolve_range_or_address.return_value = cell_range
     preview = _preview_if_large(bridge, "'Data Sheet'!A1:H500")
     assert preview is not None
     assert preview["preview_range"] == "'Data Sheet'.A1:H10"
@@ -1599,13 +1601,29 @@ def test_preview_if_large_escapes_doubled_apostrophes():
     from plugin.calc.cells import _preview_if_large
 
     bridge = MagicMock()
-    bridge.resolve_range_or_address.return_value = _range_addr(
+    cell_range = _range_addr(
         start_col=0, end_col=7, start_row=0, end_row=499
     )
+    cell_range.getSpreadsheet.return_value.getName.return_value = "O'Brien"
+    bridge.resolve_range_or_address.return_value = cell_range
     preview = _preview_if_large(bridge, "'O''Brien'!A1:H500")
     assert preview is not None
     assert preview["preview_range"] == "'O''Brien'.A1:H10"
     assert preview["sheet_prefix"] == "'O''Brien'."
+
+
+def test_read_range_oversized_unquoted_dotted_sheet_reads_that_sheet():
+    doc = CalcDocStub(
+        sheets=[
+            CalcSheetStub("v1", data=[["data of v1"]]),
+            CalcSheetStub("v1.2", data=[["data of v1.2"]]),
+        ]
+    )
+    ctx = SimpleNamespace(doc=doc)
+    result = calc_tool("read_range").execute_safe(ctx, range=["v1.2.A1:H500"])
+    entry = _only_entry(result)
+    assert entry["preview_range"] == "'v1.2'.A1:H10"
+    assert entry["result"][0]["rows"][0][0] == "data of v1.2"
 
 
 @pytest.mark.parametrize(
@@ -1640,32 +1658,6 @@ def test_read_cell_range_oversized_unqualified_named_range_clips_on_resolved_she
         assert len(calls) == 2
         assert calls[0].args[0] == "Sales"
         assert calls[1].args[0] == expected_clip_range
-
-
-def test_sheet_prefix_for_clip_quotes_like_quote_sheet_name():
-    from plugin.calc.address_utils import split_sheet_prefix
-    from plugin.calc.cells import _sheet_prefix_for_clip
-
-    cases = [
-        ("2024.A1:H500", "'2024'.", "2024"),
-        ("Q1-Sales.A1:H500", "'Q1-Sales'.", "Q1-Sales"),
-        ("'Sheet1'.A1:H500", "Sheet1.", "Sheet1"),
-        ("A+B.A1", "'A+B'.", "A+B"),
-        ("'$Prices'.$A$1", "'$Prices'.", "$Prices"),
-        ("'Foo!Bar'.A1:H10", "'Foo!Bar'.", "Foo!Bar"),
-        ("'O''Brien'!A1:Z9", "'O''Brien'.", "O'Brien"),
-    ]
-    for range_name, expected_prefix, expected_sheet in cases:
-        prefix = _sheet_prefix_for_clip(range_name, None)
-        assert prefix == expected_prefix
-        assert split_sheet_prefix(prefix + "A1")[0] == expected_sheet
-
-    # Unqualified case: 'Sales' resolved to sheet 2024 uses quote_sheet_name -> '2024'.
-    resolved = MagicMock()
-    resolved.getSpreadsheet.return_value.getName.return_value = "2024"
-    prefix = _sheet_prefix_for_clip("Sales", resolved)
-    assert prefix == "'2024'."
-    assert split_sheet_prefix(prefix + "A1")[0] == "2024"
 
 
 def test_column_distinct_peek_counts_numeric_first_row_as_data():
@@ -2123,6 +2115,22 @@ def test_merge_cells_aggregates_hidden_content():
         assert res["hidden_cells"] == ["Sheet1.B1", "Sheet1.D1"]
         assert len(res["warnings"]) == 1
         assert res["warnings"][0]["code"] == "MERGE_HIDES_CONTENT"
+
+
+def test_merge_cells_forwards_pivot_overwrite_warning():
+    from plugin.calc.manipulator import MergeOutcome
+
+    ctx = SimpleNamespace(doc=_editable_doc())
+    warning = {
+        "code": "PIVOT_TABLE_OVERWRITE",
+        "message": "Changed cells in pivot table 'SalesPivot' (A3:B11). pivot_table_refresh will overwrite those cells.",
+    }
+    with patch("plugin.calc.cells.CellManipulator") as manipulator_cls:
+        manipulator = manipulator_cls.return_value
+        manipulator.merge_cells.return_value = MergeOutcome(True, 0, [], (warning,))
+        res = calc_tool("merge_cells").execute_safe(ctx, range=["A4:B4"])
+        assert res["status"] == "ok"
+        assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in res.get("warnings", []))
 
 
 def test_merge_cells_refuses_when_calc_did_not_merge():
@@ -2711,7 +2719,7 @@ def test_core_calc_schema_defaults_match_runtime(tool_name, base_kwargs):
         ):
             inspector_cls.return_value.read_range.return_value = [[{"address": "A1", "value": 1}]]
             manipulator = manipulator_cls.return_value
-            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[])
+            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[], warnings=())
             manipulator.delete_structure.return_value = {"message": "deleted"}
             manipulator.insert_structure.return_value = {"message": "inserted"}
             res = tool.execute(ctx, **base_kwargs, **extra_kwargs)

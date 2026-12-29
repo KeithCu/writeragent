@@ -11,6 +11,7 @@ and moved formulas are confirmed by the sheet's used-area end delta.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import datetime
 import json
@@ -38,7 +39,6 @@ from plugin.calc.python.formula_locator_cache import (
     collect_matching_formula_origins,
     is_matching_py_formula,
     iter_range_formula_texts,
-    locate_formula_cell_in_doc,
 )
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, migrate_sheet_rename, sheet_modify_scope
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
@@ -358,6 +358,26 @@ def _classify_orphan_record(
     return ("drop", None)
 
 
+def _shifted_same_code(
+    sheet: Any, row: int, col: int, record: SpillRecord, delta: tuple[int, int] | None, *, doc: Any
+) -> tuple[int, int] | None:
+    """Where *record*'s formula went when *delta* moved it and other cells have the same code, else None.
+
+    In a filled-down column the formula that shifted into the old place matches the record too, so
+    the spilled values decide: they left the old place and stand at the new one.
+    """
+    if not record.code or delta is None or delta == (0, 0) or not record.values:
+        return None
+    new_row, new_col = row + delta[0], col + delta[1]
+    if new_row < 0 or new_col < 0:
+        return None
+    if _origin_matches_record(sheet, row, col, record, doc=doc) and _rect_unchanged(sheet, row, col, record):
+        return None
+    if _origin_matches_record(sheet, new_row, new_col, record, doc=doc) and _rect_unchanged(sheet, new_row, new_col, record):
+        return (new_row, new_col)
+    return None
+
+
 def _used_end_delta(state: WorkbookState, sheet: Any, sheet_name: str) -> tuple[int, int] | None:
     """Return how far (rows, cols) the sheet's used-area end moved since ``state.used_ends`` was set.
 
@@ -388,6 +408,7 @@ def cleanup_orphans(
 
         with sheet_modify_scope():
             delta = _used_end_delta(state, sheet, sheet_name)
+            code_counts = Counter(r.code for r in state.spills.values())
             to_remove: list[tuple[tuple[str, int, int], bool]] = []
             to_remap: list[tuple[tuple[str, int, int], tuple[str, int, int]]] = []
             to_shrink: list[tuple[tuple[str, int, int], tuple[int, int]]] = []
@@ -395,6 +416,10 @@ def cleanup_orphans(
                 if s_name != sheet_name:
                     continue
                 try:
+                    moved = _shifted_same_code(sheet, frow, fcol, record, delta, doc=doc) if code_counts[record.code] > 1 else None
+                    if moved is not None:
+                        to_remap.append(((sheet_name, frow, fcol), (sheet_name, *moved)))
+                        continue
                     if _origin_matches_record(sheet, frow, fcol, record, doc=doc):
                         if record.rows * record.cols > 1:
                             # cleanup_orphans runs outside interpretation, so shrink even when a
@@ -412,7 +437,13 @@ def cleanup_orphans(
 
                     cell = sheet.getCellByPosition(fcol, frow)
                     formula_str = cell.getFormula()
-                    matches = collect_matching_formula_origins(sheet, record.code, doc=doc) if record.code else []
+                    # A cell that has a record for this same code is another formula, not this one moved.
+                    same_code = {k for k, r in state.spills.items() if r.code == record.code}
+                    matches = [
+                        m
+                        for m in (collect_matching_formula_origins(sheet, record.code, doc=doc) if record.code else [])
+                        if (sheet_name, m[1], m[2]) not in same_code
+                    ]
                     action, new_coords = _classify_orphan_record(
                         _rect_unchanged(sheet, frow, fcol, record),
                         cell.getType() == EMPTY,
@@ -445,11 +476,11 @@ def cleanup_orphans(
                             cols=new_c,
                             values=_rect_values(sheet, shrink_key[1], shrink_key[2], new_r, new_c),
                         )
-                    moved = [
+                    remapped = [
                         (new_k, state.spills.pop(old_k))
                         for old_k, new_k in to_remap
                     ]
-                    for new_k, rec in moved:
+                    for new_k, rec in remapped:
                         state.spills[new_k] = rec
                     persist_spill_registry(doc, state)
 
@@ -1123,60 +1154,56 @@ def queue_deferred_spill_write(state: WorkbookState, doc: Any, prepared: Prepare
     state.debounce.schedule(token, SETTLE_DELAY_SEC, _write)
 
 
-def queue_off_main_auto_spill(ctx: Any, code: str, grid_to_spill: list[list[Any]], doc: Any) -> None:
-    """Locate and write the spill on the UI thread in the calling document.
+def write_spill_after_recalc(
+    ctx: Any, doc: Any, state: WorkbookState, origin: FormulaOrigin, code: str, grid: list[list[Any]]
+) -> None:
+    """Write *grid* beside *origin* now, or clear its old spill when *grid* is empty (UI thread, after the recalculation).
 
-    Off-main finalize must not touch UNO: *doc* (the add-in caller) is
-    only passed through to the UI-thread callback. Collision ``#SPILL!`` is too
-    late to change the add-in return; on collision, the cell keeps its own value
-    while ``prepare_auto_spill`` still schedules clearing old neighbor cells.
+    The formula has already returned, so a collision cannot change its value to ``#SPILL!``: the cell
+    keeps its own value, the reason goes to the diagnostics store, and ``prepare_auto_spill`` schedules
+    clearing the old neighbor cells.
     """
-    log.debug("Spill: scheduling off-main deferred locate")
-    known_state = WorkbookState.known(doc)
-    # If no WorkbookState exists yet (off-main eval before UI open/arm), the pending mark is
-    # skipped; a scalar before _arm_on_ui runs has no state to dispatch on.
-    if known_state is not None and grid_to_spill:
-        known_state.mark_off_main_spill(code)
+    if cell_is_matrix(origin.sheet, origin.cell):
+        return
+    prepared = prepare_auto_spill(ctx, doc, state, origin, code, grid)
+    if not isinstance(prepared, PreparedSpill):
+        return
+    # Cancel any pending release or older write for this origin before writing synchronously so an
+    # earlier one cannot fire later and wipe the fresh spill.
+    reg_key = (prepared.sheet_name, prepared.formula_row, prepared.formula_col)
+    state.debounce.cancel(_spill_token(*reg_key))
+    state.supersede_pending_spill(reg_key)
+    perform_deferred_spill(
+        prepared.sheet_name, prepared.formula_row, prepared.formula_col, grid,
+        doc=doc, sheet=prepared.sheet, code=prepared.code, key=prepared.key,
+    )
 
-    def _on_main(state: WorkbookState) -> None:
-        state.clear_off_main_spill(code)
-        try:
-            # Locate on the UI thread because the off-main add-in call must not touch UNO on the document.
-            located = locate_formula_cell_in_doc(doc, code)
-            if located is None:
-                return
-            origin = FormulaOrigin.from_located(located)
-            if cell_is_matrix(origin.sheet, origin.cell):
-                return
-            prepared = prepare_auto_spill(ctx, doc, state, origin, code, grid_to_spill)
-        except Exception:
-            log.exception("Error checking spill collision or locating formula cell")
-            return
-        if not isinstance(prepared, PreparedSpill):
-            return
 
-        # Cancel any pending main-path release or older write for this origin before writing
-        # synchronously so an earlier release cannot fire later and wipe the fresh spill.
-        reg_key = (prepared.sheet_name, prepared.formula_row, prepared.formula_col)
-        state.debounce.cancel(_spill_token(*reg_key))
-        state.supersede_pending_spill(reg_key)
-        perform_deferred_spill(
-            prepared.sheet_name,
-            prepared.formula_row,
-            prepared.formula_col,
-            grid_to_spill,
-            doc=doc,
-            sheet=prepared.sheet,
-            code=prepared.code,
-            key=prepared.key,
-        )
+def adopt_copied_spills(ctx: Any, doc: Any, state: WorkbookState, code: str, origins: list[FormulaOrigin]) -> None:
+    """Give a copied =PY() cell a record for the spill that was copied with it.
 
-    def _arm_on_ui() -> None:
-        # UI callback must create state when known is empty (multi-doc spill).
-        state = WorkbookState.lookup(doc)
-        if state is None or not state.key:
-            log.debug("Spill: no workbook state on UI thread; skipping off-main auto-spill")
-            return
-        state.debounce.schedule(f"code:{code}", SETTLE_DELAY_SEC, lambda: _on_main(state))
-
-    main.post(_arm_on_ui)
+    Copying a sheet copies the spilled values but not their record, so they would
+    block the copy's own spill. A cell without a record is such a copy when a cell
+    at the same place on another sheet has the same code and the same remembered
+    values. Equal values anywhere else may be the user's own, so they go through the
+    normal collision check. Call before writing any spill of *code*, while the remembered values
+    are still the ones that were copied.
+    """
+    for sheet, sheet_name in {o.sheet_name: (o.sheet, o.sheet_name) for o in origins}.values():
+        if _used_end_delta(state, sheet, sheet_name) not in (None, (0, 0)):
+            # Rows or columns were inserted or deleted: move the records before asking which cells have none.
+            cleanup_orphans(state, sheet, doc=doc, sheet_name=sheet_name)
+    sheet_names = {name for name, _row, _col in state.spills}
+    for origin in origins:
+        key = (origin.sheet_name, origin.row, origin.col)
+        if key in state.spills:
+            continue
+        for name in sheet_names:
+            source = state.spills.get((name, origin.row, origin.col))
+            if source is None or source.code != code or source.rows * source.cols <= 1 or not source.values:
+                continue
+            if _rect_values(origin.sheet, origin.row, origin.col, source.rows, source.cols) == source.values:
+                _arm_sheet(ctx, doc, state, origin.sheet, origin.sheet_name)
+                state.spills[key] = SpillRecord(code=code, rows=source.rows, cols=source.cols, values=source.values)
+                persist_spill_registry(doc, state)
+                break

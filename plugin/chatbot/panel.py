@@ -59,6 +59,7 @@ from plugin.chatbot.send_state import spawn_scope
 from plugin.chatbot.record_gesture import (
     RecordGesture,
     gesture_action,
+    gesture_lost_release,
     gesture_press,
     gesture_release,
     hands_free_status_text,
@@ -300,7 +301,9 @@ def _continue_do_send(
         agent_backend_id = normalize_backend_id(get_config("agent_backend.backend_id"))
         if agent_backend_id and agent_backend_id != "builtin":
             log.info("_do_send: using agent backend %s", agent_backend_id)
-            host._send_handlers._do_send_via_agent_backend(query_text, model, doc_type_label)
+            host._send_handlers._do_send_via_agent_backend(
+                query_text, model, doc_type_label, user_transcript_text=slash_transcript_line
+            )
             return
     except Exception as exc:
         from plugin.framework.i18n import _
@@ -897,6 +900,10 @@ class SendButtonListener(BaseActionListener):
         """Set Send/Stop enabled flags (per-control try/except so one UNO failure cannot strand the other)."""
         set_model_enabled(self.send_control, send_enabled, "set send_control enabled state")
         set_model_enabled(self.stop_control, stop_enabled, "set stop_control enabled state")
+        # VCL drops mouse-up on a grey button. Clear a Record hold so the next
+        # keyboard Record or Send is not swallowed and speech can stop.
+        if not send_enabled:
+            self._voice.apply_record_gesture(gesture_lost_release(self._record_gesture))
 
     @property
     def _send_busy(self) -> bool:
