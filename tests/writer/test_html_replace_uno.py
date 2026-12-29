@@ -17,7 +17,9 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.RelOrientation import PAGE_FRAME
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.VertOrientation import NONE as VERT_ORIENT_NONE
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
@@ -1322,6 +1324,75 @@ def test_whole_body_shape_follows_paragraph_text_uno(ctx: Any, doc: Any) -> None
     assert wrote.get("status") == "ok", wrote
     frame = doc.getTextFrames().getByName("Box")
     assert _anchor_paragraph_text(frame) == "Tail para.", _anchor_paragraph_text(frame)
+    assert not _moved_warning(wrote), wrote
+
+    # Drawing shape on the first paragraph: a prepended line must keep the box on HOST.
+    _clear_draw_page(doc)
+    reset_body(doc, ctx, "HOST para.", "Mid para.", "Tail para.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[0].getStart(), shape, False)
+    shape.setName("Box")
+    shape.setString("Box text")
+    wrote = _rewrite_whole_body(
+        doc,
+        ctx,
+        "<p>NEW first.</p><p>HOST para.</p><p>Mid para.</p><p>Tail para.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["NEW first.", "HOST para.", "Mid para.", "Tail para."]
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+    assert not _moved_warning(wrote), wrote
+
+    # One-line header: adding a line above keeps the frame on Acme Ltd and reports no move.
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    _clear_draw_page(doc)
+    reset_body(doc, ctx, "")
+    header.setString("Acme Ltd")
+    header_paras = body_paragraphs(header)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.AnchorType = AT_PARAGRAPH
+    frame.Width, frame.Height = 4000, 2000
+    header.insertTextContent(header_paras[0].getStart(), frame, False)
+    frame.setName("Box")
+    frame.getText().setString("Box text")
+    wrote = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Acme Ltd",
+        content="<p>Confidential</p><p>Acme Ltd</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert header.getString() == "Confidential\nAcme Ltd", repr(header.getString())
+    assert _anchor_paragraph_text(doc.getTextFrames().getByName("Box")) == "Acme Ltd"
+    assert not _moved_warning(wrote), wrote
+
+    # PAGE_FRAME shape on a middle paragraph stays on HOST when only the last line is edited.
+    _clear_draw_page(doc)
+    filler = ["Line %d." % idx for idx in range(40)]
+    reset_body(doc, ctx, "Intro para.", "HOST para.", *filler, "Tail para.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+    shape.setName("Box")
+    shape.setString("Box text")
+    shape.setPropertyValue("VertOrient", VERT_ORIENT_NONE)
+    shape.setPropertyValue("VertOrientRelation", PAGE_FRAME)
+    shape.setPropertyValue("VertOrientPosition", 3000)
+    html = "".join(
+        "<p>%s</p>" % text
+        for text in ["Intro para.", "HOST para.", *filler, "Tail edited."]
+    )
+    wrote = _rewrite_whole_body(doc, ctx, html)
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText())[-1] == "Tail edited."
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
     assert not _moved_warning(wrote), wrote
 
 

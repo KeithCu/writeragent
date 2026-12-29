@@ -416,7 +416,8 @@ def _host_pairs(
 
     Equal counts pair by position. When the counts differ and *first_host_kept* is
     true, only element 0 takes ``hosts[0]`` and later elements stay unmapped. When
-    *first_host_kept* is false, surviving lines pair by text.
+    *first_host_kept* is false, surviving lines pair by text. After a text pair,
+    the first new paragraph keeps the old first paragraph's break and page style.
     """
     if len(elems) == len(hosts):
         return list(zip(elems, hosts))
@@ -424,7 +425,24 @@ def _host_pairs(
         # No paragraph style is named "", so an unmapped element only loses the stamp.
         unmapped = HostPara("", {})
         return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-    return pair_hosts_by_text(elems, hosts)
+    pairs = pair_hosts_by_text(elems, hosts)
+    # The first new paragraph keeps the old first paragraph's break and page style.
+    first = hosts[0] if hosts else None
+    if first is not None:
+        for new_idx, (elem, host) in enumerate(pairs):
+            if new_idx > 0 and host is first:
+                pairs[new_idx] = (
+                    elem,
+                    first._replace(
+                        props={
+                            name: value
+                            for name, value in first.props.items()
+                            if name not in BREAK_CHECK_PROPS
+                        }
+                    ),
+                )
+                break
+    return pairs
 
 
 def pair_hosts_by_text(
@@ -441,7 +459,8 @@ def pair_hosts_by_text(
     only after at least one line matched exactly or without digits. With no
     surviving line the write is new text, not an edit, so every element stays
     unmapped. Empty paragraphs pair only in the gaps between those matched lines.
-    An inserted line stays unmapped.
+    An inserted line stays unmapped. Each paired host is the original object, so
+    a caller can match it by identity.
     """
     old = [(i, host.text) for i, host in enumerate(hosts) if host is not None and host.text]
     new_paras = [
@@ -496,22 +515,6 @@ def pair_hosts_by_text(
         ]
         for old_idx, new_idx in zip(old_empty, new_empty):
             pairs[new_idx] = (elems[new_idx], hosts[old_idx])
-    # The first new paragraph keeps the old first paragraph's break and page style.
-    first = hosts[0] if hosts else None
-    if first is not None:
-        for new_idx, (elem, host) in enumerate(pairs):
-            if new_idx > 0 and host is first:
-                pairs[new_idx] = (
-                    elem,
-                    first._replace(
-                        props={
-                            name: value
-                            for name, value in first.props.items()
-                            if name not in BREAK_CHECK_PROPS
-                        }
-                    ),
-                )
-                break
     return pairs
 
 

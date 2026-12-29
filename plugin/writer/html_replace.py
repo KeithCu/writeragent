@@ -369,7 +369,6 @@ def replace_single_range_with_content(
     text_obj = text_range.getText()
     kept_shapes: list[tuple[Any, str, _ShapeAnchor]] = []
     old_hosts: tuple[host_para_props.HostPara | None, ...] = ()
-    restore_shapes: list[tuple[Any, str]] = []
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
@@ -386,8 +385,10 @@ def replace_single_range_with_content(
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
         if whole_text:
+            text_range, guard = guard_whole_text(text_obj, text_range)
+        if guard is not None:
             # Carried frames follow their HTML wrapper, so they are neither restored
-            # nor reported. Snapshot paragraph text before the guard paragraph is added.
+            # nor reported. Leave the guard's empty last paragraph out of the host snapshot.
             carried_ids = image_placeholders.carried_frame_ids(content)
             restore_shapes = [
                 (shape, name)
@@ -399,10 +400,8 @@ def replace_single_range_with_content(
                     host_para_props.HostPara("", {}, el.getString())
                     if supports_service(el, "com.sun.star.text.Paragraph")
                     else None
-                    for el in iter_elements(text_obj.createEnumeration())
+                    for el in list(iter_elements(text_obj.createEnumeration()))[:-1]
                 )
-            text_range, guard = guard_whole_text(text_obj, text_range)
-        if guard is not None:
             kept_shapes = [
                 (shape, name, _shape_anchor(text_obj, shape))
                 for shape, name in restore_shapes
@@ -631,7 +630,8 @@ def replace_single_range_with_content(
                 # placement and report the move.
                 moved_against.append((shape, name, -2))
                 continue
-            restore.append((shape, name, old._replace(para=new_idx)))
+            # In the body the anchor paragraph decides which page the shape is on.
+            restore.append((shape, name, old._replace(para=new_idx, page_positioned=False)))
             moved_against.append((shape, name, new_idx))
         _restore_kept_shape_anchors(model, text_obj, restore)
         rep.moved_shapes = _moved_shapes(text_obj, moved_against)
