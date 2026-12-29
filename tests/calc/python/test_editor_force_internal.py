@@ -67,3 +67,49 @@ def test_open_python_cell_editor_launches_when_monaco_available():
     assert load_msg.get("show_plain_text") is True
     assert load_msg.get("show_data_binding") is True
     assert load_msg.get("save_as_plain") is True
+
+
+def test_failed_launch_opens_native_cell_editor():
+    doc = MagicMock()
+    cell = MagicMock()
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(pe, "_get_active_calc_cell", return_value=(doc, cell)))
+        stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None, None)))
+        stack.enter_context(patch.object(pe, "monaco_editor_available", return_value=("/venv/bin/python", True)))
+        launch = stack.enter_context(patch.object(pe, "launch_monaco_editor", return_value=False))
+        native = stack.enter_context(
+            patch("plugin.calc.python.cell_editor_ui.show_native_python_cell_editor", return_value=(True, None))
+        )
+        stack.enter_context(patch("plugin.calc.python.editor.install_calc_cell_context_menu"))
+        pe.open_python_cell_editor(MagicMock())
+    launch.assert_called_once()
+    native.assert_called_once()
+
+
+def test_second_cell_edit_after_failed_start_opens_native_without_retry():
+    from plugin.scripting import editor_host as eh
+
+    eh.clear_web_editor_start_failed()
+    eh.terminate_persistent_editor()
+    doc = MagicMock()
+    cell = MagicMock()
+    spawn = MagicMock(side_effect=OSError("no toolkit"))
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(pe, "_get_active_calc_cell", return_value=(doc, cell)))
+            stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None, None)))
+            stack.enter_context(patch.object(eh, "resolve_probeable_editor_python", return_value="/venv/bin/python"))
+            stack.enter_context(patch.object(eh, "cached_webview_probe", return_value=(True, "ok")))
+            stack.enter_context(patch.object(eh, "spawn_editor_process", spawn))
+            stack.enter_context(patch.object(eh, "msgbox_with_report"))
+            native = stack.enter_context(
+                patch("plugin.calc.python.cell_editor_ui.show_native_python_cell_editor", return_value=(True, None))
+            )
+            stack.enter_context(patch("plugin.calc.python.editor.install_calc_cell_context_menu"))
+            pe.open_python_cell_editor(MagicMock())
+            pe.open_python_cell_editor(MagicMock())
+        assert spawn.call_count == 1
+        assert native.call_count == 2
+    finally:
+        eh.terminate_persistent_editor()
+        eh.clear_web_editor_start_failed()

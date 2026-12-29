@@ -1047,7 +1047,7 @@ Monaco-based code editor (pywebview child in the user venv) for Calc formulas an
 | **Edit Python in Cell…** | [`calc/python/editor.py`](../../plugin/calc/python/editor.py) |
 | **Run Python Script…** Monaco | [`python_runner.py`](../../plugin/scripting/python_runner.py) + [`editor_host.py`](../../plugin/scripting/editor_host.py) |
 | **Document scripts** | [`document_scripts.py`](../../plugin/scripting/document_scripts.py) |
-| **Init script editor** | [`init_script_editor.py`](../../plugin/calc/python/init_script_editor.py) + LibrePy sidebar button; Monaco load/save of document `INIT` script |
+| **Init script editor** | [`init_script_editor.py`](../../plugin/calc/python/init_script_editor.py) + LibrePy sidebar button; Monaco load/save of document `INIT` script, or [`InitScriptDialog.xdl`](../../extension/Dialogs/InitScriptDialog.xdl) when the web editor cannot start |
 | **Theme sync** | [`appearance.py`](../../plugin/framework/appearance.py) |
 
 ```mermaid

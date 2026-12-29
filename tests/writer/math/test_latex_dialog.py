@@ -112,3 +112,45 @@ def test_same_formula_name_in_two_documents_gets_different_target_keys() -> None
         keys.append(target_identity_key("latex", target_from_load(launch.call_args.kwargs["load_message"])))
     assert keys[0] != keys[1]
     assert keys[0] == keys[2]
+
+
+def test_failed_latex_launch_opens_native_dialog() -> None:
+    base = "plugin.writer.math.latex_dialog."
+    doc = MagicMock(RuntimeUID="1")
+    with patch(base + "get_active_document", return_value=doc), \
+         patch(base + "is_writer", return_value=True), \
+         patch(base + "get_config", return_value=""), \
+         patch(base + "_selection_latex_prefill", return_value=(None, "x^2")), \
+         patch(base + "monaco_editor_available", return_value=("/bin/python", True)), \
+         patch(base + "launch_monaco_editor", return_value=False) as launch, \
+         patch(base + "show_latex_input_dialog", return_value=None) as native:
+        insert_latex_math_dialog(MagicMock())
+    launch.assert_called_once()
+    native.assert_called_once()
+
+
+def test_second_latex_edit_after_failed_start_opens_native_dialog() -> None:
+    from plugin.scripting import editor_host as eh
+
+    eh.clear_web_editor_start_failed()
+    eh.terminate_persistent_editor()
+    base = "plugin.writer.math.latex_dialog."
+    doc = MagicMock(RuntimeUID="1")
+    spawn = MagicMock(side_effect=OSError("no toolkit"))
+    try:
+        with patch(base + "get_active_document", return_value=doc), \
+             patch(base + "is_writer", return_value=True), \
+             patch(base + "get_config", return_value=""), \
+             patch(base + "_selection_latex_prefill", return_value=(None, "x^2")), \
+             patch.object(eh, "resolve_probeable_editor_python", return_value="/bin/python"), \
+             patch.object(eh, "cached_webview_probe", return_value=(True, "ok")), \
+             patch.object(eh, "spawn_editor_process", spawn), \
+             patch.object(eh, "msgbox_with_report"), \
+             patch(base + "show_latex_input_dialog", return_value=None) as native:
+            insert_latex_math_dialog(MagicMock())
+            insert_latex_math_dialog(MagicMock())
+        assert spawn.call_count == 1
+        assert native.call_count == 2
+    finally:
+        eh.terminate_persistent_editor()
+        eh.clear_web_editor_start_failed()

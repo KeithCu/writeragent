@@ -523,7 +523,7 @@ class CellEditorSave:
         return outcome
 
 
-def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
+def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> bool:
     follow = is_follow(code_ref, code_cell, cell)
     data_binding = data_binding_display(parsed_parts)
     display_cell = code_cell if follow else cell
@@ -561,7 +561,7 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
         if found:
             load_msg["markers"] = found
     # launch_monaco_editor confirms or flushes every unsaved buffer (calc cell, Run Script, init script, LaTeX) before this load replaces the window.
-    launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
+    return launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
 
 
 def open_python_cell_editor(ctx: Any) -> None:
@@ -597,16 +597,17 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
     log.info("python_editor: initial_code len=%s parsed=%s follow=%s", len(initial_code), parsed_parts is not None, code_ref)
 
     exe, monaco_available = monaco_editor_available()
-    if not monaco_available or exe is None:
-        # Lazy: cell_editor_ui imports this module at its top.
-        from plugin.calc.python.cell_editor_ui import show_native_python_cell_editor
-
-        log.info("python_editor: editor unavailable; opening native cell editor")
-        opened, detail = show_native_python_cell_editor(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
-        if opened:
+    if monaco_available and exe is not None:
+        if _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref):
             return
-        msg = detail or _("Could not open the built-in Python cell editor.")
-        msgbox(ctx, product_display_name(ctx), msg)
-        return
+        log.info("python_editor: web editor failed to start; opening native cell editor")
 
-    _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref)
+    # Lazy: cell_editor_ui imports this module at its top.
+    from plugin.calc.python.cell_editor_ui import show_native_python_cell_editor
+
+    log.info("python_editor: opening native cell editor")
+    opened, detail = show_native_python_cell_editor(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    if opened:
+        return
+    msg = detail or _("Could not open the built-in Python cell editor.")
+    msgbox(ctx, product_display_name(ctx), msg)
