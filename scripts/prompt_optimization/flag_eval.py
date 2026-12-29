@@ -23,9 +23,8 @@ from python_shapes_flag_oracle import (  # noqa: E402
     score_flag,
 )
 
-FLAG_TASK_ID = "python_shapes_flag"
-# Headed helper writes chatbot.max_tool_rounds=50 for this Ask. The eval
-# harness default is 25; bump only this row. Everyday chat stays 15.
+# This Ask needs more rounds than the eval harness default of 25;
+# bump only this row. The everyday chat default stays 15.
 FLAG_MAX_TOOL_ROUNDS = 50
 _STRING_FAILURE = (
     "python_shapes_flag requires the headless LO backend; "

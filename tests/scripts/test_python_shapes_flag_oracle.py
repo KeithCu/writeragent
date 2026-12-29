@@ -305,7 +305,7 @@ def test_passing_flag(tmp_path: Path) -> None:
 
 
 def test_score_copies_libreoffice_thumbnail(tmp_path: Path) -> None:
-    # Writer save stores Thumbnails/thumbnail.png. --score copies it out.
+    # Writer save stores Thumbnails/thumbnail.png; the oracle CLI copies it out.
     # The copy is the board picture; star shortfall stays a soft pass.
     run = _run(tmp_path / "stamp", _PASS_LOG, stars=5, thumbnail=_TINY_PNG)
     result = score_artifact(run)
@@ -527,3 +527,15 @@ def test_oracle_cli_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert '"checks": 7' in out
     assert '"tool_rounds_used": 3' in out
     assert '"tool_rounds_budget": 50' in out
+
+
+def test_debug_log_filename_matches_plugin() -> None:
+    from plugin.framework.logging import DEBUG_LOG_FILENAME as plugin_name
+
+    assert DEBUG_LOG_FILENAME == plugin_name
+
+
+def test_oracle_cli_exits_nonzero_on_failure(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert oracle_main([str(empty)]) == 1

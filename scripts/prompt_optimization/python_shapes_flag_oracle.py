@@ -5,8 +5,10 @@
 """Soft structural scorer for the eval-1 python-shapes flag task.
 
 The Ask is one line: use the python domain to make an American flag using
-shapes. Pass/fail is the saved Writer document plus the run-stamp
-``writeragent_debug.log``. Chat Ready / STREAM_DONE is never consulted.
+shapes. Eval-1 scores the harness trace plus the exported Writer ``.odt``;
+the standalone oracle CLI scores a saved Writer document plus the
+run-stamp ``writeragent_debug.log``. Chat Ready / STREAM_DONE is never
+consulted.
 
 Process evidence is taken from executed tool calls (``Tool call:``,
 ``streaming_loop: accumulated tool_calls``, ``SmolToolAdapter executing``,
@@ -38,7 +40,7 @@ are soft: messy or under-counted stars do not fail. Wrong route
 ``ShapeCollection`` bug (#927), so a loose set of shapes still passes.
 
 A preview PNG is the page thumbnail LibreOffice already stored in the
-saved ``.odt`` (``Thumbnails/thumbnail.png``). ``--score`` copies it to
+saved ``.odt`` (``Thumbnails/thumbnail.png``). The oracle CLI copies it to
 ``preview.png`` beside that file so each model entry has a picture.
 A missing thumbnail does not add a failure. Outer tool-loop rounds from
 the debug log (``Tool-calling loop START`` / ``Tool loop round N``) are
