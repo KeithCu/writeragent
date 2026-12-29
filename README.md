@@ -125,9 +125,9 @@ The full list of capabilities is in the **[Feature index](https://github.com/Kei
 
 ![Sonnet 5.6 swimlane process map built in LibreOffice Draw](Showcase/Sonnet56ProcessFlow.png)
 
-**Just for Fun in Draw (Sonnet 4.6)**
+**Just for Fun in Draw (Sonnet 5.6)**
 
-![Sonnet 4.6 Arch Linux and Python God poster in LibreOffice Draw](Showcase/Sonnet46ArchDiagram.jpg)
+![Sonnet 5.6 Arch Linux and Python God poster in LibreOffice Draw](Showcase/Sonnet56ArchDiagram.jpg)
 
 ---
 
