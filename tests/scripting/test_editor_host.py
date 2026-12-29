@@ -1783,6 +1783,42 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     assert activated == []
 
 
+def test_queued_cell_load_rereads_after_unsaved_save(monkeypatch):
+    editor = PersistentEditor()
+    activated: list[dict] = []
+    monkeypatch.setattr(
+        launch_mod,
+        "_activate_load",
+        lambda msg, on_save, on_closed: activated.append(dict(msg)),
+    )
+    stored = {"code": "old"}
+    state = launch_mod.EditorSessionState(
+        "sid-refresh",
+        "calc_cell",
+        {"cell_address": "A1"},
+        on_save=lambda *_a: {"type": "saved", "ok": True},
+        on_closed=lambda: None,
+    )
+    state.dirty = True
+    state.pending_load = {
+        "type": "load",
+        "mode": "calc_cell",
+        "code": "old",
+        "_refresh": lambda load: {**load, "code": stored["code"]},
+    }
+    state.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    state.pending_on_closed = lambda: None
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    editor.send = lambda message, *, session=None: None  # type: ignore[method-assign]
+    stored["code"] = "saved-edit"
+    editor._dispatch_incoming({"type": "save", "session_id": "sid-refresh", "code": "saved-edit"})
+    assert len(activated) == 1
+    assert activated[0]["code"] == "saved-edit"
+    assert activated[0]["mode"] == "calc_cell"
+
+
 @pytest.mark.parametrize("kind", ["save_script", "delete_script"])
 def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
     editor = PersistentEditor()
@@ -1819,6 +1855,63 @@ def test_picker_replies_carry_reply_to_including_errors(monkeypatch, kind: str):
     editor._dispatch_incoming({"type": kind, "session_id": "sid1", "name": "S1", "request": 6})
     assert sent[-1]["type"] == "error"
     assert sent[-1]["reply_to"] == 6
+
+
+def test_launch_rereads_cell_after_save_still_in_the_pipe():
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    stored = {"code": "old"}
+    target = {"cell_address": "A1", "doc_uid": "d1"}
+
+    def old_on_save(code, *_a, **_k):
+        stored["code"] = code
+        return {"type": "saved", "ok": True}
+
+    state = launch_mod.EditorSessionState("sid-a1", "calc_cell", dict(target), on_save=old_on_save, on_closed=lambda: None)
+    state.dirty = True
+    pe.register_session(state)
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *a, **k: fn()
+    sent: list[dict] = []
+
+    def send(msg, **_kw):
+        if msg.get("type") == "flush":
+            pe._dispatch_incoming({"type": "save", "session_id": "sid-a1", "code": "edit"})
+            pe._dispatch_incoming({"type": "flushed", "seq": msg.get("seq")})
+        else:
+            sent.append(dict(msg))
+
+    pe.send = MagicMock(side_effect=send)
+    asked: list[object] = []
+    try:
+        with patch.object(launch_mod, "confirm_unsaved_monaco_edit", side_effect=lambda *a: asked.append(a) or "cancel"), patch.object(
+            launch_mod, "pump_tagged_work_queue", return_value=False
+        ):
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={
+                    "type": "load",
+                    "mode": "calc_cell",
+                    "code": "old",
+                    "cell_address": "A1",
+                    "doc_uid": "d1",
+                    "theme": {},
+                    "_refresh": lambda load: {**load, "code": stored["code"]},
+                },
+                on_save=MagicMock(),
+            )
+        loads = [m for m in sent if m.get("type") == "load"]
+        assert ok is True
+        assert asked == []
+        assert state.dirty is False
+        assert stored["code"] == "edit"
+        assert loads[-1]["code"] == "edit"
+    finally:
+        _reset_persistent_editor()
 
 
 def test_launch_rereads_run_script_after_unsaved_question(monkeypatch):

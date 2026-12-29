@@ -24,7 +24,7 @@
   var documentReadonly = false;
   var documentStale = false;
   var initialRequested = false;
-  // The interceptor sees load before editor_shell.js stores the id, so keep it here.
+  // The manager sees load before editor_shell.js stores the id, so keep it here.
   var pageSessionId = "";
   var requestSeq = 0;
   // Last save_script for the current buffer: { request, code }. The host answers with
@@ -54,7 +54,7 @@
     }
     var api = uiApi();
     if (api && api.sessionId) {
-      // The shell polls the first load before setupInterception wraps poll_messages.
+      // The shell stores the id on load; the manager may see a picker call first.
       return api.sessionId() || "";
     }
     return "";
@@ -268,9 +268,11 @@
     var select = getSelectEl();
     var hadDeletedScript = false;
     if (pendingDelete !== null && replyTo === pendingDelete.request) {
-      hadDeletedScript = true;
-      currentSelectedName = "";
       pendingDelete = null;
+      // A script picked while Delete was in flight keeps the text now in the window.
+      if (currentSelectedName === "") {
+        hadDeletedScript = true;
+      }
     }
     updateDropdown();
     if (hadDeletedScript) {
@@ -313,7 +315,7 @@
       }
     }
     // Keep LibreOffice's selection in step when the window stays on another script than the list named.
-    if (!sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
+    if (pendingDelete === null && !sentSelect && typeof msg.selected_script_name === "string" && currentSelectedName !== selectedScriptName) {
       sendSelectScript(currentSelectedName);
     }
   }
@@ -479,15 +481,7 @@
     }
   }
 
-  window.handleScriptsManagerMessage = function(msg) {
-    if (Array.isArray(msg)) {
-      for (var i = 0; i < msg.length; i++) {
-        handleScriptsManagerMessages(msg[i]);
-      }
-    } else {
-      handleScriptsManagerMessages(msg);
-    }
-  };
+  window.handleScriptsManagerMessage = handleScriptsManagerMessages;
 
   // Script the editor text belongs to: "" while a delete is in flight so Run skips storing;
   // a name missing from the list when that script can no longer be read so the host refuses.
@@ -505,9 +499,9 @@
     var select = getSelectEl();
     if (!select) return;
 
-    var lastVal = currentSelectedName || select.value || "";
-    if (!lastVal && selectedScriptName) {
-      lastVal = selectedScriptName;
+    var lastVal = currentSelectedName;
+    if (!lastVal && pendingDelete === null) {
+      lastVal = select.value || selectedScriptName || "";
     }
 
     select.innerHTML = "";
@@ -538,9 +532,10 @@
       currentOrigin = scriptIndex[lastVal].origin;
       restored = true;
     }
-    if (!restored && currentSelectedName) {
+    if (!restored && (currentSelectedName || pendingDelete !== null)) {
       // Keep the shown script name when the new list omits it; adopting another
       // row here would store this editor's text over that script on Run or Save.
+      // A Delete in flight also adopts no row.
       select.value = "";
       updateDeleteButtonVisibility();
       updateToolbarState();
@@ -839,26 +834,8 @@
     }
   }
 
-  function setupInterception() {
-    if (window.pywebview && window.pywebview.api) {
-      var originalPoll = window.pywebview.api.poll_messages;
-      if (originalPoll && !originalPoll.__intercepted) {
-        window.pywebview.api.poll_messages = function() {
-          return originalPoll.apply(this, arguments).then(function(messages) {
-            if (messages && messages.length) {
-              window.handleScriptsManagerMessage(messages);
-            }
-            return messages;
-          });
-        };
-        window.pywebview.api.poll_messages.__intercepted = true;
-      }
-    }
-  }
-
   function ensureInitialRequest() {
     if (initialRequested) return;
-    setupInterception();
     if (window.pywebview && window.pywebview.api && window.pywebview.api.request_scripts) {
       var btnRun = document.getElementById("btn-run");
       var isRunScript = (currentMode === "run_script") || (btnRun && !btnRun.classList.contains("toolbar-hidden"));

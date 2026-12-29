@@ -436,12 +436,33 @@ class CellEditorSave:
         self.parsed_parts: PyFormula | None = parsed_parts
         self.code_cell: Any | None = code_cell
         self.code_ref: str | None = code_ref
-        self.follow: bool = is_follow(code_ref, code_cell, cell)
-        self.loaded_data: str = data_binding_display(parsed_parts)
-        self._loaded: _CellEditorSnapshot = _editor_cell_snapshot(
-            doc, cell, follow=self.follow, code_cell=code_cell, follow_resolves=self.follow or None
-        )[0]
+        self.follow: bool = False
+        self.loaded_data: str = ""
+        self._loaded: _CellEditorSnapshot
         self._refused: _CellEditorSnapshot | None = None
+        self.reset_loaded(parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+
+    def reset_loaded(
+        self,
+        *,
+        parsed_parts: PyFormula | None,
+        code_cell: Any | None,
+        code_ref: str | None,
+    ) -> None:
+        """Take the cell as it is now, so the next Save compares against that snapshot."""
+        self.parsed_parts = parsed_parts
+        self.code_cell = code_cell
+        self.code_ref = code_ref
+        self.follow = is_follow(code_ref, code_cell, self.cell)
+        self.loaded_data = data_binding_display(parsed_parts)
+        self._loaded = _editor_cell_snapshot(
+            self.doc, self.cell, follow=self.follow, code_cell=code_cell, follow_resolves=self.follow or None
+        )[0]
+        self._refused = None
+
+    def loaded_cell_in_place(self) -> bool:
+        """False when the loaded cell's row, column or sheet is gone and the object now names another cell."""
+        return _cell_in_place(self.cell) and str(self.cell.getSpreadsheet().getName() or "") == self._loaded.sheet_name
 
     def __call__(self, code: str, save_as_plain: bool, data_binding: str | None = None, _action: str = "cell_save") -> dict[str, Any]:
         try:
@@ -523,10 +544,36 @@ class CellEditorSave:
         return outcome
 
 
-def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
+def _cell_editor_load_fields(
+    doc: Any,
+    cell: Any,
+    *,
+    code: str,
+    parsed_parts: PyFormula | None,
+    code_cell: Any | None,
+    code_ref: str | None,
+) -> dict[str, Any]:
+    """Cell-dependent load fields for the first open and for a later re-read."""
     follow = is_follow(code_ref, code_cell, cell)
-    data_binding = data_binding_display(parsed_parts)
     display_cell = code_cell if follow else cell
+    label = format_cell_a1(display_cell)
+    fields: dict[str, Any] = {
+        "code": code,
+        "save_as_plain": editor_load_save_as_plain(parsed_parts=parsed_parts, initial_code=code, follow_code_ref=follow),
+        "follow_code_ref": follow,
+        "data_binding": data_binding_display(parsed_parts),
+        "cell_address": label,
+        "resource": label,
+    }
+    entry = best_effort(lambda: get_diagnostics_store().latest_for_code(diagnostics_workbook_key(doc), code), "diagnostics lookup for editor markers", None)
+    if entry is not None and entry.is_error:
+        found = editor_error_markers(entry.message, entry.traceback, code)
+        if found:
+            fields["markers"] = found
+    return fields
+
+
+def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str, parsed_parts: PyFormula | None, exe: str, code_cell: Any | None = None, code_ref: str | None = None) -> None:
     on_save = CellEditorSave(
         doc,
         cell,
@@ -535,31 +582,39 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
         code_ref=code_ref,
     )
 
-    label = format_cell_a1(display_cell)
     doc_url = best_effort(lambda: document_scripts_identity(doc), "doc_url for session target", "")
     load_msg: dict[str, Any] = {
         "type": "load",
         "mode": "calc_cell",
         "language": "python",
-        "code": initial_code,
         "title": _("Python cell editor"),
         "plain_text_label": _("Save without =PY()"),
-        "save_as_plain": editor_load_save_as_plain(parsed_parts=parsed_parts, initial_code=initial_code, follow_code_ref=follow),
         "save_label": _("Save"),
         "show_plain_text": True,
         "show_data_binding": True,
-        "follow_code_ref": follow,
-        "data_binding": data_binding,
-        "cell_address": label,
         "doc_url": doc_url,
         "doc_uid": get_runtime_uid(doc),
-        "resource": label,
+        **_cell_editor_load_fields(
+            doc, cell, code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref
+        ),
     }
-    entry = best_effort(lambda: get_diagnostics_store().latest_for_code(diagnostics_workbook_key(doc), initial_code), "diagnostics lookup for editor markers", None)
-    if entry is not None and entry.is_error:
-        found = editor_error_markers(entry.message, entry.traceback, initial_code)
-        if found:
-            load_msg["markers"] = found
+
+    def _refresh_cell_load(load: dict[str, Any]) -> dict[str, Any]:
+        # The load was built before the unsaved-changes question; re-read after Save.
+        if not on_save.loaded_cell_in_place():
+            # The cell object now names another cell. Keep the opened text and its snapshot so the first Save refuses.
+            return load
+        code, parts, refreshed_code_cell, refreshed_code_ref = load_python_cell_editor(doc, cell)
+        on_save.reset_loaded(parsed_parts=parts, code_cell=refreshed_code_cell, code_ref=refreshed_code_ref)
+        fields = _cell_editor_load_fields(
+            doc, cell, code=code, parsed_parts=parts, code_cell=refreshed_code_cell, code_ref=refreshed_code_ref
+        )
+        refreshed = {**load, **fields}
+        if "markers" not in fields:
+            refreshed.pop("markers", None)
+        return refreshed
+
+    load_msg["_refresh"] = _refresh_cell_load
     # launch_monaco_editor confirms or flushes every unsaved buffer (calc cell, Run Script, init script, LaTeX) before this load replaces the window.
     launch_monaco_editor(ctx, exe=exe, load_message=load_msg, on_save=on_save)
 
