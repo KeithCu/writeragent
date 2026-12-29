@@ -77,18 +77,15 @@ def test_harper_proofreader_initialization_starts_harper_warmup() -> None:
     from plugin.writer.locale.harper_proofreader import HarperProofreader
 
     ctx = MagicMock()
-    prev = set_fallback_ctx(None)
-    try:
-        with (
-            patch("plugin.writer.locale.harper_proofreader.init_config"),
-            patch("plugin.writer.locale.harper_proofreader.user_config_dir", return_value="/tmp/lo-user"),
-            patch("plugin.writer.locale.harper_proofreader.maybe_start_harper_async") as mock_start,
-        ):
-            HarperProofreader(ctx)
-            mock_start.assert_called_once_with("/tmp/lo-user")
-            assert get_ctx() is ctx
-    finally:
-        set_fallback_ctx(prev)
+    set_fallback_ctx(None)
+    with (
+        patch("plugin.writer.locale.harper_proofreader.init_config"),
+        patch("plugin.writer.locale.harper_proofreader.user_config_dir", return_value="/tmp/lo-user"),
+        patch("plugin.writer.locale.harper_proofreader.maybe_start_harper_async") as mock_start,
+    ):
+        HarperProofreader(ctx)
+        mock_start.assert_called_once_with("/tmp/lo-user")
+        assert get_ctx() is ctx
 
 
 def test_harper_proofreader_skips_register_side_effects_on_no_vcl() -> None:

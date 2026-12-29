@@ -117,7 +117,7 @@ class GetDocumentContent(ToolBase):
             "max_chars": {"type": "integer", "description": "Maximum characters of exported HTML to return (approximate: the truncation marker adds about 20 characters)."},
             "start": {"type": "integer", "description": "Plain-text start offset (0-based, Unicode code points), same coordinate space as document_length. Required for scope 'range'; must be less than end."},
             "end": {"type": "integer", "description": "Plain-text end offset (exclusive, Unicode code points), same coordinate space as document_length. Required for scope 'range'."},
-            "include_images": {"type": "boolean", "default": False, "description": "Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id=\"Name\"><img src=\"\"/></...>); keep that wrapper in apply_content content to keep the picture there. Dropping it deletes the picture, except in an untracked HTML replace of the whole text of a single-paragraph header, footer, body, cell, or frame, which keeps AT_PARAGRAPH pictures (use image_delete to remove one)."},
+            "include_images": {"type": "boolean", "default": False, "description": "Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id=\"Name\"><img src=\"\"/></...>); keep that wrapper in apply_content content to keep the picture there. To delete a picture use image_delete; leaving the wrapper out does not reliably remove it (a floating picture usually stays when its paragraph is rewritten)."},
         },
         "required": [],
     }
