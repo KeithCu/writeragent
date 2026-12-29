@@ -35,6 +35,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
+from plugin.calc.array_formula import CellRect
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
@@ -379,6 +380,8 @@ def _retarget_formula_str(
     include_explicit_self: bool = False,
 ) -> tuple[str, bool]:
     """Parse *formula* at *src_pos* (on *src_idx*), retarget cross-sheet refs to *dst_idx*, print at *dst_pos*."""
+    if not formula:
+        return formula, False
     toks = parser.parseFormula(formula, src_pos)
     fixed = retarget_copied_tokens(toks, toks, src_idx, dst_idx)
     if fixed is None and not (include_explicit_self and has_explicit_self_ref(toks)):
@@ -396,16 +399,8 @@ def _make_formula_parser(doc: Any, *, english: bool) -> Any:
 
 def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
     """True when any rectangle in *addrs_a* intersects any rectangle in *addrs_b*."""
-    for a in addrs_a:
-        for b in addrs_b:
-            if (
-                int(a.StartColumn) <= int(b.EndColumn)
-                and int(b.StartColumn) <= int(a.EndColumn)
-                and int(a.StartRow) <= int(b.EndRow)
-                and int(b.StartRow) <= int(a.EndRow)
-            ):
-                return True
-    return False
+    rects_b = [CellRect.from_address(b) for b in addrs_b]
+    return any(CellRect.from_address(a).overlaps(b) for a in addrs_a for b in rects_b)
 
 
 def _restore_copied_conditional_formats(
@@ -483,21 +478,19 @@ def _restore_copied_conditional_formats(
                     se = s_entries.getByIndex(i)
                     de = d_entries.getByIndex(i)
                     spos, dpos = se.getSourcePosition(), de.getSourcePosition()
-                    f1, f2 = str(de.getFormula1()), str(de.getFormula2())
-                    sf1, sf2 = str(se.getFormula1()), str(se.getFormula2())
-                    if sf1 and sf1 != f1:
-                        new_f1, ch1 = _retarget_formula_str(api_parser, sf1, spos, dpos, src_idx, dst_idx)
-                        if ch1 and new_f1 != f1:
-                            de.setFormula1(new_f1)
-                            f1 = new_f1
-                            any_updated = True
-                    if sf2 and sf2 != f2:
-                        new_f2, ch2 = _retarget_formula_str(api_parser, sf2, spos, dpos, src_idx, dst_idx)
-                        if ch2 and new_f2 != f2:
-                            de.setFormula2(new_f2)
-                            f2 = new_f2
-                            any_updated = True
-                    expected.append((f1, f2))
+                    pair: list[str] = []
+                    for sf, df, setter in (
+                        (str(se.getFormula1()), str(de.getFormula1()), de.setFormula1),
+                        (str(se.getFormula2()), str(de.getFormula2()), de.setFormula2),
+                    ):
+                        if sf != df:
+                            new_f, ch = _retarget_formula_str(api_parser, sf, spos, dpos, src_idx, dst_idx)
+                            if ch and new_f != df:
+                                setter(new_f)
+                                df = new_f
+                                any_updated = True
+                        pair.append(df)
+                    expected.append((pair[0], pair[1]))
                 if any_updated:
                     dst_rng.setPropertyValue("ConditionalFormat", d_entries)
                     check = dst_rng.getPropertyValue("ConditionalFormat")
@@ -524,7 +517,7 @@ def _restore_copied_conditional_formats(
                 continue
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
-                if sf and sf != df:
+                if sf != df:
                     new_f, ch = _retarget_formula_str(native_parser, sf, spos, dpos, src_idx, dst_idx)
                     if ch and new_f != df:
                         de.setPropertyValue(prop, new_f)
@@ -564,23 +557,16 @@ def _restore_copied_validations(
         if not f1 and not f2:
             continue
         dpos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(sp.Column), Row=int(sp.Row))
-        new_f1, ch1 = (
-            _retarget_formula_str(api_parser, f1, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
-            if f1
-            else (f1, False)
-        )
-        new_f2, ch2 = (
-            _retarget_formula_str(api_parser, f2, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
-            if f2
-            else (f2, False)
-        )
-        if not (ch1 or ch2):
+        updated = False
+        for formula, setter in ((f1, val.setFormula1), (f2, val.setFormula2)):
+            new_f, ch = _retarget_formula_str(api_parser, formula, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
+            if ch:
+                if not updated:
+                    val.setSourcePosition(dpos)
+                    updated = True
+                setter(new_f)
+        if not updated:
             continue
-        val.setSourcePosition(dpos)
-        if ch1:
-            val.setFormula1(new_f1)
-        if ch2:
-            val.setFormula2(new_f2)
         group.setPropertyValue("Validation", val)
         if int(rep.getPropertyValue("Validation").getSourcePosition().Sheet) != dst_idx:
             unfixed.append(f"validation on {group.getRangeAddressesAsString()}")

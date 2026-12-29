@@ -15,7 +15,7 @@ Detection is pure Python (no UNO). The write path measures size and calls
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -30,6 +30,18 @@ class CellRect(NamedTuple):
     top: int
     right: int
     bottom: int
+
+    @classmethod
+    def from_address(cls, addr: Any) -> CellRect:
+        return cls(int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow))
+
+    def overlaps(self, other: CellRect) -> bool:
+        return (
+            self.left <= other.right
+            and other.left <= self.right
+            and self.top <= other.bottom
+            and other.top <= self.bottom
+        )
 
 
 # Functions whose result is an array when they are what the formula returns.
