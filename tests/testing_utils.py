@@ -1184,6 +1184,8 @@ def _reset_writer_page_regions(doc) -> None:
         body.gotoStart(False)
         body.gotoEnd(True)
         body.setPropertyValue("PageDescName", "Standard")
+        # A leftover offset renumbers the next test's page fields.
+        body.setPropertyValue("PageNumberOffset", None)
     except Exception:
         pass
 

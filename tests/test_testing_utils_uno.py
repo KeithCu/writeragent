@@ -67,6 +67,10 @@ def _dirty_writer_doc(doc) -> None:
 def test_pooled_writer_wipe_leaves_next_document_clean(ctx):
     with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
         _dirty_writer_doc(doc)
+        wipe_cur = doc.getText().createTextCursor()
+        wipe_cur.gotoStart(False)
+        wipe_cur.setPropertyValue("PageDescName", "Standard")
+        wipe_cur.setPropertyValue("PageNumberOffset", 2)
 
     with TestingFactory.native_doc(ctx, doc_type="writer") as reused:
         # A wipe that leaves the pool dirty makes native_doc close it and open a new document.
@@ -80,6 +84,7 @@ def test_pooled_writer_wipe_leaves_next_document_clean(ctx):
 
         cur = reused.getText().createTextCursor()
         cur.gotoStart(False)
+        assert cur.getPropertyValue("PageNumberOffset") is None
         assert cur.getPropertyValue("ParaStyleName") == "Standard"
         assert cur.getPropertyValue("NumberingStyleName") == ""
         assert cur.getPropertyValue("CharStyleName") == ""

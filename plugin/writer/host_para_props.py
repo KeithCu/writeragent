@@ -12,7 +12,8 @@ turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
 direct break or page style on paragraph 2 or later, using the same paragraph
-pairing as restore. The direct paragraph property tables and the shared-item
+pairing as restore. ``pair_hosts_by_text`` is that text matcher, including
+when the element counts are equal. The direct paragraph property tables and the shared-item
 reset helper here are also used by the StarWriter import engine in
 ``html_import``. This module does not import ``html_import``. LibrePy ships
 it because ``html_import`` and ``html_block_replace`` import it.
@@ -415,7 +416,8 @@ def _host_pairs(
 
     Equal counts pair by position. When the counts differ and *first_host_kept* is
     true, only element 0 takes ``hosts[0]`` and later elements stay unmapped. When
-    *first_host_kept* is false, surviving lines pair by text.
+    *first_host_kept* is false, surviving lines pair by text. After a text pair,
+    the first new paragraph keeps the old first paragraph's break and page style.
     """
     if len(elems) == len(hosts):
         return list(zip(elems, hosts))
@@ -423,14 +425,31 @@ def _host_pairs(
         # No paragraph style is named "", so an unmapped element only loses the stamp.
         unmapped = HostPara("", {})
         return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-    return _pair_hosts_when_count_differs(elems, hosts)
+    pairs = pair_hosts_by_text(elems, hosts)
+    # The first new paragraph keeps the old first paragraph's break and page style.
+    first = hosts[0] if hosts else None
+    if first is not None:
+        for new_idx, (elem, host) in enumerate(pairs):
+            if new_idx > 0 and host is first:
+                pairs[new_idx] = (
+                    elem,
+                    first._replace(
+                        props={
+                            name: value
+                            for name, value in first.props.items()
+                            if name not in BREAK_CHECK_PROPS
+                        }
+                    ),
+                )
+                break
+    return pairs
 
 
-def _pair_hosts_when_count_differs(
+def pair_hosts_by_text(
     elems: Sequence[Any],
     hosts: Sequence[HostPara | None],
 ) -> list[tuple[Any, HostPara | None]]:
-    """Pair imported elements with old hosts by paragraph text when the counts differ.
+    """Pair imported elements with old hosts by paragraph text.
 
     Only non-empty paragraphs go into ``difflib``, so a run of blanks cannot outrank
     real lines and pairing stays cheap on documents with many empty paragraphs.
@@ -440,7 +459,8 @@ def _pair_hosts_when_count_differs(
     only after at least one line matched exactly or without digits. With no
     surviving line the write is new text, not an edit, so every element stays
     unmapped. Empty paragraphs pair only in the gaps between those matched lines.
-    An inserted line stays unmapped.
+    An inserted line stays unmapped. Each paired host is the original object, so
+    a caller can match it by identity.
     """
     old = [(i, host.text) for i, host in enumerate(hosts) if host is not None and host.text]
     new_paras = [
@@ -495,22 +515,6 @@ def _pair_hosts_when_count_differs(
         ]
         for old_idx, new_idx in zip(old_empty, new_empty):
             pairs[new_idx] = (elems[new_idx], hosts[old_idx])
-    # The first new paragraph keeps the old first paragraph's break and page style.
-    first = hosts[0] if hosts else None
-    if first is not None:
-        for new_idx, (elem, host) in enumerate(pairs):
-            if new_idx > 0 and host is first:
-                pairs[new_idx] = (
-                    elem,
-                    first._replace(
-                        props={
-                            name: value
-                            for name, value in first.props.items()
-                            if name not in BREAK_CHECK_PROPS
-                        }
-                    ),
-                )
-                break
     return pairs
 
 

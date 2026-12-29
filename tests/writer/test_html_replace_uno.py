@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,7 +17,9 @@ from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.RelOrientation import PAGE_FRAME
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.VertOrientation import NONE as VERT_ORIENT_NONE
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_para_props, set_paragraph_background
@@ -989,10 +992,10 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
             text_obj.insertTextContent(anchor, pic, False)
             pic.setName("KeepLogo")
 
-    # 1. Whole multi-paragraph header: HTML block (reports SHAPES_MOVED when box moves),
-    # HTML inline, plain shrinking, and plain empty.
+    # 1. Whole multi-paragraph header: HTML block, HTML inline, plain shrinking, and plain empty.
+    # The frame's original paragraph still exists after the two-paragraph rewrite, so it is put back.
     for kind, anchor_para, content, expected, expect_moved in (
-        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", True),
+        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", False),
         ("textbox", 0, "<b>Inline</b>", "Inline", False),
         ("frame", 1, "New1", "New1", False),
         ("logo", 0, "", "", False),
@@ -1005,6 +1008,13 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
         assert _dp_names() == before_dp, (kind, anchor_para, content, before_dp, _dp_names())
         warn_codes = [w.get("code") for w in res.get("warnings", [])]
         assert ("SHAPES_MOVED" in warn_codes) == expect_moved, (kind, content, warn_codes)
+        if kind == "frame" and content == "<p>New1</p><p>New2</p>":
+            box = doc.getTextFrames().getByName("KeepBox")
+            anchor = box.getAnchor()
+            cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            cur.gotoStartOfParagraph(False)
+            cur.gotoEndOfParagraph(True)
+            assert cur.getString() == "New1", cur.getString()
         undo_mgr.undo()
         assert header.getString() == "Hdr1\nHdr2", (kind, anchor_para, content, "undo")
         assert _dp_names() == before_dp, (kind, anchor_para, content, "undo dp")
@@ -1142,6 +1152,248 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert body.getString() == "New", repr(body.getString())
     undo_mgr.undo()
     assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_body_search_replace_restores_shape_paragraph_uno(ctx: Any, doc: Any) -> None:
+    """A whole-body HTML search replace puts an uncarried AT_PARAGRAPH shape back on its original paragraph."""
+    reset_body(doc, ctx, "Intro paragraph.", "HOST shape paragraph here.", "Tail paragraph.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+    shape.setName("Callout1")
+    shape.setString("Callout words")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    wrote = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        start_anchor="Intro paragraph.",
+        end_anchor="Tail paragraph.",
+        content="<p>Intro paragraph.</p><p>HOSTx shape paragraph here.</p><p>Tail paragraph.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == [
+        "Intro paragraph.",
+        "HOSTx shape paragraph here.",
+        "Tail paragraph.",
+    ]
+    page = doc.getDrawPage()
+    assert page.getCount() == 1
+    kept = page.getByIndex(0)
+    assert kept.getName() == "Callout1"
+    anchor = kept.getAnchor()
+    cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    assert cur.getString() == "HOSTx shape paragraph here.", cur.getString()
+    assert not any(w.get("code") == "SHAPES_MOVED" for w in (wrote.get("warnings") or [])), wrote
+
+
+def _anchor_paragraph_text(shape: Any) -> str:
+    """Return the text of the paragraph *shape* is anchored to."""
+    anchor = shape.getAnchor()
+    cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    return cur.getString()
+
+
+def _clear_draw_page(doc: Any) -> None:
+    """Dispose leftover draw-page objects so the next case starts empty."""
+    page = doc.getDrawPage()
+    for idx in range(page.getCount() - 1, -1, -1):
+        page.getByIndex(idx).dispose()
+
+
+def _seed_body_anchor(doc: Any, ctx: Any, kind: str) -> Any:
+    """Put an AT_PARAGRAPH drawing shape or text frame on ``HOST para.``."""
+    _clear_draw_page(doc)
+    reset_body(doc, ctx, "Intro para.", "HOST para.", "Tail para.")
+    paras = body_paragraphs(doc.getText())
+    if kind == "frame":
+        obj = doc.createInstance("com.sun.star.text.TextFrame")
+        obj.AnchorType = AT_PARAGRAPH
+        obj.Width, obj.Height = 4000, 2000
+        doc.getText().insertTextContent(paras[1].getStart(), obj, False)
+        obj.setName("Box")
+        obj.getText().setString("Box text")
+        return obj
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+    shape.setName("Box")
+    shape.setString("Box text")
+    return shape
+
+
+def _rewrite_whole_body(doc: Any, ctx: Any, content: str) -> dict[str, Any]:
+    """Replace the whole body through apply_content search from the first paragraph to the last."""
+    texts = body_texts(doc.getText())
+    return ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        start_anchor=texts[0],
+        end_anchor=texts[-1],
+        content=content,
+    )
+
+
+def _moved_warning(result: dict[str, Any]) -> bool:
+    """True when the write reported ``SHAPES_MOVED``."""
+    return any(w.get("code") == "SHAPES_MOVED" for w in (result.get("warnings") or []))
+
+
+def _move_frame_wrapper_to_tail(html: str) -> str:
+    """Move the exported Box wrapper so it sits with ``Tail para.``."""
+    match = re.search(
+        r"<!--Next 'div' is a draw:frame\. -->.*?clear:both[^>]*>[^<]*</div>",
+        html,
+        re.S,
+    )
+    assert match is not None, html
+    wrapper = match.group(0)
+    without = html.replace(wrapper, "", 1)
+    assert "Tail para." in without, without
+    return without.replace("Tail para.", wrapper + "Tail para.", 1)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_body_shape_follows_paragraph_text_uno(ctx: Any, doc: Any) -> None:
+    """Whole-body rewrites keep uncarried shapes on the surviving host text, and carried frames follow their wrapper."""
+    # Drawing shape: a prepended paragraph must not pull the box onto the old index.
+    _seed_body_anchor(doc, ctx, "shape")
+    wrote = _rewrite_whole_body(
+        doc,
+        ctx,
+        "<p>NEW first.</p><p>Intro para.</p><p>HOST para.</p><p>Tail para.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["NEW first.", "Intro para.", "HOST para.", "Tail para."]
+    box = doc.getDrawPage().getByIndex(0)
+    assert _anchor_paragraph_text(box) == "HOST para.", _anchor_paragraph_text(box)
+    assert not _moved_warning(wrote), wrote
+    undo_mgr = doc.getUndoManager()
+    undo_mgr.undo()
+    assert body_texts(doc.getText()) == ["Intro para.", "HOST para.", "Tail para."]
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+    undo_mgr.redo()
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+
+    # Drawing shape: delete the first paragraph and append one, so the count stays equal.
+    _seed_body_anchor(doc, ctx, "shape")
+    wrote = _rewrite_whole_body(
+        doc,
+        ctx,
+        "<p>HOST para.</p><p>Tail para.</p><p>NEW last.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["HOST para.", "Tail para.", "NEW last."]
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+    assert not _moved_warning(wrote), wrote
+
+    # Drawing shape: the host paragraph is gone, so the write reports SHAPES_MOVED.
+    _seed_body_anchor(doc, ctx, "shape")
+    wrote = _rewrite_whole_body(doc, ctx, "<p>Intro para.</p><p>Tail para.</p>")
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro para.", "Tail para."]
+    assert _moved_warning(wrote), wrote
+
+    # Text frame: read, prepend a paragraph, write the HTML back. The wrapper keeps HOST.
+    _seed_body_anchor(doc, ctx, "frame")
+    tctx = native_writer_tool_context(doc, ctx)
+    read = GetDocumentContent().execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    wrote = _rewrite_whole_body(doc, ctx, "<p>NEW first.</p>" + read["content"])
+    assert wrote.get("status") == "ok", wrote
+    assert "HOST para." in body_texts(doc.getText())
+    frame = doc.getTextFrames().getByName("Box")
+    assert _anchor_paragraph_text(frame) == "HOST para.", _anchor_paragraph_text(frame)
+    assert not _moved_warning(wrote), wrote
+
+    # Text frame: moving the wrapper to Tail must leave the frame on Tail.
+    _seed_body_anchor(doc, ctx, "frame")
+    read = GetDocumentContent().execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    wrote = _rewrite_whole_body(doc, ctx, _move_frame_wrapper_to_tail(read["content"]))
+    assert wrote.get("status") == "ok", wrote
+    frame = doc.getTextFrames().getByName("Box")
+    assert _anchor_paragraph_text(frame) == "Tail para.", _anchor_paragraph_text(frame)
+    assert not _moved_warning(wrote), wrote
+
+    # Drawing shape on the first paragraph: a prepended line must keep the box on HOST.
+    _clear_draw_page(doc)
+    reset_body(doc, ctx, "HOST para.", "Mid para.", "Tail para.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[0].getStart(), shape, False)
+    shape.setName("Box")
+    shape.setString("Box text")
+    wrote = _rewrite_whole_body(
+        doc,
+        ctx,
+        "<p>NEW first.</p><p>HOST para.</p><p>Mid para.</p><p>Tail para.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["NEW first.", "HOST para.", "Mid para.", "Tail para."]
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+    assert not _moved_warning(wrote), wrote
+
+    # One-line header: adding a line above keeps the frame on Acme Ltd and reports no move.
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    _clear_draw_page(doc)
+    reset_body(doc, ctx, "")
+    header.setString("Acme Ltd")
+    header_paras = body_paragraphs(header)
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.AnchorType = AT_PARAGRAPH
+    frame.Width, frame.Height = 4000, 2000
+    header.insertTextContent(header_paras[0].getStart(), frame, False)
+    frame.setName("Box")
+    frame.getText().setString("Box text")
+    wrote = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="Acme Ltd",
+        content="<p>Confidential</p><p>Acme Ltd</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert header.getString() == "Confidential\nAcme Ltd", repr(header.getString())
+    assert _anchor_paragraph_text(doc.getTextFrames().getByName("Box")) == "Acme Ltd"
+    assert not _moved_warning(wrote), wrote
+
+    # PAGE_FRAME shape on a middle paragraph stays on HOST when only the last line is edited.
+    _clear_draw_page(doc)
+    filler = ["Line %d." % idx for idx in range(40)]
+    reset_body(doc, ctx, "Intro para.", "HOST para.", *filler, "Tail para.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+    shape.setName("Box")
+    shape.setString("Box text")
+    shape.setPropertyValue("VertOrient", VERT_ORIENT_NONE)
+    shape.setPropertyValue("VertOrientRelation", PAGE_FRAME)
+    shape.setPropertyValue("VertOrientPosition", 3000)
+    html = "".join(
+        "<p>%s</p>" % text
+        for text in ["Intro para.", "HOST para.", *filler, "Tail edited."]
+    )
+    wrote = _rewrite_whole_body(doc, ctx, html)
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText())[-1] == "Tail edited."
+    assert _anchor_paragraph_text(doc.getDrawPage().getByIndex(0)) == "HOST para."
+    assert not _moved_warning(wrote), wrote
 
 
 @native_test
