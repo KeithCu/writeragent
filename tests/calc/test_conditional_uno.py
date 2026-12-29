@@ -938,7 +938,7 @@ def test_conditional_formatting_add_keeps_data_bar_color_scale_icon_set_uno(ctx,
         assert "not removed" in removed.get("message", "")
         assert "3TrafficLights1" in _conditional_format_xml(_saved_fods(loaded), "C1:")
     finally:
-        loaded.close(True)
+        TestingFactory.close_doc(loaded)
         os.unlink(path)
 
 
@@ -1108,7 +1108,7 @@ def test_conditional_formatting_keep_special_undo_neighbors_uno(ctx, doc):
             restore = _calc_formula_grammar_access(ctx, True)
             restore.setPropertyValue("Grammar", grammar_before)
             restore.commitChanges()
-        loaded.close(True)
+        TestingFactory.close_doc(loaded)
         os.unlink(path)
 
 
@@ -1157,7 +1157,7 @@ def test_conditional_formatting_undo_keeps_earlier_rule_after_later_id_restore_u
         assert listed_after.get("count") == 2, listed_after
         assert formulas == ["1", "3"], listed_after
     finally:
-        loaded.close(True)
+        TestingFactory.close_doc(loaded)
         os.unlink(path)
 
 
@@ -1187,5 +1187,5 @@ def test_conditional_formatting_add_after_partial_clear_covers_cleared_cells_uno
         assert "Good" in _cell_styles(sheet, 0, 1)
         assert "Good" in _cell_styles(sheet, 0, 2)
     finally:
-        loaded.close(True)
+        TestingFactory.close_doc(loaded)
         os.unlink(path)
