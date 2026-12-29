@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
-from plugin.framework.client.shim_helpers import SNAPSHOT_HEADER, extract_snapshot_from_messages
+from plugin.framework.client.shim_helpers import SNAPSHOT_HEADER, STEP_BUDGET_PREFIX, extract_snapshot_from_messages
 
 DEFAULT_HOST = "127.0.0.1"
 # Not 8765 (historical MCP) or 18765 (current MCP).
@@ -483,7 +483,7 @@ def current_query_text(user_text: str) -> str:
     idx = text.rfind(_CURRENT_QUERY_MARK)
     if idx >= 0:
         text = text[idx + len(_CURRENT_QUERY_MARK) :]
-    for marker in (SNAPSHOT_HEADER, "[DOCUMENT CONTENT]"):
+    for marker in (SNAPSHOT_HEADER, "[DOCUMENT CONTENT]", STEP_BUDGET_PREFIX):
         pos = text.find(marker)
         if pos >= 0:
             text = text[:pos]

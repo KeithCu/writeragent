@@ -6,6 +6,7 @@ from typing import Any, TypeGuard
 
 
 SNAPSHOT_HEADER = "[DOCUMENT CONTENT — current state, not written by the user]"  # U+2014
+STEP_BUDGET_PREFIX = "Step budget:"
 
 
 def snapshot_text(doc_text: str) -> str:
@@ -100,6 +101,14 @@ def is_snapshot_block(block: Any) -> bool:
     return False
 
 
+def _is_per_request_tail_block(block: Any) -> bool:
+    """Return True when *block* is a volatile per-request tail (document snapshot or step budget)."""
+    if isinstance(block, dict) and block.get("type") == "text":
+        txt = block.get("text")
+        return isinstance(txt, str) and txt.lstrip().startswith((SNAPSHOT_HEADER, STEP_BUDGET_PREFIX))
+    return False
+
+
 def split_snapshot_text(content: Any) -> tuple[Any, str | None]:
     """Split message content into (content_without_snapshot, snapshot_text)."""
     snap = extract_snapshot_text(content)
@@ -128,11 +137,12 @@ def split_snapshot_text(content: Any) -> tuple[Any, str | None]:
 
 
 def _attach_cache_control(content: Any, control: dict[str, str]) -> Any | None:
-    """Attach cache_control to the last non-empty text block in content.
+    """Attach cache_control to the last cacheable block in content.
 
+    Matches non-empty text blocks as well as tool_result and image blocks.
     Returns the updated content structure (without mutating the input), or
-    None if the content has no non-empty text (or is whitespace-only). A plain
-    string becomes a single text block list so cache_control can be attached.
+    None if no cacheable block is present. A plain string becomes a single
+    text block list so cache_control can be attached.
     """
     if isinstance(content, str):
         if not content.strip():
@@ -141,9 +151,14 @@ def _attach_cache_control(content: Any, control: dict[str, str]) -> Any | None:
     if isinstance(content, list):
         for i in range(len(content) - 1, -1, -1):
             part = content[i]
-            if isinstance(part, dict) and part.get("type") == "text":
-                txt = part.get("text")
-                if isinstance(txt, str) and txt.strip():
+            if isinstance(part, dict):
+                part_type = part.get("type")
+                if part_type == "text":
+                    txt = part.get("text")
+                    cacheable = isinstance(txt, str) and bool(txt.strip())
+                else:
+                    cacheable = part_type in ("tool_result", "image")
+                if cacheable:
                     new_part = dict(part, cache_control=control)
                     new_content = list(content)
                     new_content[i] = new_part
@@ -208,17 +223,23 @@ def annotate_anthropic_cache(
     messages: list[dict[str, Any]],
     *,
     system_cache_control: dict[str, str] | None = None,
+    mark_last_turn: bool = False,
 ) -> list[dict[str, Any]]:
-    """Place cache breakpoints on the opening system prompt and before the trailing snapshot.
+    """Place cache breakpoints on the opening system prompt and before the per-request tail, or on the last turn when mark_last_turn is set and there is no tail.
 
     When system_cache_control is provided, the last opening system or developer
     message gets that breakpoint attached to its last text block.
     For a user send (or native Anthropic tool round where the snapshot is
-    placed as a trailing text block), an ephemeral marker is set on the block
-    preceding the tail block. For an OpenRouter Claude tool round ending in a
-    tool message with a snapshot, the snapshot is stripped into a trailing user
-    message and the tool result is marked. The live snapshot itself is never
-    marked.
+    placed as a trailing text block, or a web-research turn ending with the step
+    budget line), an ephemeral marker is set on the block preceding the tail
+    block. When mark_last_turn is True and the trailing user message has no tail
+    block (such as a non-streaming multi-turn delegate request), the last
+    cacheable block in that message receives an ephemeral marker instead. For an
+    OpenRouter Claude tool round ending in a tool message with a snapshot, the
+    snapshot is stripped into a trailing user message and the tool result is
+    marked. A tail in its own block is never marked; when the step budget has
+    been joined to a tool error, the joined block is marked because a request
+    with no message marker would read nothing from the message cache.
     """
     if not messages:
         return messages
@@ -232,13 +253,19 @@ def annotate_anthropic_cache(
 
     last_role = last_msg.get("role")
 
-    # User send (or native Anthropic tool round where _convert_messages already
-    # appended the snapshot as a trailing text block to the user tool_result message):
-    # content list has block(s) followed by the tail snapshot block.
+    # User send, native Anthropic tool round with trailing snapshot block, or
+    # web-research turn with trailing step-budget block: content list has
+    # block(s) followed by the volatile tail block.
     if last_role == "user":
         c = last_msg.get("content")
-        if isinstance(c, list) and len(c) >= 2 and is_snapshot_block(c[-1]):
+        if isinstance(c, list) and len(c) >= 2 and _is_per_request_tail_block(c[-1]):
             return _mark_part(messages, -1, -2)
+        if mark_last_turn:
+            new_content = _attach_cache_control(c, {"type": "ephemeral"})
+            if new_content is not None:
+                new_messages = list(messages)
+                new_messages[-1] = dict(last_msg, content=new_content)
+                return new_messages
         return messages
 
     # OpenRouter Claude tool round: the last message is role:"tool" carrying the
