@@ -1229,6 +1229,10 @@ def test_partial_search_replace_anchor_inline_drift_and_edited_wrapper_uno(ctx: 
     assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
     assert doc.getDrawPage().getCount() == 1
     assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Mid3"
+    undo_mgr.redo()
+    assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+    assert doc.getDrawPage().getCount() == 1
+    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "MId3"
 
     # 5. Partial multi-paragraph HTML search replace carrying an edited frame wrapper leaves one updated frame.
     _clear_draw_page(doc)
@@ -1252,6 +1256,49 @@ def test_partial_search_replace_anchor_inline_drift_and_edited_wrapper_uno(ctx: 
     names = doc.getTextFrames().getElementNames()
     assert len(names) == 1, names
     assert doc.getTextFrames().getByName(names[0]).getText().getString() == "Box EDITED"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_search_replace_drifted_shape_keeps_connector_and_z_order_uno(ctx: Any, doc: Any) -> None:
+    """Moving a drifted AT_PARAGRAPH shape via TextRange keeps glued connectors and draw-page z-order."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+    tctx = pinned_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    paras = body_paragraphs(doc.getText())
+    shape_a = _add_at_para_object(doc, paras[3], "custom_plain", "ShapeA")
+    shape_b = _add_at_para_object(doc, paras[4], "custom_plain", "ShapeB")
+    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
+    conn.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[0].getStart(), conn, False)
+    conn.setPropertyValue("StartShape", shape_a)
+    conn.setPropertyValue("EndShape", shape_b)
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="id1\nMid2\nMi",
+        content="<p>ID1</p><p>NEW2</p><p>MI</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+    assert _anchor_para_text(shape_a) == "MId3"
+    assert uno_same(conn.getPropertyValue("StartShape"), shape_a) is True
+    assert uno_same(conn.getPropertyValue("EndShape"), shape_b) is True
+    dp = doc.getDrawPage()
+    assert dp.getCount() == 3
+    idx_a = next(i for i in range(dp.getCount()) if uno_same(dp.getByIndex(i), shape_a) is True)
+    idx_b = next(i for i in range(dp.getCount()) if uno_same(dp.getByIndex(i), shape_b) is True)
+    assert idx_a < idx_b, (idx_a, idx_b)
+
+    undo_mgr.undo()
+    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+    assert _anchor_para_text(shape_a) == "Mid3"
+    assert uno_same(conn.getPropertyValue("StartShape"), shape_a) is True
 
 
 @native_test

@@ -25,6 +25,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
+from plugin.doc.compound_undo import add_undo_action
 from plugin.doc.text_helpers import (
     KeepViewSelection,
     TrackedDeletions,
@@ -34,6 +35,7 @@ from plugin.doc.text_helpers import (
     paragraph_cursor,
 )
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
 from .html_import_prep import strip_export_list_labels
@@ -1679,21 +1681,27 @@ def _same_paragraph(range_a: Any, range_b: Any) -> bool:
 
 
 def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
-    """Snap a surviving AT_CHARACTER or AT_PARAGRAPH fly back to its marker after a leftover-paragraph join.
+    """Snap a surviving AT_CHARACTER or AT_PARAGRAPH fly or AT_PARAGRAPH shape back to its marker.
 
-    Skipped while Track Changes is recording because Writer's SetFlyFrameAttr anchor move is
-    untracked, so Reject All would not return the fly to its prior offset (FRAMES-02 therefore
-    remains open while recording). SwXFrame::attach accepts AT_PARAGRAPH and AT_CHARACTER and
-    rejects AS_CHARACTER (sw/source/core/unocore/unoframe.cxx:3111-3116). Restricted to objects
-    that started in the replaced range (which can drift to the last imported paragraph on a
-    multi-paragraph rewrite) or AT_CHARACTER anchors still in *found*'s paragraph, so writing
-    a block elsewhere never steals an object from its original paragraph.
+    Skipped while Track Changes is recording because Writer's anchor move is untracked, so
+    Reject All would not return the object to its prior offset (FRAMES-02 therefore remains
+    open while recording). Text frames and pictures use ``SwXFrame::attach`` (accepts
+    ``AT_PARAGRAPH`` and ``AT_CHARACTER``, rejects ``AS_CHARACTER``;
+    ``sw/source/core/unocore/unoframe.cxx:3111-3116``). Drawing shapes use ``TextRange``
+    (``SwXShape::setPropertyValue``, ``FN_TEXT_RANGE``,
+    ``sw/source/core/unocore/unodraw.cxx:1126``) because ``SwXShape::attach`` re-adds to the
+    DrawPage (``unodraw.cxx:2080``); moving the existing shape in place keeps glued connectors
+    and z-order intact, and registers a Redo action because LibreOffice's own Undo restores the
+    original anchor while Redo would leave it drifted. Restricted to objects that started in the
+    replaced range (which can drift after a leftover-paragraph join) or ``AT_CHARACTER`` anchors
+    still in *found*'s paragraph, so writing a block elsewhere never steals an object from its
+    original paragraph.
     """
     anchor_val = item.anchor.value
     if anchor_val not in ("AT_CHARACTER", "AT_PARAGRAPH") or is_recording_changes(model):
         return
-    # SwXShape::attach re-adds to the DrawPage rather than re-anchoring an existing shape.
-    if isinstance(item, _KeptFrame) and item.kind == "shape":
+    is_shape = isinstance(item, _KeptFrame) and item.kind == "shape"
+    if is_shape and anchor_val != "AT_PARAGRAPH":
         return
     cur_anchor = uno_read(lambda: item.original.getAnchor(), None)
     if cur_anchor is None:
@@ -1710,6 +1718,18 @@ def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
             return
         if uno_read(lambda: found_text.compareRegionStarts(cur_anchor.getStart(), found.getStart()), 0) == 0:
             return
+    if is_shape:
+        # SwXShape::setPropertyValue (FN_TEXT_RANGE, sw/source/core/unocore/unodraw.cxx:1126)
+        # moves the anchor on the existing shape without recording its own undo step;
+        # LibreOffice's Undo restores the original anchor, while Redo needs this callback.
+        cursor = found.getText().createTextCursorByRange(found.getStart())
+
+        def _move_shape_anchor() -> None:
+            item.original.setPropertyValue("TextRange", cursor.getStart())
+
+        _move_shape_anchor()
+        add_undo_action(model.getUndoManager(), _("Edit shape"), on_redo=_move_shape_anchor)
+        return
     try:
         item.original.attach(found.getStart())
     except Exception as exc:
@@ -1725,7 +1745,7 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
     # Resolve every marker first so a missing marker raises with nothing half-restored;
     # restore only on the normal path (the failure path deliberately does not insert objects,
     # because callers run under an atomic undo).
-    plans: list[tuple[KeptPlaceholder, Any, bool, bool]] = []
+    plans: list[tuple[KeptPlaceholder, Any, bool]] = []
     for item in kept:
         kind: KeptKind = item.kind if isinstance(item, _KeptFrame) else "image"
         search.SearchString = item.marker
@@ -1734,38 +1754,27 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
             item.anchor.value != "AT_PAGE"
             and _deleted_by_the_edit(model, item.original, item.name, kind=kind)
         )
-        dispose_drifted = False
         # A surviving frame whose original anchor lay outside the replaced range (such as copying
         # a box to target='end', position='after', or another paragraph) pastes a copy at the
-        # marker while leaving the original untouched. A surviving AT_PARAGRAPH drawing shape that
-        # drifted onto another paragraph during an untracked replace is disposed and re-pasted,
-        # because SwXShape::attach re-adds to the DrawPage and TextRange records no undo.
+        # marker while leaving the original untouched.
         if (
             not insert
             and found is not None
             and isinstance(item, _KeptFrame)
             and item.anchor.value != "AT_PAGE"
+            and not item.in_replaced_range
         ):
             cur_anchor = uno_read(lambda: item.original.getAnchor(), None)
             if cur_anchor is not None and not _same_paragraph(cur_anchor, found):
-                if not item.in_replaced_range:
-                    if is_recording_changes(model) and "Insert" not in redline_kinds_covering(
-                        redline_spans(model), paragraph_cursor(found.getText(), found)
-                    ):
-                        raise ToolExecutionError(
-                            f"Track Changes cannot record copying {kind} {item.name!r} into an existing "
-                            f"paragraph, so Reject All would keep the copy. Put the {kind} in its own new "
-                            "paragraph, or write with Track Changes off."
-                        )
-                    insert = True
-                elif (
-                    item.kind == "shape"
-                    and item.anchor.value == "AT_PARAGRAPH"
-                    and item.transferable is not None
-                    and not is_recording_changes(model)
+                if is_recording_changes(model) and "Insert" not in redline_kinds_covering(
+                    redline_spans(model), paragraph_cursor(found.getText(), found)
                 ):
-                    dispose_drifted = True
-                    insert = True
+                    raise ToolExecutionError(
+                        f"Track Changes cannot record copying {kind} {item.name!r} into an existing "
+                        f"paragraph, so Reject All would keep the copy. Put the {kind} in its own new "
+                        "paragraph, or write with Track Changes off."
+                    )
+                insert = True
         if found is None:
             if insert:
                 raise ToolExecutionError(f"Kept {kind} {item.name!r} marker not found after import")
@@ -1773,10 +1782,10 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
             continue
         if insert and isinstance(item, _KeptFrame) and item.transferable is None:
             raise ToolExecutionError(f"Kept {kind} {item.name!r} could not be captured for restore")
-        plans.append((item, found, insert, dispose_drifted))
+        plans.append((item, found, insert))
 
     needs_controller = any(
-        insert and isinstance(item, _KeptFrame) for item, _found, insert, _dispose in plans
+        insert and isinstance(item, _KeptFrame) for item, _found, insert in plans
     )
     controller = uno_read(lambda: model.getCurrentController(), None) if needs_controller else None
     if needs_controller and controller is None:
@@ -1784,7 +1793,7 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
 
     selection_guard: Any = KeepViewSelection(controller) if needs_controller else contextlib.nullcontext()
     with selection_guard:
-        for item, found, insert, dispose_drifted in plans:
+        for item, found, insert in plans:
             if not insert:
                 # The original is still where it was (page-anchored, or inside what the edit
                 # replaced): snap any drifted anchor back, apply any link change, and drop the
@@ -1796,8 +1805,6 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
                 continue
             if isinstance(item, _KeptFrame):
                 assert controller is not None
-                if dispose_drifted:
-                    item.original.dispose()
                 before_shapes = _draw_page_shapes(model) if item.position is not None else ()
                 controller.select(found)
                 # Keep the pasted frame's untouched internal text out of Track Changes.

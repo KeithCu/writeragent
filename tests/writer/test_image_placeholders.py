@@ -945,18 +945,19 @@ def test_deleted_by_the_edit_matches_shapes_by_identity():
         assert image_placeholders._deleted_by_the_edit(model, unnamed, "", kind="shape") is True
 
 
-def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
+def test_restore_moves_drifted_at_paragraph_shape_via_text_range():
     from plugin.writer import image_placeholders
 
     orig = MagicMock()
     orig.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
-    pasted = MagicMock()
-    pasted.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
     pos = {"HoriOrientPosition": 1305, "VertOrientPosition": 499}
     xfer = MagicMock()
 
     model = MagicMock()
     model.getPropertyValue.return_value = False
+    um = model.getUndoManager.return_value
+    um.isLocked.return_value = False
+    um.getParent.return_value = None
     live = [orig]
     page = model.getDrawPage.return_value
     page.getCount.side_effect = lambda: len(live)
@@ -964,11 +965,10 @@ def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
 
     found = MagicMock()
     found.getString.return_value = "wa12345678frm0"
+    marker_cursor = found.getText.return_value.createTextCursorByRange.return_value
     model.findFirst.return_value = found
 
     ctrl = model.getCurrentController.return_value
-    ctrl.insertTransferable.side_effect = lambda _x: live.append(pasted)
-    orig.dispose.side_effect = lambda: live.remove(orig)
 
     item = image_placeholders._KeptFrame(
         "wa12345678frm0",
@@ -987,15 +987,29 @@ def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
     ):
         image_placeholders._restore_image_placeholders(model, [item])
 
-    orig.dispose.assert_called_once()
-    ctrl.insertTransferable.assert_called_once_with(xfer)
-    assert [c.args for c in pasted.setPropertyValue.call_args_list] == [
-        ("HoriOrientPosition", 1305),
-        ("VertOrientPosition", 499),
-    ]
+    orig.setPropertyValue.assert_called_once_with("TextRange", marker_cursor.getStart.return_value)
+    orig.dispose.assert_not_called()
+    ctrl.insertTransferable.assert_not_called()
     found.setString.assert_called_once_with("")
+    um.addUndoAction.assert_called_once()
+    action = um.addUndoAction.call_args.args[0]
+    action.redo()
+    assert orig.setPropertyValue.call_count == 2
+    assert orig.setPropertyValue.call_args.args == ("TextRange", marker_cursor.getStart.return_value)
 
-    # Recording mode leaves a surviving drifted shape untouched (does not dispose it).
+    # A failed shape move propagates so callers roll back the write.
+    orig_fail = MagicMock()
+    orig_fail.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    orig_fail.setPropertyValue.side_effect = RuntimeError("move failed")
+    live[:] = [orig_fail]
+    with (
+        patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b),
+        patch.object(image_placeholders, "_same_paragraph", return_value=False),
+        pytest.raises(RuntimeError, match="move failed"),
+    ):
+        image_placeholders._restore_image_placeholders(model, [item._replace(original=orig_fail)])
+
+    # Recording mode leaves a surviving drifted shape untouched (does not move or dispose it).
     orig_rec = MagicMock()
     orig_rec.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
     live[:] = [orig_rec]
@@ -1009,5 +1023,6 @@ def test_restore_disposes_and_repastes_drifted_at_paragraph_shape():
     ):
         image_placeholders._restore_image_placeholders(model, [item_rec])
 
+    orig_rec.setPropertyValue.assert_not_called()
     orig_rec.dispose.assert_not_called()
     ctrl.insertTransferable.assert_not_called()
