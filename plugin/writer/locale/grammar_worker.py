@@ -172,10 +172,16 @@ def process_grammar_results(
     summary = _BatchResultSummary()
     doc_id = chunk[0][0].doc_id
     ignore_set = IgnoreSet.for_document(doc_id) if doc_id else None
+    current_ident: str | None = None
     for (item, text), errors in zip(chunk, results):
         if ec.gq.inflight_superseded(item.inflight_key, item.enqueue_seq):
             continue
         checker_ident = _item_cache_identity(item)
+        if checker_ident is not None:
+            if current_ident is None:
+                current_ident = grammar_settings.checker_identity()
+            if checker_ident != current_ident:
+                continue
         active_errors = grammar_proofread_cache.store_sentence_result(
             ec.ctx,
             item.doc_id,

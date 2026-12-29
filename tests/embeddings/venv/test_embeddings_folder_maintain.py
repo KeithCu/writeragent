@@ -695,3 +695,34 @@ def test_fill_vector_gaps_uses_sqlite_ingest(tmp_path):
     ingest.assert_called_once()
     assert ingest.call_args.kwargs["fill_vector_gaps"] is True
     llama.assert_not_called()
+
+
+def test_maintain_fts_reindexes_file_replaced_with_older_mtime(tmp_path: Path):
+    """Restoring an older version of a file triggers re-indexing; a repeat pass skips it."""
+    import os
+
+    from plugin.embeddings.embeddings_cache import corpus_db_path
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, fts_corpus_search
+
+    doc = tmp_path / "contract.odt"
+    _write_min_odt(doc, "100 euros")
+    os.utime(doc, (2000.0, 2000.0))
+
+    embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")
+
+    _write_min_odt(doc, "250 euros")
+    os.utime(doc, (1000.0, 1000.0))
+
+    embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")
+
+    conn = connect_corpus_db(corpus_db_path(str(tmp_path), create_parent=False))
+    try:
+        hits = fts_corpus_search(conn, "250 euros")
+    finally:
+        conn.close()
+    assert any("250 euros" in h["snippet"] for h in hits)
+
+    with patch.object(embeddings_folder_maintain, "_extract_file_chunks") as extract_mock:
+        second = embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")
+    extract_mock.assert_not_called()
+    assert second["indexed_paragraphs"] == 0

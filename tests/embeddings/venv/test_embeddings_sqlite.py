@@ -469,7 +469,7 @@ def test_file_is_stale_when_no_rows(tmp_path):
         conn.close()
 
 
-def test_file_is_stale_when_mtime_newer(tmp_path):
+def test_file_is_stale_when_mtime_differs(tmp_path):
     db_path = tmp_path / "corpus.db"
     conn = embeddings_sqlite.connect_corpus_db(db_path)
     try:
@@ -493,7 +493,9 @@ def test_file_is_stale_when_mtime_newer(tmp_path):
         conn.commit()
         embeddings_sqlite.mark_file_indexed_in_db(conn, "file:///a.odt", 50.0, indexed_at=50.0)
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 100.0) is True
-        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 40.0) is False
+        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 40.0) is True
+        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 50.5) is False
+        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 49.5) is False
     finally:
         conn.close()
 
@@ -523,6 +525,7 @@ def test_file_is_stale_uses_stored_file_mtime_not_wall_clock(tmp_path):
         conn.commit()
         embeddings_sqlite.mark_file_indexed_in_db(conn, "file:///a.odt", 50.0, indexed_at=1_000_000.0)
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 80.0) is True
+        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 40.0) is True
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 50.0) is False
         embeddings_sqlite.mark_file_indexed_in_db(conn, "file:///a.odt", 200.0, indexed_at=10.0)
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 200.0) is False

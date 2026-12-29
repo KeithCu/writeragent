@@ -871,18 +871,20 @@ def get_file_index_info(conn: sqlite3.Connection, doc_url: str) -> dict[str, flo
 
 
 def file_is_stale_in_db(conn: sqlite3.Connection, doc_url: str, file_mtime: float) -> bool:
-    """True when *file_mtime* is newer than the mtime stored for *doc_url*.
+    """True when *file_mtime* differs from the mtime stored for *doc_url*.
 
     Compare against the stored ``file_mtime`` captured from the file when it
-    was indexed. ``last_indexed_at`` is wall-clock ``time.time()`` at write
-    time, so a restored or ``touch -d`` mtime that moved forward but stayed
-    older than that clock looks fresh, and a file mtime ahead of the clock
-    looks stale on every pass.
+    was indexed, with a 1-second tolerance for filesystems that round
+    timestamps (matching the Zvec and LanceDB backends). Both newer and older
+    dates mark the file stale so restoring an older file over a newer one
+    updates the index. ``last_indexed_at`` is wall-clock ``time.time()`` at
+    write time, so comparing a file mtime against that clock would misclassify
+    restored or future-dated files.
     """
     info = get_file_index_info(conn, doc_url)
     if info["chunk_count"] == 0:
         return True
-    return float(file_mtime) > float(info["file_mtime"])
+    return abs(float(file_mtime) - float(info["file_mtime"])) >= 1.0
 
 
 def mark_file_indexed_in_db(
