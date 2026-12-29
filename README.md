@@ -101,6 +101,10 @@ The full list of capabilities is in the **[Feature index](https://github.com/Kei
 
 ## Showcase
 
+**Swimlane Process Map in Draw (Sonnet 5.6, one prompt)**
+
+![Sonnet 5.6 swimlane process map built in LibreOffice Draw](Showcase/Sonnet56ProcessFlow.png)
+
 **Python in LibreOffice Writer**
 
 ![Python in LibreOffice](Showcase/PythonLibreOffice.png)
