@@ -328,9 +328,9 @@ def _kept_special_message(range_str: str) -> str:
 
 def _special_remove_message(range_str: str) -> str:
     return _(
-        "The rule was not removed from {range} because that would also lose the "
-        "data bar, color scale, icon set, or date condition. Undo the add, or "
-        "edit the rules in Format \u25b8 Conditional \u25b8 Manage."
+        "The rule was not removed from {range} because LibreOffice can't remove "
+        "this rule on its own here. Undo the add, or edit the rules in "
+        "Format \u25b8 Conditional \u25b8 Manage."
     ).format(range=range_str)
 
 
@@ -415,11 +415,23 @@ def _closed_snapshot_range(cell_range: Any) -> Any:
 
     A box that cuts through another format makes Undo restore the cut piece as
     extra formats. Starting from the add range, take the bounding box of every
-    format that touches the box and repeat until the box stops growing.
+    format that touches the box, and of every format whose ID is at or above
+    the lowest ID in the box, and repeat until the box stops growing.
+    LibreOffice gives restored formats new IDs starting at the highest remaining
+    ID + 1 (``ScTable::CopyConditionalFormat``,
+    ``sc/source/core/data/table2.cxx:697-720``) while the cells keep their old
+    IDs. Including those later-ID formats lets the restore put the old IDs back.
     """
     box = cell_range
     while True:
-        grown = _bounding_range_for_formats(box, _sheet_formats_on(box))
+        touching = _sheet_formats_on(box)
+        low = min(int(fmt.ID) for fmt in touching)
+        later = [
+            fmt
+            for fmt in box.getSpreadsheet().ConditionalFormats.getConditionalFormats()
+            if int(fmt.ID) >= low
+        ]
+        grown = _bounding_range_for_formats(box, later)
         grown_addr = grown.getRangeAddress()
         box_addr = box.getRangeAddress()
         if (
@@ -468,9 +480,28 @@ def _write_classic_entry(target: Any, sheet_op: int, native1: str, native2: str,
 
 
 def _classic_format_on_exact_range(cell_range: Any) -> Any | None:
-    """Lowest-ID classic-only format whose range is exactly *cell_range*."""
+    """Lowest-ID classic-only format that is live on every cell of *cell_range*.
+
+    After a partial clear the sheet list can still name the old rectangle while
+    some cells no longer carry the format (``handleOneRange``,
+    ``sc/source/core/tool/rangelst.cxx:551-577``). Appending then would skip
+    those cells, so the ID must appear in ``_sheet_formats_covering`` for the
+    first sub-range of every unique format group.
+    """
     for fmt in _exact_range_formats(cell_range):
-        if not _format_has_special_entry(fmt):
+        if _format_has_special_entry(fmt):
+            continue
+        fmt_id = int(fmt.ID)
+        live = True
+        grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
+        while enum_has_more(grp_enum):
+            group = grp_enum.nextElement()
+            if group.getCount() == 0:
+                continue
+            if fmt_id not in [int(other.ID) for other in _sheet_formats_covering(group.getByIndex(0))]:
+                live = False
+                break
+        if live:
             return fmt
     return None
 
@@ -531,12 +562,19 @@ def _add_separate_classic_format(
     """Add a classic rule on *cell_range* beside a special format.
 
     LibreOffice 26.8 ``createByRange`` attaches the format to the cells. If a
-    classic-only format already covers exactly this range, append to it so a
-    second table-wide add does not leave two classic formats on a column that
-    has no data bar. The snapshot grows until no sheet format sticks out, so
-    Undo restores a neighbour that the first bounding box would cut. Undo of a
-    format this add created is ``removeByID``; Undo of an append relies on the
-    native restore, as on the exact-range path. Redo repeats the same write.
+    classic-only format is live on every cell of this exact range, append to it
+    so a second table-wide add does not leave two classic formats on a column
+    that has no data bar. The snapshot grows until no sheet format sticks out
+    and every later-ID format is inside the box, so Undo restores a neighbour
+    that the first bounding box would cut and LibreOffice can put the old IDs
+    back (``ScTable::CopyConditionalFormat``,
+    ``sc/source/core/data/table2.cxx:697-720``). Undo of a format this add
+    created is ``removeByID``; Undo of an append relies on the native restore,
+    as on the exact-range path. Redo repeats the same write. If an array
+    formula crosses the edge of the snapshot box, LibreOffice does not record
+    the snapshot: Undo then removes the created rule, but ``removeByID`` leaves
+    the ID on the cells (``condformatuno.cxx:363``), and the next format created
+    can take that ID and also apply there.
     """
     sheet_op = _SHEET_OPS[operator]
     native1, native2 = _native_formulas(doc, cell_range, formula1, formula2)
@@ -544,17 +582,18 @@ def _add_separate_classic_format(
     snapshot_range = _closed_snapshot_range(cell_range)
     created = _classic_format_on_exact_range(cell_range) is None
 
-    def _write() -> None:
+    def _write() -> Any:
         existing = _classic_format_on_exact_range(cell_range)
         if existing is not None:
             _write_classic_entry(existing, sheet_op, native1, native2, display_style)
-            return
+            return existing
         sheet = cell_range.getSpreadsheet()
         ranges = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
         ranges.addRangeAddress(cell_range.getRangeAddress(), False)
         cf_id = sheet.ConditionalFormats.createByRange(ranges)
         fmt = next(cf for cf in sheet.ConditionalFormats.getConditionalFormats() if int(cf.ID) == int(cf_id))
         _write_classic_entry(fmt, sheet_op, native1, native2, display_style)
+        return fmt
 
     def _undo_write() -> None:
         if not created:
@@ -567,10 +606,7 @@ def _add_separate_classic_format(
         um = uno_read(lambda: doc.getUndoManager(), None)
         if um is not None:
             add_undo_action(um, title, _undo_write, _write)
-        _write()
-    written = _classic_format_on_exact_range(cell_range)
-    if written is None:
-        written = _exact_range_formats(cell_range)[-1]
+        written = _write()
     return _classic_entry_count(written)
 
 

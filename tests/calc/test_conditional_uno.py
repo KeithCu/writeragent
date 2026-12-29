@@ -1110,3 +1110,82 @@ def test_conditional_formatting_keep_special_undo_neighbors_uno(ctx, doc):
             restore.commitChanges()
         loaded.close(True)
         os.unlink(path)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_undo_keeps_earlier_rule_after_later_id_restore_uno(ctx, doc):
+    if lo_version_below(26, 8):
+        return
+    loaded, path = _load_special_fods(ctx)
+    try:
+        sheet = loaded.getSheets().getByIndex(0)
+        # The H rule must exist before the F1:G6 adds so Undo can renumber a
+        # format whose ID sits above the snapshot box.
+        fmt_h = _create_sheet_format(loaded, sheet, "H4:H20", 0)
+        entry_h = fmt_h.getByIndex(0)
+        entry_h.setPropertyValue("Operator", 2)
+        entry_h.setPropertyValue("Formula1", "1")
+        entry_h.setPropertyValue("StyleName", "Good")
+        first = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["F1:G6"], "operator": "GREATER", "formula1": "1", "style": "Good"},
+        )
+        second = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["F1:G6"], "operator": "GREATER", "formula1": "2", "style": "Bad"},
+        )
+        assert first.get("status") == "ok" and "message" not in first, first
+        assert second.get("status") == "ok" and "message" not in second, second
+        loaded.getUndoManager().undo()
+        listed = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": ["F1"]})
+        assert listed.get("count") == 1, listed
+        assert listed["rules"][0].get("formula1") == "1", listed
+        third = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["F1:F6"], "operator": "GREATER", "formula1": "3", "style": "Neutral"},
+        )
+        assert third.get("status") == "ok" and "message" not in third, third
+        listed_after = _execute_calc_tool(loaded, ctx, "conditional_formatting_list", {"range": ["F1"]})
+        formulas = [rule.get("formula1") for rule in listed_after.get("rules", [])]
+        assert listed_after.get("count") == 2, listed_after
+        assert formulas == ["1", "3"], listed_after
+    finally:
+        loaded.close(True)
+        os.unlink(path)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_conditional_formatting_add_after_partial_clear_covers_cleared_cells_uno(ctx, doc):
+    if lo_version_below(26, 8):
+        return
+    loaded, path = _load_special_fods(ctx)
+    try:
+        sheet = loaded.getSheets().getByIndex(0)
+        first = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A1:A8"], "operator": "GREATER", "formula1": "99", "style": "Bad"},
+        )
+        assert first.get("status") == "ok" and "message" not in first, first
+        assert _execute_calc_tool(loaded, ctx, "conditional_formatting_remove", {"range": ["A1:A3"]}).get("status") == "ok"
+        second = _execute_calc_tool(
+            loaded,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["A2:A8"], "operator": "GREATER", "formula1": "50", "style": "Good"},
+        )
+        assert second.get("status") == "ok" and "message" not in second, second
+        assert "Good" in _cell_styles(sheet, 0, 1)
+        assert "Good" in _cell_styles(sheet, 0, 2)
+    finally:
+        loaded.close(True)
+        os.unlink(path)
