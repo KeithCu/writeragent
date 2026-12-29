@@ -1278,7 +1278,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], Xfail] = {
     ("word_run_features_docx", "edit3"): Xfail("CHARACTER-05: multi-block write converts highlight and drops run properties", "body[2].runs[1][1][10]: -1 ->"),
     ("word_bidi_docx", "edit3"): _BIDI_SLOTS,
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
-    ("custom_shape_text", "edit3"): Xfail("FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2", "shapes: length 1 -> 0"),
     # --- W4 range ---
     ("image_in_list_item", "range"): _TRAILING_SPACE_DOUBLED,
     ("superscript", "range"): _SUPER,

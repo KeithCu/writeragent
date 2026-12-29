@@ -367,7 +367,7 @@ def replace_single_range_with_content(
     Returns the WriteReport for this replacement.
     """
     text_obj = text_range.getText()
-    kept_shapes: list[tuple[Any, str, int]] = []
+    kept_shapes: list[tuple[Any, str, Any]] = []
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
@@ -387,7 +387,7 @@ def replace_single_range_with_content(
             text_range, guard = guard_whole_text(text_obj, text_range)
         if guard is not None:
             kept_shapes = [
-                (shape, name, _anchor_paragraph(text_obj, shape))
+                (shape, name, _shape_anchor(text_obj, shape))
                 for shape, name in _uncarried_shapes(model, text_obj)
             ]
             # One-paragraph HTML keeps a floating picture whose wrapper was dropped.
@@ -586,7 +586,13 @@ def replace_single_range_with_content(
         surviving = [
             entry for entry in kept_shapes if any(uno_same(entry[0], other) for other in live)
         ]
-        rep.moved_shapes = _moved_shapes(text_obj, surviving)
+        # Whole-text HTML replace keeps the live shapes, but the import can park
+        # an AT_PARAGRAPH object on the next paragraph. Put each one back when
+        # its original paragraph still exists, matching header/footer write-back.
+        _restore_kept_shape_anchors(model, text_obj, surviving)
+        rep.moved_shapes = _moved_shapes(
+            text_obj, [(shape, name, old.para) for shape, name, old in surviving]
+        )
     return rep
 
 

@@ -989,10 +989,10 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
             text_obj.insertTextContent(anchor, pic, False)
             pic.setName("KeepLogo")
 
-    # 1. Whole multi-paragraph header: HTML block (reports SHAPES_MOVED when box moves),
-    # HTML inline, plain shrinking, and plain empty.
+    # 1. Whole multi-paragraph header: HTML block, HTML inline, plain shrinking, and plain empty.
+    # The frame's original paragraph still exists after the two-paragraph rewrite, so it is put back.
     for kind, anchor_para, content, expected, expect_moved in (
-        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", True),
+        ("frame", 0, "<p>New1</p><p>New2</p>", "New1\nNew2", False),
         ("textbox", 0, "<b>Inline</b>", "Inline", False),
         ("frame", 1, "New1", "New1", False),
         ("logo", 0, "", "", False),
@@ -1142,6 +1142,45 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert body.getString() == "New", repr(body.getString())
     undo_mgr.undo()
     assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_body_search_replace_restores_shape_paragraph_uno(ctx: Any, doc: Any) -> None:
+    """A whole-body HTML search replace puts an uncarried AT_PARAGRAPH shape back on its original paragraph."""
+    reset_body(doc, ctx, "Intro paragraph.", "HOST shape paragraph here.", "Tail paragraph.")
+    paras = body_paragraphs(doc.getText())
+    shape = doc.createInstance("com.sun.star.drawing.CustomShape")
+    shape.setSize(Size(3000, 1200))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+    shape.setName("Callout1")
+    shape.setString("Callout words")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    wrote = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        start_anchor="Intro paragraph.",
+        end_anchor="Tail paragraph.",
+        content="<p>Intro paragraph.</p><p>HOSTx shape paragraph here.</p><p>Tail paragraph.</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == [
+        "Intro paragraph.",
+        "HOSTx shape paragraph here.",
+        "Tail paragraph.",
+    ]
+    page = doc.getDrawPage()
+    assert page.getCount() == 1
+    kept = page.getByIndex(0)
+    assert kept.getName() == "Callout1"
+    anchor = kept.getAnchor()
+    cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    assert cur.getString() == "HOSTx shape paragraph here.", cur.getString()
+    assert not any(w.get("code") == "SHAPES_MOVED" for w in (wrote.get("warnings") or [])), wrote
 
 
 @native_test
