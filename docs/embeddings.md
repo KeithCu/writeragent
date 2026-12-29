@@ -294,7 +294,7 @@ One job per folder key (`_inflight` guard in [`embeddings_indexer.py`](../plugin
 | Mode | When | Work |
 |------|------|------|
 | **Cold build** | No cache or model changed | Index all siblings |
-| **Incremental** | Cache exists | mtime vs `last_indexed_at` → `content_hash` diff → embed changed chunks only |
+| **Incremental** | Cache exists | mtime vs stored `file_mtime` (newer, or older by >= 1 s) → `content_hash` diff → embed changed chunks only |
 
 Ingest batches: **`EMBEDDINGS_INGEST_BATCH_SIZE`** (64) chunks per embed window ([`embeddings_ingest_graph.py`](../plugin/embeddings/venv/embeddings_ingest_graph.py)).
 
@@ -501,7 +501,7 @@ Threading: `indexable_chunks_from_path` reads document default once, extracts `L
 
 ### Incremental maintenance {#incremental-updates}
 
-1. List siblings; compare file **mtime** vs `last_indexed_at`.
+1. List siblings; compare file **mtime** vs stored `file_mtime` (stale when newer, or older by 1 second or more).
 2. Skip unchanged files.
 3. Extract → split → **`content_hash` diff** against `chunks`.
 4. Embed and upsert **changed chunks only** (batch windows of 64).
