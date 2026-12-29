@@ -120,7 +120,7 @@ class _FakeListener:
         self._approval_query_for_engine = "cats"
         self.approval_finished: list[tuple] = []
         self._button_action = ButtonAction.RECORD
-        self._stop_button_action = ButtonAction.IGNORE
+        self._stop_button_action = ButtonAction.CHANGE if approval is not None else ButtonAction.IGNORE
         self._voice = SimpleNamespace(apply_record_gesture=lambda step: None, stop_during_take=lambda: False)
         self._events = SimpleNamespace(finish_inline_web_approval=self.finish_inline_web_approval)
         self.sidebar_state = SidebarCompositeState(
@@ -150,6 +150,7 @@ class _FakeListener:
     def finish_inline_web_approval(self, approved, query_override=None) -> None:
         self.approval_finished.append((approved, query_override))
         self._approval_event = None
+        self._stop_button_action = ButtonAction.IGNORE
 
 
 @pytest.fixture
