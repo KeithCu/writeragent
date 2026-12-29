@@ -1348,6 +1348,32 @@ def test_shape_upsert_arrowheads_line_and_connector(ctx, doc):
     assert "LineEndName" not in style_after, f"tree after edit line: style={style_after!r}"
 
 
+def _connect_stacked_rectangles(ctx, doc, doc_type, **connect_args):
+    """Connect A's bottom to the top of B, 4 mm lower and to the right. Returns the connector."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    for name, x, y in (("A", 8000, 3000), ("B", 11500, 4900)):
+        res = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name=name, x=x, y=y, width=3000, height=1500)
+        assert res["status"] == "ok", res
+    res = ConnectShapes().execute(tctx, start="A", end="B", start_side="bottom", end_side="top", **connect_args)
+    assert res["status"] == "ok", res
+    page = DrawBridge(doc).get_pages().getByIndex(0) if doc_type == "draw" else doc.getDrawPage()
+    return settled_shape(page, res["index"])
+
+
+@native_test
+def test_shape_connect_glue_sides_uno(ctx):
+    with TestingFactory.native_doc(ctx, doc_type="draw") as doc:
+        conn = _connect_stacked_rectangles(ctx, doc, "draw")
+        route = [(p.X, p.Y) for poly in conn.getPropertyValue("PolyPolygonBezier").Coordinates for p in poly]
+        assert route and min(y for _x, y in route) >= 3000, f"route loops over A: {route}"
+    # Writer re-binds one end after inserting, which must not drop that end's glue point.
+    with TestingFactory.native_doc(ctx, doc_type="writer") as doc:
+        conn = _connect_stacked_rectangles(ctx, doc, "writer", LineStyle="DASH")
+        assert conn.getPropertyValue("StartGluePointIndex") == 2
+        assert conn.getPropertyValue("EndGluePointIndex") == 0
+        assert conn.getPropertyValue("LineDash").DashLen == 200
+
+
 @native_test
 @with_native_doc("draw")
 def test_shape_connect_arrowhead_uno(ctx, doc):

@@ -2390,7 +2390,7 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_align", page=page, indices=indices, alignment=alignment))
 
-    def connect(self, start: int | str, end: int | str, *, page: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None) -> _Item:
+    def connect(self, start: int | str, end: int | str, *, page: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None, start_side: str | None = None, end_side: str | None = None, LineStyle: str | None = None) -> _Item:
         """Connect two shapes on the same page with a connector. Digit-only strings are page indices, not Names (shape_delete alone accepts name= for them).
 
         Args:
@@ -2401,8 +2401,11 @@ class _ShapeProxy:
             line_width (optional): Line width, 1/100 mm.
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.
+            start_side (optional): StartGluePointIndex side. Omit to auto-route. One of: top, right, bottom, left.
+            end_side (optional): EndGluePointIndex side. Omit to auto-route. One of: top, right, bottom, left.
+            LineStyle (optional): Connector LineStyle. One of: SOLID, DASH.
         """
-        return _result(call_host_tool("shape_connect", start=start, end=end, page=page, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end))
+        return _result(call_host_tool("shape_connect", start=start, end=end, page=page, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end, start_side=start_side, end_side=end_side, LineStyle=LineStyle))
 
     def count(self, *, page: int | None = None, match: str | None = None) -> _Item:
         """Without match, top-level shapes (a group counts once); with match, every shape at any depth whose Name fits the pattern.
