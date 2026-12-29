@@ -34,21 +34,13 @@ from typing import Any, Callable, NoReturn, TYPE_CHECKING
 from plugin.framework.errors import is_disposal
 from plugin.framework.thread_guard import THREAD_VIOLATION_MARK
 
-# Host boundary: unit tests import this module without PyUNO.
-uno: Any
-try:
-    import uno as _uno_impl
-
-    uno = _uno_impl
-except ImportError:
-    uno = None
-
 log = logging.getLogger(__name__)
 
 # Safe imports for optional PyUNO environment (ensures unit test compatibility outside of LO)
 HAVE_UNO = False
 
 if TYPE_CHECKING:
+    uno: Any
 
     class _BaseParent:
         pass
@@ -113,6 +105,7 @@ else:
     # Each fallback is its own class. One shared stub is a duplicate base
     # on BaseListener(_BaseParent, _XEventListenerParent).
     try:
+        import uno
         import unohelper
         from com.sun.star.lang import XEventListener as _XEventListenerParent
         from com.sun.star.awt import (
@@ -651,6 +644,18 @@ class BaseStatusListener(BaseListener, _XStatusListenerParent):
         pass
 
 
+class _StatusCapture(BaseStatusListener):
+    """Holds the FeatureStateEvent from a synchronous addStatusListener call.
+
+    Defined at module level so PyUNO's type table keeps one class, not one per query.
+    """
+
+    event: Any = None
+
+    def on_status_changed(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
+        self.event = Event
+
+
 def query_dispatch_state(uno_ctx: Any, frame: Any, command: str) -> Any:
     """Return the FeatureStateEvent for *command* on *frame*, or None.
 
@@ -671,13 +676,7 @@ def query_dispatch_state(uno_ctx: Any, frame: Any, command: str) -> Any:
     if dispatch is None:
         return None
 
-    class _Capture(BaseStatusListener):
-        event: Any = None
-
-        def on_status_changed(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
-            self.event = Event
-
-    listener = _Capture()
+    listener = _StatusCapture()
     dispatch.addStatusListener(listener, url)
     try:
         return listener.event

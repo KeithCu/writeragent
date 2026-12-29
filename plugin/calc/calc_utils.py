@@ -557,7 +557,10 @@ def _retarget_pair(
     dst_idx: int,
     **kw: Any,
 ) -> bool:
-    """Retarget both corners of a ComplexReference and write the copies back onto *dst*."""
+    """Retarget both corners of a ComplexReference and write the copies back onto *dst*.
+
+    PyUNO returns nested structs by value, so changes to the corners are lost unless assigned back.
+    """
     r1, m1 = _retarget_single_ref(src.Reference1, dst.Reference1, src_idx, dst_idx, **kw)
     r2, m2 = _retarget_single_ref(src.Reference2, dst.Reference2, src_idx, dst_idx, **kw)
     if not (m1 or m2):

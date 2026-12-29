@@ -51,8 +51,7 @@ def test_calc_page_anchored_shape_anchor_read_uno(ctx, doc):
         anchor = shape.getPropertyValue("Anchor")
         assert anchor is not None
         # A page-anchored shape's Anchor in Calc is the sheet itself, which has getRangeAddress().
-        key = _cell_address_key(anchor)
-        assert key is not None
+        assert _cell_address_key(anchor) == (0, 0)
         # The sheet range starts at 0,0, but a page-anchored shape is not on A1.
         assert _shape_anchor_matches_cell(shape, sheet.getCellByPosition(0, 0)) is False
     finally:

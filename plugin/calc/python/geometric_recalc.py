@@ -277,7 +277,8 @@ def geometric_cells_on_sheet(doc: Any, sheet: Any) -> tuple[list[GeometricCell],
     return cells, name, discovery.truncated
 
 
-def _iter_sheets(doc: Any) -> list[Any]:
+def _readable_sheets(doc: Any) -> list[Any]:
+    """Sheets read so far; a failed walk is logged and those sheets are still used; disposal re-raises."""
     out: list[Any] = []
     try:
         out.extend(iter_sheets(doc))
@@ -328,7 +329,7 @@ def _rebuild_strip_safe_from_doc(
     all_cells: list[GeometricCell] = []
     all_records: dict[str, GeometricRecord] = {}
     known = known_sheets or {}
-    for sheet in _iter_sheets(doc):
+    for sheet in _readable_sheets(doc):
         sheet_name = sheet_name_of(sheet)
         if not sheet_name:
             continue
@@ -419,7 +420,7 @@ def reconcile(
     repaired_sheets: dict[str, list[GeometricCell]] = {}
     try:
         with UndoLock(doc, hide=True):
-            sheet_list = _iter_sheets(doc) if sheet is None else [sheet]
+            sheet_list = _readable_sheets(doc) if sheet is None else [sheet]
             for one_sheet in sheet_list:
                 ensure_sheet_modify_listener(ctx, doc, one_sheet)
                 repaired = _repair_one_sheet(ctx, doc, one_sheet, workbook_key)

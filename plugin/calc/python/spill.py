@@ -557,7 +557,7 @@ def cleanup_orphans(
                     same_code = {k for k, r in state.spills.items() if r.code == record.code}
                     matches = [
                         m
-                        for m in (list(iter_matching_formula_origins(sheet, record.code, doc=doc)) if record.code else [])
+                        for m in (iter_matching_formula_origins(sheet, record.code, doc=doc) if record.code else [])
                         if (sheet_name, m[1], m[2]) not in same_code
                     ]
                     action, new_coords = _classify_orphan_record(
