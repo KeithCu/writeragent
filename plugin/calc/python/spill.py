@@ -107,29 +107,42 @@ def _advance_used_end(
         state.used_ends[sheet_name] = (prev[0] + after[0] - before[0], prev[1] + after[1] - before[1])
 
 
-def _user_formula_in_rect(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[int, int] | None:
-    """Return (col, row) of the first user formula cell in the rectangle other than the origin.
+def _user_formula_in_range(
+    sheet: Any,
+    c1: int,
+    r1: int,
+    c2: int,
+    r2: int,
+    *,
+    skip: tuple[int, int] | None = None,
+) -> tuple[int, int] | None:
+    """Return (col, row) of the first user formula cell in ``(c1, r1, c2, r2)`` other than ``skip``.
 
     Read formula text, never values or queryFormulaCells: prepare_auto_spill runs while
-    =PY() is being interpreted, so interpreting a user formula in the rectangle that depends
-    on the origin would hit CircularReference (yielding an error result) or trigger iteration.
+    =PY() is being interpreted, so interpreting a user formula that depends on the origin
+    would hit CircularReference (yielding an error result) or trigger iteration.
     """
-    if rows * cols <= 1:
-        return None
     try:
-        rect = sheet.getCellRangeByPosition(col, row, col + cols - 1, row + rows - 1)
+        rect = sheet.getCellRangeByPosition(c1, r1, c2, r2)
     except Exception:
         # The record can name cells past the edge of a file saved with a smaller sheet.
-        log.debug("_user_formula_in_rect: could not read the spilled range", exc_info=True)
+        log.debug("_user_formula_in_range: could not read the range", exc_info=True)
         return None
     for addr in rect.queryContentCells(CELL_FLAG_FORMULA).getRangeAddresses():
         sub_range = sheet.getCellRangeByPosition(addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow)
         for r, c, formula in iter_range_formula_texts(sheet, sub_range):
-            if (r, c) == (row, col):
+            if (r, c) == skip:
                 continue
             if _ERROR_LITERAL_RE.fullmatch(formula) is None:
                 return (c, r)
     return None
+
+
+def _user_formula_in_rect(sheet: Any, row: int, col: int, rows: int, cols: int) -> tuple[int, int] | None:
+    """Return (col, row) of the first user formula cell in the rectangle other than the origin."""
+    if rows * cols <= 1:
+        return None
+    return _user_formula_in_range(sheet, col, row, col + cols - 1, row + rows - 1, skip=(row, col))
 
 
 def _neighbour_coords(row: int, col: int, rows: int, cols: int) -> list[tuple[int, int, int, int]]:
@@ -224,6 +237,61 @@ def _surviving_axis(
     return (prefix, False)
 
 
+def _inserted_axis_fits(
+    sheet: Any,
+    row: int,
+    col: int,
+    old_grid: list[list[Any]],
+    cur_grid: list[list[Any]],
+    ins_count: int,
+    *,
+    vertical: bool,
+) -> bool:
+    """True when ``ins_count`` empty rows (or columns) were inserted inside the spill rectangle.
+
+    Checks that row 0 (or col 0) beside the origin is unchanged, an unchanged prefix ends before
+    the edge of the old rectangle, the ``ins_count`` inserted rows (or columns) are empty, and
+    the remaining snapshot cells stand ``ins_count`` further down (or right) with no user formulas.
+    """
+    rows, cols = len(old_grid), len(old_grid[0])
+    old_seq = old_grid if vertical else [list(r) for r in zip(*old_grid, strict=True)]
+    cur_seq = cur_grid if vertical else [list(r) for r in zip(*cur_grid, strict=True)]
+    length = rows if vertical else cols
+    width = cols if vertical else rows
+
+    if width > 1 and cur_seq[0][1:] != old_seq[0][1:]:
+        return False
+
+    prefix = 1
+    while prefix < length and cur_seq[prefix] == old_seq[prefix]:
+        prefix += 1
+    if prefix == length:
+        return False
+
+    if vertical:
+        if row + rows + ins_count > sheet.getRows().getCount():
+            return False
+        gap = (col, row + prefix, col + cols - 1, row + prefix + ins_count - 1)
+        tail = (col, row + prefix + ins_count, col + cols - 1, row + rows + ins_count - 1)
+    else:
+        if col + cols + ins_count > sheet.getColumns().getCount():
+            return False
+        gap = (col + prefix, row, col + prefix + ins_count - 1, row + rows - 1)
+        tail = (col + prefix + ins_count, row, col + cols + ins_count - 1, row + rows - 1)
+
+    if sheet.getCellRangeByPosition(*gap).queryContentCells(CELL_CONTENT_FLAGS).getRangeAddresses():
+        return False
+    # Check user formulas before getDataArray() so prepare_auto_spill never interprets a
+    # dependent formula outside the old rectangle during =PY() recalculation.
+    if _user_formula_in_range(sheet, *tail) is not None:
+        return False
+    tail_vals = uno_read(lambda: sheet.getCellRangeByPosition(*tail).getDataArray(), None)
+    if tail_vals is None:
+        return False
+    tail_seq = [list(r) for r in tail_vals] if vertical else [list(c) for c in zip(*tail_vals, strict=True)]
+    return tail_seq == old_seq[prefix:]
+
+
 def _surviving_shape(
     sheet: Any,
     row: int,
@@ -233,17 +301,35 @@ def _surviving_shape(
 ) -> tuple[int, int]:
     """Return the ``(rows, cols)`` of ``record`` that still belong to it after ``delta``.
 
-    Only a negative used-area delta triggers shrinking: a row or column delete pulls user cells
-    into the old rectangle, whereas typed-over values at delta (0, 0) are deliberately still ours.
+    A negative used-area delta may shrink the rectangle when a row or column delete pulls user
+    cells in. A positive delta on one axis may grow it when rows or columns were inserted inside
+    the block and the remaining snapshot cells shifted by ``delta``. Typed-over values at
+    ``delta == (0, 0)`` stay ours.
     """
-    if delta is None or (delta[0] >= 0 and delta[1] >= 0) or record.values is None:
+    if delta is None or delta == (0, 0) or record.values is None:
         return (record.rows, record.cols)
-    current = _rect_values(sheet, row, col, record.rows, record.cols)
+    rows, cols = record.rows, record.cols
+    if delta[0] >= 0 and delta[1] >= 0:
+        if delta[0] > 0 and delta[1] == 0 and rows > 1:
+            vertical, ins_count = True, delta[0]
+        elif delta[1] > 0 and delta[0] == 0 and cols > 1:
+            vertical, ins_count = False, delta[1]
+        else:
+            return (rows, cols)
+        current = _rect_values(sheet, row, col, rows, cols)
+        if current is None:
+            return (rows, cols)
+        old_grid = _snapshot_grid(record.values, rows, cols)
+        cur_grid = _snapshot_grid(current, rows, cols)
+        if _inserted_axis_fits(sheet, row, col, old_grid, cur_grid, ins_count, vertical=vertical):
+            return (rows + ins_count, cols) if vertical else (rows, cols + ins_count)
+        return (rows, cols)
+
+    current = _rect_values(sheet, row, col, rows, cols)
     if current is None:
         return (1, 1)
-    old_grid = _snapshot_grid(record.values, record.rows, record.cols)
-    cur_grid = _snapshot_grid(current, record.rows, record.cols)
-    rows, cols = record.rows, record.cols
+    old_grid = _snapshot_grid(record.values, rows, cols)
+    cur_grid = _snapshot_grid(current, rows, cols)
 
     if all(
         _cell_ok(cur_grid[r][c], old_grid[r][c])
@@ -411,7 +497,7 @@ def cleanup_orphans(
             code_counts = Counter(r.code for r in state.spills.values())
             to_remove: list[tuple[tuple[str, int, int], bool]] = []
             to_remap: list[tuple[tuple[str, int, int], tuple[str, int, int]]] = []
-            to_shrink: list[tuple[tuple[str, int, int], tuple[int, int]]] = []
+            to_resize: list[tuple[tuple[str, int, int], tuple[int, int]]] = []
             for (s_name, frow, fcol), record in list(state.spills.items()):
                 if s_name != sheet_name:
                     continue
@@ -422,12 +508,12 @@ def cleanup_orphans(
                         continue
                     if _origin_matches_record(sheet, frow, fcol, record, doc=doc):
                         if record.rows * record.cols > 1:
-                            # cleanup_orphans runs outside interpretation, so shrink even when a
+                            # cleanup_orphans runs outside interpretation, so resize even when a
                             # user formula is inside; otherwise advancing used_ends would lose the
-                            # negative delta before the user clears that formula.
+                            # delta before the user clears that formula.
                             surv = _surviving_shape(sheet, frow, fcol, record, delta)
                             if surv != (record.rows, record.cols):
-                                to_shrink.append(((sheet_name, frow, fcol), surv))
+                                to_resize.append(((sheet_name, frow, fcol), surv))
                             else:
                                 # _rect_unchanged and _surviving_shape need current values typed
                                 # over a spill, and Calc's XModifyListener sends only Source=sheet
@@ -460,7 +546,7 @@ def cleanup_orphans(
                 except Exception:
                     log.debug("Failed to inspect formula cell %r", (sheet_name, frow, fcol), exc_info=True)
 
-            if to_remove or to_remap or to_shrink:
+            if to_remove or to_remap or to_resize:
                 with UndoLock(doc, hide=True):
                     for key, clear in to_remove:
                         removed_rec = state.spills.pop(key, None)
@@ -468,13 +554,13 @@ def cleanup_orphans(
                             owned_r, owned_c = _owned_rect(sheet, key[1], key[2], removed_rec, delta)
                             if owned_r * owned_c > 1:
                                 _clear_rect(sheet, key[1], key[2], owned_r, owned_c)
-                    for shrink_key, (new_r, new_c) in to_shrink:
-                        shrink_rec = state.spills[shrink_key]
-                        state.spills[shrink_key] = SpillRecord(
-                            code=shrink_rec.code,
+                    for resize_key, (new_r, new_c) in to_resize:
+                        resize_rec = state.spills[resize_key]
+                        state.spills[resize_key] = SpillRecord(
+                            code=resize_rec.code,
                             rows=new_r,
                             cols=new_c,
-                            values=_rect_values(sheet, shrink_key[1], shrink_key[2], new_r, new_c),
+                            values=_rect_values(sheet, resize_key[1], resize_key[2], new_r, new_c),
                         )
                     remapped = [
                         (new_k, state.spills.pop(old_k))

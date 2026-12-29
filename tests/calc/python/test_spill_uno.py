@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from com.sun.star.sheet.CellDeleteMode import UP
+from com.sun.star.sheet.GeneralFunction import SUM
 from com.sun.star.table.CellContentType import EMPTY
 
 from plugin.calc.python.formula_locator_cache import FormulaOrigin, is_matching_py_formula
@@ -1079,5 +1080,188 @@ def test_code_in_cell_ref_auto_spills_uno(ctx, doc):
         assert sheet.getCellByPosition(1, 0).getType() == EMPTY
         assert sheet.getCellByPosition(1, 1).getType() == EMPTY
         assert (st.spills[(sheet_name, 0, 0)].rows, st.spills[(sheet_name, 0, 0)].cols) == (2, 1)
+    finally:
+        WorkbookState.forget_key(key)
+
+
+@_spill_calc_test
+def test_row_and_col_insert_inside_spill_clears_shifted_tail_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet_name = str(sheet.getName() or "Sheet1")
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    key = st.key
+
+    def _reset_sheet() -> None:
+        sheet.getCellRangeByPosition(0, 0, 10, 25).clearContents(SPILL_CLEAR_FLAGS)
+        st.spills.clear()
+        st.used_ends.pop(sheet_name, None)
+
+    def _respill(origin_row: int, origin_col: int, code: str, grid: list[list[Any]], *, pass_first: bool) -> None:
+        if pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+        else:
+            st.debounce.cancel(f"sheet:{sheet_name}")
+        origin_cell = sheet.getCellByPosition(origin_col, origin_row)
+        prep = prepare_auto_spill(
+            ctx, doc, st, FormulaOrigin(sheet, origin_cell, sheet_name, origin_row, origin_col), code, grid
+        )
+        assert isinstance(prep, PreparedSpill)
+        perform_deferred_spill(
+            sheet_name, origin_row, origin_col, grid, doc=doc, sheet=sheet, code=code, key=key
+        )
+        if not pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+    try:
+        ensure_sheet_modify_listener(ctx, doc, sheet)
+        for pass_first in (True, False):
+            # 1. Row inserted inside a 4 x 1 block at B2:B5; old B6 clears and column SUM matches.
+            _reset_sheet()
+            code = "result = [[10], [20], [30], [40]]"
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            perform_deferred_spill(
+                sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+            )
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            sheet.getRows().insertByIndex(3, 1)
+            assert sheet.getCellByPosition(1, 5).getValue() == 40.0
+            _respill(1, 1, code, [[100], [200], [300], [400]], pass_first=pass_first)
+            assert [sheet.getCellByPosition(1, r).getValue() for r in (2, 3, 4)] == [200.0, 300.0, 400.0]
+            assert sheet.getCellByPosition(1, 5).getType() == EMPTY
+            assert sheet.getCellRangeByPosition(1, 0, 1, 19).computeFunction(SUM) == 900.0
+            assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 1)
+
+            # 2. Row inserted inside a 4 x 3 block at B2:D5; old B6:D6 clears and column SUMs match.
+            _reset_sheet()
+            code = "result = [[10, 11, 12], [20, 21, 22], [30, 31, 32], [40, 41, 42]]"
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            old_4x3 = [[10, 11, 12], [20, 21, 22], [30, 31, 32], [40, 41, 42]]
+            new_4x3 = [[100, 101, 102], [200, 201, 202], [300, 301, 302], [400, 401, 402]]
+            perform_deferred_spill(sheet_name, 1, 1, old_4x3, doc=doc, sheet=sheet, code=code, key=key)
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            sheet.getRows().insertByIndex(3, 1)
+            assert [sheet.getCellByPosition(c, 5).getValue() for c in (1, 2, 3)] == [40.0, 41.0, 42.0]
+            _respill(1, 1, code, new_4x3, pass_first=pass_first)
+            for c in (1, 2, 3):
+                assert sheet.getCellByPosition(c, 5).getType() == EMPTY
+            assert sheet.getCellRangeByPosition(1, 0, 1, 19).computeFunction(SUM) == 900.0
+            assert sheet.getCellRangeByPosition(2, 0, 2, 19).computeFunction(SUM) == 1004.0
+            assert sheet.getCellRangeByPosition(3, 0, 3, 19).computeFunction(SUM) == 1008.0
+            assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 3)
+
+            # 3. Column inserted inside a 4 x 3 block at B2:D5; old E2:E5 clears.
+            _reset_sheet()
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            perform_deferred_spill(sheet_name, 1, 1, old_4x3, doc=doc, sheet=sheet, code=code, key=key)
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            sheet.getColumns().insertByIndex(2, 1)
+            assert [sheet.getCellByPosition(4, r).getValue() for r in (1, 2, 3, 4)] == [12.0, 22.0, 32.0, 42.0]
+            _respill(1, 1, code, new_4x3, pass_first=pass_first)
+            for r in (1, 2, 3, 4):
+                assert sheet.getCellByPosition(4, r).getType() == EMPTY
+            assert [sheet.getCellByPosition(3, r).getValue() for r in (1, 2, 3, 4)] == [102.0, 202.0, 302.0, 402.0]
+            assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 3)
+
+            # 4. Two rows inserted at once inside a 4 x 1 block at B2:B5; old B6:B7 both clear.
+            _reset_sheet()
+            code = "result = [[10], [20], [30], [40]]"
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            perform_deferred_spill(
+                sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+            )
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            sheet.getRows().insertByIndex(3, 2)
+            assert [sheet.getCellByPosition(1, r).getValue() for r in (5, 6)] == [30.0, 40.0]
+            _respill(1, 1, code, [[100], [200], [300], [400]], pass_first=pass_first)
+            assert [sheet.getCellByPosition(1, r).getValue() for r in (2, 3, 4)] == [200.0, 300.0, 400.0]
+            assert sheet.getCellByPosition(1, 5).getType() == EMPTY
+            assert sheet.getCellByPosition(1, 6).getType() == EMPTY
+            assert sheet.getCellRangeByPosition(1, 0, 1, 19).computeFunction(SUM) == 900.0
+            assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 1)
+    finally:
+        WorkbookState.forget_key(key)
+
+
+@_spill_calc_test
+def test_row_insert_preserves_user_data_below_spill_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet_name = str(sheet.getName() or "Sheet1")
+    code = "result = [[10], [20], [30], [40]]"
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    key = st.key
+
+    def _reset_sheet() -> None:
+        sheet.getCellRangeByPosition(0, 0, 10, 25).clearContents(SPILL_CLEAR_FLAGS)
+        st.spills.clear()
+        st.used_ends.pop(sheet_name, None)
+
+    def _respill(*, pass_first: bool) -> None:
+        if pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+        else:
+            st.debounce.cancel(f"sheet:{sheet_name}")
+        origin_cell = sheet.getCellByPosition(1, 1)
+        grid = [[100], [200], [300], [400]]
+        prep = prepare_auto_spill(
+            ctx, doc, st, FormulaOrigin(sheet, origin_cell, sheet_name, 1, 1), code, grid
+        )
+        assert isinstance(prep, PreparedSpill)
+        perform_deferred_spill(sheet_name, 1, 1, grid, doc=doc, sheet=sheet, code=code, key=key)
+        if not pass_first:
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+    try:
+        ensure_sheet_modify_listener(ctx, doc, sheet)
+        for pass_first in (True, False):
+            # 1. User's number right below the block (both distinct and equal to last spill value 40)
+            # survives when a row is inserted inside the block.
+            for user_val in (999.0, 40.0):
+                _reset_sheet()
+                sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+                perform_deferred_spill(
+                    sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+                )
+                sheet.getCellByPosition(1, 5).setValue(user_val)  # B6 right below B2:B5
+                flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+                sheet.getRows().insertByIndex(3, 1)
+                assert sheet.getCellByPosition(1, 5).getValue() == 40.0  # shifted spill tail
+                assert sheet.getCellByPosition(1, 6).getValue() == user_val  # shifted user cell
+                _respill(pass_first=pass_first)
+                assert sheet.getCellByPosition(1, 5).getType() == EMPTY
+                assert sheet.getCellByPosition(1, 6).getValue() == user_val
+
+            # 2. Row inserted below the block, with user data right below (equal to 40) and further down:
+            # nothing outside the block is cleared.
+            _reset_sheet()
+            sheet.getCellByPosition(1, 1).setFormula(f'=PY("{code}")')
+            perform_deferred_spill(
+                sheet_name, 1, 1, [[10], [20], [30], [40]], doc=doc, sheet=sheet, code=code, key=key
+            )
+            sheet.getCellByPosition(1, 5).setValue(40.0)  # B6 right below block, equals last value
+            sheet.getCellByPosition(1, 7).setValue(777.0)  # B8 further down
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+
+            sheet.getRows().insertByIndex(6, 1)  # insert below B6, shifting B8 -> B9
+            _respill(pass_first=pass_first)
+            assert [sheet.getCellByPosition(1, r).getValue() for r in (2, 3, 4)] == [200.0, 300.0, 400.0]
+            assert sheet.getCellByPosition(1, 5).getValue() == 40.0
+            assert sheet.getCellByPosition(1, 8).getValue() == 777.0
+
+            # Also insert right between the block and user data (at B6, shifting B6 -> B7, B9 -> B10),
+            # with B6 equal to the block's current last value (400.0).
+            sheet.getCellByPosition(1, 5).setValue(400.0)
+            flush_sheet_modify_pass_for_tests(ctx, doc, sheet, sheet_name=sheet_name)
+            sheet.getRows().insertByIndex(5, 1)
+            _respill(pass_first=pass_first)
+            assert sheet.getCellByPosition(1, 5).getType() == EMPTY
+            assert sheet.getCellByPosition(1, 6).getValue() == 400.0
+            assert sheet.getCellByPosition(1, 9).getValue() == 777.0
     finally:
         WorkbookState.forget_key(key)

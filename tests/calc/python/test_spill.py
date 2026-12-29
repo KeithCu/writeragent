@@ -2070,6 +2070,112 @@ def test_cleanup_orphans_shrinks_record_on_negative_delta_with_changed_values(
     assert (rec2.rows, rec2.cols) == (1, 1)
 
 
+def test_owned_rect_grows_only_on_exact_single_axis_insert() -> None:
+    from plugin.tests.testing_utils import CalcSheetStub
+
+    def _make_block(rows: int, cols: int) -> tuple[Any, _spill.SpillRecord]:
+        sheet = CalcSheetStub("Sheet1")
+        sheet.getCellByPosition(0, 0).setFormula('=PY("x")')
+        for r in range(rows):
+            for c in range(cols):
+                if (r, c) != (0, 0):
+                    sheet.getCellByPosition(c, r).setValue(float((r + 1) * 10 + c))
+        return sheet, _seen_record(sheet, 0, 0, "x", rows, cols)
+
+    # 1. Row inserted at relative row 2 of a 4 x 1 block -> grows to (5, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 2).clearContents()
+    sheet.getCellByPosition(0, 3).setValue(30.0)
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (5, 1)
+
+    # 2. Row inserted before the last row (k = 3) -> grows to (5, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (5, 1)
+
+    # 3. Two rows inserted at k = 2 -> grows to (6, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 2).clearContents()
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setValue(30.0)
+    sheet.getCellByPosition(0, 5).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (2, 0)) == (6, 1)
+
+    # 4. Non-empty gap (user overwrote last row and put 40 below) must NOT claim the user cell.
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).setValue(99.0)
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
+    # 5. All rows unchanged in place with matching user value below -> stays (4, 1).
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
+    # 6. Multi-axis positive delta claims nothing extra.
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 2).clearContents()
+    sheet.getCellByPosition(0, 3).setValue(30.0)
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 1)) == (4, 1)
+
+    # 7. Column inserted inside a 4 x 3 block at col 1 -> grows to (4, 4).
+    sheet, rec = _make_block(4, 3)
+    for r in range(4):
+        sheet.getCellByPosition(3, r).setValue(float((r + 1) * 10 + 2))
+        sheet.getCellByPosition(2, r).setValue(float((r + 1) * 10 + 1))
+        sheet.getCellByPosition(1, r).clearContents()
+    assert _spill._owned_rect(sheet, 0, 0, rec, (0, 1)) == (4, 4)
+
+    # 8. User formula in the shifted tail must not be claimed or read via getDataArray.
+    sheet, rec = _make_block(4, 1)
+    sheet.getCellByPosition(0, 3).clearContents()
+    sheet.getCellByPosition(0, 4).setFormula("=A1*4")
+    orig_range = sheet.getCellRangeByPosition
+
+    def _forbid_tail_values(c1: int, r1: int, c2: int, r2: int) -> Any:
+        rng = orig_range(c1, r1, c2, r2)
+        if r2 >= 4:
+            def _boom() -> Any:
+                raise AssertionError("getDataArray must not run on a shifted tail holding a user formula")
+
+            rng.getDataArray = _boom
+        return rng
+
+    sheet.getCellRangeByPosition = _forbid_tail_values
+    assert _spill._owned_rect(sheet, 0, 0, rec, (1, 0)) == (4, 1)
+
+
+def test_cleanup_orphans_grows_record_on_insert_inside_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.tests.testing_utils import CalcSheetStub
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr(_spill, "save_spill_registry_for_doc", lambda _d, _st: None)
+    sheet = CalcSheetStub("Sheet1")
+    doc = CalcDocStub(sheets=[sheet], url="file:///pos-delta-grow.ods")
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+
+    sheet.getCellByPosition(0, 0).setFormula('=PY("x")')
+    sheet.getCellByPosition(0, 1).setValue(20.0)
+    sheet.getCellByPosition(0, 2).setValue(30.0)
+    sheet.getCellByPosition(0, 3).setValue(40.0)
+    SPILL_REGISTRY[(st.key, "Sheet1", 0, 0)] = _seen_record(sheet, 0, 0, "x", 4, 1)
+    st.used_ends["Sheet1"] = (3, 0)
+
+    # Simulate inserting a row at index 2: row 2 becomes empty, 30 and 40 shift to rows 3 and 4.
+    sheet.getCellByPosition(0, 2).clearContents()
+    sheet.getCellByPosition(0, 3).setValue(30.0)
+    sheet.getCellByPosition(0, 4).setValue(40.0)
+    _fire_sheet_modify(MagicMock(), doc, sheet)
+
+    rec = SPILL_REGISTRY[(st.key, "Sheet1", 0, 0)]
+    assert (rec.rows, rec.cols) == (5, 1)
+    assert rec.values == (((20.0,), ("",), (30.0,), (40.0,)),)
+
+
 def test_prepare_auto_spill_after_code_edit_before_modify_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     from plugin.calc.python.formula_locator_cache import FormulaOrigin
     from plugin.tests.testing_utils import CalcSheetStub
