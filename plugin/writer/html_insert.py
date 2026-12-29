@@ -252,16 +252,9 @@ def insert_inline_at_cursor(
         placed = html_import.finish_html_import(
             model,
             text,
-            prepped.ruby_spans,
-            prepped.nonce,
+            prepped,
             end=cursor,
             after_anchor=start_anchor,
-            marked_empty=prepped.marked_empty,
-            marked_tabs=prepped.marked_tabs,
-            marked_astral=prepped.marked_astral,
-            marked_dropped_css=prepped.marked_dropped_css,
-            marked_fields=prepped.marked_fields,
-            bookmark_ranges=prepped.bookmarks.ranges,
             normalize_nbsp="\xa0" in prepped.html,
         )
         return write_report.WriteReport(

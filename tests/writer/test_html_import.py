@@ -1384,7 +1384,7 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
 
 def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
     from types import SimpleNamespace
-    from plugin.writer.html_import import drop_leftover_paragraph, non_text_portion_type
+    from plugin.writer.html_import import drop_leftover_paragraph, paragraph_has_non_text_portion
     from tests.testing_utils import FakeUnoEnum
 
     def _make_para(anchor_value):
@@ -1400,9 +1400,9 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
     at_char_para = _make_para("AT_CHARACTER")
     as_char_para = _make_para("AS_CHARACTER")
 
-    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=True) is None
-    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=False) == "Frame"
-    assert non_text_portion_type(as_char_para, ignore_markers=True, ignore_at_char_frames=True) == "Frame"
+    assert not paragraph_has_non_text_portion(at_char_para, ignore_markers=True, ignore_at_char_frames=True)
+    assert paragraph_has_non_text_portion(at_char_para, ignore_markers=True, ignore_at_char_frames=False)
+    assert paragraph_has_non_text_portion(as_char_para, ignore_markers=True, ignore_at_char_frames=True)
 
     # drop_leftover_paragraph joins backward for AT_CHARACTER, and returns early for AS_CHARACTER.
     for para, expect_join in ((at_char_para, True), (as_char_para, False)):
@@ -1594,15 +1594,12 @@ def make_finish_capture(
     def _capture(
         _model: Any,
         _text_obj: Any,
-        ruby_spans: list[html_ruby.ImportRubySpan],
-        _nonce: str,
-        **kwargs: Any,
+        prepped: html_import.PreparedImportHtml,
+        **_kwargs: Any,
     ) -> html_import.PlacedBookmarks:
-        ruby_out.append(list(ruby_spans))
+        ruby_out.append(list(prepped.ruby_spans))
         if marked_out is not None:
-            marked_out.append(
-                (bool(kwargs["marked_empty"]), bool(kwargs["marked_tabs"]), bool(kwargs["marked_astral"]))
-            )
+            marked_out.append((prepped.marked_empty, prepped.marked_tabs, prepped.marked_astral))
         return html_import.PlacedBookmarks([], {})
 
     return _capture

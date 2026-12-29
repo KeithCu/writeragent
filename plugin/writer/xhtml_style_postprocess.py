@@ -95,6 +95,24 @@ _NON_INLINE_TAGS = BLOCK_TAGS | frozenset({
     "div", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "colgroup", "col",
     "ul", "ol", "br", "hr", "img", "math",
 })
+TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
+_BALANCED_TAG_RES = {
+    "div": re.compile(r"<div\b" + TAG_BODY + r">|</div\s*>", re.IGNORECASE),
+    "span": re.compile(r"<span\b" + TAG_BODY + r">|</span\s*>", re.IGNORECASE),
+}
+
+
+def matching_tag_end(html: str, tag: str, start_pos: int, depth: int = 1) -> int | None:
+    """Return the end offset of the closing tag matching an already-open *tag* at *depth*."""
+    for match in _BALANCED_TAG_RES[tag].finditer(html, start_pos):
+        token = match.group(0)
+        if token.startswith("</"):
+            depth -= 1
+            if depth == 0:
+                return match.end()
+        elif not token[:-1].rstrip().endswith("/"):
+            depth += 1
+    return None
 
 
 def escape_literal_backslashes(text: str) -> str:

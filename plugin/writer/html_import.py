@@ -64,6 +64,7 @@ from plugin.doc.text_helpers import (
     language_at_start,
     normalize_linebreaks as _normalize,
     paragraph_at,
+    paragraph_cursor,
     reset_direct_char_formatting,
     reset_properties_to_default,
     set_para_props,
@@ -188,7 +189,6 @@ _ANNOTATION_SPAN_OPEN_RE = re.compile(
     r"""<span\b[^>]*\stitle=(?:"annotation"|'annotation')[^>]*>""",
     re.IGNORECASE,
 )
-_SPAN_TAG_RE = re.compile(r"<(/?)span\b[^>]*>", re.IGNORECASE)
 
 
 def _strip_export_annotations(html: str) -> str:
@@ -207,18 +207,10 @@ def _strip_export_annotations(html: str) -> str:
             out.append(html[pos:])
             return "".join(out)
         out.append(html[pos : match.start()])
-        depth = 1
-        scan = match.end()
-        while depth > 0:
-            tag = _SPAN_TAG_RE.search(html, scan)
-            if tag is None:
-                return "".join(out)
-            if tag.group(1):
-                depth -= 1
-            elif not tag.group(0).endswith("/>"):
-                depth += 1
-            scan = tag.end()
-        pos = scan
+        end = xhtml_style_postprocess.matching_tag_end(html, "span", match.end())
+        if end is None:
+            return "".join(out)
+        pos = end
 
 
 def html_to_plain_text(html_string: str) -> str:
@@ -262,13 +254,6 @@ def _parked_cursor(cursor: Any) -> Any:
 _LINK_TAG_RE = re.compile(r"""<(/?)a(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>""", re.IGNORECASE)
 
 
-def _strip_link_anchor_attrs(open_tag: str) -> str:
-    return html_import_prep.TAG_ATTR_RE.sub(
-        lambda attr: "" if attr.group(1).lower() in ("id", "name") else attr.group(0),
-        open_tag,
-    )
-
-
 def _split_nested_links(html: str) -> str:
     """End a link before each link nested in it and reopen it after.
 
@@ -290,7 +275,7 @@ def _split_nested_links(html: str) -> str:
         if stack and re.search(r"\shref\s*=", stack[-1][0].group(2), re.IGNORECASE):
             # NewAnchor -> HasStyleOptions / InsertAttrs (htmlgrin.cxx, htmlctxt.cxx) calls
             # InsertBookmark for id/name, so strip them on the reopened tag to avoid duplicate bookmarks.
-            reopen = _strip_link_anchor_attrs(stack[-1][0].group(0))
+            reopen = html_import_prep.strip_named_attrs(stack[-1][0].group(0), ("id", "name"))
             stack[-1][1].extend([(tag.start(), "</a>"), (m.end(), reopen)])
     if not cuts:
         return html
@@ -385,10 +370,7 @@ def _mark_link_styles(html: str) -> tuple[str, dict[str, _LinkStyleTarget]]:
             return m.group(0)
         marker = f"WA-LINK-{nonce}-{len(marks)}"
         marks[marker] = _LinkStyleTarget(style_suffix=style_suffix, old_target=old_target)
-        cleaned = html_import_prep.TAG_ATTR_RE.sub(
-            lambda attr: "" if attr.group(1).lower() == "target" else attr.group(0),
-            attrs,
-        )
+        cleaned = html_import_prep.strip_named_attrs(attrs, ("target",))
         return f'<a{cleaned} target="{marker}">'
 
     return _LINK_TAG_RE.sub(_replace, html), marks
@@ -709,27 +691,34 @@ def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any) -> None:
 _AUTO_ESCAPEMENT = 14000
 
 
-def _set_underline_on_underlined(cursor: Any, kind: int) -> None:
-    """Set ``CharUnderline`` to *kind* on the parts of *cursor* that the import left underlined."""
-    text_obj = cursor.getText()
-    targets: list[Any] = []
-    for para in iter_elements(enumerable_range(cursor).createEnumeration()):
+def _iter_text_runs(span: Any, start: Any = None, end: Any = None) -> Iterator[tuple[Any, Any]]:
+    """Yield ``(para, portion)`` for non-empty ``Text`` portions of *span* overlapping [*start*, *end*]."""
+    text_obj: Any = span.getText() if (start is not None or end is not None) else None
+    for para in iter_elements(span.createEnumeration()):
         if not supports_service(para, "com.sun.star.text.Paragraph"):
             continue
         for portion in iter_elements(para.createEnumeration()):
             if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
                 continue
-            if text_obj.compareRegionEnds(portion, cursor.getStart()) != -1:
+            if start is not None and text_obj.compareRegionEnds(portion, start) != -1:
                 continue
-            if text_obj.compareRegionStarts(portion, cursor.getEnd()) != 1:
+            if end is not None and text_obj.compareRegionStarts(portion, end) != 1:
                 continue
-            if not portion.getPropertyValue("CharUnderline"):
-                continue
-            start = cursor.getStart() if text_obj.compareRegionStarts(portion, cursor.getStart()) == 1 else portion.getStart()
-            end = cursor.getEnd() if text_obj.compareRegionEnds(portion, cursor.getEnd()) == -1 else portion.getEnd()
-            part = text_obj.createTextCursorByRange(start)
-            part.gotoRange(end, True)
-            targets.append(part)
+            yield para, portion
+
+
+def _set_underline_on_underlined(cursor: Any, kind: int) -> None:
+    """Set ``CharUnderline`` to *kind* on the parts of *cursor* that the import left underlined."""
+    text_obj = cursor.getText()
+    targets: list[Any] = []
+    for _para, portion in _iter_text_runs(enumerable_range(cursor), cursor.getStart(), cursor.getEnd()):
+        if not portion.getPropertyValue("CharUnderline"):
+            continue
+        start = cursor.getStart() if text_obj.compareRegionStarts(portion, cursor.getStart()) == 1 else portion.getStart()
+        end = cursor.getEnd() if text_obj.compareRegionEnds(portion, cursor.getEnd()) == -1 else portion.getEnd()
+        part = text_obj.createTextCursorByRange(start)
+        part.gotoRange(end, True)
+        targets.append(part)
     for part in targets:
         part.setPropertyValue("CharUnderline", kind)
 
@@ -794,17 +783,10 @@ def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any) -> No
 def finish_html_import(
     model: Any,
     text_obj: Any,
-    ruby_spans: list[html_ruby.ImportRubySpan],
-    nonce: str,
+    prepped: PreparedImportHtml,
     *,
     end: Any = None,
     after_anchor: Any = None,
-    marked_empty: bool = False,
-    marked_tabs: bool = False,
-    marked_astral: bool = False,
-    marked_dropped_css: bool = False,
-    marked_fields: bool = False,
-    bookmark_ranges: Sequence[html_import_prep.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> PlacedBookmarks:
     """Run post-import ruby, field, empty/tab, astral, bookmark-range, and space restoration.
@@ -812,21 +794,22 @@ def finish_html_import(
     Returns ``PlacedBookmarks(unplaced, markers)`` from ``place_bookmarks`` (empty when there
     are no range targets).
     """
-    if marked_astral:
+    nonce = prepped.nonce
+    if prepped.marked_astral:
         _restore_astral_marks(text_obj, nonce, model=model)
-    _place_ruby(text_obj, ruby_spans, nonce, model=model)
-    if marked_fields:
+    _place_ruby(text_obj, prepped.ruby_spans, nonce, model=model)
+    if prepped.marked_fields:
         field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
-    if marked_empty:
+    if prepped.marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce, model=model)
-    if marked_tabs:
+    if prepped.marked_tabs:
         _restore_tab_marks(text_obj, nonce, model=model)
     placed_bms = (
-        place_bookmarks(model, text_obj, bookmark_ranges, nonce)
-        if bookmark_ranges
+        place_bookmarks(model, text_obj, prepped.bookmarks.ranges, nonce)
+        if prepped.bookmarks.ranges
         else PlacedBookmarks([], {})
     )
-    if marked_dropped_css:
+    if prepped.marked_dropped_css:
         # After the bookmarks, whose tokens can stand between the marked text and its own.
         _restore_dropped_css(text_obj, nonce, model=model)
     if normalize_nbsp:
@@ -850,10 +833,6 @@ def raise_if_no_table_added(added: int | None) -> None:
         raise ToolExecutionError("Table insert produced no table in document.", code="TABLE_INSERT_FAILED")
 
 
-def _read_table_name(tbl: Any) -> str:
-    return uno_read(lambda: str(tbl.getName() or ""), "")
-
-
 def range_table_names(text_range: Any, *, model: Any = None) -> list[str]:
     """Return the names of top-level TextTables enclosed by *text_range* in order.
 
@@ -874,7 +853,7 @@ def range_table_names(text_range: Any, *, model: Any = None) -> list[str]:
     for tbl in tables:
         if deletions is not None and table_is_struck(model, tbl, deletions.state_at(tbl)):
             continue
-        name = _read_table_name(tbl)
+        name = uno_read(lambda: str(tbl.getName() or ""), "")
         if name:
             names.append(name)
     return names
@@ -1111,12 +1090,8 @@ _HTML_INDENT_STYLES = _HTML_HEADING_STYLES | {"Text body"}
 
 def _zero_direct_indents(para: Any, props: Sequence[str]) -> frozenset[str]:
     """Return the names in *props* set directly to ``0`` on *para*."""
-    states = para.getPropertyStates(props)
-    vals = para.getPropertyValues(props)
     return frozenset(
-        name
-        for name, state, val in zip(props, states, vals)
-        if state.value == "DIRECT_VALUE" and val == 0
+        name for name, val in direct_para_values(para, props).items() if val == 0
     )
 
 
@@ -1161,10 +1136,9 @@ def clear_html_paragraph_space(
     zeros) are reset too. ``data-lo-para`` margins and host restores are written afterwards and
     win.
     """
-    styles = _paragraph_style_family(model)
-    if styles is None:
+    fam, element_names = _paragraph_style_family(model)
+    if not element_names:
         return
-    fam, element_names = styles
     with record_changes.record_changes(model, False):
         for idx, walk_cur in enumerate(_paragraph_starts(text_obj, start, end)):
             is_parspace = walk_cur.getPropertyValue("ParaBottomMargin") == _HTML_PARSPACE
@@ -1183,15 +1157,10 @@ def clear_html_paragraph_space(
                 _reset_zero_indents(para, skip)
 
 
-def _paragraph_style_family(model: Any) -> tuple[Any, frozenset[str]] | None:
-    """ParagraphStyles family and its names, or ``None`` when the family cannot be read."""
-    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
-    if fam is None:
-        return None
-    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
-    if not element_names:
-        return None
-    return fam, element_names
+def _paragraph_style_family(model: Any) -> tuple[Any, frozenset[str]]:
+    """ParagraphStyles family and its names."""
+    fam = model.getStyleFamilies().getByName("ParagraphStyles")
+    return fam, frozenset(fam.getElementNames())
 
 
 def clear_html_table_cell_paragraph_space(model: Any, elements: Iterable[Any]) -> None:
@@ -1201,10 +1170,9 @@ def clear_html_table_cell_paragraph_space(model: Any, elements: Iterable[Any]) -
     would otherwise keep the imported 0.5 cm margin (``SwHTMLParser::AddParSpace``,
     ``sw/source/filter/html/swhtml.cxx``). Nested tables are not walked.
     """
-    styles = _paragraph_style_family(model)
-    if styles is None:
+    fam, element_names = _paragraph_style_family(model)
+    if not element_names:
         return
-    fam, element_names = styles
     with record_changes.record_changes(model, False):
         for el in elements:
             if not supports_service(el, "com.sun.star.text.TextTable"):
@@ -1249,10 +1217,7 @@ def clear_stamped_style_attrs(
     """
     if not stamped:
         return
-    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
-    if fam is None:
-        return
-    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    fam, element_names = _paragraph_style_family(model)
     if not element_names:
         return
     stamped_names = tuple(stamped)
@@ -1279,31 +1244,24 @@ def clear_stamped_style_attrs(
                     para = paragraph_at(text_obj, walk_cur)
                     if para is not None:
                         diff_names = tuple(name for name, _val in diff_props)
-                        direct_diff = tuple(
-                            (name, val)
-                            for (name, val), st in zip(diff_props, para.getPropertyStates(diff_names))
-                            if st.value == "DIRECT_VALUE"
-                        )
-                        if direct_diff:
-                            direct_names = tuple(name for name, _val in direct_diff)
-                            to_reset = [
-                                name
-                                for (name, val), cur_val in zip(
-                                    direct_diff, para.getPropertyValues(direct_names)
-                                )
-                                if cur_val == val
-                            ]
-                            if to_reset:
-                                own_runs = _run_char_props(para, [n for n in to_reset if n.startswith("Char")])
-                                reset_para_props_preserving_siblings(
-                                    para,
-                                    to_reset,
-                                    should_keep=lambda sib, val: (
-                                        p_style is not None and val != p_style.getPropertyValue(sib)
-                                    ),
-                                )
-                                for run, props in own_runs:
-                                    set_para_props(run, props)
+                        to_reset = [
+                            name
+                            for (name, val), st, cur_val in zip(
+                                diff_props,
+                                para.getPropertyStates(diff_names),
+                                para.getPropertyValues(diff_names),
+                            )
+                            if st.value == "DIRECT_VALUE" and cur_val == val
+                        ]
+                        if to_reset:
+                            own_runs = _run_char_props(para, [n for n in to_reset if n.startswith("Char")])
+                            reset_para_props_preserving_siblings(
+                                para,
+                                to_reset,
+                                should_keep=lambda sib, val: val != p_style.getPropertyValue(sib),
+                            )
+                            for run, props in own_runs:
+                                set_para_props(run, props)
 
 
 _CHAR_HEIGHT_NAMES = ("CharHeight", "CharHeightAsian", "CharHeightComplex")
@@ -1400,14 +1358,7 @@ def uniform_direct_char_look(rng: Any) -> tuple[dict[str, Any] | None, frozenset
     to keep and the neighbours' shared look stays untouched.
     """
     span = enumerable_range(rng)
-    samples: list[dict[str, Any]] = []
-    for para in iter_elements(span.createEnumeration()):
-        if not supports_service(para, "com.sun.star.text.Paragraph"):
-            continue
-        for portion in iter_elements(para.createEnumeration()):
-            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
-                continue
-            samples.append(_sample_direct_char_props(portion, para=para))
+    samples = [_sample_direct_char_props(portion, para=para) for para, portion in _iter_text_runs(span)]
     if not samples:
         return None, frozenset()
     shared = samples[0]
@@ -1573,59 +1524,54 @@ def _apply_missing_char_props(
         span.gotoRange(end.getStart(), True)
         if not span.getString():
             return
-        for para in iter_elements(span.createEnumeration()):
-            if not supports_service(para, "com.sun.star.text.Paragraph"):
-                continue
-            names = non_lang
-            if (
-                keep_heading_size
-                and para.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
-                and text_obj.compareRegionStarts(para.getAnchor(), start) != 1
-                and text_obj.compareRegionEnds(para.getAnchor(), end) != -1
-            ):
-                names = {name: value for name, value in non_lang.items() if name not in _CHAR_HEIGHT_NAMES}
-            for portion in iter_elements(para.createEnumeration()):
-                if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+        prev_para: Any = None
+        names: dict[str, Any] = non_lang
+        for para, portion in _iter_text_runs(span, start, end):
+            if para is not prev_para:
+                prev_para = para
+                names = non_lang
+                if (
+                    keep_heading_size
+                    and para.getPropertyValue("ParaStyleName") in _HTML_HEADING_STYLES
+                    and text_obj.compareRegionStarts(para.getAnchor(), start) != 1
+                    and text_obj.compareRegionEnds(para.getAnchor(), end) != -1
+                ):
+                    names = {name: value for name, value in non_lang.items() if name not in _CHAR_HEIGHT_NAMES}
+            # All states are read before any write: several Char* names can share one item,
+            # and setting one makes the others direct. The font name, family, charset and
+            # pitch are one SvxFontItem (editeng/source/items/textitem.cxx), so writing the
+            # family first would leave the name at the paragraph style's font.
+            keys = tuple(names)
+            states = portion.getPropertyStates(keys)
+            # CharStyleNames is void when the text node has no attributes
+            # (FN_UNO_CHARFMT_SEQUENCE, sw/source/core/unocore/unocrsrhelper.cxx:744-750).
+            # The old text's own style must not win over direct changes made on top of it.
+            own_style = names.get("CharStyleName")
+            style_props = _char_style_props(
+                model,
+                tuple(
+                    style_name
+                    for style_name in (portion.getPropertyValue("CharStyleNames") or ())
+                    if style_name != own_style
+                ),
+                keys,
+            )
+            # DrawBackBrush paints CharHighlight when it is set and only then CharBackColor
+            # (sw/source/core/text/inftxt.cxx:1329-1337). The import leaves CharBackColor
+            # direct for a new background and for background-color:transparent.
+            skip_highlight = (
+                "CharHighlight" in names
+                and portion.getPropertyState("CharBackColor").value == "DIRECT_VALUE"
+            )
+            for name, state in zip(keys, states):
+                if name == "CharHighlight" and skip_highlight:
                     continue
-                if text_obj.compareRegionEnds(portion, start) != -1:
-                    continue
-                if text_obj.compareRegionStarts(portion, end) != 1:
-                    continue
-                # All states are read before any write: several Char* names can share one item,
-                # and setting one makes the others direct. The font name, family, charset and
-                # pitch are one SvxFontItem (editeng/source/items/textitem.cxx), so writing the
-                # family first would leave the name at the paragraph style's font.
-                keys = tuple(names)
-                states = portion.getPropertyStates(keys)
-                # CharStyleNames is void when the text node has no attributes
-                # (FN_UNO_CHARFMT_SEQUENCE, sw/source/core/unocore/unocrsrhelper.cxx:744-750).
-                # The old text's own style must not win over direct changes made on top of it.
-                own_style = names.get("CharStyleName")
-                style_props = _char_style_props(
-                    model,
-                    tuple(
-                        style_name
-                        for style_name in (portion.getPropertyValue("CharStyleNames") or ())
-                        if style_name != own_style
-                    ),
-                    keys,
-                )
-                # DrawBackBrush paints CharHighlight when it is set and only then CharBackColor
-                # (sw/source/core/text/inftxt.cxx:1329-1337). The import leaves CharBackColor
-                # direct for a new background and for background-color:transparent.
-                skip_highlight = (
-                    "CharHighlight" in names
-                    and portion.getPropertyState("CharBackColor").value == "DIRECT_VALUE"
-                )
-                for name, state in zip(keys, states):
-                    if name == "CharHighlight" and skip_highlight:
-                        continue
-                    if (
-                        state.value != "DIRECT_VALUE"
-                        and name not in style_props
-                        and portion.getPropertyValue(name) != names[name]
-                    ):
-                        portion.setPropertyValue(name, names[name])
+                if (
+                    state.value != "DIRECT_VALUE"
+                    and name not in style_props
+                    and portion.getPropertyValue(name) != names[name]
+                ):
+                    portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("apply surviving neighbor char props failed")
@@ -2043,9 +1989,7 @@ def _drop_leading_block_guard(
     first block if that block has no numbering of its own.
     """
     first = insert_start_from_anchor(text_obj, start_anchor, cursor)
-    guard = text_obj.createTextCursorByRange(first.getStart())
-    guard.gotoStartOfParagraph(False)
-    guard.gotoEndOfParagraph(True)
+    guard = paragraph_cursor(text_obj, first)
     if guard.getString() != marker:
         raise ToolExecutionError("HTML import could not find the temporary leading block paragraph to remove.")
     brk = text_obj.createTextCursorByRange(guard.getEnd())
@@ -2480,16 +2424,9 @@ def insert_mixed_or_plain_html(
     placed = finish_html_import(
         model,
         text_obj,
-        prepped.ruby_spans,
-        prepped.nonce,
+        prepped,
         end=imported_end if imported_end is not None else cursor,
         after_anchor=start_anchor,
-        marked_empty=prepped.marked_empty,
-        marked_tabs=prepped.marked_tabs,
-        marked_astral=prepped.marked_astral,
-        marked_dropped_css=prepped.marked_dropped_css,
-        marked_fields=prepped.marked_fields,
-        bookmark_ranges=prepped.bookmarks.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
@@ -2650,9 +2587,7 @@ def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
     may refuse (e.g. on fieldmark overlap or a lone paragraph in a section) and
     ``SwXParagraph::dispose`` ignores the return value, leaving the paragraph.
     """
-    para_cursor = text_obj.createTextCursorByRange(import_start.getStart())
-    para_cursor.gotoStartOfParagraph(False)
-    para_cursor.gotoEndOfParagraph(True)
+    para_cursor = paragraph_cursor(text_obj, import_start)
     if para_cursor.getString() != "":
         return
     if not para_cursor.goRight(1, True):
@@ -2671,14 +2606,14 @@ def drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None:
     first_para.dispose()
 
 
-def non_text_portion_type(
+def paragraph_has_non_text_portion(
     para: Any,
     *,
     ignore_markers: bool = False,
     ignore_bookmarks: bool = False,
     ignore_at_char_frames: bool = False,
-) -> str | None:
-    """First non-text ``TextPortionType`` in *para*, ``"unreadable"`` on read failure, or ``None``.
+) -> bool:
+    """True when *para* holds an image, field, frame, or other non-text portion (or read fails).
 
     ``getString()`` is empty for images, fields, frames, and comments, so a paragraph
     holding only one of those would look empty and the import would merge its first block
@@ -2698,36 +2633,19 @@ def non_text_portion_type(
     if ignore_bookmarks:
         ignored += ("Bookmark",)
     try:
-        portions = para.createEnumeration()
-        for portion in iter_elements(portions):
+        for portion in iter_elements(para.createEnumeration()):
             kind = portion.getPropertyValue("TextPortionType")
             if kind in ignored:
                 continue
             if ignore_at_char_frames and kind == "Frame" and portion_only_at_char_frames(portion):
                 continue
-            return str(kind)
+            return True
     except Exception as exc:
         # Fail safe: an unreadable portion may be a frame, field, or image.
         reraise_if_disposed(exc)
         log.debug("Failed to inspect paragraph portions: %s", exc)
-        return "unreadable"
-    return None
-
-
-def paragraph_has_non_text_portion(
-    para: Any,
-    *,
-    ignore_markers: bool = False,
-    ignore_bookmarks: bool = False,
-    ignore_at_char_frames: bool = False,
-) -> bool:
-    """True when *para* holds an image, field, frame, or other non-text portion."""
-    return non_text_portion_type(
-        para,
-        ignore_markers=ignore_markers,
-        ignore_bookmarks=ignore_bookmarks,
-        ignore_at_char_frames=ignore_at_char_frames,
-    ) is not None
+        return True
+    return False
 
 
 class PreparedImportHtml(NamedTuple):
@@ -3060,14 +2978,9 @@ def paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
     for source in (para, rng):
         if source is None:
             continue
-        char_names = tuple(
-            n for n in (writable_char_names(source) or ())
-            if n not in _SKIP_DIRECT_CHAR_PROPS and n not in fmt
-        )
-        if char_names:
-            for name, state in zip(char_names, source.getPropertyStates(char_names)):
-                if state.value == "DIRECT_VALUE":
-                    fmt[name] = source.getPropertyValue(name)
+        for name, value in field_restore.direct_char_values(source):
+            if name not in _SKIP_DIRECT_CHAR_PROPS and name not in fmt:
+                fmt[name] = value
     if para is not None:
         names = supported_para_names(para, HOST_PARA_PROPERTIES)
         if names:
@@ -3108,9 +3021,7 @@ def _set_para_style_preserving_direct_char(model: Any, cursor: Any, style_name: 
     except ImportError:
         cursor.setPropertyValue("ParaStyleName", style_name)
         return
-    para_cur = cursor.getText().createTextCursorByRange(cursor.getStart())
-    para_cur.gotoStartOfParagraph(False)
-    para_cur.gotoEndOfParagraph(True)
+    para_cur = paragraph_cursor(cursor.getText(), cursor)
     apply_paragraph_style_preserving_direct_char(model, para_cur, style_name)
 
 
