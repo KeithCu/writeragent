@@ -9,7 +9,9 @@ Each run creates 1 to 3 workers (``worker_max_tasks=3``, or 1 in ``recycling``) 
 3 or 4 client threads issuing 4 calls each (6 in ``recycling``) spaced 0 to 400 ms
 apart. Calls are either ``execute`` (isolated or sticky on ``"a"`` / ``"b"``, with
 ``"a"`` twice as often) or ``reset_session`` on ``"a"`` / ``"b"``. A quarter of the
-calls use a 120 ms deadline; the rest use 30 seconds.
+calls use a 1 s budget with 620 ms left, which gives an execute 120 ms of queue
+wait before the half-budget cutoff and a reset the full 620 ms; the rest use
+30 seconds.
 
 Run kinds:
 - ``healthy``: no faults, no idle cleanup.

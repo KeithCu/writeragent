@@ -114,7 +114,7 @@ On December 28, 2026, with throwaway scripts that are not in the repository, on 
 None of the more than 60,000 cells got a wrong value, and the service was back to normal as soon as a storm ended. What the storms did find was cells that failed without need, and all of it is fixed:
 
 - **A health check that waits in line.** From 6 busy documents on, `/health` queued behind the cells, so a working service looked dead.
-- **Half the limit to start.** A cell that cannot start in the first half of its limit is not run, and one that starts keeps at least half.
+- **Errors that stay.** A cell that started late and ran out of time got an answer that Collabora keeps. Now a cell that cannot start in the first half of its limit is not run and gets a 503, which Collabora does not keep.
 - **Dropped connections**, once about 60 documents recalculated at the same moment.
 - **Workers replaced too often.** A new worker needs seconds to load its libraries, and in a storm of quick cells that took most of the time.
 

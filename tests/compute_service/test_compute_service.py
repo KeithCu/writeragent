@@ -443,9 +443,9 @@ class TestComputeHttp:
     def test_health_never_starved_when_worker_semaphore_is_saturated(self) -> None:
         """When calculation requests wait on the worker semaphore, /health must still respond immediately.
 
-        Admission waits until the request deadline instead of returning 503. /health
-        has a thread of its own. The overflow calls return
-        200 once the in-flight calculation releases the permit.
+        Execute admission waits for a permit while half the request budget remains
+        instead of returning 503 at once. /health has a thread of its own. The
+        overflow calls return 200 once the in-flight calculation releases the permit.
         """
         from compute_service.server import WSGIDualStackServer
 
@@ -635,7 +635,7 @@ class TestComputeHttp:
         assert parsed.get("code") != "WORKER_POOL_BUSY"
 
     def test_pool_busy_until_deadline_returns_503(self) -> None:
-        """503 only after the admission deadline, not on a brief busy.
+        """503 only after the admission wait runs out, not on a brief busy.
 
         The admission wait is half the request budget (0.5 s here, 15 s of
         the 30 s production default), recorded at the semaphore.
