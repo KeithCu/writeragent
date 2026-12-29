@@ -226,7 +226,7 @@ def _backup_config_file(config_file_path: str) -> str | None:
         dest_path = stamped
     try:
         shutil.copy2(config_file_path, dest_path)
-        log.warning("Backed up config %s to %s (invalid-json)", config_file_path, dest_path)
+        log.warning("Backed up config %s to %s", config_file_path, dest_path)
         return dest_path
     except OSError:
         log.exception("Failed to backup config %s", config_file_path)
@@ -455,8 +455,9 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
                     text = f.read()
             except UnicodeDecodeError:
                 backup_path = _backup_config_file(config_file_path)
-                with open(config_file_path, "r", encoding="utf-8", errors="replace") as f:
-                    text = f.read()
+                with open(config_file_path, "rb") as f:
+                    raw_bytes = f.read()
+                text = raw_bytes.decode(json.detect_encoding(raw_bytes), errors="replace")
                 repaired_json = True
                 log.warning("Non-UTF-8 bytes in %s replaced on read (backup: %s)", config_file_path, backup_path or "none")
         except OSError as e:

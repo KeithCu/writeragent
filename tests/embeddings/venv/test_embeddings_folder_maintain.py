@@ -718,9 +718,11 @@ def test_maintain_fts_reindexes_file_replaced_with_older_mtime(tmp_path: Path):
     conn = connect_corpus_db(corpus_db_path(str(tmp_path), create_parent=False))
     try:
         hits = fts_corpus_search(conn, "250 euros")
+        old_hits = fts_corpus_search(conn, "100 euros")
     finally:
         conn.close()
     assert any("250 euros" in h["snippet"] for h in hits)
+    assert not any("100 euros" in h["snippet"] for h in old_hits)
 
     with patch.object(embeddings_folder_maintain, "_extract_file_chunks") as extract_mock:
         second = embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")

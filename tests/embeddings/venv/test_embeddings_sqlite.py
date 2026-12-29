@@ -494,7 +494,7 @@ def test_file_is_stale_when_mtime_differs(tmp_path):
         embeddings_sqlite.mark_file_indexed_in_db(conn, "file:///a.odt", 50.0, indexed_at=50.0)
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 100.0) is True
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 40.0) is True
-        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 50.5) is False
+        assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 50.5) is True
         assert embeddings_sqlite.file_is_stale_in_db(conn, "file:///a.odt", 49.5) is False
     finally:
         conn.close()

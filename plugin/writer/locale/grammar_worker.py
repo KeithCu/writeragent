@@ -160,6 +160,30 @@ class GrammarWorkerContext:
     spec: _ProviderSpec | None
 
 
+def _drop_if_checker_changed(item: GrammarWorkItem, current_ident: str | None) -> tuple[bool, str | None]:
+    """Drop an item when its checker differs from the active one.
+
+    Reading or storing under another checker makes ``ensure_identity`` clear the
+    document's cached rows and rebind it to the old checker.
+    """
+    checker_ident = _item_cache_identity(item)
+    if checker_ident is None:
+        return False, current_ident
+    if current_ident is None:
+        current_ident = grammar_settings.checker_identity()
+    if checker_ident != current_ident:
+        grammar_obs(
+            "worker_skip",
+            reason="checker_changed",
+            enqueue_seq=item.enqueue_seq,
+            inflight_key=item.inflight_key,
+            item_identity=checker_ident,
+            current_identity=current_ident,
+        )
+        return True, current_ident
+    return False, current_ident
+
+
 def process_grammar_results(
     chunk: list[tuple[GrammarWorkItem, str]],
     results: list[Any],
@@ -173,15 +197,15 @@ def process_grammar_results(
     doc_id = chunk[0][0].doc_id
     ignore_set = IgnoreSet.for_document(doc_id) if doc_id else None
     current_ident: str | None = None
+    checker_skipped = False
     for (item, text), errors in zip(chunk, results):
         if ec.gq.inflight_superseded(item.inflight_key, item.enqueue_seq):
             continue
+        dropped, current_ident = _drop_if_checker_changed(item, current_ident)
+        if dropped:
+            checker_skipped = True
+            continue
         checker_ident = _item_cache_identity(item)
-        if checker_ident is not None:
-            if current_ident is None:
-                current_ident = grammar_settings.checker_identity()
-            if checker_ident != current_ident:
-                continue
         active_errors = grammar_proofread_cache.store_sentence_result(
             ec.ctx,
             item.doc_id,
@@ -206,7 +230,8 @@ def process_grammar_results(
             length_hint=summary.chars_checked,
         )
     else:
-        get_grammar_status().record_done_status("batch", result="skipped (superseded)", elapsed_ms=elapsed_ms)
+        reason = "skipped (checker changed)" if checker_skipped else "skipped (superseded)"
+        get_grammar_status().record_done_status("batch", result=reason, elapsed_ms=elapsed_ms)
 
 
 def run_single_sentence_provider(
@@ -753,9 +778,13 @@ def _worker_ready_items(
     grammar_bcp47: str,
 ) -> list[tuple[GrammarWorkItem, str]]:
     ready: list[tuple[GrammarWorkItem, str]] = []
+    current_ident: str | None = None
     for item, text in chunk:
         if gq.inflight_superseded(item.inflight_key, item.enqueue_seq):
             grammar_obs("worker_skip", reason="superseded_before_process", enqueue_seq=item.enqueue_seq, inflight_key=item.inflight_key)
+            continue
+        dropped, current_ident = _drop_if_checker_changed(item, current_ident)
+        if dropped:
             continue
         cached = grammar_proofread_cache.cache_get_sentence(
             grammar_bcp47, text, doc_id=item.doc_id, checker_identity=_item_cache_identity(item)

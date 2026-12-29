@@ -645,11 +645,10 @@ class TestConfigSyncFileIO:
         assert os.path.exists(self._backup_path())
         with open(self._backup_path(), "rb") as f:
             assert f.read() == raw
-        if encoding == "cp1252":
-            assert model == "gpt-4"
-            assert "custom_note" in get_config_dict()
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                assert "gpt-4" in f.read()
+        assert model == "gpt-4"
+        assert "custom_note" in get_config_dict()
+        with open(self.config_path, "r", encoding="utf-8") as f:
+            assert "gpt-4" in f.read()
 
     def test_out_of_range_temperature_does_not_discard_api_keys(self):
         """One invalid numeric field must not collapse the whole config to {}."""

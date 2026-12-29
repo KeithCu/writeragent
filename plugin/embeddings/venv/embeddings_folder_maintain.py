@@ -91,7 +91,7 @@ def _ingest_rows(
     conn = connect_corpus_db(db_path)
     try:
         ensure_schema(conn, with_fts=build_fts, with_vec=False)
-        delete_paragraph_keys(conn, deleted, with_fts=build_fts, with_vec=False)
+        delete_paragraph_keys(conn, deleted + rows, with_fts=build_fts, with_vec=False)
         inserted = insert_paragraph_rows(conn, rows, with_fts=build_fts)
         count = corpus_chunk_count(conn)
         CorpusMeta.write_row_count(listing_root, count)

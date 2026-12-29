@@ -1055,6 +1055,11 @@ def test_worker_runs_model_from_checker_identity() -> None:
         checker_identity="llm:model-a",
     )
     item = replace(item, ctx=ctx)
+    active = {"model": "model-a"}
+
+    def _fake_chat(_messages: list[dict[str, str]], **_kwargs: Any) -> str:
+        active["model"] = "model-b"
+        return '{"errors": []}'
 
     with (
         patch("plugin.writer.locale.grammar_settings.provider", return_value="llm"),
@@ -1064,12 +1069,12 @@ def test_worker_runs_model_from_checker_identity() -> None:
         patch("plugin.writer.locale.grammar_proofread_cache.cache_put_sentence") as mock_cache_put,
         patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
         patch("plugin.writer.locale.grammar_worker.grammar_obs"),
-        patch("plugin.framework.client.model_fetcher.get_grammar_model", return_value="model-b"),
+        patch("plugin.framework.client.model_fetcher.get_grammar_model", side_effect=lambda: active["model"]),
         patch("plugin.framework.client.llm_client.LlmClient") as mock_llm_client,
         patch("plugin.writer.locale.grammar_proofread_cache.normalize_errors_for_text", return_value=[]),
     ):
         mock_client = mock_llm_client.return_value
-        mock_client.chat_completion_sync.return_value = '{"errors": []}'
+        mock_client.chat_completion_sync.side_effect = _fake_chat
 
         run_llm_and_cache_batch([item], grammar_queue_instance=GrammarWorkQueue())
 
@@ -1599,5 +1604,69 @@ def test_late_ai_result_after_switch_to_harper_preserves_harper_cache() -> None:
                 assert persistence.get(sentence_identity_fp(text), "en-US") is not None
             assert cache_get_sentence("en-US", late_sentence, doc_id=doc_id, checker_identity="llm:old-model") is None
             assert persistence.get(sentence_identity_fp(late_sentence), "en-US") is None
+    finally:
+        _clear_sentence_cache()
+
+
+def test_switch_to_harper_during_first_llm_call_keeps_harper_cache_and_skips_second() -> None:
+    """Switching to Harper during the first LLM request drops the reply and skips queued LLM items before cache read."""
+    from plugin.writer.locale.grammar_persistence import DocumentPersistence
+    from plugin.writer.locale.grammar_proofread_cache import cache_get_sentence, cache_put_sentence
+    from plugin.writer.locale.grammar_proofread_locale import sentence_identity_fp
+
+    doc_id = "doc-switch-mid-batch"
+    persistence = DocumentPersistence(doc_id)
+    harper_sentences = [f"Harper cached sentence {idx}." for idx in range(1, 6)]
+    first = _item(
+        "First queued AI sentence.",
+        doc_id=doc_id,
+        seq=1,
+        inflight_key="k1",
+        provider="llm",
+        checker_identity="llm:old-model",
+    )
+    second = _item(
+        "Second queued AI sentence.",
+        doc_id=doc_id,
+        seq=2,
+        inflight_key="k2",
+        provider="llm",
+        checker_identity="llm:old-model",
+    )
+    active = {"ident": "llm:old-model"}
+    llm_calls = {"n": 0}
+
+    def _fake_chat(_messages: list[dict[str, str]], **_kwargs: Any) -> str:
+        llm_calls["n"] += 1
+        active["ident"] = "harper"
+        for text in harper_sentences:
+            cache_put_sentence("en-US", text, [], doc_id=doc_id, checker_identity="harper")
+        return '{"errors": [{"wrong": "First", "correct": "One", "type": "grammar", "reason": "test"}]}'
+
+    mock_client = MagicMock()
+    mock_client.stopped.return_value = False
+    mock_client.chat_completion_sync.side_effect = _fake_chat
+
+    _clear_sentence_cache()
+    try:
+        with (
+            patch("plugin.writer.locale.grammar_proofread_cache.get_persistence", return_value=persistence),
+            patch("plugin.writer.locale.grammar_settings.provider", return_value="llm"),
+            patch("plugin.writer.locale.grammar_settings.checker_identity", side_effect=lambda: active["ident"]),
+            patch("plugin.writer.locale.grammar_settings.detect_language_mode", return_value="off"),
+            patch("plugin.framework.config.get_config", return_value=1),
+            patch("plugin.framework.config.get_api_config", return_value={}),
+            patch("plugin.framework.llm_lanes.grammar_llm_request_gate"),
+            patch("plugin.framework.client.llm_client.LlmClient", return_value=mock_client),
+            patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+        ):
+            run_llm_and_cache_batch([first, second], grammar_queue_instance=GrammarWorkQueue())
+
+            assert llm_calls["n"] == 1
+            for text in harper_sentences:
+                assert cache_get_sentence("en-US", text, doc_id=doc_id, checker_identity="harper") is not None
+                assert persistence.get(sentence_identity_fp(text), "en-US") is not None
+            assert persistence.get(sentence_identity_fp(first.text), "en-US") is None
+            assert persistence.get(sentence_identity_fp(second.text), "en-US") is None
     finally:
         _clear_sentence_cache()
