@@ -1165,6 +1165,7 @@ def test_text_send_without_wav_stamps_turn_model(test_instance, mock_get_tools):
     with (
         patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=False),
     ):
@@ -1192,6 +1193,7 @@ def test_text_only_model_does_not_attach_image(test_instance, mock_get_tools):
     with (
         patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=False),
         patch("plugin.writer.images.image_tools.get_selected_image_base64") as mock_get_img,
@@ -1220,6 +1222,7 @@ def test_ui_thread_send_never_calls_fetch_for_cold_model(test_instance, mock_get
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
         patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.framework.client.requests.sync_request") as mock_sync,
         patch("plugin.framework.client.model_fetcher.fetch_available_models") as mock_fetch,
@@ -1279,6 +1282,7 @@ def test_first_send_cold_model_real_lookup_sends_image(test_instance, mock_get_t
             patch("plugin.framework.client.model_fetcher.run_in_background"),
             patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
             patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+            patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
             patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
             patch("plugin.writer.images.image_tools.get_selected_image_base64", return_value="FAKE_B64"),
         ):
@@ -1825,6 +1829,7 @@ def test_do_send_pins_writer_selection(test_instance, mock_get_tools):
     with (
         patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=False),
         patch("plugin.doc.text_helpers.selection_cursor_snapshot", return_value=snap),
@@ -1849,6 +1854,7 @@ def test_do_send_calc_has_no_pin(test_instance, mock_get_tools):
     with (
         patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
         patch("plugin.framework.client.model_fetcher.has_native_vision", return_value=False),
     ):
@@ -2051,20 +2057,26 @@ def test_missing_api_key_for_hosted_provider_restores_query_before_user_row(
     from plugin.framework import config as fw_config
 
     url = "https://openrouter.ai/api"
-    api_config = {
-        "endpoint": url,
-        "model": "openai/gpt-4o",
-        "is_openwebui": False,
-        "is_openrouter": True,
-        "chat_max_tool_rounds": 1,
-    }
+    fw_config.save({"endpoint": url, "text_model": "openai/gpt-4o", "api_keys_by_endpoint": {url: ""}})
     test_instance._start_tool_calling_async = MagicMock()
-    monkeypatch.setattr(fw_config, "get_api_key_for_endpoint", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("keystore read on UI thread")))
+    monkeypatch.setattr(
+        fw_config,
+        "get_api_key_for_endpoint",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("keystore read on UI thread")),
+    )
 
+    real_get_config = fw_config.get_config
+
+    def get_config_wrapper(key: str) -> Any:
+        if key == "chatbot.max_tool_rounds":
+            return 8
+        return real_get_config(key)
+
+    # First block uses the real get_api_config and unpatched has_api_key_for_endpoint.
     with (
-        patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
+        patch("plugin.chatbot.tool_loop.get_api_config", side_effect=fw_config.get_api_config),
+        patch("plugin.framework.config.get_config", side_effect=get_config_wrapper),
         patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
-        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False),
         patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
     ):
         test_instance._do_send_chat_with_tools("my question", MagicMock(), "writer")
@@ -2075,40 +2087,32 @@ def test_missing_api_key_for_hosted_provider_restores_query_before_user_row(
     assert [m for m in test_instance.session.messages if m.get("role") == "user"] == []
     test_instance._start_tool_calling_async.assert_not_called()
 
+    def _send_without_key(cfg: dict[str, Any], query: str, **kwargs: Any) -> None:
+        test_instance.restored_queries.clear()
+        with (
+            patch("plugin.chatbot.tool_loop.get_api_config", return_value=cfg),
+            patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
+            patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False),
+            patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
+        ):
+            test_instance._do_send_chat_with_tools(query, MagicMock(), "writer", **kwargs)
+
+    api_config = {
+        "endpoint": url,
+        "model": "openai/gpt-4o",
+        "is_openwebui": False,
+        "is_openrouter": True,
+        "chat_max_tool_rounds": 1,
+    }
     # Slash command restores typed command text, not expanded prompt.
-    test_instance.restored_queries.clear()
-    with (
-        patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
-        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
-        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False),
-        patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
-    ):
-        test_instance._do_send_chat_with_tools(
-            "expanded prompt",
-            MagicMock(),
-            "writer",
-            user_transcript_text="/summarize",
-        )
+    _send_without_key(api_config, "expanded prompt", user_transcript_text="/summarize")
     assert test_instance.restored_queries == ["/summarize"]
 
     # Peer sends (skip_append_user=True) never cleared Ask, so must not restore into it.
-    test_instance.restored_queries.clear()
-    with (
-        patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config),
-        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
-        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False),
-        patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
-    ):
-        test_instance._do_send_chat_with_tools(
-            "peer body",
-            MagicMock(),
-            "writer",
-            skip_append_user=True,
-        )
+    _send_without_key(api_config, "peer body", skip_append_user=True)
     assert test_instance.restored_queries == []
 
     # Explicit is_openrouter proxy with no key also restores the query.
-    test_instance.restored_queries.clear()
     proxy_config = {
         "endpoint": "https://proxy.example/v1",
         "model": "openai/gpt-4o",
@@ -2116,11 +2120,5 @@ def test_missing_api_key_for_hosted_provider_restores_query_before_user_row(
         "is_openrouter": True,
         "chat_max_tool_rounds": 1,
     }
-    with (
-        patch("plugin.chatbot.tool_loop.get_api_config", return_value=proxy_config),
-        patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")),
-        patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False),
-        patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None),
-    ):
-        test_instance._do_send_chat_with_tools("proxy question", MagicMock(), "writer")
+    _send_without_key(proxy_config, "proxy question")
     assert test_instance.restored_queries == ["proxy question"]
