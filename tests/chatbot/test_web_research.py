@@ -871,6 +871,70 @@ def test_tool_calling_agent_default_augment_is_identity():
     assert agent.augment_messages_for_step(base) is base
 
 
+def test_web_research_anthropic_cache_prefix_survives_step_budget():
+    """Consecutive web-research rounds keep the marked prefix identical across step-budget updates."""
+    import copy
+
+    from plugin.chatbot.smol_agent import WriterAgentSmolModel
+    from plugin.contrib.smolagents.tools import Tool
+    from plugin.framework.client.anthropic_shim import AnthropicShim
+
+    class _Look(Tool):
+        name = "look"
+        description = "look"
+        inputs = {"q": {"type": "string", "description": "q"}}
+        output_type = "string"
+        skip_forward_signature_validation = True
+
+        def forward(self, q: str) -> str:
+            return f"result for {q}"
+
+    class _Api:
+        config = {"model": "claude-sonnet-4-5"}
+
+        def __init__(self) -> None:
+            self.bodies: list[dict[str, Any]] = []
+            self.n = 0
+
+        def endpoint(self) -> str:
+            return "https://api.anthropic.com"
+
+        def anthropic_previous_message_id(self, cache_session_id: str | None = None) -> str | None:
+            return None
+
+        def request_with_tools(self, messages, max_tokens, tools=None, model=None, response_format=None, **kwargs):
+            shim = AnthropicShim(self)  # type: ignore[arg-type]
+            shim._post = lambda url, data: ("POST", url, json.dumps(data).encode(), {})  # type: ignore[method-assign]
+            shim.parallel_tool_calls = lambda: True  # type: ignore[method-assign]
+            _m, _u, body, _h = shim.build_chat_request(copy.deepcopy(messages), max_tokens, None, tools, False, model, None)
+            self.bodies.append(json.loads(body))
+            self.n += 1
+            fn = {"name": "look", "arguments": json.dumps({"q": "q1"})} if self.n == 1 else {"name": "final_answer", "arguments": json.dumps({"answer": "done"})}
+            return {"content": "", "tool_calls": [{"id": f"t{self.n}", "type": "function", "function": fn}], "finish_reason": "tool_calls", "usage": {}}
+
+    api = _Api()
+    WebResearchToolCallingAgent(tools=[_Look()], model=WriterAgentSmolModel(api), max_steps=5).run("find it")  # type: ignore[arg-type]
+    assert len(api.bodies) == 2
+
+    def _flatten(body: dict[str, Any]) -> list[tuple[str, dict[str, Any], bool]]:
+        out: list[tuple[str, dict[str, Any], bool]] = []
+        for msg in body["messages"]:
+            content = msg["content"] if isinstance(msg["content"], list) else [{"type": "text", "text": msg["content"]}]
+            for block in content:
+                out.append((msg["role"], {k: v for k, v in block.items() if k != "cache_control"}, "cache_control" in block))
+        return out
+
+    round1 = _flatten(api.bodies[0])
+    round2 = _flatten(api.bodies[1])
+    round1_marks = [i for i, (_role, _blk, marked) in enumerate(round1) if marked]
+    assert len(round1_marks) == 1
+    mark_idx = round1_marks[0]
+    assert mark_idx == len(round1) - 2
+    assert round1[-1][1]["text"].startswith("Step budget:")
+    assert not round1[-1][2]
+    assert [(r, b) for r, b, _m in round1[: mark_idx + 1]] == [(r, b) for r, b, _m in round2[: mark_idx + 1]]
+
+
 def test_web_research_unique_words_key():
     from plugin.chatbot.web_research import _cache_key_inputs
 

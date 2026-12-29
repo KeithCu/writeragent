@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 from plugin.framework.client.auth import resolve_auth_for_config
 from plugin.framework.client.model_fetcher import resolve_context_window
+from plugin.framework.client.shim_helpers import STEP_BUDGET_PREFIX
 from plugin.framework.constants import BIDI_BROWSER_TYPE, CDP_BROWSER_TYPES
 from plugin.framework.url_utils import get_url_domain, is_http_url
 from plugin.contrib.cdp import browser_cdp_tool
@@ -133,12 +134,13 @@ class WebResearchToolCallingAgent(ToolCallingAgent):
         remaining = max_steps - current_step + 1
         used = current_step - 1
 
-        budget_msg = f"Step budget: {used} step(s) used, {remaining} step(s) remaining (maximum {max_steps}). You are on step {current_step} of {max_steps}."
+        budget_msg = f"{STEP_BUDGET_PREFIX} {used} step(s) used, {remaining} step(s) remaining (maximum {max_steps}). You are on step {current_step} of {max_steps}."
         if remaining <= 2:
             budget_msg += " You are almost out of steps! You MUST call final_answer in your next turn with your best summary."
 
         if messages and messages[-1].role in (MessageRole.USER, MessageRole.TOOL_RESPONSE):
-            # Prepend to last user-equivalent message to avoid consecutive USER roles after conversion
+            # Append to last user-equivalent message to avoid consecutive USER roles after conversion
+            # and keep the per-request budget line after the cache breakpoint.
             last_msg = messages[-1]
             # Content must be a list of parts: get_clean_message_list (plugin/contrib/smolagents/models.py) asserts that when it merges two same-role messages.
             if isinstance(last_msg.content, str):
@@ -146,7 +148,7 @@ class WebResearchToolCallingAgent(ToolCallingAgent):
             elif last_msg.content is None:
                 last_msg.content = []
 
-            last_msg.content.insert(0, {"type": "text", "text": budget_msg})
+            last_msg.content.append({"type": "text", "text": budget_msg})
         else:
             # Use list-of-dicts format to satisfy smolagents' merge-assertion
             messages.append(ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": budget_msg}]))

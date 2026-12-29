@@ -481,7 +481,7 @@ def test_anthropic_multi_tool_snapshot_on_first_result_stays_one_user_message():
     assert msgs[0]["content"] == [{"type": "text", "text": "Hi"}, {"type": "text", "text": snap}]
     assert [p["type"] for p in msgs[1]["content"]] == ["tool_result"]
     assert [p["type"] for p in msgs[3]["content"]] == ["tool_result", "tool_result", "text"]
-    assert msgs[5] == {"role": "user", "content": [{"type": "text", "text": "Next question", "cache_control": {"type": "ephemeral"}}]}
+    assert msgs[5] == {"role": "user", "content": [{"type": "text", "text": "Next question"}]}
 
 
 def test_anthropic_user_send_prompt_caching():
