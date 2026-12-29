@@ -43,9 +43,15 @@ _PLAIN_TOKENS = st.sampled_from(
         "result",
         "while",
         "data",
+        "colle,",
+        "<br>",
+        "**x**",
+        "{}",
+        "eq",
+        "😀",
     ]
 )
-_PLAIN_SEP = st.sampled_from([" ", "\n", "\t", "\r\n"])
+_PLAIN_SEP = st.sampled_from([" ", "\n", "\t", "\r\n", "  \n"])
 
 
 def _json_values_equal(a: Any, b: Any) -> bool:
@@ -98,10 +104,12 @@ def test_strict_rejects_single_quoted() -> None:
 @given(tokens=st.lists(_PLAIN_TOKENS, min_size=1, max_size=12), seps=st.lists(_PLAIN_SEP, min_size=1, max_size=12))
 @settings(max_examples=80, deadline=None)
 def test_hypothesis_plain_line_breaks_match_json_loads(tokens: list[str], seps: list[str]) -> None:
-    """Text with line breaks, tabs, short words, and letters must survive repair.
+    """Text with line breaks, tabs, short words, punctuation, and letters must survive repair.
 
-    The payload has no dollar sign or backslash, so a clash rewrite would
-    change a value that ``json.loads`` already accepts.
+    Tokens include a trailing comma, ``<br>``, Markdown bold, ``{}``, ``eq``,
+    and an emoji. Separators include a Markdown hard break. The payload has
+    no dollar sign or backslash, so a clash rewrite would change a value
+    that ``json.loads`` already accepts.
     """
     parts: list[str] = []
     for idx, token in enumerate(tokens):

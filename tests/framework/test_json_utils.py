@@ -96,6 +96,28 @@ def test_safe_json_loads_repairs_ambiguous_latex_when_string_looks_like_math() -
     assert safe_json_loads(r'{"a": "$a \ne b$"}') == {"a": "$a \\ne b$"}
     assert safe_json_loads(r'{"a": "x \to y"}') == {"a": "x \\to y"}
     assert safe_json_loads(r'{"a": "\nu = 3 \times 10^4"}') == {"a": "\\nu = 3 \\times 10^4"}
+    assert safe_json_loads(r'{"a": "a \neq b"}') == {"a": "a \\neq b"}
+    assert safe_json_loads(r'{"a": "$a\neq b$"}') == {"a": "$a\\neq b$"}
+    assert safe_json_loads(r'{"a": "\frac{a}{b}\neq c"}') == {"a": "\\frac{a}{b}\\neq c"}
+
+
+def test_safe_json_loads_keeps_ordinary_breaks_that_look_like_short_latex() -> None:
+    """A doubled backslash, a dict brace, `eq`, HTML, or escaped Unicode is not math."""
+    strlit = 'print("a\\n")\ni = 0\nprint(i)'
+    assert safe_json_loads(json.dumps({"code": strlit})) == {"code": strlit}
+    dict_line = 'd = {"a": 1}\ni = 0\nprint(i)'
+    assert safe_json_loads(json.dumps({"code": dict_line})) == {"code": dict_line}
+    sympy_eq = 'import sympy as sp\nx = sp.symbols("x")\neq = sp.Eq(x**2, 4)\nresult = sp.solve(eq, x)'
+    assert safe_json_loads(json.dumps({"code": sympy_eq})) == {"code": sympy_eq}
+    html_br = "<p>quest'ermo colle,<br>\ne questa siepe</p>"
+    assert safe_json_loads(json.dumps({"text": html_br})) == {"text": html_br}
+    emoji = "Ciao \U0001F600, colle,\ne questa siepe"
+    assert safe_json_loads(json.dumps({"text": emoji})) == {"text": emoji}
+
+
+def test_safe_json_loads_keeps_bm_as_latex() -> None:
+    """``\\bm`` is a backspace clash only by the first letter; it stays LaTeX."""
+    assert safe_json_loads(r'{"a": "(\bm{v})"}') == {"a": "(\\bm{v})"}
 
 
 def test_safe_json_loads_repairs_bfnrt_latex_clash_commands() -> None:
