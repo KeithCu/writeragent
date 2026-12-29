@@ -574,8 +574,9 @@ class ToolCallingMixin:
         # A stored key that turns out locked, missing or blank still fails on
         # the worker, after the user row is stored.
         provider_id = provider_id_for_config(api_config)
-        has_key = has_api_key_for_endpoint(str(api_config.get("endpoint") or ""))
-        if provider_requires_api_key(provider_id) and not has_key:
+        if provider_requires_api_key(provider_id) and not has_api_key_for_endpoint(
+            str(api_config.get("endpoint") or "")
+        ):
             self._fail_before_user_row(
                 "[%s]" % format_error_message(
                     AuthError("No API key configured.", provider=provider_id, code="missing_api_key")
