@@ -20,7 +20,7 @@ import uno
 from com.sun.star.awt import Point, Size
 from com.sun.star.xml import AttributeData
 
-from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
+from plugin.calc.calc_utils import get_cell_geometry, iter_sheets, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
 from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.framework.errors import best_effort, uno_read
@@ -276,8 +276,7 @@ def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None, *, by_formul
     effect when it is set back on the shape. An unchanged tag skips that write, so a recalc
     with the same image does not mark the document modified.
     """
-    _sheet, col, row = _cell_address_key(target_cell)
-    owner = (col, row)
+    owner = _cell_address_key(target_cell)
     anchor = _anchor_cell(shape)
     tag = _format_plot_tag(owner, anchor, sha, by_formula=by_formula)
     try:
@@ -459,8 +458,7 @@ def _shape_matches_target_cell(sheet: Any, shape: Any, target_cell: Any) -> bool
     tag = _read_plot_tag(shape)
     if tag is None:
         return _shape_anchor_matches_cell(shape, target_cell)
-    _sheet, col, row = _cell_address_key(target_cell)
-    here = (col, row)
+    here = _cell_address_key(target_cell)
     moved = _moved_owner(sheet, shape, tag)
     if moved is None:
         return tag.owner == here
@@ -529,8 +527,7 @@ def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
 def image_egress_cells(doc: Any) -> set[tuple[str, int, int]]:
     """Every (sheet name, row, column) that a plot slot or a ``WriterAgent image:`` note may belong to."""
     cells: set[tuple[str, int, int]] = set()
-    sheets = doc.getSheets()
-    for sheet in map(sheets.getByIndex, range(sheets.getCount())):
+    for sheet in iter_sheets(doc):
         name = sheet.getName()
         page = sheet.DrawPage
         for shape in map(page.getByIndex, range(page.getCount())):
@@ -563,12 +560,11 @@ def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = F
     """
     slots = _anchored_plot_slots(sheet, cell)
     if formula_only:
-        formula_slots: list[tuple[Any, int]] = []
-        for shape, index in slots:
-            tag = _read_plot_tag(shape)
-            if tag is not None and tag.by_formula:
-                formula_slots.append((shape, index))
-        slots = formula_slots
+        slots = [
+            (shape, index)
+            for shape, index in slots
+            if (tag := _read_plot_tag(shape)) is not None and tag.by_formula
+        ]
     if slots:
         with UndoLock(doc):
             _drop_extra_plot_slots(sheet.DrawPage, slots, 0)
@@ -681,8 +677,8 @@ def _egress_fail(message: str) -> NoReturn:
     raise ImageEgressError(message)
 
 
-def _cell_address_key(cell: Any) -> tuple[int, int, int]:
-    """Sheet, column and row of the top-left cell of *cell*, a formula cell or a shape's ``Anchor``.
+def _cell_address_key(cell: Any) -> tuple[int, int]:
+    """Column and row of the top-left cell of *cell*, a formula cell or a shape's ``Anchor``.
 
     A shape's ``Anchor`` is an ``ScCellObj`` or an ``ScTableSheetObj``
     (``ScShapeObj::getPropertyValue``, ``sc/source/ui/unoobj/shapeuno.cxx``); both
@@ -690,7 +686,7 @@ def _cell_address_key(cell: Any) -> tuple[int, int, int]:
     ``getRangeAddress``.
     """
     addr = cell.getRangeAddress()
-    return (addr.Sheet, addr.StartColumn, addr.StartRow)
+    return (addr.StartColumn, addr.StartRow)
 
 
 def _anchor_cell(shape: Any) -> tuple[int, int] | None:
@@ -698,8 +694,7 @@ def _anchor_cell(shape: Any) -> tuple[int, int] | None:
     anchor = uno_read(lambda: shape.getPropertyValue("Anchor"), None)
     if anchor is None or supports_service(anchor, "com.sun.star.sheet.Spreadsheet"):
         return None
-    _sheet, col, row = _cell_address_key(anchor)
-    return (col, row)
+    return _cell_address_key(anchor)
 
 
 def _shape_anchor_matches_cell(shape: Any, target_cell: Any) -> bool:
@@ -707,8 +702,7 @@ def _shape_anchor_matches_cell(shape: Any, target_cell: Any) -> bool:
 
     A page-anchored shape's Anchor is the sheet (range 0,0); that must not count as matching a cell.
     """
-    _sheet, col, row = _cell_address_key(target_cell)
-    return _anchor_cell(shape) == (col, row)
+    return _anchor_cell(shape) == _cell_address_key(target_cell)
 
 
 def _unlink_temp_image(path: str) -> None:

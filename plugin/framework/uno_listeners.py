@@ -34,6 +34,15 @@ from typing import Any, Callable, NoReturn, TYPE_CHECKING
 from plugin.framework.errors import is_disposal
 from plugin.framework.thread_guard import THREAD_VIOLATION_MARK
 
+# Host boundary: unit tests import this module without PyUNO.
+uno: Any
+try:
+    import uno as _uno_impl
+
+    uno = _uno_impl
+except ImportError:
+    uno = None
+
 log = logging.getLogger(__name__)
 
 # Safe imports for optional PyUNO environment (ensures unit test compatibility outside of LO)
@@ -640,6 +649,40 @@ class BaseStatusListener(BaseListener, _XStatusListenerParent):
 
     def on_status_changed(self, Event: Any) -> None:
         pass
+
+
+def query_dispatch_state(uno_ctx: Any, frame: Any, command: str) -> Any:
+    """Return the FeatureStateEvent for *command* on *frame*, or None.
+
+    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
+    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
+    calls ``QueryState`` and delivers ``statusChanged`` synchronously
+    (``sfx2/source/control/unoctitm.cxx``).
+    """
+    url = uno.createUnoStruct("com.sun.star.util.URL")
+    url.Complete = command
+    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.util.URLTransformer", uno_ctx
+    )
+    parsed, url = transformer.parseStrict(url)
+    if not parsed:
+        return None
+    dispatch = frame.queryDispatch(url, "", 0)
+    if dispatch is None:
+        return None
+
+    class _Capture(BaseStatusListener):
+        event: Any = None
+
+        def on_status_changed(self, Event: Any) -> None:  # noqa: N803 -- UNO signature
+            self.event = Event
+
+    listener = _Capture()
+    dispatch.addStatusListener(listener, url)
+    try:
+        return listener.event
+    finally:
+        dispatch.removeStatusListener(listener, url)
 
 
 def controller_alive(controller: Any) -> bool:

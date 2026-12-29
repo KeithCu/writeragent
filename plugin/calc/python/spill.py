@@ -36,8 +36,8 @@ from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
 from plugin.calc.python.formula_locator_cache import (
     FormulaOrigin,
-    collect_matching_formula_origins,
     is_matching_py_formula,
+    iter_matching_formula_origins,
     iter_range_formula_texts,
 )
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, migrate_sheet_rename, sheet_modify_scope
@@ -557,7 +557,7 @@ def cleanup_orphans(
                     same_code = {k for k, r in state.spills.items() if r.code == record.code}
                     matches = [
                         m
-                        for m in (collect_matching_formula_origins(sheet, record.code, doc=doc) if record.code else [])
+                        for m in (list(iter_matching_formula_origins(sheet, record.code, doc=doc)) if record.code else [])
                         if (sheet_name, m[1], m[2]) not in same_code
                     ]
                     action, new_coords = _classify_orphan_record(

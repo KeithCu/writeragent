@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Iterator, cast
+from typing import Any, Callable, Iterator
 import uno
 from com.sun.star.awt import Point
 from com.sun.star.table.CellContentType import EMPTY, FORMULA, TEXT, VALUE
@@ -31,7 +31,7 @@ from plugin.calc.datetime_wire import format_category_from_type
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, get_ctx, supports_service
-from plugin.framework.uno_listeners import BaseStatusListener
+from plugin.framework.uno_listeners import query_dispatch_state
 
 log = logging.getLogger(__name__)
 
@@ -269,40 +269,10 @@ class PreserveCalcView:
             )
 
 
-class _FeatureEnabled(BaseStatusListener):
-    """Records whether a dispatched feature is enabled."""
-
-    enabled: bool = False
-
-    def on_status_changed(self, Event: Any) -> None:
-        self.enabled = bool(Event.IsEnabled)
-
-
 def _calc_command_enabled(uno_ctx: Any, frame: Any, command: str) -> bool:
-    """True when *command* is enabled on *frame*.
-
-    ``SfxBaseController::queryDispatch`` matches on ``aURL.Protocol == ".uno:"``,
-    which requires ``parseStrict``. ``SfxDispatchController_Impl::addStatusListener``
-    calls ``QueryState`` and delivers ``statusChanged`` synchronously
-    (``sfx2/source/control/unoctitm.cxx``).
-    """
-    url = cast("Any", uno.createUnoStruct("com.sun.star.util.URL"))
-    url.Complete = command
-    transformer = uno_ctx.getServiceManager().createInstanceWithContext(
-        "com.sun.star.util.URLTransformer", uno_ctx
-    )
-    parsed, url = transformer.parseStrict(url)
-    if not parsed:
-        return False
-    dispatch = frame.queryDispatch(url, "", 0)
-    if dispatch is None:
-        return False
-    listener = _FeatureEnabled()
-    dispatch.addStatusListener(listener, url)
-    try:
-        return listener.enabled
-    finally:
-        dispatch.removeStatusListener(listener, url)
+    """True when *command* is enabled on *frame*."""
+    event = query_dispatch_state(uno_ctx, frame, command)
+    return event is not None and bool(event.IsEnabled)
 
 
 def refuse_while_user_types(uno_ctx: Any, doc: Any) -> None:
@@ -529,6 +499,13 @@ def has_explicit_self_ref(tokens: Any) -> bool:
     return False
 
 
+def iter_sheets(doc: Any) -> Iterator[Any]:
+    """Yield each sheet of *doc* in index order."""
+    sheets = doc.getSheets()
+    for i in range(sheets.getCount()):
+        yield sheets.getByIndex(i)
+
+
 def _retarget_single_ref(
     src_ref: Any,
     dst_ref: Any,
@@ -573,6 +550,23 @@ def _retarget_single_ref(
     return dst_ref, False
 
 
+def _retarget_pair(
+    src: Any,
+    dst: Any,
+    src_idx: int,
+    dst_idx: int,
+    **kw: Any,
+) -> bool:
+    """Retarget both corners of a ComplexReference and write the copies back onto *dst*."""
+    r1, m1 = _retarget_single_ref(src.Reference1, dst.Reference1, src_idx, dst_idx, **kw)
+    r2, m2 = _retarget_single_ref(src.Reference2, dst.Reference2, src_idx, dst_idx, **kw)
+    if not (m1 or m2):
+        return False
+    dst.Reference1 = r1
+    dst.Reference2 = r2
+    return True
+
+
 def retarget_copied_tokens(
     src_tokens: Any,
     dst_tokens: Any,
@@ -609,25 +603,14 @@ def retarget_copied_tokens(
             s1 = source_ref_sheet(sdata.Reference1, src_idx)
             s2 = source_ref_sheet(sdata.Reference2, src_idx)
             spans_sheets = s1 is not None and s2 is not None and s1 != s2
-            r1, m1 = _retarget_single_ref(
-                sdata.Reference1,
-                ddata.Reference1,
+            if _retarget_pair(
+                sdata,
+                ddata,
                 src_idx,
                 dst_idx,
                 keep_self_on_src=spans_sheets,
                 self_abs_to_dst=self_abs_to_dst,
-            )
-            r2, m2 = _retarget_single_ref(
-                sdata.Reference2,
-                ddata.Reference2,
-                src_idx,
-                dst_idx,
-                keep_self_on_src=spans_sheets,
-                self_abs_to_dst=self_abs_to_dst,
-            )
-            if m1 or m2:
-                ddata.Reference1 = r1
-                ddata.Reference2 = r2
+            ):
                 dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=ddata)
                 changed = True
         elif tname.endswith("ExternalReference"):
@@ -638,11 +621,7 @@ def retarget_copied_tokens(
                 and type(sref).__name__.endswith("ComplexReference")
                 and type(dref).__name__.endswith("ComplexReference")
             ):
-                r1, m1 = _retarget_single_ref(sref.Reference1, dref.Reference1, src_idx, dst_idx, keep_self_on_src=True)
-                r2, m2 = _retarget_single_ref(sref.Reference2, dref.Reference2, src_idx, dst_idx, keep_self_on_src=True)
-                if m1 or m2:
-                    dref.Reference1 = r1
-                    dref.Reference2 = r2
+                if _retarget_pair(sref, dref, src_idx, dst_idx, keep_self_on_src=True):
                     ddata.Reference = dref
                     dt = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=dt.OpCode, Data=ddata)
                     changed = True

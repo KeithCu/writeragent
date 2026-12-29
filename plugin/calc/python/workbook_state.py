@@ -169,7 +169,6 @@ class WorkbookState:
 
     def supersede_pending_spill(self, reg_key: tuple[str, int, int]) -> None:
         with _LOCK:
-            self._spill_seq += 1
             self.pending_spills.pop(reg_key, None)
 
     def has_pending_spill(self, reg_key: tuple[str, int, int]) -> bool:

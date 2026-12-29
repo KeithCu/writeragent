@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
-from plugin.calc.calc_utils import CELL_FLAG_FORMULA
+from plugin.calc.calc_utils import CELL_FLAG_FORMULA, iter_sheets
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.framework.errors import uno_read
 
@@ -146,21 +146,15 @@ def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> Iterat
             yield sheet.getCellByPosition(first[1], first[0]), *first
 
 
-def collect_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> list[tuple[Any, int, int]]:
-    """All matching formula origins on *sheet*; see ``iter_matching_formula_origins``."""
-    return list(iter_matching_formula_origins(sheet, code_str, doc))
-
-
 def locate_formula_origins(doc: Any, code_str: str, limit: int | None = None) -> list[FormulaOrigin]:
     """The cells of *doc* whose =PY() code is *code_str*, in sheet order; at most *limit* of them.
 
     A caller that only needs to know whether there is one passes ``limit=2``, so the search stops
     near the top of a filled-down column.
     """
-    sheets = doc.getSheets()
     origins = (
         FormulaOrigin(sheet, cell, uno_read(sheet.getName, ""), r, c)
-        for sheet in map(sheets.getByIndex, range(sheets.getCount()))
+        for sheet in iter_sheets(doc)
         for cell, r, c in iter_matching_formula_origins(sheet, code_str, doc)
     )
     return list(islice(origins, limit))

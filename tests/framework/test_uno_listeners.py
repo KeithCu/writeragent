@@ -616,3 +616,30 @@ def test_base_focus_listener_dispatches_events():
     listener.focusGained(ev)
     listener.focusLost(ev)
     assert seen == ["gained", "lost"]
+
+
+def test_query_dispatch_state_returns_synchronous_event() -> None:
+    """addStatusListener delivers QueryState before returning; the helper must surface that event."""
+    from types import SimpleNamespace
+
+    from plugin.framework.uno_listeners import query_dispatch_state
+
+    event = SimpleNamespace(IsEnabled=True, State=("watermark",))
+    dispatch = MagicMock()
+
+    def _add(listener: Any, url: Any) -> None:
+        listener.statusChanged(event)
+
+    dispatch.addStatusListener.side_effect = _add
+    transformer = MagicMock()
+    transformer.parseStrict.side_effect = lambda url: (True, url)
+    uno_ctx = MagicMock()
+    uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = transformer
+    frame = MagicMock()
+    frame.queryDispatch.return_value = dispatch
+
+    assert query_dispatch_state(uno_ctx, frame, ".uno:Watermark") is event
+    dispatch.removeStatusListener.assert_called_once()
+
+    transformer.parseStrict.side_effect = lambda url: (False, url)
+    assert query_dispatch_state(uno_ctx, frame, ".uno:Watermark") is None
