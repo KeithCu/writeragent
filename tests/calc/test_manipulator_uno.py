@@ -916,6 +916,41 @@ def test_sort_range_merged_cells_names_the_merge(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
+def test_sort_range_array_formula_names_the_array(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 3.0)))
+    sheet.getCellRangeByName("C2:C4").setArrayFormula("=SEQUENCE(3)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    message = res.get("message", "")
+    assert "array formula" in message, res
+    assert "C2:C4" in message, res
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["South", "North", "East"]
+
+    sheet.getCellRangeByName("C2:C4").setArrayFormula("")
+    for n in (2, 3, 4):
+        sheet.getCellRangeByName(f"C{n}").setArrayFormula(f"=SUM(B{n})")
+    res_1x1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res_1x1.get("status") == "ok", res_1x1
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["East", "North", "South"]
+
+
+@native_test
+@with_native_doc("calc")
 def test_sort_range_bad_key_refused_before_any_sort(ctx, doc):
     sheet = doc.getCurrentController().getActiveSheet()
     res_w1 = _execute_calc_tool(

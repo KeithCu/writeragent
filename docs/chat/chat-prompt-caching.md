@@ -86,7 +86,18 @@ messages:   user / assistant / tool history          append-only, never rewritte
      messages hit the warm 1-hour cache.
    - **Pre-snapshot breakpoint (5-minute TTL):** placed as an explicit
      `{"type": "ephemeral"}` marker on the block immediately preceding the live
-     document snapshot. The live snapshot itself is never marked.
+     per-request tail (the document snapshot, or the `Step budget:` block
+     appended by `WebResearchToolCallingAgent` using the shared
+     `STEP_BUDGET_PREFIX` constant). A tail in its own block is never marked;
+     when the step budget has been joined to a tool error, the joined block is
+     marked because a request with no message marker would read nothing from the
+     message cache.
+     Non-streaming multi-turn native Anthropic requests with tools and no tail
+     block (such as `smol_agent` delegate loops) pass `mark_last_turn=True` so
+     the last cacheable block in the trailing user or `tool_result` message
+     receives the same 5-minute marker; single-turn calls and tool-less requests
+     (such as `provide_final_answer` wrap-ups) stay unmarked to avoid a wasted
+     cache write.
    - **Breakpoint ordering (1-hour before 5-minute):** Anthropic prompt cache ordering
      is `tools` → `system` → `messages`. A 1-hour breakpoint must always precede any
      5-minute breakpoint; reversing the order would cause a later 1-hour cache miss to

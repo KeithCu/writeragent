@@ -365,6 +365,30 @@ def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
 
 
 @native_test
+def test_reset_basic_calc_clears_conditional_formats_outside_fixture_uno(ctx: Any) -> None:
+    """A reused workbook must not keep a previous test's rule outside the fixture range."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        added = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sales.Z20"], "operator": "GREATER", "formula1": "0", "style": "Result"},
+            doc_type="calc",
+        )
+        assert added.get("status") == "ok", added
+        _rebuild(ctx, doc)
+        sales = doc.getSheets().getByName("Sales")
+        leftover = [
+            (int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow))
+            for fmt in sales.ConditionalFormats.getConditionalFormats()
+            for addr in fmt.getPropertyValue("Range").getRangeAddresses()
+        ]
+        assert leftover == [(1, 1, 1, 3)], leftover
+        assert sales.getCellRangeByName("Z20").getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE"
+
+
+@native_test
 def test_calc_snapshot_stable_uno(ctx: Any) -> None:
     """Two snapshots of the unedited basic workbook compare equal, and an ordinary #SPILL! cell stays."""
     with TestingFactory.native_doc(ctx, doc_type="calc") as doc:

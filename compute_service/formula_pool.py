@@ -352,17 +352,13 @@ class FormulaProcessPool(BaseProcessPool):
         the alarm, not a SIGKILL, ends a long cell. The worker stamps
         ``session_reset`` into the envelope and body when ``expect_namespace``
         is set and it created the namespace (`formula_worker._handle_request`, the `json_forward_envelope` call).
-        ``alarm_sec`` in the reply is the time limit the cell was given;
-        ``_handle_execute`` removes it and uses it to tell a late timeout from a slow cell.
         """
         child_alarm = math.ceil(clock.run_for())
         payload["timeout_sec"] = child_alarm
         if expect_namespace:
             payload["expect_namespace"] = True
         host_timeout = child_alarm + HOST_IPC_READ_GRACE_SEC
-        result = leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
-        result["alarm_sec"] = child_alarm
-        return result
+        return leased.execute(payload, timeout_sec=host_timeout, req_id=req_id)
 
     def _finalize_session(
         self,
@@ -425,6 +421,9 @@ class FormulaProcessPool(BaseProcessPool):
         out (``{"id", "status", "result_json": bytes, ...}`` or host error dict).
         The HTTP server forwards ``result_json`` directly without a second dumps.
         *deadline* is the admission clock checked before and after the lease.
+        A cell that cannot start with half of ``deadline.budget_sec`` left is
+        ``QUEUE_TIMEOUT`` or ``WORKER_POOL_BUSY`` and never runs, so a started
+        cell keeps at least half the arrival budget.
         A non-empty *session_id* selects the sticky shared kernel; without one the
         call is isolated. When *reset_to_init* is True on a sticky call, the worker
         clears cell-defined names and re-seeds from the cached post-init namespace
@@ -442,9 +441,10 @@ class FormulaProcessPool(BaseProcessPool):
             return error_dict(ec.INVALID_REQUEST, str(exc), req_id=req_id)
 
         # Before select, so a miss does not reserve a session or consume the
-        # lost-session marker.
-        if deadline.usable() is None:
-            return error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
+        # lost-session marker. Half the budget is the start cutoff: a later
+        # start would leave the cell too little of the arrival clock.
+        if not deadline.can_start():
+            return error_dict(ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id)
 
         payload: dict[str, Any] = {
             "id": req_id,
@@ -461,7 +461,7 @@ class FormulaProcessPool(BaseProcessPool):
             payload["calc_settings"] = calc_settings
 
         gate = (
-            self._session_gate(session_id, max(deadline.left(), 0.0))
+            self._session_gate(session_id, max(deadline.queue_wait_left(), 0.0))
             if session_id is not None
             else nullcontext(True)  # None would look like a gate miss
         )
@@ -470,7 +470,7 @@ class FormulaProcessPool(BaseProcessPool):
                 return error_dict(ec.WORKER_POOL_BUSY, _SESSION_GATE_BUSY, req_id=req_id)
             leased: BaseProcessWorker | None = None
             admission: _SharedAdmission | None = None
-            lease_budget = max(deadline.left(), 0.0)
+            lease_budget = max(deadline.queue_wait_left(), 0.0)
             if session_id is not None:
                 admission = self._admit_shared_session(session_id)
                 if admission.worker is None:
@@ -492,8 +492,8 @@ class FormulaProcessPool(BaseProcessPool):
             result: dict[str, Any] | None = None
             try:
                 # The lease wait spent part of the clock.
-                if deadline.usable() is None:
-                    result = error_dict(ec.QUEUE_TIMEOUT, "Request deadline expired before a worker lease.", req_id=req_id)
+                if not deadline.can_start():
+                    result = error_dict(ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id)
                     return result
                 result = self._run_execution(
                     leased,

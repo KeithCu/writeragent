@@ -158,6 +158,9 @@ class _EvalSheets:
         self.removed.append(name)
         self.names.discard(name)
 
+    def getElementNames(self) -> tuple[str, ...]:
+        return tuple(self.names)
+
 
 class _EvalUndoManager:
     def __init__(self, possible: bool = False) -> None:
@@ -248,6 +251,18 @@ def test_evaluate_formula_sheet_qualified_cell_does_not_write_the_live_sheet():
     assert doc.temp.positions == [(2, 4)]
     assert doc.temp_cell.formulas == ["=A1+1"]
     assert doc.sheets.removed  # the copy is deleted afterwards
+
+
+def test_evaluate_formula_apostrophe_sheet_prefix_uses_bare_coordinate():
+    doc = _EvalDoc()
+    doc.sheets.names.add("Bob's list")
+    result = EvaluateFormula().execute(_eval_ctx(doc), formula="=A1+1", cell="Bob's list.C5")
+
+    assert result["status"] == "ok"
+    assert result["result"] == 7
+    assert doc.live_cell.formulas == []
+    assert doc.temp.positions == [(2, 4)]
+    assert doc.temp_cell.formulas == ["=A1+1"]
 
 
 def test_evaluate_formula_defined_name_does_not_write_the_live_sheet():

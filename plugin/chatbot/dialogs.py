@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from com.sun.star.awt import ActionEvent
 from plugin.framework.errors import best_effort, is_disposal, suppress_disposed
 from plugin.framework.log_redaction import redact_urls_in_text
-from plugin.framework.logging import set_waiting_for_user
 from plugin.framework.uno_context import (
     get_ctx,
     get_desktop,
@@ -81,7 +80,6 @@ log = logging.getLogger(__name__)
 _BOX_QUERYBOX = 4
 _BOX_BUTTONS_YES_NO = 3
 _BOX_BUTTONS_YES_NO_CANCEL = 4
-_BOX_RESULT_OK = 1
 _BOX_RESULT_YES = 2
 _BOX_RESULT_NO = 3
 
@@ -151,39 +149,6 @@ def msgbox(
         log.debug("msgbox execute done title=%s", title)
     except Exception:
         log.exception("MSGBOX fallback - %s: %s", title, logged)
-
-
-def show_approval_dialog(ctx: Any, description: str, tool_name: str = "", parent_frame: Any = None) -> bool:
-    """Show HITL approval dialog: description + Approve (Yes) / Reject (No). Runs on main thread.
-    Returns True if user chose Approve, False if Reject or on error.
-
-    If ``parent_frame`` is set (e.g. sidebar ``XFrame``), it is used as the dialog parent so the
-    box is anchored correctly when ``getCurrentFrame()`` is wrong (e.g. focus in sidebar).
-    """
-    if not ctx:
-        log.warning("show_approval_dialog: no ctx")
-        return False
-    try:
-        frame, window = _frame_container(ctx, parent_frame)
-        if frame is None:
-            log.warning("show_approval_dialog: no frame (parent_frame=%r, getCurrentFrame=None)", parent_frame)
-            return False
-        if window is None:
-            log.warning("show_approval_dialog: frame has no container window")
-            return False
-        title = _("Agent requests approval")
-        message = (description or _("Proceed with this action?")) + ("\n\n" + _("Tool: %s") % tool_name if tool_name else "")
-        log.debug("show_approval_dialog: tool_name=%s parent_frame=%s", tool_name, parent_frame is not None)
-        # Yes approves and No rejects. The agent-backend modal also parks the turn waiting on the user.
-        set_waiting_for_user(True)
-        try:
-            result = _execute_message_box(ctx, window, _BOX_QUERYBOX, _BOX_BUTTONS_YES_NO, title, message)
-        finally:
-            set_waiting_for_user(False)
-        return result in (_BOX_RESULT_OK, _BOX_RESULT_YES)
-    except Exception:
-        log.exception("Approval dialog failed")
-        return False
 
 
 def ask_yes_no(ctx: Any, title: str, message: str) -> bool:

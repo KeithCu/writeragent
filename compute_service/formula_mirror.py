@@ -865,6 +865,8 @@ class GeometricSessionManager:
                 use_reset_to_init = need_reset_to_init
 
             cell_timeout = clamp_timeout_ms(timeout_ms, default=self._settings.default_timeout_sec, maximum=self._settings.max_timeout_sec)
+            # A mirror cell waits for its worker only while half its timeout
+            # remains. A miss is WORKER_POOL_BUSY or QUEUE_TIMEOUT and ends the pass.
             envelope = self._call_execute(
                 code=code,
                 data_json=data_json,

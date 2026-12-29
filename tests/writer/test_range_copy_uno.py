@@ -589,7 +589,10 @@ def test_header_footer_read_keeps_docinfo_user_and_cross_reference_text_uno(ctx:
         while enum_has_more(p_enum):
             if p_enum.nextElement().getPropertyValue("TextPortionType") == "TextField":
                 live_fields += 1
-    assert live_fields == 3, live_fields
+    # Page number, date, and title stay from HEADER_FIELD_SPECS. With Track
+    # Changes off, the unchanged User field and GetReference cross-reference
+    # are put back as live fields too.
+    assert live_fields == 5, live_fields
 
 
 @native_test

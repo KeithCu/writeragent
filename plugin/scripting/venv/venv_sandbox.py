@@ -17,9 +17,11 @@ harness / ``trusted_action_registry`` — not string stubs through this sandbox.
 from __future__ import annotations
 
 import ast
+import calendar
 import copy
 from collections import OrderedDict
 from dataclasses import dataclass
+import decimal
 import hashlib
 import logging
 import math
@@ -29,7 +31,8 @@ import sys
 import threading
 import time
 import types
-from typing import TYPE_CHECKING, Any
+import warnings
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -39,6 +42,8 @@ from plugin.contrib.compiled_python_executor._gates import (
     ExecutionTimeoutError,
     InterpreterError,
     USER_CODE_FILE,
+    clear_import_warning_filters,
+    import_warning_filters,
     print_outputs_from_state,
 )
 from plugin.contrib.compiled_python_executor import audit
@@ -1022,6 +1027,234 @@ def _ensure_mpl_agg() -> None:
             _MPL_AGG_FAILED = True
 
 
+# Isolated cells share one worker process. Global library settings live on
+# those modules (and in decimal's contextvar), so a later isolated cell would
+# otherwise inherit them until the worker recycled. Shared sessions keep them.
+_NUMPY_DEFAULT_ERR: dict[str, str] = {
+    "divide": "warn",
+    "over": "warn",
+    "under": "ignore",
+    "invalid": "warn",
+}
+_NUMPY_DEFAULT_PRINTOPTIONS: dict[str, Any] = {
+    "edgeitems": 3,
+    "threshold": 1000,
+    "floatmode": "maxprec",
+    "precision": 8,
+    "suppress": False,
+    "linewidth": 75,
+    "nanstr": "nan",
+    "infstr": "inf",
+    "sign": "-",
+    "formatter": None,
+    "legacy": False,
+    "override_repr": None,
+}
+@dataclass(frozen=True)
+class _IsolatedLibrarySnapshot:
+    pandas_options: dict[str, Any] | None
+    mpl_params: dict[str, Any] | None
+    numpy_err: dict[str, str] | None
+    numpy_printoptions: dict[str, Any] | None
+    sklearn_config: dict[str, Any] | None
+    decimal_live_context: decimal.Context
+    decimal_context: decimal.Context
+    decimal_default_context: decimal.Context
+    warning_filters: list[Any]
+    calendar_firstweekday: int
+
+
+_ISOLATED_LIBRARY_SNAPSHOT: _IsolatedLibrarySnapshot | None = None
+
+
+def _snapshot_pandas_options(pd_mod: Any) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+
+    def walk(node: Any, prefix: str) -> None:
+        for name in dir(node):
+            if name.startswith("_"):
+                continue
+            child = getattr(node, name)
+            key = f"{prefix}.{name}" if prefix else name
+            # Nested option groups share the type of pd.options; leaves are the option values.
+            if isinstance(child, type(pd_mod.options)):
+                walk(child, key)
+            else:
+                found[key] = child
+
+    walk(pd_mod.options, "")
+    return found
+
+
+def _dict_differs_by_id(current: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Compare two option dicts by identity so custom objects with raising __ne__ cannot fail restore."""
+    if current.keys() != target.keys():
+        return True
+    for key, expected in target.items():
+        actual = current[key]
+        if isinstance(expected, dict) and isinstance(actual, dict):
+            if _dict_differs_by_id(actual, expected):
+                return True
+        elif actual is not expected:
+            return True
+    return False
+
+
+def _restore_decimal_context(target: decimal.Context, saved: decimal.Context) -> None:
+    target.prec = saved.prec
+    target.rounding = saved.rounding
+    target.Emin = saved.Emin
+    target.Emax = saved.Emax
+    target.capitals = saved.capitals
+    target.clamp = saved.clamp
+    # SignalDict forbids clear(), so overwrite every signal key in place.
+    target.flags.update(saved.flags)
+    target.traps.update(saved.traps)
+
+
+def _sklearn_default_config(sklearn_mod: Any) -> dict[str, Any]:
+    """Read sklearn's real defaults (including SKLEARN_* env vars) from a fresh thread."""
+    box: list[dict[str, Any]] = []
+
+    def read() -> None:
+        box.append(dict(sklearn_mod.get_config()))
+
+    # sklearn stores active config per thread, so a new thread sees the import-time defaults.
+    thread = threading.Thread(target=read, name="sklearn-default-config")  # nosemgrep: raw-uno-thread-ban
+    thread.start()
+    thread.join()
+    return box[0]
+
+
+def _begin_isolated_library_guard() -> None:
+    """Remember stdlib and already-loaded library settings before an isolated cell runs."""
+    global _ISOLATED_LIBRARY_SNAPSHOT
+    clear_import_warning_filters()
+    pandas_options = None
+    pd_mod = sys.modules.get("pandas")
+    if pd_mod is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pandas_options = _snapshot_pandas_options(pd_mod)
+    mpl_params = None
+    mpl_mod = sys.modules.get("matplotlib")
+    if mpl_mod is not None:
+        mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
+    numpy_err = None
+    numpy_printoptions = None
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        numpy_err = dict(np_mod.geterr())
+        numpy_printoptions = {
+            k: dict(v) if isinstance(v, dict) else v
+            for k, v in np_mod.get_printoptions().items()
+        }
+    sklearn_config = None
+    sklearn_mod = sys.modules.get("sklearn")
+    if sklearn_mod is not None:
+        sklearn_config = dict(sklearn_mod.get_config())
+    live_decimal_ctx = decimal.getcontext()
+    _ISOLATED_LIBRARY_SNAPSHOT = _IsolatedLibrarySnapshot(
+        pandas_options=pandas_options,
+        mpl_params=mpl_params,
+        numpy_err=numpy_err,
+        numpy_printoptions=numpy_printoptions,
+        sklearn_config=sklearn_config,
+        decimal_live_context=live_decimal_ctx,
+        decimal_context=live_decimal_ctx.copy(),
+        decimal_default_context=decimal.DefaultContext.copy(),
+        warning_filters=list(warnings.filters),
+        calendar_firstweekday=calendar.firstweekday(),
+    )
+
+
+def _restore_isolated_library_settings() -> None:
+    """Put process-global library settings back after an isolated cell.
+
+    A third-party library that was not imported when the cell started is reset
+    if the cell imported it: pandas options, numpy error/print settings, and
+    scikit-learn config to their defaults, matplotlib rcParams to the settings
+    loaded at import. Nothing is imported just to reset.
+    """
+    snapshot = _ISOLATED_LIBRARY_SNAPSHOT
+    if snapshot is None or RUNNER.still_running():
+        # A timed-out script can still be importing a library on the fallback thread; drain restores once it has ended.
+        return
+    pandas_options = snapshot.pandas_options
+    mpl_params = snapshot.mpl_params
+    pd_mod = sys.modules.get("pandas")
+    if pd_mod is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if pandas_options is None:
+                # Skip plotting.matplotlib: its callback imports matplotlib, and it
+                # registers pandas' date converters for the rest of the process.
+                pd_mod.reset_option(r"^(?!plotting\.matplotlib\.)")
+            else:
+                for key, value in pandas_options.items():
+                    if pd_mod.get_option(key) is not value:
+                        pd_mod.set_option(key, value)
+    mpl_mod = sys.modules.get("matplotlib")
+    if mpl_mod is not None:
+        if mpl_params is None:
+            # rcParamsOrig holds the settings matplotlib loaded at import, before MPLBACKEND
+            # selected Agg, so its backend is not restored.
+            mpl_params = {k: v for k, v in mpl_mod.rcParamsOrig.items() if k != "backend"}
+        current = mpl_mod.rcParams
+        for key, value in mpl_params.items():
+            if current[key] is not value:
+                current[key] = value
+    np_mod = sys.modules.get("numpy")
+    if np_mod is not None:
+        target_err = _NUMPY_DEFAULT_ERR if snapshot.numpy_err is None else snapshot.numpy_err
+        if _dict_differs_by_id(np_mod.geterr(), target_err):
+            np_mod.seterr(**target_err)
+        current_opts = np_mod.get_printoptions()
+        if snapshot.numpy_printoptions is None:
+            target_opts = {k: v for k, v in _NUMPY_DEFAULT_PRINTOPTIONS.items() if k in current_opts}
+        else:
+            target_opts = snapshot.numpy_printoptions
+        if _dict_differs_by_id(current_opts, target_opts):
+            np_mod.set_printoptions(**target_opts)
+    sklearn_mod = sys.modules.get("sklearn")
+    if sklearn_mod is not None:
+        current_config = sklearn_mod.get_config()
+        target_config = (
+            _sklearn_default_config(sklearn_mod)
+            if snapshot.sklearn_config is None
+            else snapshot.sklearn_config
+        )
+        # Pass only changed keys so array_api_dispatch is not re-validated unless a cell changed it.
+        changes = {k: v for k, v in target_config.items() if current_config.get(k) is not v}
+        if changes:
+            sklearn_mod.set_config(**changes)
+    # Restore the original live Context object so shared sessions holding getcontext() keep working,
+    # and copy saved values into it so the snapshot is never mutated (e.g. by an exception's __str__).
+    decimal.setcontext(snapshot.decimal_live_context)
+    _restore_decimal_context(snapshot.decimal_live_context, snapshot.decimal_context)
+    _restore_decimal_context(decimal.DefaultContext, snapshot.decimal_default_context)
+    saved_filters = snapshot.warning_filters
+    import_added = import_warning_filters()
+    target_filters = [*import_added, *saved_filters] if import_added else saved_filters
+    # Typeshed annotates warnings.filters as Sequence, though CPython stores a mutable list
+    # referenced directly by the C _warnings module.
+    current_filters = cast("list[Any]", warnings.filters)
+    if len(current_filters) != len(target_filters) or any(
+        cur is not old for cur, old in zip(current_filters, target_filters)
+    ):
+        # resetwarnings() empties the list in place and bumps the version so CPython drops its per-module "already warned" cache.
+        warnings.resetwarnings()
+        current_filters[:] = target_filters
+    if calendar.firstweekday() != snapshot.calendar_firstweekday:
+        calendar.setfirstweekday(snapshot.calendar_firstweekday)
+
+
+def _clear_isolated_library_guard() -> None:
+    global _ISOLATED_LIBRARY_SNAPSHOT
+    _ISOLATED_LIBRARY_SNAPSHOT = None
+    clear_import_warning_filters()
+
+
 def _sync_custom_tools(executor: SandboxExecutor) -> None:
     """Copy user callables from state into custom_tools for named-library eval.
 
@@ -1296,6 +1529,10 @@ def _clean_up_failed_cell(executor: SandboxExecutor, prior_result: Any, deadline
             _close_open_figures()
     except BaseException:
         log.debug("venv_sandbox _close_open_figures failed during cell cleanup", exc_info=True)
+    # Restore waits until drain: a timed-out script on the fallback thread
+    # can still be importing pandas or matplotlib, and touching a half-imported
+    # library from this thread would break the timeout reply and later imports.
+    _restore_isolated_library_settings()
 
 
 def _fail_cell(
@@ -1555,6 +1792,9 @@ def _run_request(
     # the init script and the timeout fallback's copy_context(), so both see the same settings.
     settings = DocSettings.from_wire(req.calc_settings)
     settings_token = set_doc_settings(settings)
+    # Drain of a previous isolated timeout restores from this snapshot; the next
+    # request must not reuse it, or a shared cell's cleanup would undo that cell.
+    _clear_isolated_library_guard()
 
     try:
         init_sid = req.init_session_id if isinstance(req.init_session_id, str) and req.init_session_id.strip() else None
@@ -1607,6 +1847,9 @@ def _run_request(
 
         # The bind can import a library for the first time, which takes seconds, so the time left is read after it.
         ns.bind(code=req.code, data=req.data, bindings=req.bindings)
+        if not req.session_id:
+            # Bind may import pandas or matplotlib; snapshot the settings the cell starts with.
+            _begin_isolated_library_guard()
         spent = _arm_alarm(executor, deadline, req.timeout_sec)
         if spent is not None:
             if req.session_id:
@@ -1626,4 +1869,9 @@ def _run_request(
             raw["namespace_created"] = created
         return raw
     finally:
+        if not req.session_id:
+            _restore_isolated_library_settings()
+            # A fallback-thread timeout still owns the snapshot until drain restores again.
+            if not RUNNER.still_running():
+                _clear_isolated_library_guard()
         reset_doc_settings(settings_token)

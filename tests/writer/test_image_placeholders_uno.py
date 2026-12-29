@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from com.sun.star.awt import Size  # type: ignore
+from com.sun.star.awt import Point, Size  # type: ignore
 from com.sun.star.style.BreakType import PAGE_BEFORE  # type: ignore
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH  # type: ignore
@@ -22,6 +22,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop, sup
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
 from plugin.writer.html_export import FLAT_ODF_FILTER, FODT_EXTENSION, _read_filter_text
+from plugin.writer.range_copy import shape_name
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -1034,3 +1035,409 @@ def test_apply_content_repeated_heading_cell_keeps_shape_uno(ctx: Any, doc: Any)
     assert cellbox_after
     assert all(shape.getShapeType() != "FrameShape" for shape in cellbox_after)
     assert table.getCellByName("A1").getString() == "Changed"
+
+
+def _clear_draw_page(doc: Any) -> None:
+    for _pass in range(5):
+        dp = doc.getDrawPage()
+        if dp.getCount() == 0:
+            break
+        for idx in range(dp.getCount() - 1, -1, -1):
+            dp.getByIndex(idx).dispose()
+
+
+def _add_at_para_object(doc: Any, para: Any, kind: str, name: str = "") -> Any:
+    text = doc.getText()
+    if kind == "frame":
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        frame.setSize(Size(3000, 1000))
+        text.insertTextContent(para.getEnd(), frame, False)
+        if name:
+            frame.setName(name)
+        frame.getText().setString("Box body")
+        return frame
+    if kind == "custom_tb":
+        shp = doc.createInstance("com.sun.star.drawing.CustomShape")
+        shp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        shp.setSize(Size(3000, 1000))
+        text.insertTextContent(para.getStart(), shp, False)
+        shp.setPosition(Point(1000, 500))
+        if name:
+            shp.setName(name)
+        shp.setPropertyValue("TextBox", True)
+        shp.getPropertyValue("TextBoxContent").getText().setString("TB body")
+        return shp
+    if kind == "custom_plain":
+        shp = doc.createInstance("com.sun.star.drawing.CustomShape")
+        shp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        shp.setSize(Size(3000, 1000))
+        text.insertTextContent(para.getStart(), shp, False)
+        shp.setPosition(Point(1000, 500))
+        if name:
+            shp.setName(name)
+        shp.setString("Callout body")
+        return shp
+    shp = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shp.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    shp.setSize(Size(2500, 800))
+    text.insertTextContent(para.getStart(), shp, False)
+    shp.setPosition(Point(1200, 600))
+    return shp
+
+
+def _anchor_para_text(obj: Any) -> str:
+    anchor = obj.getAnchor()
+    cur = anchor.getText().createTextCursorByRange(anchor.getStart())
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    return str(cur.getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_search_replace_keeps_unshown_frames_and_shapes_uno(ctx: Any, doc: Any) -> None:
+    """Partial multi-paragraph HTML and anchor search replaces keep uncarried AT_PARAGRAPH frames and shapes."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+    tctx = pinned_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    # 1. Same-count multi-paragraph HTML search replace keeps frame, CustomShape TextBox,
+    #    plain CustomShape, and unnamed RectangleShape on the paired paragraph (plus position, Undo, Redo).
+    for kind, name in (
+        ("frame", "Box1"),
+        ("custom_tb", "TB1"),
+        ("custom_plain", "Callout1"),
+        ("rect_unnamed", ""),
+    ):
+        _clear_draw_page(doc)
+        seed_styled_body(doc, five)
+        paras = body_paragraphs(doc.getText())
+        seeded = _add_at_para_object(doc, paras[2], kind, name)
+        orig_pos = None if kind == "frame" else (seeded.getPosition().X, seeded.getPosition().Y)
+
+        wrote = get_tools().execute(
+            "apply_content",
+            tctx,
+            target="search",
+            old_content="Mid1\nMid2\nMid3",
+            content="<p>New1</p><p>New2</p><p>New3</p>",
+        )
+        assert wrote.get("status") == "ok", (kind, wrote)
+        assert body_texts(doc.getText()) == ["Intro", "New1", "New2", "New3", "Tail"]
+        dp = doc.getDrawPage()
+        assert dp.getCount() == 1, (kind, dp.getCount())
+        kept = dp.getByIndex(0)
+        assert _anchor_para_text(kept) == "New2", (kind, _anchor_para_text(kept))
+        if orig_pos is not None:
+            assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos, (kind, kept.getPosition(), orig_pos)
+        if kind == "frame":
+            assert doc.getTextFrames().getByName("Box1").getText().getString() == "Box body"
+        elif kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        elif kind == "custom_plain":
+            assert kept.getString() == "Callout body"
+
+        undo_mgr.undo()
+        assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Mid2"
+
+        undo_mgr.redo()
+        assert body_texts(doc.getText()) == ["Intro", "New1", "New2", "New3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "New2"
+
+    # 2. One-axis aligned shape (horizontally centred, manually offset vertically) keeps both HoriOrient and Y.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    centred = _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_plain", "CentredCallout")
+    centred.setPropertyValue("HoriOrient", 2)
+    orig_y = centred.getPosition().Y
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="<p>New1</p><p>New2</p><p>New3</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getDrawPage().getCount() == 1
+    kept_centred = doc.getDrawPage().getByIndex(0)
+    assert _anchor_para_text(kept_centred) == "New2"
+    assert kept_centred.getPropertyValue("HoriOrient") == 2
+    assert kept_centred.getPosition().Y == orig_y, (kept_centred.getPosition().Y, orig_y)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_search_replace_anchor_inline_drift_and_edited_wrapper_uno(ctx: Any, doc: Any) -> None:
+    """Anchor, inline, partial-edge drift, and edited-wrapper partial search replaces keep frames and shapes cleanly."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+    tctx = pinned_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    # 1. Anchor range replace to fewer blocks keeps CustomShape TextBox on the first written paragraph.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_tb", "TBAnchor")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        start_anchor="Mid1",
+        end_anchor="Mid3",
+        content="<p>Only</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "Only", "Tail"]
+    assert doc.getDrawPage().getCount() == 1
+    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Only"
+
+    # 3. Inline HTML search replace across multiple paragraphs keeps the frame on the merged paragraph.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "frame", "InlineBox")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="<b>Combined</b>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "Combined", "Tail"]
+    assert doc.getTextFrames().getElementNames() == ("InlineBox",)
+    assert _anchor_para_text(doc.getTextFrames().getByName("InlineBox")) == "Combined"
+
+    # 4. Partial-edge HTML search replace re-anchors a drifted AT_PARAGRAPH CustomShape (plain and
+    #    TextBox) onto the last block, keeping its position and text across Undo, Redo, and Undo.
+    for kind, name in (("custom_plain", "EdgeCallout"), ("custom_tb", "EdgeTB")):
+        _clear_draw_page(doc)
+        seed_styled_body(doc, five)
+        seeded = _add_at_para_object(doc, body_paragraphs(doc.getText())[3], kind, name)
+        orig_pos = (seeded.getPosition().X, seeded.getPosition().Y)
+        wrote = get_tools().execute(
+            "apply_content",
+            tctx,
+            target="search",
+            old_content="id1\nMid2\nMi",
+            content="<p>ID1</p><p>NEW2</p><p>MI</p>",
+        )
+        assert wrote.get("status") == "ok", (kind, wrote)
+        assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "MId3", (kind, _anchor_para_text(kept))
+        assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos, (kind, kept.getPosition(), orig_pos)
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.undo()
+        assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "Mid3", (kind, _anchor_para_text(kept))
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.redo()
+        assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "MId3", (kind, _anchor_para_text(kept))
+        assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos, (kind, kept.getPosition(), orig_pos)
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+        undo_mgr.undo()
+        assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+        assert doc.getDrawPage().getCount() == 1
+        kept = doc.getDrawPage().getByIndex(0)
+        assert _anchor_para_text(kept) == "Mid3", (kind, _anchor_para_text(kept))
+        if kind == "custom_tb":
+            assert kept.getPropertyValue("TextBoxContent").getText().getString() == "TB body"
+
+    # 5. Partial multi-paragraph HTML search replace carrying an edited frame wrapper leaves one updated frame.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "frame", "EditBox")
+    full_read = get_tools().execute("get_content", tctx, scope="full")
+    assert full_read.get("status") == "ok", full_read
+    html = full_read["content"]
+    start_cut = html.index("<p", html.index("Intro"))
+    end_cut = html.index("Tail")
+    end_cut = html.rfind("<p", 0, end_cut)
+    mid_slice = html[start_cut:end_cut].replace("Box body", "Box EDITED").replace("Mid2", "New2")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content=mid_slice,
+    )
+    assert wrote.get("status") == "ok", wrote
+    names = doc.getTextFrames().getElementNames()
+    assert len(names) == 1, names
+    assert doc.getTextFrames().getByName(names[0]).getText().getString() == "Box EDITED"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_search_replace_drifted_shape_keeps_connector_and_z_order_uno(ctx: Any, doc: Any) -> None:
+    """Moving a drifted AT_PARAGRAPH shape via TextRange keeps glued connectors and draw-page z-order."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+    tctx = pinned_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    paras = body_paragraphs(doc.getText())
+    shape_a = _add_at_para_object(doc, paras[3], "custom_plain", "ShapeA")
+    shape_b = _add_at_para_object(doc, paras[4], "custom_plain", "ShapeB")
+    conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
+    conn.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(paras[0].getStart(), conn, False)
+    conn.setPropertyValue("StartShape", shape_a)
+    conn.setPropertyValue("EndShape", shape_b)
+
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="id1\nMid2\nMi",
+        content="<p>ID1</p><p>NEW2</p><p>MI</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "MID1", "NEW2", "MId3", "Tail"]
+    assert _anchor_para_text(shape_a) == "MId3"
+    assert uno_same(conn.getPropertyValue("StartShape"), shape_a) is True
+    assert uno_same(conn.getPropertyValue("EndShape"), shape_b) is True
+    dp = doc.getDrawPage()
+    assert dp.getCount() == 3
+    idx_a = next(i for i in range(dp.getCount()) if uno_same(dp.getByIndex(i), shape_a) is True)
+    idx_b = next(i for i in range(dp.getCount()) if uno_same(dp.getByIndex(i), shape_b) is True)
+    assert idx_a < idx_b, (idx_a, idx_b)
+
+    undo_mgr.undo()
+    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+    assert _anchor_para_text(shape_a) == "Mid3"
+    assert uno_same(conn.getPropertyValue("StartShape"), shape_a) is True
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_plain_search_shrink_and_empty_keep_frames_and_shapes_uno(ctx: Any, doc: Any) -> None:
+    """Partial plain-text search shrinks and empty deletes keep AT_PARAGRAPH frames and shapes without dragging untouched ones."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+    tctx = pinned_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+
+    # 1. Deleting middle paragraph keeps its frame on Mid1 while leaving Mid3's shape on Mid3.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    paras = body_paragraphs(doc.getText())
+    _add_at_para_object(doc, paras[2], "frame", "MidBox")
+    _add_at_para_object(doc, paras[3], "custom_plain", "StayShape")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="Mid1\nMid3",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid3", "Tail"]
+    dp = doc.getDrawPage()
+    by_name = {shape_name(dp.getByIndex(i)): _anchor_para_text(dp.getByIndex(i)) for i in range(dp.getCount())}
+    assert by_name == {"MidBox": "Mid1", "StayShape": "Mid3"}, by_name
+    undo_mgr.undo()
+    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+    dp = doc.getDrawPage()
+    by_name = {shape_name(dp.getByIndex(i)): _anchor_para_text(dp.getByIndex(i)) for i in range(dp.getCount())}
+    assert by_name == {"MidBox": "Mid2", "StayShape": "Mid3"}, by_name
+
+    # 2. Deleting leading paragraph in the match keeps its shape on Mid2.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    _add_at_para_object(doc, body_paragraphs(doc.getText())[1], "custom_tb", "LeadTB")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="Mid2\nMid3",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "Mid2", "Mid3", "Tail"]
+    assert doc.getDrawPage().getCount() == 1
+    assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Mid2"
+
+    # 3. Partial empty plain-text delete keeps the frame on the surviving paragraph.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "frame", "EmptyBox")
+    wrote = get_tools().execute(
+        "apply_content",
+        tctx,
+        target="search",
+        old_content="Mid1\nMid2\nMid3",
+        content="",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == ["Intro", "", "Tail"]
+    assert doc.getTextFrames().getElementNames() == ("EmptyBox",)
+    undo_mgr.undo()
+    assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+    assert doc.getTextFrames().getElementNames() == ("EmptyBox",)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, doc: Any) -> None:
+    """Selection writes and recorded search replaces keep AT_PARAGRAPH CustomShapes across Accept and Reject."""
+    five = [("Standard", s) for s in ("Intro", "Mid1", "Mid2", "Mid3", "Tail")]
+
+    # 1. Multi-paragraph selection write keeps CustomShape TextBox and its manual position.
+    _clear_draw_page(doc)
+    seed_styled_body(doc, five)
+    seeded = _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_tb", "SelTB")
+    orig_pos = (seeded.getPosition().X, seeded.getPosition().Y)
+    _select(doc, 1, 0, 3, len("Mid3"))
+    wrote = get_tools().execute(
+        "apply_content",
+        pinned_writer_tool_context(doc, ctx),
+        target="selection",
+        content="<p>New1</p><p>New2</p><p>New3</p>",
+    )
+    assert wrote.get("status") == "ok", wrote
+    assert doc.getDrawPage().getCount() == 1
+    kept = doc.getDrawPage().getByIndex(0)
+    assert _anchor_para_text(kept) == "New2"
+    assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos
+
+    # 2. Recorded search replace over an AT_PARAGRAPH CustomShape keeps it on Accept All and restores on Reject All.
+    for action in ("accept", "reject"):
+        _clear_draw_page(doc)
+        doc.setPropertyValue("RecordChanges", False)
+        seed_styled_body(doc, five)
+        _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_tb", "RecTB")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            wrote = get_tools().execute(
+                "apply_content",
+                pinned_writer_tool_context(doc, ctx),
+                target="search",
+                old_content="Mid1\nMid2\nMid3",
+                content="<p>New1</p><p>New2</p><p>New3</p>",
+            )
+            assert wrote.get("status") == "ok", (action, wrote)
+            if action == "accept":
+                accept_all_changes(doc, ctx)
+                assert body_texts(doc.getText()) == ["Intro", "New1", "New2", "New3", "Tail"]
+                assert doc.getDrawPage().getCount() == 1
+                assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "New2"
+            else:
+                reject_all_changes(doc, ctx)
+                assert body_texts(doc.getText()) == ["Intro", "Mid1", "Mid2", "Mid3", "Tail"]
+                assert doc.getDrawPage().getCount() == 1
+                assert _anchor_para_text(doc.getDrawPage().getByIndex(0)) == "Mid2"
+        finally:
+            doc.setPropertyValue("RecordChanges", False)

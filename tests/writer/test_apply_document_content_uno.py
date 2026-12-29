@@ -5424,7 +5424,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     text = doc.getText()
 
     # 1. full_document keeps BreakType + PageDescName + PageNumberOffset when count/style match,
-    # and rolls back when style changes or paragraph count grows.
+    # and rolls back when style changes or the count changes and no old line survives.
     seed_styled_body(doc, [("Standard", "Alpha"), ("Standard", "Bravo"), ("Standard", "Charlie")])
     paras = body_paragraphs(text)
     paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
@@ -5464,7 +5464,7 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
     assert paras[2].getPropertyValue("PageDescName") == "Landscape"
     assert paras[2].getPropertyValue("PageNumberOffset") == 5
 
-    # Growing paragraph count (3 -> 4) drops breaks -> rolls back cleanly.
+    # Count changed (3 -> 4) and no old line survives, so the rewrite is refused and rolls back.
     grow_full = tool.execute(
         tctx,
         target="full_document",

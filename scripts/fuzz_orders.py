@@ -15,16 +15,18 @@ across ``spawn`` worker processes:
    runs) until the time budget expires or Ctrl+C arrives.
 
 ``python scripts/fuzz_orders.py chat`` takes turns between every ``test_*_orders``
-scenario in the main-thread, chat, chat-mode, compaction, and chat-failure test
-files, with new seeds. One order in four runs with line switching; one in ten
-also uses ``early_jump=0.03``.
+scenario in the main-thread, chat, chat-mode (including ``voice_rec_*``),
+compaction, chat-failure, sub-agent, MCP-server, and MCP-client test files, with
+new seeds. For the scheduler-based scenarios, one order in four runs with line
+switching; one in ten also uses ``early_jump=0.03``.
 
 Failures do not stop the run. Distinct failures (grouped by scenario, exception class,
 and normalized message) are saved once under the suite folder. Compute failures are
 then shrunk for at most 60 seconds (fewer events, then fewer threads). Chat failures
-are replayed from seed, scenario, and options. A worker that dies or gets stuck
-also makes the run exit 1 and is listed under ``worker errors`` (with what it was
-running when available).
+are replayed from seed, scenario, and options. The MCP orders use real sockets,
+so a replay may need several tries, and one pass does not prove a fix. A worker
+that dies or gets stuck also makes the run exit 1 and is listed under
+``worker errors`` (with what it was running when available).
 """
 
 from __future__ import annotations
@@ -73,6 +75,9 @@ SCENARIO_CHAINS_10 = "chains of 10"
 SCENARIO_CHAINS_20 = "chains of 20"
 SCENARIO_CHAINS_50 = "chains of 50"
 SCENARIO_MAIN_THREAD = "main_thread"
+SCENARIO_SUB_AGENT = "sub_agent"
+SCENARIO_MCP_SERVER = "mcp_server"
+SCENARIO_MCP_CLIENT = "mcp_client"
 
 SCENARIOS: tuple[str, ...] = (
     SCENARIO_EVENT_PAIRS,
@@ -383,7 +388,7 @@ def order_scenarios_from_module(module: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
+def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[OrderRun, bool, float], Any]], Callable[..., Any]]:
     """Write the plugin manifest and load the chat-order test modules.
 
     Chat simulation imports the sidebar, which imports ``com.sun.star``. The
@@ -393,18 +398,47 @@ def _import_chat_order_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
     """
     _ensure_plugin_manifest()
     importlib.import_module("tests.conftest")
-    from tests.chatbot import test_chat_failure_orders, test_chat_mode_orders, test_chat_orders, test_compaction_orders
+    from tests.chatbot import (
+        test_chat_failure_orders,
+        test_chat_mode_orders,
+        test_chat_orders,
+        test_compaction_orders,
+        test_sub_agent_orders,
+    )
     from tests.framework import test_main_thread_orders
     from tests.harness.chat_sim import run_chat_order
+    from tests.mcp_client import test_mcp_client_orders
+    from tests.mcp_server import test_mcp_server_orders
 
-    return test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders, run_chat_order
+    modules = (
+        test_main_thread_orders,
+        test_chat_orders,
+        test_chat_mode_orders,
+        test_compaction_orders,
+        test_chat_failure_orders,
+        test_sub_agent_orders,
+        test_mcp_server_orders,
+        test_mcp_client_orders,
+    )
+    direct_runners: dict[str, Callable[[OrderRun, bool, float], Any]] = {
+        SCENARIO_MAIN_THREAD: lambda run, line_trace, early_jump: test_main_thread_orders.run_main_thread_order(
+            random_chooser(run.seed),
+            run,
+            line_trace=line_trace,
+            early_jump=early_jump,
+        ),
+        SCENARIO_SUB_AGENT: lambda run, _line_trace, _early_jump: test_sub_agent_orders.run_sub_agent_order(run),
+        SCENARIO_MCP_SERVER: lambda run, _line_trace, _early_jump: test_mcp_server_orders.run_server_order(run),
+        SCENARIO_MCP_CLIENT: lambda run, _line_trace, _early_jump: test_mcp_client_orders.run_client_order(run),
+    }
+    return modules, direct_runners, run_chat_order
 
 
 def chat_order_scenarios() -> tuple[str, ...]:
     """Collect chat-order scenarios from the order test files so a new one is included."""
-    test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders, _run_chat_order = _import_chat_order_modules()
+    modules, _direct_runners, _run_chat_order = _import_chat_order_modules()
     names: list[str] = []
-    for module in (test_main_thread_orders, test_chat_orders, test_chat_mode_orders, test_compaction_orders, test_chat_failure_orders):
+    for module in modules:
         names.extend(order_scenarios_from_module(module))
     return tuple(names)
 
@@ -660,7 +694,7 @@ class ComputeSuite:
 
 
 class ChatSuite:
-    """Chat and main-thread order scenarios, discovered from the test files."""
+    """Chat, main-thread, sub-agent, and MCP order scenarios, discovered from the test files."""
 
     name = "chat"
     make_target = "chat-fuzz"
@@ -715,17 +749,13 @@ class ChatSuite:
         ovr = overrides or {}
         early_jump = float(mode_config.get("early_jump", 0.0) or 0.0)
         captured: list[OrderRun] = []
-        test_main_thread_orders, _chat_orders, _chat_mode_orders, _compaction_orders, _failure_orders, run_chat_order = _import_chat_order_modules()
+        _modules, direct_runners, run_chat_order = _import_chat_order_modules()
 
         def _run_scenario(run: OrderRun) -> None:
             captured.append(run)
-            if scenario == SCENARIO_MAIN_THREAD:
-                test_main_thread_orders.run_main_thread_order(
-                    random_chooser(run.seed),
-                    run,
-                    line_trace=use_line_trace,
-                    early_jump=early_jump,
-                )
+            direct = direct_runners.get(scenario)
+            if direct is not None:
+                direct(run, use_line_trace, early_jump)
             else:
                 run_chat_order(run, scenario, line_trace=use_line_trace, early_jump=early_jump)
 

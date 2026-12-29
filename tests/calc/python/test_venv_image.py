@@ -13,6 +13,7 @@ import pytest
 import uno  # noqa: F401
 from com.sun.star.awt import Point, Size
 
+from plugin.calc.python.formula_locator_cache import FormulaOrigin
 from plugin.calc.python.image_egress import (
     _DRAW_GRAPHIC_SERVICE,
     _IMAGE_ANNOTATION_PREFIX,
@@ -30,6 +31,8 @@ from plugin.calc.python.image_egress import (
     _read_image_bytes,
     _shape_anchor_matches_cell,
     insert_image_result_on_sheet,
+    refresh_formula_images,
+    set_image_cell_annotation,
 )
 from plugin.tests.testing_utils import CalcCellStub
 from plugin.calc.python.venv import RunVenvPythonScript
@@ -319,28 +322,25 @@ def test_insert_image_result_on_sheet_uses_passed_doc_not_front_window():
     front = MagicMock(name="front")
     target = MagicMock(name="target")
     sheet = MagicMock()
-    cell = MagicMock()
+    cell = CalcCellStub(col=0, row=0)
     draw_page = MagicMock()
     sheet.DrawPage = draw_page
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
     target.getCurrentController.return_value = MagicMock(getActiveSheet=MagicMock(return_value=None))
     with (
         patch("plugin.scripting.document_scripts.get_calc_document_from_ctx", return_value=front),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ) as locate,
         patch("plugin.calc.python.image_egress.write_image_payload_to_temp", return_value="/tmp/chart.svg"),
         patch("uno.systemPathToFileUrl", return_value="file:///tmp/chart.svg"),
         patch("plugin.calc.python.image_egress.get_cell_geometry", return_value=(MagicMock(), MagicMock(Width=5000, Height=4000))),
     ):
         target.createInstance.return_value = MagicMock()
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target)
-    locate.assert_called()
-    assert locate.call_args[0][0] is target
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=target)
+    sheet.DrawPage.add.assert_called()
+    front.getCurrentController.assert_not_called()
 
 
-def test_insert_image_result_on_sheet_aborts_when_formula_location_fails_for_code():
-    """When code is supplied and formula cell location fails, image egress aborts without inserting on active sheet."""
+def test_refresh_formula_images_aborts_when_origin_is_missing():
+    """When the formula cell cannot be located, image egress aborts without inserting on the active sheet."""
     doc = MagicMock()
     ctrl = MagicMock()
     active_sheet = MagicMock()
@@ -349,16 +349,13 @@ def test_insert_image_result_on_sheet_aborts_when_formula_location_fails_for_cod
     ctrl.getActiveSheet.return_value = active_sheet
     doc.getCurrentController.return_value = ctrl
 
-    code = "import matplotlib.pyplot as plt; plt.plot([1, 2, 3])"
-
     with (
-        patch("plugin.calc.python.image_egress.locate_formula_cell_in_doc", return_value=None),
         patch("plugin.calc.python.image_egress.write_image_payload_to_temp") as mock_write,
-        pytest.raises(ImageEgressError, match="could not locate formula cell"),
     ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code=code, doc=doc)
+        err = refresh_formula_images(doc, None, [_IMAGE_PAYLOAD])
 
-    # Must abort before writing temp file or adding shape to active sheet's DrawPage
+    assert err is not None
+    assert "could not locate formula cell" in str(err)
     mock_write.assert_not_called()
     draw_page.add.assert_not_called()
 
@@ -489,6 +486,15 @@ class _DrawPage:
             self.shapes.remove(shape)
 
 
+def _origin_for(sheet: Any, cell: Any) -> FormulaOrigin | None:
+    if cell is None:
+        return None
+    name = sheet.getName() if sheet is not None and hasattr(sheet, "getName") else "Sheet1"
+    if not isinstance(name, str):
+        name = "Sheet1"
+    return FormulaOrigin(sheet, cell, name, cell._row, cell._col)
+
+
 @contextmanager
 def _sheet_insert_ctx(
     sheet: Any = None,
@@ -497,15 +503,8 @@ def _sheet_insert_ctx(
     temp_path: str | list[str] = "/tmp/chart.svg",
     geometry: tuple[Any, Any] | Exception | None = None,
 ):
-    """Patch temp-file/UNO URL egress, optional cell location, and optional geometry (reuse skips geometry)."""
+    """Patch temp-file/UNO URL egress and optional geometry (reuse skips geometry). Yields the formula origin."""
     with ExitStack() as stack:
-        if cell is not None:
-            stack.enter_context(
-                patch(
-                    "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-                    return_value=(sheet, cell, (cell._row, cell._col)),
-                )
-            )
         if isinstance(temp_path, list):
             stack.enter_context(
                 patch("plugin.calc.python.image_egress.write_image_payload_to_temp", side_effect=temp_path)
@@ -519,7 +518,7 @@ def _sheet_insert_ctx(
         if geometry is not None:
             geom_kw = {"side_effect": geometry} if isinstance(geometry, Exception) else {"return_value": geometry}
             stack.enter_context(patch("plugin.calc.python.image_egress.get_cell_geometry", **geom_kw))
-        yield
+        yield _origin_for(sheet, cell)
 
 
 def _insert_at_cell(
@@ -533,11 +532,11 @@ def _insert_at_cell(
     sheet = MagicMock()
     sheet.DrawPage = page
     target.getCurrentController.return_value = None
-    with _sheet_insert_ctx(sheet, cell, geometry=(MagicMock(), MagicMock(Width=5000, Height=4000))):
+    with _sheet_insert_ctx(sheet, cell, geometry=(MagicMock(), MagicMock(Width=5000, Height=4000))) as origin:
         target.createInstance.return_value = MagicMock()
         insert_image_result_on_sheet(
             _IMAGE_PAYLOAD,
-            code="plt.show()",
+            origin=origin,
             doc=target,
             image_index=image_index,
             image_count=image_count,
@@ -603,9 +602,9 @@ def test_two_plots_in_single_call_create_distinct_shapes():
         cell,
         temp_path=["/tmp/chart0.svg", "/tmp/chart1.svg"],
         geometry=(MagicMock(X=1000, Y=2000), MagicMock(Width=5000, Height=4000)),
-    ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0)
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=1)
+    ) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=target, image_index=0)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=target, image_index=1)
 
     assert len(page.shapes) == 2
     assert shape0.props["GraphicURL"] == "file:///tmp/chart0.svg"
@@ -668,9 +667,9 @@ def test_failed_insert_sweeps_extra_slots_while_preserving_slot0():
 
     slot0.setPropertyValue = _set_fail
 
-    with _sheet_insert_ctx(sheet, cell), pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
+    with _sheet_insert_ctx(sheet, cell) as origin, pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
         # Revert target: ImageEgressError from _refresh_existing_plot, then the finally sweep.
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0, image_count=1)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=target, image_index=0, image_count=1)
 
     assert slot0 in page.shapes
     assert slot0.getPropertyValue("Graphic") is not None
@@ -756,8 +755,8 @@ def test_image_aspect_preserved(payload: dict[str, Any], temp_path: str):
         cell,
         temp_path=temp_path,
         geometry=(MagicMock(), MagicMock(Width=5000, Height=4000)),
-    ):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=target, image_index=0)
+    ) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=target, image_index=0)
 
     assert shape.props.get("Size") == Size(10000, 5000)
 
@@ -815,10 +814,11 @@ def test_anchor_failure_removes_new_shape_and_raises():
 
 
 def test_off_main_failure_annotates_and_does_not_raise():
-    """When off-main with notify_cell=True, an ImageEgressError sets an annotation and does not raise."""
+    """A failed refresh_formula_images result is written as a cell note and does not raise."""
     doc = MagicMock()
     sheet = MagicMock()
     cell = CalcCellStub(col=0, row=0)
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
     ann = MagicMock()
     ann_text = []
     ann.setString.side_effect = lambda t: ann_text.append(t)
@@ -830,23 +830,13 @@ def test_off_main_failure_annotates_and_does_not_raise():
     annotations.insertNew.side_effect = lambda addr, text: inserted_annotations.append(text)
     sheet.getAnnotations.return_value = annotations
 
-    posted_calls = []
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: posted_calls.append(fn)),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch(
-            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
-            side_effect=ImageEgressError("test egress failure"),
-        ),
+    with patch(
+        "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
+        side_effect=ImageEgressError("test egress failure"),
     ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+        failed = refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD])
+        assert failed is not None
+        set_image_cell_annotation(doc, origin, str(failed))
 
     assert any("WriterAgent image: test egress failure" in t for t in inserted_annotations + ann_text)
 
@@ -885,52 +875,22 @@ def test_off_main_later_success_keeps_earlier_failure_note():
             note["text"] = ""
 
     sheet.getAnnotations.return_value = _Annotations()
-    posted_calls = []
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
 
-    def _post(fn) -> None:
-        posted_calls.append(fn)
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch(
-            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
-            side_effect=[ImageEgressError("bad image"), None],
-        ),
+    with patch(
+        "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
+        side_effect=[ImageEgressError("bad image"), None],
     ):
-        insert_image_result_on_sheet(
-            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
-        )
-        insert_image_result_on_sheet(
-            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=1, image_count=2, notify_cell=True
-        )
-        assert len(posted_calls) == 2
-        posted_calls[0]()
-        posted_calls[1]()
+        failed = refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD, _IMAGE_PAYLOAD])
+        assert failed is not None
+        set_image_cell_annotation(doc, origin, str(failed))
 
-    # Revert target: the clear after every successful slot. Slot 1 would erase this note.
+    # Revert target: refresh_formula_images removes the old note first, then keeps the first failure.
     assert note["text"].startswith("WriterAgent image: ")
     assert "bad image" in note["text"]
 
-    posted_calls.clear()
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"),
-    ):
-        insert_image_result_on_sheet(
-            _IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=2, notify_cell=True
-        )
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+    with patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"):
+        assert refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD, _IMAGE_PAYLOAD]) is None
 
     assert note["text"] == ""
 
@@ -961,10 +921,10 @@ def test_reused_shape_load_failure_raises(mode: str):
 
     plot.setPropertyValue = _set_fail
 
-    with _sheet_insert_ctx(sheet, cell), pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
+    with _sheet_insert_ctx(sheet, cell) as origin, pytest.raises(ImageEgressError, match="could not load image into graphic shape"):
         # Revert target: ImageEgressError from _refresh_existing_plot. An empty shape is
         # removed; a setter that clears Graphic is undone with the saved picture.
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=target, image_index=0)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=target, image_index=0)
 
     if mode == "empty_removed":
         assert plot not in page.shapes
@@ -986,37 +946,17 @@ def test_off_main_failure_does_not_replace_user_annotation():
 
     annotations = MagicMock()
     sheet.getAnnotations.return_value = annotations
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
 
-    posted_calls = []
+    set_image_cell_annotation(doc, origin, "test egress failure")
+    ann.setString.assert_not_called()
+    annotations.insertNew.assert_not_called()
 
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: posted_calls.append(fn)),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch(
-            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
-            side_effect=ImageEgressError("test egress failure"),
-        ),
-    ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
-
-        ann.setString.assert_not_called()
-        annotations.insertNew.assert_not_called()
-
-        # Second case with whitespace comment
-        ann.getString.return_value = " "
-        posted_calls.clear()
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
-
-        ann.setString.assert_not_called()
-        annotations.insertNew.assert_not_called()
+    # Second case with whitespace comment
+    ann.getString.return_value = " "
+    set_image_cell_annotation(doc, origin, "test egress failure")
+    ann.setString.assert_not_called()
+    annotations.insertNew.assert_not_called()
 
 
 def test_off_main_failure_updates_existing_writeragent_annotation():
@@ -1030,24 +970,9 @@ def test_off_main_failure_updates_existing_writeragent_annotation():
 
     annotations = MagicMock()
     sheet.getAnnotations.return_value = annotations
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
 
-    posted_calls = []
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: posted_calls.append(fn)),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch(
-            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
-            side_effect=ImageEgressError("new error text"),
-        ),
-    ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+    set_image_cell_annotation(doc, origin, "new error text")
 
     ann.setString.assert_called_once()
     called_text = ann.setString.call_args[0][0]
@@ -1068,24 +993,9 @@ def test_off_main_annotation_requires_cell_address():
 
     annotations = MagicMock()
     sheet.getAnnotations.return_value = annotations
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
 
-    posted_calls = []
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: posted_calls.append(fn)),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
-        patch(
-            "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
-            side_effect=ImageEgressError("test egress failure"),
-        ),
-    ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+    set_image_cell_annotation(doc, origin, "test egress failure")
 
     annotations.insertNew.assert_not_called()
 
@@ -1101,21 +1011,10 @@ def test_off_main_success_clears_only_writeragent_annotation():
 
     annotations = MagicMock()
     sheet.getAnnotations.return_value = annotations
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 5, 2)
 
-    posted_calls = []
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn: posted_calls.append(fn)),
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (5, 2)),
-        ),
-        patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"),
-    ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+    with patch("plugin.calc.python.image_egress._insert_image_result_on_sheet_impl"):
+        assert refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD]) is None
 
         annotations.removeByIndex.assert_not_called()
         ann.setString.assert_not_called()
@@ -1127,10 +1026,7 @@ def test_off_main_success_clears_only_writeragent_annotation():
         annotations.getCount.return_value = 1
         annotations.getByIndex.return_value = item
 
-        posted_calls.clear()
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
-        assert len(posted_calls) == 1
-        posted_calls[0]()
+        assert refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD]) is None
 
         annotations.removeByIndex.assert_called_once_with(0)
 
@@ -1145,18 +1041,16 @@ def test_main_thread_failure_raises_without_annotation():
     annotations = MagicMock()
     sheet.getAnnotations.return_value = annotations
 
+    origin = FormulaOrigin(sheet, cell, "Sheet1", 0, 0)
     with (
-        patch(
-            "plugin.calc.python.image_egress.locate_formula_cell_in_doc",
-            return_value=(sheet, cell, (0, 0)),
-        ),
         patch(
             "plugin.calc.python.image_egress._insert_image_result_on_sheet_impl",
             side_effect=ImageEgressError("boom"),
         ),
-        pytest.raises(ImageEgressError, match="boom"),
     ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, notify_cell=True)
+        failed = refresh_formula_images(doc, origin, [_IMAGE_PAYLOAD])
+        assert failed is not None
+        assert "boom" in str(failed)
 
     ann.setString.assert_not_called()
     annotations.insertNew.assert_not_called()
@@ -1341,9 +1235,9 @@ def test_mixed_aspect_slots_chain_edges():
     payload0 = _make_png_payload(100, 50)
     payload1 = _make_png_payload(50, 100)
 
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p0.png", "/tmp/p1.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0)
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p0.png", "/tmp/p1.png"], geometry=(cell_pos, cell_size)) as origin:
+        insert_image_result_on_sheet(payload0, origin=origin, doc=doc, image_index=0)
+        insert_image_result_on_sheet(payload1, origin=origin, doc=doc, image_index=1)
 
     assert len(created_shapes) == 2
     slot0, slot1 = created_shapes
@@ -1376,9 +1270,9 @@ def test_missing_earlier_slot_chains_from_last_existing():
     payload1 = _make_png_payload(100, 50)
     payload2 = _make_png_payload(50, 100)
 
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p1.png", "/tmp/p2.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
-        insert_image_result_on_sheet(payload2, code="plt.show()", doc=doc, image_index=2)
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/p1.png", "/tmp/p2.png"], geometry=(cell_pos, cell_size)) as origin:
+        insert_image_result_on_sheet(payload1, origin=origin, doc=doc, image_index=1)
+        insert_image_result_on_sheet(payload2, origin=origin, doc=doc, image_index=2)
 
     assert len(created_shapes) == 2
     slot1, slot2 = created_shapes
@@ -1420,8 +1314,8 @@ def test_zero_width_cell_keeps_slot0_at_cell_origin():
 
     cell_pos = Point(1000, 2000)
     cell_size = Size(0, 1000)
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/zw.png", geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(_make_png_payload(100, 50), code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/zw.png", geometry=(cell_pos, cell_size)) as origin:
+        insert_image_result_on_sheet(_make_png_payload(100, 50), origin=origin, doc=doc, image_index=0)
 
     assert len(created_shapes) == 1
     assert created_shapes[0].getPosition() == Point(1000, 2000)
@@ -1450,9 +1344,9 @@ def test_large_merge_slot0_fills_and_slot1_chains_at_aspect():
     payload0 = _make_png_payload(100, 50)
     payload1 = _make_png_payload(100, 50)
 
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/m0.png", "/tmp/m1.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0)
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/m0.png", "/tmp/m1.png"], geometry=(cell_pos, cell_size)) as origin:
+        insert_image_result_on_sheet(payload0, origin=origin, doc=doc, image_index=0)
+        insert_image_result_on_sheet(payload1, origin=origin, doc=doc, image_index=1)
 
     assert len(created_shapes) == 2
     slot0, slot1 = created_shapes
@@ -1487,9 +1381,9 @@ def test_rtl_sheet_slots_layout_right_to_left():
     payload0 = _make_png_payload(100, 60)
     payload1 = _make_png_payload(50, 100)
 
-    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/r0.png", "/tmp/r1.png"], geometry=(cell_pos, cell_size)):
-        insert_image_result_on_sheet(payload0, code="plt.show()", doc=doc, image_index=0)
-        insert_image_result_on_sheet(payload1, code="plt.show()", doc=doc, image_index=1)
+    with _sheet_insert_ctx(sheet, cell, temp_path=["/tmp/r0.png", "/tmp/r1.png"], geometry=(cell_pos, cell_size)) as origin:
+        insert_image_result_on_sheet(payload0, origin=origin, doc=doc, image_index=0)
+        insert_image_result_on_sheet(payload1, origin=origin, doc=doc, image_index=1)
 
     assert len(created_shapes) == 2
     slot0, slot1 = created_shapes
@@ -1511,8 +1405,8 @@ def test_existing_slot_matching_byte_tag_skips_graphic_and_layout():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/match.png", geometry=(Point(1000, 2000), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/match.png", geometry=(Point(1000, 2000), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: early match return on matching byte tag
     assert slot0.getPropertyValue("GraphicURL") is None
@@ -1533,8 +1427,8 @@ def test_existing_non_fill_slot_same_aspect_keeps_rectangle():
     doc.getCurrentController.return_value = None
 
     payload = _make_png_payload(200, 100)
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/same_aspect.png", geometry=(Point(1000, 2000), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/same_aspect.png", geometry=(Point(1000, 2000), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     assert slot0.getPropertyValue("GraphicURL") == "file:///tmp/same_aspect.png"
     # Revert target: update path not snapping existing slots back to cell origin
@@ -1560,8 +1454,8 @@ def test_existing_non_fill_slot_aspect_ratio_change_and_threshold():
 
     # Ratio change: 10000x5000 (2:1) to 50x100 (1:2). Long side max(10000, 5000) = 10000.
     payload = _make_png_payload(50, 100)
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect.png", geometry=(Point(1000, 2000), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect.png", geometry=(Point(1000, 2000), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: _aspect_size(..., long_side=max(old_w, old_h)) on update path
     assert slot0.getPosition() == Point(500, 600)
@@ -1571,8 +1465,8 @@ def test_existing_non_fill_slot_aspect_ratio_change_and_threshold():
     slot0.setSize(Size(8000, 4000))
     slot0.setPropertyValue("Graphic", _graphic(10000, 5000))
     _set_tag(slot0, None)
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect2.png", geometry=(Point(1000, 2000), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect2.png", geometry=(Point(1000, 2000), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     assert slot0.getSize() == Size(4000, 8000)
 
@@ -1581,8 +1475,8 @@ def test_existing_non_fill_slot_aspect_ratio_change_and_threshold():
     slot0.setSize(Size(8000, 5000))
     slot0.setPropertyValue("Graphic", _graphic(10000, 5000))
     _set_tag(slot0, None)
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect3.png", geometry=(Point(1000, 2000), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/change_aspect3.png", geometry=(Point(1000, 2000), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     assert slot0.getSize() == Size(8000, 5000)
 
@@ -1614,11 +1508,11 @@ def test_new_shape_graphic_url_failure_removes_shape_and_raises(silent: bool):
     doc.createInstance.return_value = shape
 
     with (
-        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/fail.png", geometry=(Point(0, 0), Size(3000, 1000))),
+        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/fail.png", geometry=(Point(0, 0), Size(3000, 1000))) as origin,
         pytest.raises(ImageEgressError, match="could not load image into graphic shape"),
     ):
         # Revert target: remove the new shape and raise in _place_new_plot when the load fails.
-        insert_image_result_on_sheet(_make_png_payload(50, 100), code="plt.show()", doc=doc, image_index=0)
+        insert_image_result_on_sheet(_make_png_payload(50, 100), origin=origin, doc=doc, image_index=0)
 
     assert shape not in page.shapes
     annotations.insertNew.assert_not_called()
@@ -1636,8 +1530,8 @@ def test_new_shape_hides_when_formula_row_or_col_hidden():
     shape_row = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
     doc_row.createInstance.return_value = shape_row
 
-    with _sheet_insert_ctx(sheet_row, cell, temp_path="/tmp/vis1.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc_row, image_index=0)
+    with _sheet_insert_ctx(sheet_row, cell, temp_path="/tmp/vis1.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc_row, image_index=0)
 
     # Revert target: Visible assignment when _formula_axis_hidden is true
     assert shape_row.getPropertyValue("Visible") is False
@@ -1650,8 +1544,8 @@ def test_new_shape_hides_when_formula_row_or_col_hidden():
     shape_col = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
     doc_col.createInstance.return_value = shape_col
 
-    with _sheet_insert_ctx(sheet_col, cell, temp_path="/tmp/vis2.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc_col, image_index=0)
+    with _sheet_insert_ctx(sheet_col, cell, temp_path="/tmp/vis2.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc_col, image_index=0)
 
     assert shape_col.getPropertyValue("Visible") is False
 
@@ -1663,8 +1557,8 @@ def test_new_shape_hides_when_formula_row_or_col_hidden():
     shape_vis = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", cell)
     doc_vis.createInstance.return_value = shape_vis
 
-    with _sheet_insert_ctx(sheet_vis, cell, temp_path="/tmp/vis3.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc_vis, image_index=0)
+    with _sheet_insert_ctx(sheet_vis, cell, temp_path="/tmp/vis3.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc_vis, image_index=0)
 
     assert shape_vis.getPropertyValue("Visible") is True
 
@@ -1679,8 +1573,8 @@ def test_reused_shape_preserves_visibility_across_recalc():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/vis4.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/vis4.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_index=0)
 
     # Revert target: Visible must not be overwritten on existing shapes during recalc
     assert shape.getPropertyValue("Visible") is False
@@ -1727,8 +1621,8 @@ def test_reanchored_slot_is_reused_via_owner_tag():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/reanchored.svg"):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=1)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/reanchored.svg") as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_index=1)
 
     # slot1 was reused rather than creating a new shape
     doc.createInstance.assert_not_called()
@@ -1748,8 +1642,8 @@ def test_reanchored_slot_is_swept_via_owner_tag():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/sweep.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0, image_count=1)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/sweep.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_index=0, image_count=1)
 
     assert slot0 in page.shapes
     assert slot1 not in page.shapes
@@ -1769,8 +1663,8 @@ def test_other_formulas_plot_anchored_at_formula_cell_not_matched():
     new_shape = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", formula_cell)
     doc.createInstance.return_value = new_shape
 
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/new.svg", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/new.svg", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_index=0)
 
     # Revert target: the tag deciding ownership in _shape_matches_target_cell. A new shape is
     # created for formula_cell rather than taking the other formula's plot.
@@ -1790,8 +1684,8 @@ def test_untagged_anchored_plot_is_reused_and_tagged():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/match.png"):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/match.png") as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: anchor fallback for untagged shapes and _record_plot_tag after the reload
     doc.createInstance.assert_not_called()
@@ -1836,10 +1730,10 @@ def test_new_shape_load_failure_chains_graphic_exception():
     doc.createInstance.return_value = shape
 
     with (
-        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/test.png", geometry=RuntimeError("geom boom")),
+        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/test.png", geometry=RuntimeError("geom boom")) as origin,
         pytest.raises(ImageEgressError, match="could not load image into graphic shape") as exc_info,
     ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_index=0)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_index=0)
 
     # Revert target: raise ImageEgressError from the GraphicURL exception before positioning.
     assert exc_info.value.__cause__ is graphic_error
@@ -1889,12 +1783,12 @@ def test_slot0_failure_still_sweeps_extra_slots(code):
 
     with (
         # Slot 0 fails while it is being anchored.
-        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/test.png", geometry=RuntimeError("geom boom")),
+        _sheet_insert_ctx(sheet, cell, temp_path="/tmp/test.png", geometry=RuntimeError("geom boom")) as origin,
         patch("plugin.calc.python.image_egress.selection_top_left_cell", return_value=cell),
         pytest.raises(ImageEgressError),
     ):
         insert_image_result_on_sheet(
-            _IMAGE_PAYLOAD, code=code, doc=doc, image_index=0, image_count=1
+            _IMAGE_PAYLOAD, origin=origin if code else None, doc=doc, image_index=0, image_count=1
         )
 
     # Revert target: _drop_extra_plot_slots running in finally block of _insert_image_result_on_sheet_impl
@@ -1926,8 +1820,8 @@ def test_reused_shape_skips_tag_write_when_tag_unchanged():
 
     shape.setPropertyValue = _track_set_prop
 
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/match.png"):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/match.png") as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: digest match early return in _refresh_existing_plot
     assert [c for c in set_calls if c[0] in ("UserDefinedAttributes", "GraphicURL")] == []
@@ -1963,10 +1857,10 @@ def test_three_reanchored_slots_chain_reuse_and_sweep():
     payloads = [_make_png_payload(200, 100), _make_png_payload(100, 50), _make_png_payload(300, 150)]
 
     def _run(count: int) -> None:
-        with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/re.png", geometry=(Point(3000, 2000), Size(3000, 1000))):
+        with _sheet_insert_ctx(sheet, cell, temp_path="/tmp/re.png", geometry=(Point(3000, 2000), Size(3000, 1000))) as origin:
             for i in range(count):
                 insert_image_result_on_sheet(
-                    payloads[i], code="plt.show()", doc=doc, image_index=i, image_count=count
+                    payloads[i], origin=origin, doc=doc, image_index=i, image_count=count
                 )
 
     _run(3)
@@ -2005,8 +1899,8 @@ def test_existing_slot_user_stretch_kept_when_aspect_unchanged():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/stretch.png"):
-        insert_image_result_on_sheet(_make_png_payload(400, 200), code="plt.show()", doc=doc)
+    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/stretch.png") as origin:
+        insert_image_result_on_sheet(_make_png_payload(400, 200), origin=origin, doc=doc)
 
     assert slot0.getPropertyValue("GraphicURL") == "file:///tmp/stretch.png"
     # _refresh_existing_plot compares the new bytes with the old graphic's aspect, not the box's.
@@ -2025,8 +1919,8 @@ def test_rtl_existing_slot_aspect_change_keeps_top_right():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(_SheetStub(page, table_layout=1), cell, temp_path="/tmp/rtl.png"):
-        insert_image_result_on_sheet(_make_png_payload(50, 100), code="plt.show()", doc=doc)
+    with _sheet_insert_ctx(_SheetStub(page, table_layout=1), cell, temp_path="/tmp/rtl.png") as origin:
+        insert_image_result_on_sheet(_make_png_payload(50, 100), origin=origin, doc=doc)
 
     # Revert target: the RTL setPosition in _refresh_existing_plot. The right edge stays at 0.
     assert slot0.getSize() == Size(5000, 10000)
@@ -2043,8 +1937,8 @@ def test_duplicate_shape_for_taken_slot_is_swept():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/dup.svg"):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_count=1)
+    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/dup.svg") as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_count=1)
 
     # Revert target: the `slot_idx in taken` check in _drop_extra_plot_slots
     assert page.shapes == [first]
@@ -2061,8 +1955,8 @@ def test_xlsx_name_tagged_duplicate_slot_is_swept():
     doc = MagicMock(name="doc")
     doc.getCurrentController.return_value = None
 
-    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/dup-xlsx.svg"):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code="plt.show()", doc=doc, image_count=1)
+    with _sheet_insert_ctx(_SheetStub(page), cell, temp_path="/tmp/dup-xlsx.svg") as origin:
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin, doc=doc, image_count=1)
 
     assert page.shapes == [first]
 
@@ -2086,8 +1980,8 @@ def test_plot_moved_with_formula_is_reused_and_retagged():
 
     shape.setPropertyValue = _track
     formula_cell = CalcCellStub(col=2, row=4)
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/moved.png"):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/moved.png") as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: _moved_owner matching target cell in _shape_matches_target_cell
     doc.createInstance.assert_not_called()
@@ -2106,8 +2000,8 @@ def test_dragged_plot_stays_with_formula():
     doc.getCurrentController.return_value = None
 
     formula_cell = CalcCellStub(col=2, row=3)
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/drag.png"):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/drag.png") as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     doc.createInstance.assert_not_called()
     assert _get_tag(shape) == _plot_tag(payload["data"], col=2, row=3, anchor=(9, 12))
@@ -2129,8 +2023,8 @@ def test_moved_plot_of_another_formula_is_not_taken():
     doc.createInstance.return_value = _AnchoredShape(_DRAW_GRAPHIC_SERVICE, "", CalcCellStub(col=2, row=3))
 
     formula_cell = CalcCellStub(col=2, row=3)
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/other.png", geometry=(Point(0, 0), Size(3000, 1000))):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0, image_count=1)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/other.png", geometry=(Point(0, 0), Size(3000, 1000))) as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0, image_count=1)
 
     # Revert target: _holds_py_formula check in _shape_matches_target_cell
     assert other_plot in page.shapes
@@ -2157,8 +2051,8 @@ def test_same_image_adds_anchor_to_old_tag():
 
     shape.setPropertyValue = _track
     formula_cell = CalcCellStub(col=1, row=2)
-    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/oldtag.png"):
-        insert_image_result_on_sheet(payload, code="plt.show()", doc=doc, image_index=0)
+    with _sheet_insert_ctx(sheet, formula_cell, temp_path="/tmp/oldtag.png") as origin:
+        insert_image_result_on_sheet(payload, origin=origin, doc=doc, image_index=0)
 
     # Revert target: _record_plot_tag in _refresh_existing_plot's same-digest branch
     assert [c for c in set_calls if c[0] == "GraphicURL"] == []
@@ -2391,10 +2285,10 @@ def test_insert_image_result_uses_single_undo_lock(code):
     doc.getUndoManager.return_value = um
 
     with (
-        _sheet_insert_ctx(sheet, cell, geometry=(Point(0, 0), Size(2000, 500))),
+        _sheet_insert_ctx(sheet, cell, geometry=(Point(0, 0), Size(2000, 500))) as origin,
         patch("plugin.calc.python.image_egress.selection_top_left_cell", return_value=cell),
     ):
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code=code, doc=doc, image_index=0, image_count=1)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin if code else None, doc=doc, image_index=0, image_count=1)
         expected_place = (
             ["lock", "unlock", "enterHiddenUndoContext", "addUndoAction", "leaveUndoContext"]
             if code
@@ -2404,7 +2298,7 @@ def test_insert_image_result_uses_single_undo_lock(code):
         assert len(page.added) == 1
 
         events.clear()
-        insert_image_result_on_sheet(_IMAGE_PAYLOAD, code=code, doc=doc, image_index=0, image_count=1)
+        insert_image_result_on_sheet(_IMAGE_PAYLOAD, origin=origin if code else None, doc=doc, image_index=0, image_count=1)
         assert len(page.added) == 1
         assert events == ["lock", "unlock"]
 

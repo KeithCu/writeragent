@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from plugin.chatbot.panel_resize import set_pos_size_if_changed
 from plugin.chatbot.send_state import ButtonAction
@@ -44,7 +44,7 @@ def relabel_button(ctrl: Any, label: str, mnemonics: dict[str, str]) -> None:
 
 
 class PanelEventsController:
-    """Events controller for MCP, HTTP server events, and inline web search approval."""
+    """Events controller for MCP, HTTP server events, and inline approval cards."""
 
     _panel: Any
     _last_mcp_trouble: str
@@ -93,8 +93,18 @@ class PanelEventsController:
             self._on_mcp_trouble()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
 
-    def begin_inline_web_approval(self, query: str, event: Any) -> None:
-        """Replace Send/Stop/Clear with Accept/Change/Reject (all enabled). Unblock ``event`` when user chooses.
+    def begin_inline_web_approval(
+        self,
+        query: str,
+        event: Any,
+        *,
+        allow_change: bool = True,
+        on_done: Callable[[bool], None] | None = None,
+    ) -> None:
+        """Replace Send/Clear (and Stop when *allow_change*) with Accept/Reject (and Change).
+
+        Unblocks ``event`` when the user chooses; when *on_done* is given,
+        calls ``on_done(approved)`` after restoring the panel.
 
         Approval mode only mutates UNO control labels/enabled flags here and restores them from
         ``_approval_ui_backup`` in ``finish_inline_web_approval``. It does **not** update
@@ -111,7 +121,8 @@ class PanelEventsController:
             log.warning("begin_inline_web_approval: superseding pending approval")
             self.finish_inline_web_approval(False)
         self._panel._approval_event = event
-        # Every inline approval card (MCP and web research) passes through begin/finish here.
+        self._panel._approval_on_done = on_done
+        # Every inline approval card (ACP and web research) passes through begin/finish here.
         set_waiting_for_user(True)
         self._panel._approval_query_for_engine = query
         controls: dict[str, tuple[str, bool]] = {}
@@ -125,16 +136,20 @@ class PanelEventsController:
         }
         self._panel._approval_ui_backup = backup
         self._panel._button_action = ButtonAction.ACCEPT
-        self._panel._stop_button_action = ButtonAction.CHANGE
+        if allow_change:
+            self._panel._stop_button_action = ButtonAction.CHANGE
         self._panel._clear_button_action = ButtonAction.REJECT
+
+        buttons: list[tuple[str, Any, str]] = [
+            ("send", self._panel.send_control, _("Accept")),
+            ("clear", self._panel.clear_control, _("Reject")),
+        ]
+        if allow_change:
+            buttons.append(("stop", self._panel.stop_control, _("Change")))
 
         cache = self._panel._mnemonic_cache()
         with suppress_disposed("begin_inline_web_approval", logger=log):
-            for key, ctrl, label in (
-                ("send", self._panel.send_control, _("Accept")),
-                ("stop", self._panel.stop_control, _("Change")),
-                ("clear", self._panel.clear_control, _("Reject")),
-            ):
+            for key, ctrl, label in buttons:
                 m = ctrl.getModel() if ctrl else None
                 if not m:
                     continue
@@ -146,9 +161,8 @@ class PanelEventsController:
                 # A stall label describes the time before the card; restoring it would show a stall that is over.
                 backup["status_text"] = "" if is_hung_status(status_text) else status_text
 
-        # Approval is inline (Accept / Change / Reject); search preview is already in the transcript.
         self._panel._set_status(_("Waiting for approval…"))
-        log.info("Inline web approval: waiting for Accept, Change, or Reject")
+        log.info("Inline approval: waiting for %s", "Accept, Change, or Reject" if allow_change else "Accept or Reject")
 
     def open_web_search_change_dialog(self) -> None:
         """Open edit dialog for the pending web_search query; OK continues with optional override."""
@@ -162,10 +176,14 @@ class PanelEventsController:
         self.finish_inline_web_approval(True, query_override=text)
 
     def finish_inline_web_approval(self, approved: bool, query_override: str | None = None) -> None:
+        from plugin.framework.i18n import _
+
         ev = self._panel._approval_event
         if ev is None:
             return
+        on_done = self._panel._approval_on_done
         self._panel._approval_event = None
+        self._panel._approval_on_done = None
         set_waiting_for_user(False)
         self._panel._approval_query_for_engine = None
         b = self._panel._approval_ui_backup
@@ -190,13 +208,15 @@ class PanelEventsController:
                     label, enabled = controls[key]
                     relabel_button(ctrl, label, cache)
                     model.Enabled = enabled
-            if self._panel.status_control and "status_text" in b:
+            if self._panel.status_control and "status_text" in b and self._panel.status_control.getText() == _("Waiting for approval…"):
                 self._panel.status_control.setText(b["status_text"])
         ev.approved = approved
         ev.query_override = query_override
         if approved and query_override is not None:
             log.debug("finish_inline_web_approval: approved with query_override len=%d", len(query_override))
         ev.set()
+        if on_done is not None:
+            on_done(approved)
 
     def _on_http_server_started(self, url: str = "", **kwargs: Any) -> None:
         from plugin.framework.i18n import _

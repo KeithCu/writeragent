@@ -107,7 +107,7 @@ Librarian, brainstorming, and writing already stop: `SmolAgentExecutor` calls `i
 
 **Shipped (`plugin/chatbot/dialogs.py`):** The dialog button listeners all subclass `BaseActionListener`, and `DismissDialogListener` is the shared one that calls `endDialog`.
 
-Still open: `run_dialog_with_listeners` and `msgbox_with_report` call `dispose()` after `execute()` with no `finally`. `msgbox` and `show_approval_dialog` already dispose in `finally`.
+Still open: `run_dialog_with_listeners` and `msgbox_with_report` call `dispose()` after `execute()` with no `finally`. `msgbox` already disposes in `finally`.
 
 ## Transcript and history
 

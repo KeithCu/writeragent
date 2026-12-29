@@ -23,6 +23,7 @@ from plugin.writer.locale.harper import (
     HarperLockTimeoutError,
     HarperLSClient,
     HarperRuntimeState,
+    HarperSuggestionsError,
     _harper_lsp_settings,
     harper_try_lint,
     lsp_range_to_offset,
@@ -1452,6 +1453,30 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
     assert len(ensure_jobs) == 4
 
 
+def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list[str]) -> None:
+    """After two stalled suggestion fetches, the last try gives up and keeps the underline."""
+    sentence = "this is text."
+    results: list[dict[str, Any] | None] = []
+    for _ in range(3):
+        client = _bare_harper_client()
+        _publish_one_diagnostic(client)
+        client.stdout_queue.put(None)
+        with patch.object(client, "_write", lambda _payload: None):
+            _ready_runtime(client)
+            results.append(harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()))
+    assert results[0] is None
+    assert results[1] is None
+    last = results[2]
+    assert last is not None
+    assert last.get("gave_up") is True
+    errors = last["errors"]
+    assert len(errors) == 1
+    assert errors[0]["wrong"] == "this"
+    assert errors[0]["suggestions"] == []
+    assert errors[0]["correct"] == ""
+    assert ensure_jobs == ["harper-ensure-ready"] * 3
+
+
 def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
     mock_client = MagicMock()
     mock_client.is_alive.return_value = True
@@ -1506,23 +1531,77 @@ def _publish_one_diagnostic(client: HarperLSClient) -> None:
 
 
 def test_lint_eof_after_publish_diagnostics_raises() -> None:
-    """EOF during codeAction must fail the lint instead of storing empty suggestions."""
+    """EOF during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     client.stdout_queue.put(None)
-    with patch.object(client, "_write", lambda _payload: None), pytest.raises(RuntimeError, match="closed before textDocument/codeAction response"):
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US")
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert "closed before textDocument/codeAction response" in str(raised.value.__cause__)
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
     assert client.proc is None
 
 
 def test_lint_code_action_timeout_raises() -> None:
-    """Timeout during codeAction must fail the lint instead of storing empty suggestions."""
+    """Timeout during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     sent: list[str] = []
-    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
+    assert isinstance(raised.value.__cause__, TimeoutError)
     assert "textDocument/codeAction" in sent
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
+    assert client.proc is None
+
+
+def test_lint_second_code_action_failure_keeps_first_suggestion() -> None:
+    """A later codeAction stall keeps suggestions that already arrived on earlier diagnostics."""
+    client = _bare_harper_client()
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": client.uri,
+                "version": 1,
+                "diagnostics": [
+                    {
+                        "code": "One",
+                        "message": "first",
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+                    },
+                    {
+                        "code": "Two",
+                        "message": "second",
+                        "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                    },
+                ],
+            },
+        }
+    )
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": [
+                {
+                    "kind": "quickfix",
+                    "edit": {"changes": {client.uri: [{"newText": "FIX"}]}},
+                }
+            ],
+        }
+    )
+    client.stdout_queue.put(None)
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
+        client.lint("one two.", bcp47="en-US")
+    results = raised.value.results
+    assert len(results) == 2
+    assert results[0]["suggestions"] == ["FIX"]
+    assert results[1]["suggestions"] == []
     assert client.proc is None
 
 
@@ -2790,3 +2869,31 @@ def test_ready_without_missed_lint_does_not_delay_broadcast(monkeypatch: pytest.
         time.sleep(0.12)
         assert broadcasts == ["PROOFREAD_AGAIN"]
         assert harper_module.runtime.last_none_at is None
+
+
+def test_harper_status_and_progress_strings_are_translated() -> None:
+    status = MagicMock()
+    client = _bare_harper_client()
+    progress: list[str] = []
+    with (
+        patch.object(harper_module, "_", side_effect=lambda s: f"TR:{s}"),
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status", return_value=status),
+        patch.object(harper_module, "_schedule_proofread_again"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+    assert status.ready.call_args.kwargs["result"] == "TR:Harper ready"
+
+    managed = MagicMock()
+    managed.popen = MagicMock(stdout=BytesIO(b""))
+    with (
+        patch.object(harper_module, "_", side_effect=lambda s: f"TR:{s}"),
+        patch.object(harper_module, "ManagedSubprocess", return_value=managed),
+        patch.object(harper_module, "emit_progress", side_effect=lambda _cb, msg: progress.append(msg)),
+        patch.object(harper_module.HarperLSClient, "_send_request", return_value={}),
+        patch.object(harper_module.HarperLSClient, "_write"),
+        patch.object(harper_module.HarperLSClient, "_read_loop"),
+    ):
+        HarperLSClient("/bin/harper-ls", bcp47="en-US")
+    assert progress == ["TR:Starting harper-ls…", "TR:Initializing Harper LSP…"]

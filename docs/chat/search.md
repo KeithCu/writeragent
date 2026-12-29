@@ -32,7 +32,7 @@ In [`plugin/chatbot/web_research.py`](../../plugin/chatbot/web_research.py), `We
 1. It builds a `WriterAgentSmolModel` via [`plugin/chatbot/smol_agent.py`](../../plugin/chatbot/smol_agent.py).
 2. It initializes a `ToolCallingAgent` equipped with the zero-dependency DuckDuckGo and Webpage Visitor tools.
 3. It kicks off the `smolagents` run loop, which autonomously researches the query until it calls the `final_answer` tool or reaches its step limit (`chatbot.max_web_research_steps`, default 10).
-4. It catches the final answer and returns it to the main agent as JSON: `{"status": "ok", "result": "<answer>"}` (or `{"status": "error", "message": "..."}` on failure).
+4. It catches the final answer and returns it to the main agent as JSON: `{"status": "ok", "result": "<answer>"}` (or `{"status": "error", "message": "..."}` on failure). A failed last request at the step limit is an error and is not written to the research cache.
 
 `web_search` accepts an optional `recency` (`day`/`week`/`month`/`year`/`any`) that maps to DuckDuckGo Lite's `df` time filter. Search-cache keys include that token so filtered hits do not collide with evergreen ones. Today's date is injected by [`LlmClient`](../../plugin/framework/client/llm_client.py), not a second research prompt.
 

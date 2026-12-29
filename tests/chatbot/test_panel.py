@@ -29,6 +29,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.tool_loop_actions import (
     STOP_LINE,
+    abort_turn,
     assign_send_outcome,
     begin_send_turn,
     finalize_sidebar_assistant_response,
@@ -420,6 +421,71 @@ class TestSendDispose:
         assert listener._clear_button_action == ButtonAction.IGNORE
         assert send_model.Enabled is False
         assert stop_model.Enabled is True
+
+    def test_stop_mouse_pressed_dispatches_on_acp_card_only(self) -> None:
+        """Stop mousePressed still cancels on ACP cards, and skips only web-search Change."""
+        import threading
+        from plugin.chatbot.panel import notify_stop_mouse_pressed
+
+        listener = _make_send_listener()
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        listener.dispatch = MagicMock()
+
+        listener._events.begin_inline_web_approval("run shell", threading.Event(), allow_change=False)
+        notify_stop_mouse_pressed(listener)
+        listener.dispatch.assert_called_once()
+        assert listener.dispatch.call_args[0][0].kind == SendEventKind.STOP_CLICKED
+
+        listener.dispatch.reset_mock()
+        listener._events.begin_inline_web_approval("search query", threading.Event(), allow_change=True)
+        notify_stop_mouse_pressed(listener)
+        listener.dispatch.assert_not_called()
+
+    @pytest.mark.parametrize("before", ["", "I will edit the <style> block. "])
+    def test_acp_permission_prompt_keeps_literal_command(self, before: str) -> None:
+        """ACP permission prompts keep heredoc and HTML-like text intact through _append_response."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        cmd = "cat <<EOF\nrm -rf ~/Documents\nEOF"
+        listener = _make_send_listener()
+        listener.session = ChatSession("sys", session_id="acp-literal")
+        listener._send_cancellation = None
+        listener._acp_backend = None
+        listener._acp_backend_id = None
+        listener._mcp_off_notice_shown = False
+        listener.rich_text_widget = None
+        buf = [""]
+        model = MagicMock()
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = model
+        listener.response_control.getText.side_effect = lambda: buf[0]
+        listener.response_control.setText.side_effect = lambda v: buf.__setitem__(0, v)
+        listener.response_control.insertText.side_effect = lambda _sel, v: buf.__setitem__(0, buf[0] + v)
+
+        begin_send_turn(listener)
+        if before:
+            listener._append_response(before)
+
+        cb_capture: list[Any] = []
+        listener._send_handlers._run_unified_worker_drain_loop = lambda *_a, on_approval_callback=None, **_kw: cb_capture.append(on_approval_callback)  # type: ignore[method-assign]
+        with (
+            patch("plugin.chatbot.send_handlers.get_backend", return_value=MagicMock()),
+            patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=listener.session),
+            patch("plugin.chatbot.send_handlers.get_config", side_effect=lambda k, *_a, **_kw: True if k == "agent_backend.prompt_for_permission" else None),
+        ):
+            listener._send_handlers._do_send_via_agent_backend("hi", MagicMock(), "writer")
+
+        cb_capture[0](("approval_required", cmd + "\nAllow once\nReject", "execute", {}, 1))
+        assert listener._approval_event is not None
+        assert cmd in buf[0]
+        # Abort before closing the card so on_done does not spawn a lane retake
+        # thread for a turn with no worker to close the LlmRequestLaneHold.
+        abort_turn(listener)
+        listener._events.finish_inline_web_approval(False)
 
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
         listener = _make_send_listener()
@@ -1086,13 +1152,16 @@ class TestSendDispose:
         assert not (listener.sidebar_state.send.is_busy)
 
     def test_stop_mouse_pressed_skips_web_search_approval(self) -> None:
+        import threading
+
         listener = _make_send_listener()
         listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
         listener.queue_executor.post = lambda fn, *a, **k: None
         listener.dispatch(SendEvent(SendEventKind.SEND_CLICKED))
-        listener._approval_event = object()
+        listener._events.begin_inline_web_approval("search query", threading.Event(), allow_change=True)
         notify_stop_mouse_pressed(listener)
         assert not (listener._stop_requested_fallback)
+        listener._events.finish_inline_web_approval(False)
 
     def test_stop_mouse_entered_stops_query_restore(self) -> None:
         from plugin.framework.frame_session import FrameSession
@@ -1507,6 +1576,20 @@ class TestHandsFreeRecord:
         listener.on_action_performed(MagicMock())
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is False
+
+    def test_grey_send_drops_hold_so_keyboard_stop_rec_sends(self) -> None:
+        """A dropped mouse-up must not swallow the next keyboard Stop Rec."""
+        listener, send_model = _hands_free_listener()
+        notify_record_mouse_pressed(listener)
+        listener._voice._on_record_hold_elapsed()
+        assert listener._record_gesture.holding is True
+        listener._set_button_states(False, True)
+        assert listener._record_gesture.holding is False
+        send_model.Label = "Stop Rec"
+        listener._button_action = ButtonAction.STOP_REC
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_busy
+        assert listener.sidebar_state.send.is_recording is False
 
     def test_stop_rec_keeps_sticky_for_restart(self) -> None:
         listener, send_model = _hands_free_listener()
@@ -2257,11 +2340,14 @@ class TestClearButtonAndPeerDrain:
         backend = MagicMock()
         send_listener._acp_backend = backend
         send_listener._acp_turn_session = session
+        send_listener.session = session
+        send_listener._mcp_off_notice_shown = True
         listener = ClearButtonListener(session, MagicMock(), send_listener, "Welcome")
         with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
             listener.on_action_performed(MagicMock())
         backend.forget_session.assert_called_once_with()
         session.clear.assert_called_once_with()
+        assert send_listener._mcp_off_notice_shown is False
 
     def test_clear_on_another_session_keeps_the_agent_session(self) -> None:
         """Clear on Web Research or Librarian must not drop the Chat agent's session."""
@@ -2275,12 +2361,15 @@ class TestClearButtonAndPeerDrain:
         backend = MagicMock()
         send_listener._acp_backend = backend
         send_listener._acp_turn_session = chat
+        send_listener.session = chat
+        send_listener._mcp_off_notice_shown = True
         listener = ClearButtonListener(web, MagicMock(), send_listener, "Welcome")
         with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
             listener.on_action_performed(MagicMock())
         backend.forget_session.assert_not_called()
         web.clear.assert_called_once_with()
         chat.clear.assert_not_called()
+        assert send_listener._mcp_off_notice_shown is True
 
     def test_clear_on_the_session_the_agent_answers_drops_it(self) -> None:
         """Clear of the transcript the agent answers starts the next message in a new session."""
@@ -3942,6 +4031,48 @@ def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> No
         _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
 
     assert restored == ["/summarize"]
+
+
+def test_slash_send_unavailable_agent_backend_restores_command_not_expanded_prompt() -> None:
+    from plugin.chatbot.slash_commands import SlashRun, parse_slash_text
+
+    listener = _make_send_listener()
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.cached_doc_type = "writer"
+    ask = _AskBox("/summarize")
+    listener.query_control = ask
+    listener.frame_session = MagicMock()
+    parsed = parse_slash_text("/summarize")
+    assert parsed is not None
+    cmd, _arg = parsed
+    adapter = MagicMock()
+    adapter.is_available.return_value = False
+    adapter.display_name = "Hermes"
+
+    with (
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.chatbot.panel.slash_answer_is_local_only", return_value=False),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model"),
+        patch("plugin.acp.registry.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+        patch("plugin.mcp_server.is_mcp_server_running", return_value=True),
+    ):
+        listener._do_send()
+
+    assert ask.getText() == "/summarize"
+
+    # An already aborted turn still puts the typed command back in Ask.
+    ask.setText("")
+    begin_send_turn(listener)
+    abort_turn(listener)
+    listener._send_handlers._execute_agent_backend_effect(
+        "LONG EXPANDED PROMPT", MagicMock(), "writer", user_transcript_text="/summarize"
+    )
+    assert ask.getText() == "/summarize"
 
 
 def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:

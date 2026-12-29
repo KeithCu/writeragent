@@ -261,11 +261,11 @@ def _binary_candidates(binary_name: str) -> list[str]:
 
 
 def _permission_description(params: dict[str, Any]) -> str:
-    """Dialog text from the ACP fields that actually carry it.
+    """Permission text from the ACP fields that actually carry it.
 
     ACP puts the human text on ``toolCall.title`` and ``options[].name``.
     ``params["description"]`` is a private key that a conformant request
-    does not send, so the dialog text is built from those two fields.
+    does not send, so the prompt text is built from those two fields.
     """
     tool_call = params.get("toolCall")
     title = ""
@@ -1041,7 +1041,7 @@ class ACPBackend(AgentBackend):
             params = {}
         # Permission is answered even after Stop. Dropping it would leave the
         # agent blocked in session/request_permission; the queue helper sends
-        # cancelled and does not open the dialog.
+        # cancelled and does not open an approval card.
         if method == "session/request_permission":
             self._queue_permission_request(conn, params, msg_id, queue)
             return
@@ -1072,8 +1072,8 @@ class ACPBackend(AgentBackend):
             log.warning("ACP permission request id is unhashable; cancelling without storing it")
             conn.send_response(msg_id, result=cancelled_permission())
             return
-        # Keep the options so Approve/Reject can echo optionId. The HITL
-        # dialog only returns a bool; the id has to live with the request.
+        # Keep the options so Accept/Reject can echo optionId. The approval
+        # card only returns a bool; the id has to live with the request.
         # The stop flag is read under the same lock stop() clears, so a
         # request that arrives as Stop runs is cancelled instead of stored
         # after the pending map was already swept.
@@ -1419,7 +1419,7 @@ class ACPBackend(AgentBackend):
             self._arm_cancel_grace(token, conn)
 
     def submit_approval(self, request_id: Any, approved: bool) -> None:
-        """Submit a schema-valid permission result for one HITL dialog choice."""
+        """Submit a schema-valid permission result for one approval card choice."""
         # Pop under _state_lock first; reply on stored connection rather than re-reading self._conn.
         with self._state_lock:
             pending = self._pending_permissions.pop(request_id, None)

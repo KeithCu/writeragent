@@ -57,6 +57,10 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 | One failure from it again | `make chat-fuzz REPLAY=build/chat-fuzz/…` |
 | One chat part with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_chat_orders.py` |
 | One seed of a chat part | `WRITERAGENT_CHAT_SEED=17 python -m pytest …` |
+| Compaction with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_compaction_orders.py` |
+| One compaction seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest tests/chatbot/test_compaction_orders.py` |
+| Voice orders with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 -k voice tests/chatbot/test_chat_mode_orders.py` ([`voice_sim.py`](../../tests/harness/voice_sim.py) runs the recording scenarios) |
+| One voice seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest -k voice tests/chatbot/test_chat_mode_orders.py` |
 | The editor with more seeds | `WRITERAGENT_EDITOR_ORDERS=200 python -m pytest --timeout=0 tests/scripting/test_editor_orders.py` |
 | One editor seed | `WRITERAGENT_EDITOR_SEED=17 python -m pytest …` |
 
@@ -64,7 +68,7 @@ Use `.venv/bin/python`.
 
 The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
-`make chat-fuzz` takes turns between the main-thread, chat, chat-mode, compaction and chat-failure orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
+`make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. For the scheduler-based scenarios, one order in four runs with line switching and one in ten also uses `early_jump=0.03`; `sub_agent`, `mcp_server`, and `mcp_client` do not use the thread scheduler and ignore those two options. Failures are saved under `build/chat-fuzz/`. The MCP orders use real sockets, so a replay may need several tries, and one pass does not prove a fix. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. The editor orders are a separate pytest run: about 1 order in 100 still fails, `chat-fuzz` takes new seeds, and one failure makes the nightly run red.
 
 Pull requests run a short share of each part. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make chat-fuzz MINUTES=15` with new seeds.
 
@@ -102,15 +106,14 @@ Many failures were false alarms: the check was too strict, or the pretend person
 
 ### Known limits
 
-When a cell with unsaved edits is opened again and the person answers Save, the new code is stored but the window shows the old code as saved.
-
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
+- Text typed after Save is lost without a question when LibreOffice opens another script before the window has seen that Save's answer.
+- When two scripts are opened quickly while LibreOffice is busy, and the first question is answered Save and the second Don't save, the window can end on the first script instead of the second.
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
-- A Delete that is still on its way while the name changes, or a Save As is answered, can mark the wrong text as saved.
 - The question about unsaved changes can name a script the window no longer shows.
 - After a refused Save of a built-in helper, that question can name the earlier script.
 
@@ -119,8 +122,6 @@ In the chat:
 - With two documents, a reply that is read aloud in one is heard by the open microphone of the other.
 - Stop while a refused recording is being transcribed drops the words.
 - A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless compaction is off or the size of the window is unknown; then the error stays until Clear.
-- When a recording fails to start in the same moment as Stop Rec, the sidebar can stay busy.
-- A mouse-up on the Record button while it is grey is lost, and the next key press on the button does nothing.
 
 ## Ideas for later
 

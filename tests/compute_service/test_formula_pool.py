@@ -1161,10 +1161,11 @@ class TestFormulaPoolSupervisor:
             owner = session_worker(pool, "doc-keep")
             assert owner is not None and owner.process is not None
             pid = owner.process.pid
-            # The budget is the original 30s. The deadline is only about a
-            # second from now, which is what the child must honor.
-            hung = run_cell(pool, code="import time\ntime.sleep(8)\nresult = 1", session_id="doc-hang", deadline=Deadline.from_absolute(30.0, time.monotonic() + 1.2), req_id="budget-hang")
+            # A 4 s budget with 3 s left is still past the half cutoff, so the
+            # cell starts; the child alarm is the 3 s remainder, not the 4 s budget.
+            hung = run_cell(pool, code="import time\ntime.sleep(8)\nresult = 1", session_id="doc-hang", deadline=Deadline.from_absolute(4.0, time.monotonic() + 3.0), req_id="budget-hang")
             assert hung.get("status") == "error"
+            assert hung.get("code") != "QUEUE_TIMEOUT"
             assert hung.get("code") != "EXECUTION_TIMEOUT"
             assert owner.process is not None and owner.process.pid == pid
             assert owner.is_alive()
@@ -1844,6 +1845,49 @@ class TestFormulaPoolSupervisor:
         finally:
             pool.shutdown()
 
+    def test_past_half_budget_does_not_start(self) -> None:
+        """A cell that cannot start with half the budget left never reaches the worker."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
+        try:
+            warm = run_cell(pool, code="result = 1")
+            assert warm.get("status") == "ok"
+            worker = pool.workers[0]
+            called: list[str] = []
+            real_execute = worker.execute
+
+            def spy(payload: dict[str, Any], timeout_sec: float, **kwargs: Any) -> dict[str, Any]:
+                called.append("exec")
+                return real_execute(payload, timeout_sec, **kwargs)
+
+            setattr(worker, "execute", spy)
+            # 4 s budget with 1.5 s left is still usable, but less than half remains.
+            res = run_cell(pool, code="result = 2", deadline=Deadline.from_absolute(4.0, time.monotonic() + 1.5), req_id="half-late")
+            assert res.get("code") == "QUEUE_TIMEOUT"
+            assert called == []
+        finally:
+            pool.shutdown()
+
+    def test_sticky_lease_timeout_is_half_budget(self) -> None:
+        """A sticky call with a fresh 4 s deadline leases for at most half that budget."""
+        pool = FormulaProcessPool(settings=ComputeSettings(workers=1, default_timeout_sec=15))
+        try:
+            warm = run_cell(pool, code="result = 1", session_id="doc-b")
+            assert warm.get("status") == "ok"
+            rec: list[float] = []
+            real = pool.lease_specific
+
+            def spy(worker: BaseProcessWorker, timeout_sec: float) -> BaseProcessWorker | None:
+                rec.append(timeout_sec)
+                return real(worker, timeout_sec=timeout_sec)
+
+            setattr(pool, "lease_specific", spy)
+            res = pool.execute("result = 2", session_id="doc-b", deadline=Deadline(4.0), req_id="lease-half")
+            assert res.get("status") == "ok"
+            assert rec
+            assert 0.0 < rec[0] <= 2.0
+        finally:
+            pool.shutdown()
+
 
 class TestFormulaHttpEndpoint:
     @pytest.fixture
@@ -2001,9 +2045,8 @@ def test_run_execution_alarm_budget(
     try:
         clock = make_deadline()
         assert clock.usable() is not None
-        result = pool._run_execution(worker, {}, clock, "t")
+        pool._run_execution(worker, {}, clock, "t")
         assert seen["alarm"] == expected_alarm
-        assert result["alarm_sec"] == expected_alarm
         assert seen["host"] == expected_alarm + HOST_IPC_READ_GRACE_SEC
     finally:
         pool.shutdown()

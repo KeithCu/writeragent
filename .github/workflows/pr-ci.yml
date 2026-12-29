@@ -172,6 +172,16 @@ jobs:
         # TYPECHECK_FULL=1 is required: make typecheck ignores CI=true, so PR CI must ask for the full run.
         run: TYPECHECK_FULL=1 make typecheck
 
+      - name: Check docs/OPEN.md is current
+        if: ${{ inputs.test_mock_sidebar != true }}
+        run: |
+          if [ -x .venv/bin/python ]; then
+            PY=.venv/bin/python
+          else
+            PY=.venv/Scripts/python.exe
+          fi
+          "$PY" scripts/generate_open_index.py --check
+
       - name: Run unit tests (Pytest)
         if: ${{ inputs.test_mock_sidebar != true }}
         # Ubuntu/macOS 25; Windows 40 (see the job timeout comment above).

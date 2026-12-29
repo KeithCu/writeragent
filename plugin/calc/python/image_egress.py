@@ -22,7 +22,6 @@ from com.sun.star.xml import AttributeData
 
 from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
-from plugin.calc.python.formula_locator_cache import FormulaOrigin, locate_formula_cell_in_doc
 from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
@@ -32,6 +31,8 @@ from plugin.scripting.payload_codec import write_image_payload_to_temp
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
 
 log = logging.getLogger(__name__)
 
@@ -525,26 +526,25 @@ def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
         um.leaveUndoContext()
 
 
-def _workbook_has_image_egress(doc: Any) -> bool:
-    """True when some sheet has a ``WriterAgentPlot`` slot or a ``WriterAgent image:`` note.
-
-    A non-image recalc off the UI thread checks this before locating the formula cell.
-    A workbook with no plot slot and no ``WriterAgent image:`` note skips that scan.
-    """
+def image_egress_cells(doc: Any) -> set[tuple[str, int, int]]:
+    """Every (sheet name, row, column) that a plot slot or a ``WriterAgent image:`` note may belong to."""
+    cells: set[tuple[str, int, int]] = set()
     sheets = doc.getSheets()
-    for sheet_index in range(sheets.getCount()):
-        sheet = sheets.getByIndex(sheet_index)
+    for sheet in map(sheets.getByIndex, range(sheets.getCount())):
+        name = sheet.getName()
         page = sheet.DrawPage
-        for shape_index in range(page.getCount()):
-            name = page.getByIndex(shape_index).getPropertyValue("Name")
-            if _plot_slot_index(name) is not None:
-                return True
+        for shape in map(page.getByIndex, range(page.getCount())):
+            if _plot_slot_index(shape.getPropertyValue("Name")) is None:
+                continue
+            tag = _read_plot_tag(shape)
+            owners = [_anchor_cell(shape)] if tag is None else [tag.owner, _moved_owner(sheet, shape, tag)]
+            cells.update((name, owner[1], owner[0]) for owner in owners if owner is not None and min(owner) >= 0)
         annotations = sheet.getAnnotations()
-        for note_index in range(annotations.getCount()):
-            text = annotations.getByIndex(note_index).getString()
-            if text.startswith(_IMAGE_ANNOTATION_PREFIX):
-                return True
-    return False
+        for note in map(annotations.getByIndex, range(annotations.getCount())):
+            if note.getString().startswith(_IMAGE_ANNOTATION_PREFIX):
+                pos = note.getPosition()
+                cells.add((name, pos.Row, pos.Column))
+    return cells
 
 
 def _drop_cell_egress(doc: Any, sheet: Any, cell: Any, *, formula_only: bool = False) -> None:
@@ -587,50 +587,31 @@ def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: A
     _drop_cell_egress(doc, sheet, cell)
 
 
-def clear_image_results_on_sheet(
-    doc: Any | None,
-    *,
-    origin: FormulaOrigin | None = None,
-    code: str | None = None,
-) -> None:
-    """Remove one formula cell's formula-placed ``WriterAgentPlot`` shapes and its image note.
+def clear_image_results_on_sheet(doc: Any, origin: FormulaOrigin) -> None:
+    """Remove one formula cell's formula-placed ``WriterAgentPlot`` shapes and its image note (UI thread).
 
-    Pass *origin* when the caller is already on the UI thread and has located the cell:
-    the removal runs now. Pass only *code* to post the removal; the UI thread locates the
-    unique formula cell, and skips that locate when no sheet has a plot slot and no
-    ``WriterAgent image:`` note. Zero or two matching formulas remove nothing. The removal
-    adds no undo entry. A tool plot owned by the cell stays. A non-image recalc removes
-    the formula-marked plots that the cell would refresh, including a plot whose shifted
-    owner is this cell. A plot dragged onto another ``=PY()`` cell is therefore removed
-    by that cell's non-image recalc and returns when its recorded owner next draws an
-    image. A failed plot or note read is logged and does not replace the cell value.
+    See ``_drop_cell_egress`` for which plots belong to the cell. A failed plot or note read is logged
+    and does not replace the cell value (for example 42).
     """
-    if doc is None:
-        return
+    best_effort(partial(_drop_cell_egress, doc, origin.sheet, origin.cell, formula_only=True), "clear formula plots")
 
-    def _clear_located(sheet: Any, cell: Any) -> None:
-        # A failed plot or note read must not replace the formula result (for example 42).
-        best_effort(
-            partial(_drop_cell_egress, doc, sheet, cell, formula_only=True),
-            "clear formula plots",
-        )
 
-    if origin is not None:
-        _clear_located(origin.sheet, origin.cell)
-        return
-    if not code:
-        return
+def refresh_formula_images(doc: Any, origin: FormulaOrigin | None, images: list[dict[str, Any]]) -> ImageEgressError | None:
+    """Place or refresh every plot of the =PY() cell *origin* (UI thread) and return the first failure.
 
-    def _run() -> None:
-        if not _workbook_has_image_egress(doc):
-            return
-        located = _located_image_cell(doc, code)
-        if located is None:
-            return
-        sheet, target_cell, _unused = located
-        _clear_located(sheet, target_cell)
-
-    best_effort(partial(main.post, _run), "clear_image_results_on_sheet: post failed")
+    Every slot is processed even when one fails, so later plots still refresh instead of keeping the
+    previous run's pictures. The note an earlier failure left goes first.
+    """
+    if origin is None:
+        return ImageEgressError("could not locate formula cell for formula code; image was not inserted")
+    best_effort(partial(_remove_image_note, doc, origin.sheet, origin.cell), "clear image note failed")
+    first_error: ImageEgressError | None = None
+    for index, image in enumerate(images):
+        try:
+            insert_image_result_on_sheet(image, origin=origin, doc=doc, image_index=index, image_count=len(images))
+        except ImageEgressError as err:
+            first_error = first_error or err
+    return first_error
 
 
 def _read_image_bytes(payload: dict[str, Any], tmp_path: str | None) -> bytes | None:
@@ -647,12 +628,6 @@ def _read_image_bytes(payload: dict[str, Any], tmp_path: str | None) -> bytes | 
     return None
 
 
-def _located_image_cell(doc: Any, code: str | None) -> tuple[Any, Any, tuple[int, int]] | None:
-    if not code or doc is None:
-        return None
-    return best_effort(lambda: locate_formula_cell_in_doc(doc, code), "locate formula cell", None)
-
-
 def _remove_image_note(doc: Any, sheet: Any, cell: Any) -> None:
     """Remove *cell*'s note if it is a ``WriterAgent image:`` note, without an undo entry."""
     if not cell.getAnnotation().getString().startswith(_IMAGE_ANNOTATION_PREFIX):
@@ -667,12 +642,9 @@ def _remove_image_note(doc: Any, sheet: Any, cell: Any) -> None:
             return
 
 
-def _set_image_cell_annotation(doc: Any, code: str | None, error_message: str) -> None:
-    """Set error annotation on the located formula cell after off-main egress failure."""
-    located = _located_image_cell(doc, code)
-    if located is None:
-        return
-    sheet, cell, _unused = located
+def set_image_cell_annotation(doc: Any, origin: FormulaOrigin, error_message: str) -> None:
+    """Set error annotation on the located formula cell after the formula has already returned."""
+    sheet, cell = origin.sheet, origin.cell
     try:
         text = f"{_IMAGE_ANNOTATION_PREFIX}{error_message}"
         ann = cell.getAnnotation()
@@ -684,7 +656,7 @@ def _set_image_cell_annotation(doc: Any, code: str | None, error_message: str) -
         if note:
             # User notes stay: setString only for WriterAgent image: prefix; insertNew only when empty
             # (ReplaceNote would overwrite the cell's sole annotation).
-            log.debug("_set_image_cell_annotation: user annotation left in place")
+            log.debug("set_image_cell_annotation: user annotation left in place")
             return
         # The note is written by a recalculation, so it gets no undo entry of its own
         # and leaves redo alone; undoing the formula's entry removes it.
@@ -696,16 +668,7 @@ def _set_image_cell_annotation(doc: Any, code: str | None, error_message: str) -
                 "could not attach image note to the undo step",
             )
     except Exception:
-        log.debug("_set_image_cell_annotation failed", exc_info=True)
-
-
-def _clear_image_cell_annotation(doc: Any, code: str | None) -> None:
-    """Remove the located formula cell's WriterAgent image: note."""
-    located = _located_image_cell(doc, code)
-    if located is None:
-        return
-    sheet, cell, _unused = located
-    best_effort(partial(_remove_image_note, doc, sheet, cell), "_clear_image_cell_annotation failed")
+        log.debug("set_image_cell_annotation failed", exc_info=True)
 
 
 class ImageEgressError(Exception):
@@ -768,12 +731,11 @@ def _unlink_temp_image(path: str) -> None:
 def insert_image_result_on_sheet(
     payload: dict[str, Any],
     *,
-    code: str | None = None,
+    origin: FormulaOrigin | None = None,
     doc: Any | None = None,
     image_index: int = 0,
     image_path: str | None = None,
     image_count: int | None = None,
-    notify_cell: bool = False,
 ) -> None:
     """Write image payload bytes to a temp file and insert as a cell-anchored shape on the target sheet.
 
@@ -787,46 +749,25 @@ def insert_image_result_on_sheet(
             picture, or could not anchor a new plot. A refresh that fails to load
             keeps the previous picture, putting it back when the setter clears it.
             Off-main, this function posts and returns; the posted call's exception is
-            caught and logged by MainThread.process_queue when notify_cell is false.
-            When notify_cell is true, a posted ImageEgressError is written to the formula
-            cell's note only if that note is empty or already starts with
-            "WriterAgent image: "; any other note is left unchanged. main.post
+            caught and logged by MainThread.process_queue. main.post
             can still raise TimeoutError or RuntimeError to this caller.
     """
     # Thread safety invariant: Drawing layer manipulation (DrawPage, GraphicObjectShape, cell geometry)
     # must run on LibreOffice's main VCL thread to prevent internal C++ state corruption and deadlocks.
     # If called from a background recalculation or script worker thread, post asynchronously to the main thread.
-    # The main-thread path lets ImageEgressError propagate and the off-main notify_cell path annotates
-    # instead, because the formula has already been answered by the time the posted callable runs.
-    def _run() -> None:
-        # One clear per batch, before slot 0: a later slot that loads must not erase
-        # the note an earlier failed slot wrote. Posted calls run in order.
-        if notify_cell and image_index == 0:
-            _clear_image_cell_annotation(doc, code)
-        _insert_image_result_on_sheet_impl(
-            payload,
-            code=code,
-            doc=doc,
-            image_index=image_index,
-            image_path=image_path,
-            image_count=image_count,
-        )
-
-    is_ui_thread = main.is_current()
-    if not is_ui_thread:
-        def _off_main_wrapper() -> None:
-            try:
-                _run()
-            except ImageEgressError as err:
-                if notify_cell:
-                    _set_image_cell_annotation(doc, code, str(err))
-                else:
-                    raise
-
-        main.post(_off_main_wrapper)
-        return
-
-    _run()
+    insert = partial(
+        _insert_image_result_on_sheet_impl,
+        payload,
+        origin=origin,
+        doc=doc,
+        image_index=image_index,
+        image_path=image_path,
+        image_count=image_count,
+    )
+    if main.is_current():
+        insert()
+    else:
+        main.post(insert)
 
 
 def _position_new_plot(
@@ -1025,7 +966,7 @@ def _refresh_existing_plot(
 
 def _insert_image_result_on_sheet_impl(
     payload: dict[str, Any],
-    code: str | None = None,
+    origin: FormulaOrigin | None = None,
     doc: Any | None = None,
     image_index: int = 0,
     *,
@@ -1033,7 +974,7 @@ def _insert_image_result_on_sheet_impl(
     image_count: int | None = None,
 ) -> None:
     """Main-thread implementation of graphic shape creation and anchoring."""
-    # Resolve the target sheet and cell from the formula when the code is
+    # Resolve the target sheet and cell from the formula when the origin is
     # known. During a workbook recalc (Ctrl+Shift+F9, or file open) the
     # active sheet can be sheet 0 while the formula is on another sheet, and
     # a one-row merged selection there crushes the chart to about 12.7mm.
@@ -1050,14 +991,8 @@ def _insert_image_result_on_sheet_impl(
         if doc is None:
             _egress_fail("no Calc document for image insertion")
 
-        sheet = None
-        target_cell = None
-
-        if code:
-            located = _located_image_cell(doc, code)
-            if located is None:
-                _egress_fail("could not locate formula cell for formula code; image was not inserted")
-            sheet, target_cell, _unused = located
+        sheet = origin.sheet if origin is not None else None
+        target_cell = origin.cell if origin is not None else None
 
         ctrl = doc.getCurrentController()
 
@@ -1111,17 +1046,17 @@ def _insert_image_result_on_sheet_impl(
                     if shape is None:
                         placed = _place_new_plot(
                             doc, sheet, draw_page, target_cell, file_url, data_sha, aspect_size, image_index, slots, rtl,
-                            by_formula=bool(code),
+                            by_formula=origin is not None,
                         )
                     else:
                         _refresh_existing_plot(
-                            shape, target_cell, file_url, data_sha, aspect, rtl, draw_page, by_formula=bool(code)
+                            shape, target_cell, file_url, data_sha, aspect, rtl, draw_page, by_formula=origin is not None
                         )
                 finally:
-                    if code and sweep_count is not None:
+                    if origin is not None and sweep_count is not None:
                         _drop_extra_plot_slots(draw_page, slots, sweep_count)
             if um is not None and shape is None:
-                if code:
+                if origin is not None:
                     best_effort(
                         partial(_attach_to_newest_undo, um, partial(_drop_egress_of_undone_formula, doc, sheet, target_cell, draw_page)),
                         "could not attach plot to the undo step",
@@ -1140,7 +1075,7 @@ def _insert_image_result_on_sheet_impl(
         finally:
             # Tool-plot sweep runs unlocked so Undo restores swept slots
             # (SvxDrawPage::remove records a delete entry when undo is enabled).
-            if not code and sweep_count is not None:
+            if origin is None and sweep_count is not None:
                 _drop_extra_plot_slots(draw_page, slots, sweep_count)
     except ImageEgressError:
         raise

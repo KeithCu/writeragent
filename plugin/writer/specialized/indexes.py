@@ -859,8 +859,7 @@ def _remove_paragraph(text: Any, para: Any, anchor: Any) -> None:
 
     Select from this paragraph start to the next paragraph start so the range
     is the row plus the break, not the next row's first character
-    (``goRight(1)`` after ``gotoEndOfParagraph`` is version-fragile; same
-    approach as ``notebook_runner._delete_paragraph_at``). The last paragraph
+    (``goRight(1)`` after ``gotoEndOfParagraph`` is version-fragile). The last paragraph
     of the text has no next row, so the preceding break is removed instead of
     leaving an empty paragraph behind.
     """

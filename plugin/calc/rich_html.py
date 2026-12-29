@@ -277,11 +277,33 @@ def _top_level_elements(temp_doc: Any) -> list[Any]:
     return elements
 
 
+def _cell_row_breaks(cell: Any) -> int:
+    """Extra Calc rows that *cell* content occupies beyond its host table row.
+
+    Every element except the last ends a row; a nested table adds its own rows.
+    ``ScRTFParser::ProcToken`` (`sc/source/filter/rtf/rtfparse.cxx`), ``RTF_PAR``
+    case, starts a new row only while ``pActDefault`` is null. ``RTF_INTBL``
+    calls ``NewCellRow``, which sets ``pActDefault``, unless the last token was
+    ``\\intbl``, ``\\cell`` or ``\\par``.
+    """
+    elements = list(iter_elements(cell.createEnumeration()))
+    return sum(_nested_table_rows(el) if is_text_table(el) else 1 for el in elements[:-1])
+
+
+def _nested_table_rows(table: Any) -> int:
+    """Calc rows a nested *table* occupies, including extra rows inside its cells."""
+    return int(table.getRows().getCount()) + sum(
+        _cell_row_breaks(table.getCellByName(name)) for name in table.getCellNames()
+    )
+
+
 def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
     """Estimate ``(cols, rows)`` that pasting *elements* into Calc touches.
 
-    A merge the paste reaches outside this estimate (for example under a nested table)
-    ends unmerged.
+    The estimate drives the array-formula check, the locked-cell check and the
+    unmerge range. A nested table expands into extra rows when it is the first
+    content of the outer table's first cell and the previous top-level element
+    is not a table.
     """
     cols = 1
     rows = 0
@@ -290,9 +312,16 @@ def _paste_footprint(elements: list[Any]) -> tuple[int, int]:
             # Writer RTF starts a leading table one row below the anchor.
             if index == 0:
                 rows += 1
+            rows += int(el.getRows().getCount())
+            first_cell = el.getCellByName(el.getCellNames()[0])
+            first_els = list(iter_elements(first_cell.createEnumeration()))
+            prev_is_table = index > 0 and is_text_table(elements[index - 1])
+            # Nested rows expand only from the first cell, and only when that
+            # cell starts with a table and this table does not follow another.
+            if first_els and is_text_table(first_els[0]) and not prev_is_table:
+                rows += _cell_row_breaks(first_cell)
             row_set = el.getRows()
             row_count = int(row_set.getCount())
-            rows += row_count
             # SwXTableColumns::getCount returns only the first row's box count
             # (sw/source/core/unocore/unotbl.cxx), so widen using every row's separators.
             for r_idx in range(row_count):

@@ -42,6 +42,7 @@ from tests.harness.order_runs import (
     run_orders,
 )
 from tests.harness.thread_scheduler import Scheduler, patched, random_chooser
+from tests.harness.vcl_sim import FakeCallback, FakeServiceManager
 
 _DEFAULT_ORDERS = 300
 _LINE_FILES = (
@@ -85,17 +86,6 @@ class _OpRecord:
     runs: list[tuple[int, SendCancellation | None]] = field(default_factory=list)
 
 
-class _FakeCallback:
-    """Minimal stand-in for UNO ``XCallback``."""
-
-    def __init__(self, fn: Callable[[], None]) -> None:
-        self._fn = fn
-
-    def notify(self, aData: Any = None) -> None:
-        del aData
-        self._fn()
-
-
 class _FakeVclLoop:
     """Pretend LibreOffice VCL event loop backed by the scheduler."""
 
@@ -129,19 +119,6 @@ class _FakeVclLoop:
             if delay > 0.0:
                 self._sched.sleep(delay)
             callback.notify(data)
-
-
-class _FakeServiceManager:
-    """Fake UNO ServiceManager returning the pretend AsyncCallback service."""
-
-    def __init__(self, expected_ctx: object, vcl: _FakeVclLoop) -> None:
-        self._expected_ctx = expected_ctx
-        self._vcl = vcl
-
-    def createInstanceWithContext(self, name: str, ctx: Any) -> Any:
-        assert name == "com.sun.star.awt.AsyncCallback", f"unexpected service {name!r}"
-        assert ctx is self._expected_ctx, "unexpected component context"
-        return self._vcl
 
 
 def _scope_label(scope: SendCancellation | None, scope_a: SendCancellation, scope_b: SendCancellation) -> str:
@@ -302,7 +279,7 @@ def run_main_thread_order(
 
             vcl = _FakeVclLoop(sched)
             fake_ctx = object()
-            smgr = _FakeServiceManager(fake_ctx, vcl)
+            smgr = FakeServiceManager(vcl, expected_ctx=fake_ctx)
             failures_left = initial_failures
             service_failed = False
             context_set = False
@@ -324,7 +301,7 @@ def run_main_thread_order(
 
             MainThread.install(Policy.production, designated=None, poke=None)
             queue_executor._PENDING_POST_CAP = pending_cap
-            queue_executor.make_xcallback = _FakeCallback
+            queue_executor.make_xcallback = FakeCallback
             uno_context.get_service_manager = fake_get_service_manager
 
             with _patched_queue_modules(sched):

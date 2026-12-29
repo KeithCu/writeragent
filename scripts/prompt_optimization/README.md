@@ -150,7 +150,7 @@ From t=0 the scheduler does **not** finish the string pack and then start LibreO
 
 `run_eval_multi.py -j N` is still **models** (default 20). Inside one model, string tasks stay serial. Models share **one** LO pool (`--lo-workers`), so flag rows from several models occupy those agent threads while those models' string tasks overlap. Do **not** `ProcessPoolExecutor` against one soffice, and do not start a second soffice. Flag-path `get_ctx()` / Desktop current component / the warm-child pipe lock are still a separate pin. Per-task banners include `model=`; an LO row also prints `backend=lo`.
 
-`python_delegate_domains` on the string world returns `unsupported_in_eval`. There is no fake `python_run_script`. On LO, the harness runs that hop as an inner `LlmClient` loop (not SmolAgents) so `python_run_script` is on the **harness trace**, then executes it through production tools with `python_tool_domain=shapes,core`. Shape mutators stay off the inner LLM list. Headed eval-2 still scores `writeragent_debug.log`; this row does not.
+`python_delegate_domains` on the string world returns `unsupported_in_eval`. There is no fake `python_run_script`. On LO, the harness runs that hop as an inner `LlmClient` loop (not SmolAgents) so `python_run_script` is on the **harness trace**, then executes it through production tools with `python_tool_domain=shapes,core`. Shape mutators stay off the inner LLM list. This row scores the harness trace rather than `writeragent_debug.log` (the standalone oracle CLI in `python_shapes_flag_oracle.py` can still score a saved `.odt` + debug log).
 
 ```bash
 # Original 17, no soffice. Comparable with the 2026-09-11 boards.

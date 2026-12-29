@@ -64,11 +64,17 @@ class HarperProofreader(WriterAgentAiGrammarProofreader):  # pyright: ignore[rep
         # update dialog both touch Desktop; skip those side effects here (#768).
         skip_register_ui = False
         try:
-            from plugin.framework.uno_context import desktop_create_is_unsafe, set_package_extension_id
+            from plugin.framework.uno_context import (
+                desktop_create_is_unsafe,
+                set_fallback_ctx,
+                set_package_extension_id,
+            )
 
             # Pin package id before base init and update check: WriterAgent may also be installed, and
             # resolve_package_extension_id prefers the first known id with a location.
             set_package_extension_id(EXTENSION_ID_LIBREHARPER)
+            if ctx is not None:
+                set_fallback_ctx(ctx)
             skip_register_ui = desktop_create_is_unsafe()
             if not skip_register_ui:
                 from plugin.chatbot.extension_update_check import schedule_extension_update_check_once

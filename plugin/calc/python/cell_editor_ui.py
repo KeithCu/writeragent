@@ -53,11 +53,7 @@ class NativePythonCellEditorDialog:
     """Modeless native twin of Monaco calc_cell mode. One instance; later opens retarget."""
 
     _ctx: Any
-    _doc: Any
-    _cell: Any
-    _parsed_parts: PyFormula | None
-    _code_cell: Any
-    _code_ref: str | None
+    _session: editor.CellEditorSave
     _dirty: bool
     _loading: bool
 
@@ -72,11 +68,14 @@ class NativePythonCellEditorDialog:
         self._open(initial_code)
 
     def _set_target(self, *, doc: Any, cell: Any, parsed_parts: PyFormula | None, code_cell: Any | None, code_ref: str | None) -> None:
-        self._doc = doc
-        self._cell = cell
-        self._parsed_parts = parsed_parts
-        self._code_cell = code_cell if code_cell is not None else cell
-        self._code_ref = code_ref
+        # CellEditorSave owns the loaded cell, the moved-or-changed check, and the write.
+        self._session = editor.CellEditorSave(
+            doc,
+            cell,
+            parsed_parts=parsed_parts,
+            code_cell=code_cell,
+            code_ref=code_ref,
+        )
 
     @property
     def is_open(self) -> bool:
@@ -115,24 +114,20 @@ class NativePythonCellEditorDialog:
             self._dirty = True
 
     def _edited_cell(self) -> Any:
-        return self._code_cell if self._following_ref() else self._cell
+        session = self._session
+        return session.code_cell if session.follow else session.cell
 
     def _set_cell_addr(self) -> None:
         addr = editor.format_cell_a1(self._edited_cell())
         set_control_text(self._ctrl("CellAddr"), addr)
-
-    def _following_ref(self) -> bool:
-        # Address compare lives in editor.is_follow (UNO often hands back
-        # distinct proxies for the same cell, so identity checks fail).
-        return editor.is_follow(self._code_ref, self._code_cell, self._cell)
 
     def _apply_load(self, initial_code: str) -> None:
         self._loading = True
         self._set_cell_addr()
         code_ctrl = self._ctrl("CodeEdit")
         set_control_text(code_ctrl, initial_code)
-        set_control_text(self._ctrl("DataEdit"), editor.data_binding_display(self._parsed_parts))
-        plain = editor.editor_load_save_as_plain(parsed_parts=self._parsed_parts, initial_code=initial_code, follow_code_ref=self._following_ref())
+        set_control_text(self._ctrl("DataEdit"), editor.data_binding_display(self._session.parsed_parts))
+        plain = editor.editor_load_save_as_plain(parsed_parts=self._session.parsed_parts, initial_code=initial_code, follow_code_ref=self._session.follow)
         set_checkbox_state(self._ctrl("ChkPlainText"), 1 if plain else 0)
         self._sync_data_enabled()
         self._set_status(_("Ready"))
@@ -142,7 +137,7 @@ class NativePythonCellEditorDialog:
     def _sync_data_enabled(self) -> None:
         # Twin of editor_shell.js updateDataBindingEnabled: Data: is off when Save
         # without =PY(), except when following =PY($A$1) (data lives on the formula cell).
-        disabled = bool(get_checkbox_state(self._ctrl("ChkPlainText"))) and not self._following_ref()
+        disabled = bool(get_checkbox_state(self._ctrl("ChkPlainText"))) and not self._session.follow
         data_ctrl = self._ctrl("DataEdit")
         set_control_enabled(data_ctrl, not disabled)
         set_control_enabled(self._ctrl("DataLbl"), not disabled)
@@ -165,21 +160,16 @@ class NativePythonCellEditorDialog:
             self._set_status(_("Saving…"))
             save_as_plain = bool(get_checkbox_state(self._ctrl("ChkPlainText")))
             data_text = get_control_text(self._ctrl("DataEdit")).strip()
-            outcome = editor.apply_cell_save(
-                self._doc,
-                self._cell,
-                parsed_parts=self._parsed_parts,
-                new_code=get_control_text(self._ctrl("CodeEdit")),
-                save_as_plain=save_as_plain,
-                data_binding_text=data_text,
-                code_cell=self._code_cell,
-                code_ref=self._code_ref,
+            outcome = self._session(
+                get_control_text(self._ctrl("CodeEdit")),
+                save_as_plain,
+                data_text,
             )
             if outcome.get("type") == "error":
                 self._set_status(str(outcome.get("message") or _("Error")))
                 return
-            self._parsed_parts = editor.parts_after_save(self._parsed_parts, outcome, data_text)
             self._dirty = False
+            self._set_cell_addr()
             new_code_out = outcome.get("code")
             new_binding_out = outcome.get("data_binding")
             if isinstance(new_code_out, str) or isinstance(new_binding_out, str):
@@ -273,6 +263,8 @@ def show_native_python_cell_editor(ctx: Any, *, doc: Any, cell: Any, initial_cod
                 _active._save()
                 if _active._dirty:
                     return True, None
+                # The caller loaded this cell before the prompt Save, so read it again.
+                initial_code, parsed_parts, code_cell, code_ref = editor.load_python_cell_editor(doc, cell)
         _active.retarget(doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
         return True, None
     inst = NativePythonCellEditorDialog(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)

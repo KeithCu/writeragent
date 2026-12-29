@@ -9,6 +9,7 @@
 """Unit tests for Calc conditional formatting tools (failure modes and error harmonization)."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from com.sun.star.uno import RuntimeException
@@ -830,13 +831,123 @@ def test_conditional_formatting_add_refuses_with_overlapping_sheet_formats():
             _cf_format(_cf_addr(0, 3, 0, 5), fmt_id=2, rules=((2, "20", "0", "Bad"),)),
         ]
         for op in ("DUPLICATE", "NOT_DUPLICATE"):
-            enum = MagicMock()
-            enum.hasMoreElements.side_effect = [True, True, False]
-            enum.nextElement.side_effect = [grp_a, grp_b]
-            cell_range.getUniqueCellFormatRanges.return_value.createEnumeration.return_value = enum
+            def _mixed_enum() -> MagicMock:
+                enum = MagicMock()
+                enum.hasMoreElements.side_effect = [True, True, False]
+                enum.nextElement.side_effect = [grp_a, grp_b]
+                return enum
+
+            cell_range.getUniqueCellFormatRanges.return_value.createEnumeration.side_effect = _mixed_enum
             res_dup = tool.execute_safe(ctx, range=["A1:A6"], operator=op, bg_color="#FF0000")
             assert res_dup["status"] == "error"
             assert res_dup["code"] == "INVALID_PARAM"
         assert not any(c.args == ("com.sun.star.style.CellStyle",) for c in doc.createInstance.call_args_list)
         grp_a_fmt.addNew.assert_not_called()
         grp_b_fmt.addNew.assert_not_called()
+
+
+def _partial_special_add_mocks() -> tuple[MagicMock, MagicMock, MagicMock]:
+    doc = MagicMock()
+    doc.isReadonly.return_value = False
+    cell_styles = MagicMock()
+    cell_styles.hasByName.return_value = True
+    doc.getStyleFamilies.return_value.getByName.return_value = cell_styles
+
+    cell_range = MagicMock()
+    cell_range.getRangeAddress.return_value = _cf_addr(1, 2, 1, 3)  # B3:B4
+    cell_range.getSpreadsheet.return_value.isProtected.return_value = False
+    bar = _cf_format(_cf_addr(1, 2, 1, 3), fmt_id=1, rules=())
+    bar.getCount.return_value = 1
+    bar_entry = MagicMock()
+    bar_entry.getType.return_value = 2  # ConditionEntryType.DATABAR
+    bar.getByIndex.side_effect = lambda _i: bar_entry
+    bar.getPropertyValue.return_value.getRangeAddresses.return_value = [_cf_addr(1, 0, 1, 5)]  # B1:B6
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.getConditionalFormats.return_value = [bar]
+    cell_range.getPropertyState.return_value.value = "DIRECT_VALUE"
+    local = MagicMock()
+    local.getCount.return_value = 0
+    cell_range.getPropertyValue.return_value = local
+    group = MagicMock()
+    group.getCount.return_value = 1
+    group.getByIndex.return_value = cell_range
+
+    def _enum() -> MagicMock:
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = [True, False]
+        enum.nextElement.return_value = group
+        return enum
+
+    cell_range.getUniqueCellFormatRanges.return_value.createEnumeration.side_effect = _enum
+    return doc, cell_range, bar
+
+
+def test_conditional_formatting_add_leaves_partial_special_format():
+    """A data bar that covers more than the add range stays put below 26.8."""
+    doc, cell_range, _bar = _partial_special_add_mocks()
+    ctx = SimpleNamespace(doc=doc)
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+    tool = calc_tool("conditional_formatting_add")
+    with (
+        patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
+        patch("plugin.calc.conditional.lo_version_below", return_value=True),
+    ):
+        res = tool.execute_safe(ctx, range=["B3:B4"], operator="LESS", formula1="2", style="Bad")
+    assert res["status"] == "ok"
+    assert "not added" in res["message"]
+    cell_range.setPropertyValue.assert_not_called()
+    cell_range.setPropertyToDefault.assert_not_called()
+    cell_range.getSpreadsheet.return_value.ConditionalFormats.createByRange.assert_not_called()
+
+
+def test_conditional_formatting_add_creates_separate_format_on_partial_special_range():
+    """LibreOffice 26.8 can keep a partial data bar by adding a separate format."""
+    doc, cell_range, bar = _partial_special_add_mocks()
+    ctx = SimpleNamespace(doc=doc)
+    sheet = cell_range.getSpreadsheet.return_value
+    new_fmt = MagicMock()
+    new_fmt.ID = 7
+    new_fmt.getCount.return_value = 0
+    created_entry = MagicMock()
+    new_fmt.getByIndex.return_value = created_entry
+
+    def _create(_ranges: Any) -> int:
+        new_fmt.getCount.return_value = 0
+        sheet.ConditionalFormats.getConditionalFormats.return_value = [bar, new_fmt]
+        return 7
+
+    sheet.ConditionalFormats.createByRange.side_effect = _create
+    new_fmt.getPropertyValue.return_value.getRangeAddresses.return_value = [_cf_addr(1, 2, 1, 3)]
+    created_entry.getType.return_value = 0
+    parser = MagicMock()
+    parser.parseFormula.return_value = ()
+    parser.printFormula.return_value = "2"
+    doc.createInstance.return_value = parser
+    grown_ranges: dict[tuple[int, int, int, int], MagicMock] = {}
+
+    def _range_by_position(start_col: int, start_row: int, end_col: int, end_row: int) -> MagicMock:
+        key = (start_col, start_row, end_col, end_row)
+        if key not in grown_ranges:
+            rng = MagicMock()
+            rng.getRangeAddress.return_value = _cf_addr(start_col, start_row, end_col, end_row)
+            rng.getSpreadsheet.return_value = sheet
+            grown_ranges[key] = rng
+        return grown_ranges[key]
+
+    sheet.getCellRangeByPosition.side_effect = _range_by_position
+    style = MagicMock()
+    style.DisplayName = "Bad"
+    doc.getStyleFamilies.return_value.getByName.return_value.getByName.return_value = style
+    bridge = MagicMock()
+    bridge.resolve_range_or_address.return_value = cell_range
+    tool = calc_tool("conditional_formatting_add")
+    with (
+        patch("plugin.calc.conditional.CalcBridge", return_value=bridge),
+        patch("plugin.calc.conditional.lo_version_below", return_value=False),
+    ):
+        res = tool.execute_safe(ctx, range=["B3:B4"], operator="LESS", formula1="2", style="Bad")
+    assert res["status"] == "ok"
+    assert "message" not in res
+    sheet.ConditionalFormats.createByRange.assert_called()
+    snapshot = grown_ranges[(1, 0, 1, 5)]  # B1:B6, closed over the data bar
+    snapshot.setPropertyToDefault.assert_called_with("UserDefinedAttributes")

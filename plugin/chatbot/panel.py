@@ -59,6 +59,7 @@ from plugin.chatbot.send_state import spawn_scope
 from plugin.chatbot.record_gesture import (
     RecordGesture,
     gesture_action,
+    gesture_lost_release,
     gesture_press,
     gesture_release,
     hands_free_status_text,
@@ -242,7 +243,7 @@ class QueryKeyListener(BaseKeyListener):
         # Enter in the query box sends only when the button label is
         # "Send". Enabled alone is not enough: an empty box reads "Record"
         # (Enter would start recording), "Stop Rec" while recording would
-        # stop and send, and "Accept" is web-search approval.
+        # stop and send, and "Accept" is inline approval.
         if self.send_listener._button_action != ButtonAction.SEND:
             return
         self.send_listener.on_action_performed(e)
@@ -253,11 +254,19 @@ class QueryKeyListener(BaseKeyListener):
 # ---------------------------------------------------------------------------
 
 
-def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool) -> str:
-    """Plain text for one sidebar chunk. The stripper lives on the turn."""
+def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool, literal: bool = False) -> str:
+    """Plain text for one sidebar chunk. The stripper lives on the turn.
+
+    With ``literal=True``, any text held by the stripper is released first and
+    *text* is returned unchanged so permission commands containing ``<`` or
+    ``<style>`` are not stripped or swallowed.
+    """
     from plugin.framework.html_stripper import strip_html_tags
 
     stripper = turn.stripper
+    if literal:
+        held = stripper.finalize() if role == "assistant" and stripper is not None else ""
+        return held + text
     if role == "assistant" and stripper is not None:
         return stripper.feed(text)
     if role == "assistant" or strip_non_assistant:
@@ -300,7 +309,9 @@ def _continue_do_send(
         agent_backend_id = normalize_backend_id(get_config("agent_backend.backend_id"))
         if agent_backend_id and agent_backend_id != "builtin":
             log.info("_do_send: using agent backend %s", agent_backend_id)
-            host._send_handlers._do_send_via_agent_backend(query_text, model, doc_type_label)
+            host._send_handlers._do_send_via_agent_backend(
+                query_text, model, doc_type_label, user_transcript_text=slash_transcript_line
+            )
             return
     except Exception as exc:
         from plugin.framework.i18n import _
@@ -361,7 +372,9 @@ class SendButtonListener(BaseActionListener):
     _acp_backend: Any
     _acp_backend_id: str | None
     _acp_turn_session: Any
+    _mcp_off_notice_shown: bool
     _approval_event: Any
+    _approval_on_done: Any
     slash_popup: Any
     _skip_agent_undo_after: bool
     clear_listener: Any
@@ -446,6 +459,7 @@ class SendButtonListener(BaseActionListener):
         self._acp_backend = None
         self._acp_backend_id = None
         self._acp_turn_session = None
+        self._mcp_off_notice_shown = False
         self._button_mnemonics: dict[str, str] = {}
         # Session I/O handles for the tool-loop interpreter (not FSM control state).
         # The queue, stripper, and document model live on ``_turn``.
@@ -454,6 +468,7 @@ class SendButtonListener(BaseActionListener):
         self._last_mcp_turn = {}
         self._mcp_turn_lock = threading.Lock()
         self._approval_event = None
+        self._approval_on_done = None
         self._approval_ui_backup: dict[str, Any] | None = None
         self._approval_query_for_engine: str | None = None
         self._dispatch_reenter: list[SendEvent] | None = None
@@ -782,7 +797,7 @@ class SendButtonListener(BaseActionListener):
         assign_send_outcome(self, "error")
         drop_turn(self)
 
-    def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant") -> None:
+    def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant", *, literal: bool = False) -> None:
         """Project ``text`` onto the session, then draw that list.
 
         Chunks land only while this turn is alive. Stop writes its line
@@ -796,9 +811,9 @@ class SendButtonListener(BaseActionListener):
             widget = self.rich_text_widget
 
             def _filter_chunk() -> str | None:
-                if role != "user" and skip_legacy_assistant_stream_chunk(text):
+                if not literal and role != "user" and skip_legacy_assistant_stream_chunk(text):
                     return None
-                clean = _chunk_text(turn, text, role, strip_non_assistant=(widget is None))
+                clean = _chunk_text(turn, text, role, strip_non_assistant=(widget is None), literal=literal)
                 note_activity()
                 if role == "assistant" and not clean:
                     return None
@@ -897,6 +912,10 @@ class SendButtonListener(BaseActionListener):
         """Set Send/Stop enabled flags (per-control try/except so one UNO failure cannot strand the other)."""
         set_model_enabled(self.send_control, send_enabled, "set send_control enabled state")
         set_model_enabled(self.stop_control, stop_enabled, "set stop_control enabled state")
+        # VCL drops mouse-up on a grey button. Clear a Record hold so the next
+        # keyboard Record or Send is not swallowed and speech can stop.
+        if not send_enabled:
+            self._voice.apply_record_gesture(gesture_lost_release(self._record_gesture))
 
     @property
     def _send_busy(self) -> bool:
@@ -946,9 +965,9 @@ class SendButtonListener(BaseActionListener):
         match effect:
             case UpdateUIEffect():
                 # Preserve button states and labels while approval is
-                # pending. Web search approval replaces Send/Stop/Clear with
-                # Accept/Change/Reject; a late UpdateUIEffect writes Accept
-                # back to Send (disabled).
+                # pending. Inline approval replaces Send/Clear (and Stop for
+                # web search) with Accept/Reject (and Change); a late
+                # UpdateUIEffect writes Accept back to Send (disabled).
                 if self._approval_event is None:
                     self._button_action = _LABEL_ACTION_MAP[effect.send_label]
                     # Keep Stop enabled while this panel's TTS reads aloud so
@@ -1039,19 +1058,20 @@ class SendButtonListener(BaseActionListener):
                     session.note_user_wants_query()
                     session.restore_focus()
 
-                # Clear any pending inline approval card and global
-                # waiting_for_user flag before the following UpdateUIEffect
-                # updates Send/Stop (matches disposing()).
-                self._events.finish_inline_web_approval(False)
-
-                # Drop later worker callbacks. The drain still closes this
-                # turn: the stop line is written onto the session, then the
-                # send drain forgets the controller.
+                # Mark Stop before dismissing any inline approval card so an ACP
+                # card's on_done handler drops queued requests instead of opening
+                # another card or submitting a stale answer.
+                self._stop_requested_fallback = True
                 abort_turn(self)
                 stop_tts()
                 scope = self._send_cancellation
                 if scope is not None:
                     scope.cancel()
+
+                # Clear any pending inline approval card and global
+                # waiting_for_user flag before the following UpdateUIEffect
+                # updates Send/Stop (matches disposing()).
+                self._events.finish_inline_web_approval(False)
 
                 # AI/DEV INVARIANT: Do NOT clear audio_wav_path or kill in-flight STT here.
                 # If Stop is clicked while recording or transcribing, we want speech-to-text to finish
@@ -1059,7 +1079,6 @@ class SendButtonListener(BaseActionListener):
                 # The STT client is not registered with the send scope, so this Stop
                 # does not abort transcription HTTP requests.
 
-                self._stop_requested_fallback = True
                 from plugin.doc.peer_message import drop_listener_queue
 
                 drop_listener_queue(self)
@@ -1702,14 +1721,14 @@ def notify_stop_mouse_pressed(send_listener: Any) -> None:
     """Stop mousePressed: drop query restore and cancel if a send is in flight.
 
     Stream append must not refocus the Ask box (GTK drops Stop ActionEvent). Latch cancel on
-    mousePressed. Web-search approval Change/Reject stays on ActionEvent only.
+    mousePressed. Change during web-search approval stays on ActionEvent only.
     """
     if send_listener is None:
         return
     session = send_listener.frame_session
     if session is not None:
         session.note_user_left_query()
-    if send_listener._approval_event is not None:
+    if send_listener._stop_button_action == ButtonAction.CHANGE:
         return
 
     send = send_listener.sidebar_state.send
@@ -1855,6 +1874,8 @@ class ClearButtonListener(BaseActionListener):
         # shows the Chat session, so identity is the check, not the mode name.
         if sl._acp_backend is not None and self.session is sl._acp_turn_session:
             sl._acp_backend.forget_session()
+        if self.session is sl.session:
+            sl._mcp_off_notice_shown = False
 
         greeting = self.greeting
         if not greeting:

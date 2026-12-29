@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import dataclass
 from functools import partial
 import hmac
@@ -18,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -630,7 +631,9 @@ class _Admission:
 
     ``deadline`` starts at the accept stamp (kept-alive resubmits are
     re-stamped; without one, now). The semaphore wait, the pool lease, and
-    the child all spend this one clock.
+    the child all spend this one clock. Execute waits for a permit only
+    while half of ``deadline.budget_sec`` remains, so a started cell keeps
+    at least that half.
     """
 
     deadline: Deadline
@@ -665,6 +668,7 @@ class _Route:
     busy_code: str = ec.WORKER_POOL_BUSY
     busy_message: str = "All compute workers are currently busy."
     use_poll_semaphore: bool = False
+    start_within_half_budget: bool = False
 
 
 def _admit_parts(
@@ -752,11 +756,55 @@ def _admit_vision(
     return _admit_parts(environ, settings, start_response, route)
 
 
+class _PermitGate(Protocol):
+    """Acquire/release surface shared by the production gate and test overrides."""
+
+    def acquire(self, *, timeout: float | None = None) -> bool: ...
+    def release(self) -> None: ...
+
+
+class _ArrivalOrderSemaphore:
+    """Hand permits to waiters in the order they called ``acquire``.
+
+    ``threading.Semaphore`` lets a later caller take a permit while an earlier
+    waiter is still blocked, so a storm can 503 a cell that arrived first.
+    """
+
+    def __init__(self, value: int) -> None:
+        self._lock: threading.Lock = threading.Lock()
+        self._value: int = value
+        self._waiters: deque[threading.Event] = deque()
+
+    def acquire(self, *, timeout: float | None = None) -> bool:
+        with self._lock:
+            if self._value > 0:  # a free permit means nobody is waiting
+                self._value -= 1
+                return True
+            if timeout == 0:
+                return False
+            ev = threading.Event()
+            self._waiters.append(ev)
+        if ev.wait(timeout):
+            return True
+        with self._lock:
+            if ev.is_set():  # the permit was handed over just as the wait timed out
+                return True
+            self._waiters.remove(ev)
+            return False
+
+    def release(self) -> None:
+        with self._lock:
+            if self._waiters:
+                self._waiters.popleft().set()
+            else:
+                self._value += 1
+
+
 def _gated(
     environ: dict[str, Any],
     start_response: Any,
     settings: ComputeSettings,
-    semaphore: threading.Semaphore,
+    semaphore: _PermitGate,
     route: _Route,
 ) -> list[bytes]:
     """Execute route.handle guarded by auth, concurrency permit, try/finally, and 500 fallback.
@@ -795,8 +843,15 @@ def _gated(
         if remaining <= 0:
             return _error(_start, ec.QUEUE_TIMEOUT, "Request deadline expired before execution.", req_id=req_id, extra_headers=[("Retry-After", "1")])
 
+        wait_sec = remaining
+        if route.start_within_half_budget:
+            # A cell that cannot start with half the budget left never runs.
+            wait_sec = admission.deadline.queue_wait_left()
+            if wait_sec < 0.0:
+                return _error(_start, ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id, extra_headers=[("Retry-After", "1")])
+
         # A results poll that finds every poll permit taken answers 503 at once instead of holding a listener thread.
-        if not semaphore.acquire(timeout=0 if route.use_poll_semaphore else remaining):
+        if not semaphore.acquire(timeout=0 if route.use_poll_semaphore else wait_sec):
             return _error(_start, route.busy_code, route.busy_message, req_id=req_id, extra_headers=[("Retry-After", "1")])
         acquired = True
 
@@ -871,12 +926,6 @@ def _handle_execute(
     # Resolved per request (shutdown can replace the pool); after validation so a bad request does not start workers.
     run_execute = get_execute()
     result_payload = run_execute(code=code, data_json=parts.data_json, session_id=session_id, init_script=init_script, req_id=req_id, deadline=admission.deadline, calc_settings=parts.calc_settings)
-    alarm_sec = result_payload.pop("alarm_sec", None)
-    budget = admission.deadline.budget_sec
-    # Collabora keeps a 200 as the cell's result. With session_reset the 200 stays: coolwsd passes that
-    # flag on only from a 200, and the AddIn normally runs every shared cell again on it.
-    if alarm_sec is not None and alarm_sec < budget and result_payload.get("code") == ec.EXECUTION_TIMEOUT and not result_payload.get("session_reset"):
-        return _error(start_response, ec.TIMEOUT_AFTER_QUEUE, f"This cell started {budget - alarm_sec:.0f} s late and had only {alarm_sec} s left to run.", req_id=req_id)
     return _send_execution_result(start_response, result_payload, req_id)
 
 
@@ -1028,8 +1077,8 @@ def create_wsgi_app(
     *,
     execute_fn: ExecuteFn | None = None,
     reset_fn: ResetFn | None = None,
-    semaphore: threading.Semaphore | None = None,
-    poll_semaphore: threading.Semaphore | None = None,
+    semaphore: _PermitGate | None = None,
+    poll_semaphore: _PermitGate | None = None,
     mirror: GeometricSessionManager | None = None,
 ) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).
@@ -1050,8 +1099,8 @@ def create_wsgi_app(
     listener before the permit. ``semaphore`` and ``poll_semaphore`` override
     the gates in tests.
     """
-    permits = semaphore if semaphore is not None else threading.Semaphore(admission_permits(settings))
-    poll_permits = poll_semaphore if poll_semaphore is not None else threading.Semaphore(results_poll_permits(settings))
+    permits: _PermitGate = semaphore if semaphore is not None else _ArrivalOrderSemaphore(admission_permits(settings))
+    poll_permits: _PermitGate = poll_semaphore if poll_semaphore is not None else _ArrivalOrderSemaphore(results_poll_permits(settings))
     mirror_lock = threading.Lock()
     resolved_mirror: GeometricSessionManager | None = mirror
 
@@ -1087,6 +1136,7 @@ def create_wsgi_app(
             parse=parse_execute_request,
             multipart_error="Invalid multipart execute body",
             other_error="Invalid JSON",
+            start_within_half_budget=True,
         ),
         "/v1/session/reset": _Route(
             _admit_reset,

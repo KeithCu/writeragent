@@ -10,7 +10,9 @@ alternate send flows that would otherwise bloat that class:
 
 from __future__ import annotations
 
+from collections import deque
 import logging
+import threading
 from typing import Any, Callable
 
 from plugin.framework.i18n import _
@@ -29,8 +31,9 @@ from plugin.framework.config import get_config
 from plugin.framework.config_schema import DEFAULT_IMAGE_BASE_SIZE, as_bool
 from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
-from plugin.framework.llm_lanes import llm_request_lane
-from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.llm_lanes import LlmRequestLaneHold
+from plugin.framework.worker_pool import run_in_background
+from plugin.framework.send_cancellation import is_cancelled, send_scope
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
@@ -55,7 +58,6 @@ from plugin.chatbot.chat_sidebar_mode import (
     require_sidebar_mode,
     sidebar_mode,
 )
-from plugin.chatbot.dialogs import show_approval_dialog
 from plugin.framework.model_lru import update_lru_history
 from plugin.framework.tool import ToolContext
 from plugin.doc.visual_helpers import selected_graphic_object
@@ -283,10 +285,13 @@ class SendHandlersMixin:
                 # A paint error ends the drain while the agent can still ask
                 # for permission. Cancelling this send answers that request
                 # and later ones, so the worker does not hold the LLM lane.
-                if handler_type == "agent" and status == "error":
-                    scope = self._panel._send_cancellation
-                    if scope is not None:
-                        scope.cancel()
+                if handler_type == "agent":
+                    if status == "error":
+                        scope = self._panel._send_cancellation
+                        if scope is not None:
+                            scope.cancel()
+                    if self._panel._approval_event is not None:
+                        self._panel._events.finish_inline_web_approval(False)
                 if on_finished is not None:
                     on_finished()
 
@@ -398,18 +403,33 @@ class SendHandlersMixin:
         if not send_outcome_is_error(self._panel) and not send_outcome_is_stopped(self._panel):
             assign_send_outcome(self._panel, "ready")
 
-    def _do_send_via_agent_backend(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _do_send_via_agent_backend(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         """Send via external agent backend. No fallback to built-in on failure."""
         # User row is stored after the backend exists; writing it earlier
         # leaves a user turn with no assistant row when the adapter is missing.
         self._panel._append_response("\n" + _("[Using external agent backend.]") + "\n")
-        if not _mcp_server_running():
+        mcp_running = _mcp_server_running()
+        if mcp_running:
+            # A later off period in this chat should tell the user again.
+            self._panel._mcp_off_notice_shown = False
+        elif not self._panel._mcp_off_notice_shown:
+            # MCP off on purpose is a session fact; repeating it on every send hides the reply.
+            self._panel._mcp_off_notice_shown = True
             self._panel._append_response(
                 _("[The MCP server is off, so this agent can't edit the document. Turn it on in Settings → MCP → Enable MCP Server.]") + "\n"
             )
         self._panel._append_response("AI: ")
         self._panel._set_status(_("Starting agent..."))
-        self._execute_agent_backend_effect(query_text, model, doc_type_str)
+        self._execute_agent_backend_effect(
+            query_text, model, doc_type_str, user_transcript_text=user_transcript_text
+        )
 
     def _retained_agent_backend(self, backend_id: str) -> Any:
         """Keep one CLI on this sidebar until the backend id changes.
@@ -432,19 +452,38 @@ class SendHandlersMixin:
         self._panel._acp_backend_id = backend_id
         return adapter
 
-    def _execute_agent_backend_effect(self, query_text: str, model: Any, doc_type_str: str) -> None:
+    def _execute_agent_backend_effect(
+        self,
+        query_text: str,
+        model: Any,
+        doc_type_str: str,
+        *,
+        user_transcript_text: str | None = None,
+    ) -> None:
         doc_type_str = doc_type_str or "writer"
         document_url = ""
         with suppress_disposed("get document URL for agent backend", logger=log):
             if model is not None:
                 document_url = str(model.getURL() or "")
 
+        # Slash sends expand the command into query_text; Ask must get back
+        # what the user typed, the same choice the tool loop makes.
+        restore_text = user_transcript_text or query_text
         turn_session = turn_session_or_stop(self._panel)
         if turn_session is None:
+            # Ask was emptied at Send, and no user row is stored on this exit.
+            self._panel._restore_query_text(restore_text)
+            if self._panel.stop_requested:
+                assign_send_outcome(self._panel, "stopped")
             return
 
         def _handle_early_error(exception_instance: Exception) -> None:
             _fail_handler(self._panel, "agent", exception_instance)
+            # Ask was emptied at Send, and the user row is stored only after
+            # the backend is available. Put the typed text back on this early
+            # exit so a missing adapter or a document-context error does not
+            # drop the question.
+            self._panel._restore_query_text(restore_text)
             # No drain runs on this early exit, so abort the turn here (the drain epilogue does it on the normal path).
             defer_until_drain_done(lambda: abort_turn(self._panel))
 
@@ -480,6 +519,15 @@ class SendHandlersMixin:
         # run_agent is chatbot-send-handler; do not classify the document here.
         core_dirs = get_core_directives_for_type(doc_type_str)
 
+        def status_cb(t: str) -> None:
+            turn.put((StreamQueueKind.STATUS, t))
+
+        # Held for the ACP turn. The approval callback pauses it while an
+        # inline approval card is open so another document can use the lane
+        # and the shared UI drain stays free.
+        lane_hold = LlmRequestLaneHold(status_callback=status_cb, resume_status=_("Thinking..."))
+        pending_approvals: deque[tuple[int, str, str, Any]] = deque()
+
         def run_agent() -> None:
             try:
                 # Pass mcp_url only when the MCP server is running; a dead server omits MCP from the prompt.
@@ -506,15 +554,76 @@ class SendHandlersMixin:
                 if extra:
                     lean_system_prompt += "\n\n" + extra
 
-                def status_cb(t: str) -> None:
-                    turn.put((StreamQueueKind.STATUS, t))
-                with llm_request_lane(status_callback=status_cb, resume_status=_("Thinking...")):
+                with lane_hold:
                     adapter.send(queue=turn, user_message=query_text, document_context=doc_context, document_url=document_url, system_prompt=lean_system_prompt, mcp_url=mcp_url, cancel=cancel_scope)
             except BlockingWaitStopped:
                 turn.put((StreamQueueKind.STOPPED,))
             except Exception as e:
                 log.exception("Agent backend ERROR [backend: %s, doc: %s]", backend_id, doc_type_str)
                 turn.put((StreamQueueKind.ERROR, format_error_payload(e)))
+
+        def turn_over() -> bool:
+            return bool(self._panel._panel_teardown or not turn.alive)
+
+        def submit(request_id: Any, approved: bool) -> None:
+            if request_id is not None:
+                best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+
+        def resume_and_submit(this_pause: int, request_id: Any, approved: bool) -> None:
+            # Retake off the UI thread: resume can wait for another document's
+            # chat. Every callback that opened a card retakes, including after
+            # an earlier retake timed out and left this hold without the lane.
+            def resume_then_submit() -> None:
+                try:
+                    lane_hold.resume(this_pause)
+                except BlockingWaitStopped:
+                    # Stop already answered this request with cancelled.
+                    return
+                except TimeoutError:
+                    # Another document held the lane past request_timeout.
+                    # Submit anyway so an approved turn is not dropped;
+                    # the acquire helper already logged the timeout.
+                    status_cb(_("Thinking..."))
+                submit(request_id, approved)
+
+            # Accept/Reject clicks run outside the send's ContextVar scope;
+            # rebind it so Stop cancels the retake wait.
+            with send_scope(cancel_scope):
+                run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+
+        def show_next_approval() -> None:
+            while pending_approvals:
+                if turn_over():
+                    pending_approvals.clear()
+                    return
+                this_pause, desc, tool, req_id = pending_approvals.popleft()
+                prompt = desc or _("Proceed with this action?")
+                if tool:
+                    prompt += "\n" + _("Tool: %s") % tool
+                ev = threading.Event()
+
+                def on_done(approved: bool, p: int = this_pause, r: Any = req_id) -> None:
+                    if turn_over():
+                        pending_approvals.clear()
+                        return
+                    if pending_approvals:
+                        show_next_approval()
+                    resume_and_submit(p, r, approved)
+
+                try:
+                    # Two literal appends: the header creates the assistant row so the
+                    # rich control appends the command as raw text instead of stripping tags.
+                    self._panel._append_response("\n" + _("Agent requests approval:") + "\n", is_thinking=True, literal=True)
+                    self._panel._append_response(prompt + "\n", is_thinking=True, literal=True)
+                    self._panel._events.begin_inline_web_approval(prompt, ev, allow_change=False, on_done=on_done)
+                    return
+                except Exception as e:
+                    log.error("Error showing approval card: %s", e)
+                    if self._panel._approval_event is ev:
+                        self._panel._events.finish_inline_web_approval(False)
+                    else:
+                        on_done(False)
+                    return
 
         def on_approval_required(item: Any) -> None:
             # item = ("approval_required", description, tool_name, args, request_id)
@@ -524,20 +633,21 @@ class SendHandlersMixin:
 
             # Option to auto-approve tools from external agents
             prompt_for_permission = as_bool(get_config("agent_backend.prompt_for_permission"))
+            if self._panel.stop_requested or is_cancelled(cancel_scope):
+                submit(request_id, False)
+                return
+            if not prompt_for_permission:
+                submit(request_id, True)
+                return
 
-            if self._panel.stop_requested:
-                approved = False
-            elif not prompt_for_permission:
-                approved = True
-            else:
-                try:
-                    approved = show_approval_dialog(self._panel.ctx, description, tool_name, parent_frame=self._panel.frame)
-                except Exception as e:
-                    log.error("Error showing approval dialog: %s", e)
-                    approved = False
-
-            if request_id is not None:
-                best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
+            # Pause on this drain thread before showing the inline card so
+            # another document can chat while the user decides without holding
+            # the shared UI drain. Pausing for a queued request also bumps the
+            # pause number so the earlier answer submits without waiting for the lane.
+            pause_no = lane_hold.pause()
+            pending_approvals.append((pause_no, description, tool_name, request_id))
+            if self._panel._approval_event is None:
+                show_next_approval()
 
         self._run_unified_worker_drain_loop(drain_q, run_agent, "agent", on_approval_callback=on_approval_required, on_finished=self._finalize_terminal_ready)
 
