@@ -492,15 +492,13 @@ class CellEditorSave:
         self.code_ref = code_ref
         self._refused = None
         # Read the written cell back so the next Save sees moved ranges and refs.
+        # A later formula Save needs the old prefix and empty arguments.
         if self.follow or not save_as_plain:
             _saved_code, saved_parts = _current_editor_parts(self.cell)
             if saved_parts is not None:
                 self.parsed_parts = saved_parts
                 self.loaded_data = data_binding_display(saved_parts)
                 outcome["data_binding"] = self.loaded_data
-        else:
-            self.parsed_parts = None
-            self.loaded_data = ""
         self._loaded = _editor_cell_snapshot(
             self.doc, self.cell, follow=self.follow, code_cell=self.code_cell
         )[0]

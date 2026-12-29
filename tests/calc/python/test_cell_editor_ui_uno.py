@@ -44,5 +44,6 @@ def test_native_dialog_save_keeps_moved_ranges(ctx, doc):
         assert parts.code == "result=2", stored
         assert parts.data_args() == ["A2:A3"], stored
         assert int(cell.getCellAddress().Row) == 5
+        assert str(dlg._dlg.getControl("CellAddr").getText() or "") == "D6"
     finally:
         dlg.close()

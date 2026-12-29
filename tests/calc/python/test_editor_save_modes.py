@@ -11,9 +11,11 @@ from typing import Any
 import pytest
 
 from plugin.calc.python.editor import (
+    CellEditorSave,
     apply_cell_save,
     data_binding_display,
     editor_load_save_as_plain,
+    load_python_cell_editor,
 )
 from plugin.calc.python.formula_edit import (
     PyFormula,
@@ -87,15 +89,26 @@ def test_build_editor_formula_save_untouched_data_box_keeps_empty_argument():
         data_binding_text=data_binding_display(parts),
     )
     assert result == '=PY("y";;A1)'
-    assert parts.data_args() == ["", "A1"]
 
 
 @pytest.mark.parametrize("formula", ['=PY("d";A1;;B1)', '=PY("d";;A1;B1)'])
 def test_repeated_saves_with_untouched_data_box_keep_empty_argument(formula):
-    parts = PyFormula.parse(formula)
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setFormula(formula)
+    code, parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
+    save = CellEditorSave(
+        doc,
+        cell,
+        parsed_parts=parts,
+        code_cell=code_cell,
+        code_ref=code_ref,
+    )
     box = data_binding_display(parts)
     for _idx in range(2):
-        assert build_editor_formula_save(parsed_parts=parts, new_code="d", data_binding_text=box) == formula
+        outcome = save(code, False, box)
+        assert outcome.get("type") == "saved"
+        assert cell.getFormula() == formula
 
 
 def test_follow_save_untouched_data_box_leaves_formula_with_empty_argument():

@@ -121,16 +121,13 @@ class NativePythonCellEditorDialog:
         addr = editor.format_cell_a1(self._edited_cell())
         set_control_text(self._ctrl("CellAddr"), addr)
 
-    def _following_ref(self) -> bool:
-        return self._session.follow
-
     def _apply_load(self, initial_code: str) -> None:
         self._loading = True
         self._set_cell_addr()
         code_ctrl = self._ctrl("CodeEdit")
         set_control_text(code_ctrl, initial_code)
         set_control_text(self._ctrl("DataEdit"), editor.data_binding_display(self._session.parsed_parts))
-        plain = editor.editor_load_save_as_plain(parsed_parts=self._session.parsed_parts, initial_code=initial_code, follow_code_ref=self._following_ref())
+        plain = editor.editor_load_save_as_plain(parsed_parts=self._session.parsed_parts, initial_code=initial_code, follow_code_ref=self._session.follow)
         set_checkbox_state(self._ctrl("ChkPlainText"), 1 if plain else 0)
         self._sync_data_enabled()
         self._set_status(_("Ready"))
@@ -140,7 +137,7 @@ class NativePythonCellEditorDialog:
     def _sync_data_enabled(self) -> None:
         # Twin of editor_shell.js updateDataBindingEnabled: Data: is off when Save
         # without =PY(), except when following =PY($A$1) (data lives on the formula cell).
-        disabled = bool(get_checkbox_state(self._ctrl("ChkPlainText"))) and not self._following_ref()
+        disabled = bool(get_checkbox_state(self._ctrl("ChkPlainText"))) and not self._session.follow
         data_ctrl = self._ctrl("DataEdit")
         set_control_enabled(data_ctrl, not disabled)
         set_control_enabled(self._ctrl("DataLbl"), not disabled)
@@ -172,6 +169,7 @@ class NativePythonCellEditorDialog:
                 self._set_status(str(outcome.get("message") or _("Error")))
                 return
             self._dirty = False
+            self._set_cell_addr()
             new_code_out = outcome.get("code")
             new_binding_out = outcome.get("data_binding")
             if isinstance(new_code_out, str) or isinstance(new_binding_out, str):
@@ -265,6 +263,8 @@ def show_native_python_cell_editor(ctx: Any, *, doc: Any, cell: Any, initial_cod
                 _active._save()
                 if _active._dirty:
                     return True, None
+                # The caller loaded this cell before the prompt Save, so read it again.
+                initial_code, parsed_parts, code_cell, code_ref = editor.load_python_cell_editor(doc, cell)
         _active.retarget(doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
         return True, None
     inst = NativePythonCellEditorDialog(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
