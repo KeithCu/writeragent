@@ -1030,9 +1030,16 @@ def _chat_for_events(acp: AcpWorld, controller: Any) -> Chat | None:
     return next((chat for chat in acp.chat_world.chats.values() if chat.listener is not None and chat.listener._events is controller), None)
 
 
-def _begin_inline_approval(self: Any, query: str, event: Any, *, allow_change: bool = True) -> None:
+def _begin_inline_approval(
+    self: Any,
+    query: str,
+    event: Any,
+    *,
+    allow_change: bool = True,
+    on_done: Callable[[bool], None] | None = None,
+) -> None:
     acp = _acp()
-    _ORIG_BEGIN_APPROVAL(self, query, event, allow_change=allow_change)
+    _ORIG_BEGIN_APPROVAL(self, query, event, allow_change=allow_change, on_done=on_done)
     title = _(_APPROVAL_TITLE)
     box = {
         "title": title,
@@ -1049,7 +1056,7 @@ def _begin_inline_approval(self: Any, query: str, event: Any, *, allow_change: b
     acp.chat_world.record(f"t={acp.sched.now:.3f} box open {title!r} {query!r}")
 
 
-def _finish_inline_approval(self: Any, approved: bool, query_override: str | None = None, *, notify: bool = True) -> None:
+def _finish_inline_approval(self: Any, approved: bool, query_override: str | None = None) -> None:
     acp = _acp()
     ev = self._panel._approval_event
     box = next((b for b in reversed(acp.boxes) if b.get("event") is ev), None) if ev is not None else None
@@ -1058,7 +1065,7 @@ def _finish_inline_approval(self: Any, approved: bool, query_override: str | Non
         if acp.open_box is box:
             acp.open_box = None
         acp.chat_world.record(f"t={acp.sched.now:.3f} box close answer={box['answer']}")
-    _ORIG_FINISH_APPROVAL(self, approved, query_override=query_override, notify=notify)
+    _ORIG_FINISH_APPROVAL(self, approved, query_override=query_override)
 
 
 def _install_doc_urls(chat_world: ChatWorld, _ctx: FakeContext | None = None) -> None:

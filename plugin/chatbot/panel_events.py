@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from plugin.chatbot.panel_resize import set_pos_size_if_changed
 from plugin.chatbot.send_state import ButtonAction
@@ -44,7 +44,7 @@ def relabel_button(ctrl: Any, label: str, mnemonics: dict[str, str]) -> None:
 
 
 class PanelEventsController:
-    """Events controller for MCP, HTTP server events, and inline web search approval."""
+    """Events controller for MCP, HTTP server events, and inline approval cards."""
 
     _panel: Any
     _last_mcp_trouble: str
@@ -93,10 +93,17 @@ class PanelEventsController:
             self._on_mcp_trouble()
             log.debug(f"*** SendButtonListener subscribed to MCP events on services.events (id={id(event_bus)}) ***")
 
-    def begin_inline_web_approval(self, query: str, event: Any, *, allow_change: bool = True) -> None:
+    def begin_inline_web_approval(
+        self,
+        query: str,
+        event: Any,
+        *,
+        allow_change: bool = True,
+        on_done: Callable[[bool], None] | None = None,
+    ) -> None:
         """Replace Send/Clear (and Stop when *allow_change*) with Accept/Reject (and Change).
 
-        Unblocks ``event`` when the user chooses; when ``event.on_done`` is set,
+        Unblocks ``event`` when the user chooses; when *on_done* is given,
         calls ``on_done(approved)`` after restoring the panel.
 
         Approval mode only mutates UNO control labels/enabled flags here and restores them from
@@ -114,6 +121,7 @@ class PanelEventsController:
             log.warning("begin_inline_web_approval: superseding pending approval")
             self.finish_inline_web_approval(False)
         self._panel._approval_event = event
+        self._panel._approval_on_done = on_done
         # Every inline approval card (ACP and web research) passes through begin/finish here.
         set_waiting_for_user(True)
         self._panel._approval_query_for_engine = query
@@ -167,13 +175,15 @@ class PanelEventsController:
         log.debug("open_web_search_change_dialog: applying edited query len=%d", len(text))
         self.finish_inline_web_approval(True, query_override=text)
 
-    def finish_inline_web_approval(self, approved: bool, query_override: str | None = None, *, notify: bool = True) -> None:
+    def finish_inline_web_approval(self, approved: bool, query_override: str | None = None) -> None:
         from plugin.framework.i18n import _
 
         ev = self._panel._approval_event
         if ev is None:
             return
+        on_done = self._panel._approval_on_done
         self._panel._approval_event = None
+        self._panel._approval_on_done = None
         set_waiting_for_user(False)
         self._panel._approval_query_for_engine = None
         b = self._panel._approval_ui_backup
@@ -205,10 +215,8 @@ class PanelEventsController:
         if approved and query_override is not None:
             log.debug("finish_inline_web_approval: approved with query_override len=%d", len(query_override))
         ev.set()
-        if notify:
-            on_done = getattr(ev, "on_done", None)
-            if on_done is not None:
-                on_done(approved)
+        if on_done is not None:
+            on_done(approved)
 
     def _on_http_server_started(self, url: str = "", **kwargs: Any) -> None:
         from plugin.framework.i18n import _

@@ -243,7 +243,7 @@ class QueryKeyListener(BaseKeyListener):
         # Enter in the query box sends only when the button label is
         # "Send". Enabled alone is not enough: an empty box reads "Record"
         # (Enter would start recording), "Stop Rec" while recording would
-        # stop and send, and "Accept" is web-search approval.
+        # stop and send, and "Accept" is inline approval.
         if self.send_listener._button_action != ButtonAction.SEND:
             return
         self.send_listener.on_action_performed(e)
@@ -254,11 +254,19 @@ class QueryKeyListener(BaseKeyListener):
 # ---------------------------------------------------------------------------
 
 
-def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool) -> str:
-    """Plain text for one sidebar chunk. The stripper lives on the turn."""
+def _chunk_text(turn: Any, text: str, role: str, *, strip_non_assistant: bool, literal: bool = False) -> str:
+    """Plain text for one sidebar chunk. The stripper lives on the turn.
+
+    With ``literal=True``, any text held by the stripper is released first and
+    *text* is returned unchanged so permission commands containing ``<`` or
+    ``<style>`` are not stripped or swallowed.
+    """
     from plugin.framework.html_stripper import strip_html_tags
 
     stripper = turn.stripper
+    if literal:
+        held = stripper.finalize() if role == "assistant" and stripper is not None else ""
+        return held + text
     if role == "assistant" and stripper is not None:
         return stripper.feed(text)
     if role == "assistant" or strip_non_assistant:
@@ -366,6 +374,7 @@ class SendButtonListener(BaseActionListener):
     _acp_turn_session: Any
     _mcp_off_notice_shown: bool
     _approval_event: Any
+    _approval_on_done: Any
     slash_popup: Any
     _skip_agent_undo_after: bool
     clear_listener: Any
@@ -459,6 +468,7 @@ class SendButtonListener(BaseActionListener):
         self._last_mcp_turn = {}
         self._mcp_turn_lock = threading.Lock()
         self._approval_event = None
+        self._approval_on_done = None
         self._approval_ui_backup: dict[str, Any] | None = None
         self._approval_query_for_engine: str | None = None
         self._dispatch_reenter: list[SendEvent] | None = None
@@ -787,7 +797,7 @@ class SendButtonListener(BaseActionListener):
         assign_send_outcome(self, "error")
         drop_turn(self)
 
-    def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant") -> None:
+    def _append_response(self, text: str, is_thinking: bool = False, role: str = "assistant", *, literal: bool = False) -> None:
         """Project ``text`` onto the session, then draw that list.
 
         Chunks land only while this turn is alive. Stop writes its line
@@ -801,9 +811,9 @@ class SendButtonListener(BaseActionListener):
             widget = self.rich_text_widget
 
             def _filter_chunk() -> str | None:
-                if role != "user" and skip_legacy_assistant_stream_chunk(text):
+                if not literal and role != "user" and skip_legacy_assistant_stream_chunk(text):
                     return None
-                clean = _chunk_text(turn, text, role, strip_non_assistant=(widget is None))
+                clean = _chunk_text(turn, text, role, strip_non_assistant=(widget is None), literal=literal)
                 note_activity()
                 if role == "assistant" and not clean:
                     return None
@@ -955,9 +965,9 @@ class SendButtonListener(BaseActionListener):
         match effect:
             case UpdateUIEffect():
                 # Preserve button states and labels while approval is
-                # pending. Web search approval replaces Send/Stop/Clear with
-                # Accept/Change/Reject; a late UpdateUIEffect writes Accept
-                # back to Send (disabled).
+                # pending. Inline approval replaces Send/Clear (and Stop for
+                # web search) with Accept/Reject (and Change); a late
+                # UpdateUIEffect writes Accept back to Send (disabled).
                 if self._approval_event is None:
                     self._button_action = _LABEL_ACTION_MAP[effect.send_label]
                     # Keep Stop enabled while this panel's TTS reads aloud so
@@ -1711,14 +1721,14 @@ def notify_stop_mouse_pressed(send_listener: Any) -> None:
     """Stop mousePressed: drop query restore and cancel if a send is in flight.
 
     Stream append must not refocus the Ask box (GTK drops Stop ActionEvent). Latch cancel on
-    mousePressed. Web-search approval Change/Reject stays on ActionEvent only.
+    mousePressed. Change during web-search approval stays on ActionEvent only.
     """
     if send_listener is None:
         return
     session = send_listener.frame_session
     if session is not None:
         session.note_user_left_query()
-    if send_listener._approval_event is not None:
+    if send_listener._stop_button_action == ButtonAction.CHANGE:
         return
 
     send = send_listener.sidebar_state.send

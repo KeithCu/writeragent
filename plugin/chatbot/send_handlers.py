@@ -33,7 +33,7 @@ from plugin.framework.prompts import get_core_directives_for_type
 from plugin.chatbot.agent_manual import full_manual
 from plugin.framework.llm_lanes import LlmRequestLaneHold
 from plugin.framework.worker_pool import run_in_background
-from plugin.framework.send_cancellation import is_cancelled
+from plugin.framework.send_cancellation import is_cancelled, send_scope
 from plugin.chatbot.send_state import spawn_scope
 from plugin.acp import get_backend
 from plugin.acp.registry import normalize_backend_id
@@ -291,7 +291,7 @@ class SendHandlersMixin:
                         if scope is not None:
                             scope.cancel()
                     if self._panel._approval_event is not None:
-                        self._panel._events.finish_inline_web_approval(False, notify=False)
+                        self._panel._events.finish_inline_web_approval(False)
                 if on_finished is not None:
                     on_finished()
 
@@ -527,7 +527,6 @@ class SendHandlersMixin:
         # and the shared UI drain stays free.
         lane_hold = LlmRequestLaneHold(status_callback=status_cb, resume_status=_("Thinking..."))
         pending_approvals: deque[tuple[int, str, str, Any]] = deque()
-        active_approval: list[threading.Event] = []
 
         def run_agent() -> None:
             try:
@@ -563,6 +562,9 @@ class SendHandlersMixin:
                 log.exception("Agent backend ERROR [backend: %s, doc: %s]", backend_id, doc_type_str)
                 turn.put((StreamQueueKind.ERROR, format_error_payload(e)))
 
+        def turn_over() -> bool:
+            return bool(self._panel._panel_teardown or not turn.alive)
+
         def submit(request_id: Any, approved: bool) -> None:
             if request_id is not None:
                 best_effort(lambda: adapter.submit_approval(request_id, approved), "submitting agent backend approval")
@@ -584,11 +586,14 @@ class SendHandlersMixin:
                     status_cb(_("Thinking..."))
                 submit(request_id, approved)
 
-            run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
+            # Accept/Reject clicks run outside the send's ContextVar scope;
+            # rebind it so Stop cancels the retake wait.
+            with send_scope(cancel_scope):
+                run_in_background(resume_then_submit, name="acp-permission-lane", dedicated=True)
 
         def show_next_approval() -> None:
             while pending_approvals:
-                if self._panel._panel_teardown or self._panel.stop_requested or is_cancelled(cancel_scope):
+                if turn_over():
                     pending_approvals.clear()
                     return
                 this_pause, desc, tool, req_id = pending_approvals.popleft()
@@ -596,30 +601,29 @@ class SendHandlersMixin:
                 if tool:
                     prompt += "\n" + _("Tool: %s") % tool
                 ev = threading.Event()
-                active_approval.append(ev)
 
-                def on_done(approved: bool, p: int = this_pause, r: Any = req_id, card_ev: threading.Event = ev) -> None:
-                    if active_approval and active_approval[0] is card_ev:
-                        active_approval.clear()
-                    if self._panel._panel_teardown or self._panel.stop_requested or is_cancelled(cancel_scope):
+                def on_done(approved: bool, p: int = this_pause, r: Any = req_id) -> None:
+                    if turn_over():
                         pending_approvals.clear()
                         return
                     if pending_approvals:
                         show_next_approval()
                     resume_and_submit(p, r, approved)
 
-                setattr(ev, "on_done", on_done)
                 try:
-                    self._panel._append_response("\n" + _("Agent requests approval:") + "\n" + prompt + "\n", is_thinking=True)
-                    self._panel._events.begin_inline_web_approval(prompt, ev, allow_change=False)
+                    # Two literal appends: the header creates the assistant row so the
+                    # rich control appends the command as raw text instead of stripping tags.
+                    self._panel._append_response("\n" + _("Agent requests approval:") + "\n", is_thinking=True, literal=True)
+                    self._panel._append_response(prompt + "\n", is_thinking=True, literal=True)
+                    self._panel._events.begin_inline_web_approval(prompt, ev, allow_change=False, on_done=on_done)
                     return
                 except Exception as e:
                     log.error("Error showing approval card: %s", e)
-                    if active_approval and active_approval[0] is ev:
-                        active_approval.clear()
                     if self._panel._approval_event is ev:
-                        self._panel._events.finish_inline_web_approval(False, notify=False)
-                    resume_and_submit(this_pause, req_id, False)
+                        self._panel._events.finish_inline_web_approval(False)
+                    else:
+                        on_done(False)
+                    return
 
         def on_approval_required(item: Any) -> None:
             # item = ("approval_required", description, tool_name, args, request_id)
@@ -642,7 +646,7 @@ class SendHandlersMixin:
             # pause number so the earlier answer submits without waiting for the lane.
             pause_no = lane_hold.pause()
             pending_approvals.append((pause_no, description, tool_name, request_id))
-            if not active_approval:
+            if self._panel._approval_event is None:
                 show_next_approval()
 
         self._run_unified_worker_drain_loop(drain_q, run_agent, "agent", on_approval_callback=on_approval_required, on_finished=self._finalize_terminal_ready)

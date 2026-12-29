@@ -300,7 +300,7 @@ def test_planted_thought_stored_as_answer() -> None:
         '_queue_text_blocks(update.get("content"), queue, StreamQueueKind.CHUNK)',
     ):
         with pytest.raises(OrderFailure, match="thinking text"):
-            _run_scenario("faults", (3, 5))
+            _run_scenario("faults", (1, 8))
 
 
 def test_planted_permission_box_never_shown() -> None:

@@ -47,6 +47,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self._panel_teardown = False
         self._turn = None
         self._approval_event = None
+        self._approval_on_done = None
         self._approval_query_for_engine = None
         self._approval_ui_backup = None
         self._button_action = ButtonAction.SEND
@@ -81,7 +82,7 @@ class DummyChatbotPanel(SendHandlersMixin):
         self.base_size_input.getText.return_value = "1024"
 
 
-    def _append_response(self, text, is_thinking=False, role="assistant"):
+    def _append_response(self, text, is_thinking=False, role="assistant", *, literal=False):
         self.responses.append(text)
         self.thinking_flags.append(bool(is_thinking))
 
@@ -454,7 +455,9 @@ def test_agent_permission_stop_during_retake_does_not_submit() -> None:
                         on_approval_callback(item)
                         card_open.set()
                         other_holding.wait(5)
-                        panel._events.finish_inline_web_approval(True)
+                        # Button clicks run outside the send ContextVar scope.
+                        with send_scope(None):
+                            panel._events.finish_inline_web_approval(True)
                     elif kind in (StreamQueueKind.STREAM_DONE, StreamQueueKind.ERROR, StreamQueueKind.STOPPED):
                         break
         finally:
@@ -784,11 +787,17 @@ def test_acp_pending_permission_does_not_block_other_document_ui_callbacks() -> 
         patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
         patch("plugin.chatbot.send_handlers.get_core_directives_for_type", return_value=""),
         patch("plugin.chatbot.send_handlers.full_manual", return_value=""),
+        patch("plugin.chatbot.send_handlers.LlmRequestLaneHold", _CallbackLaneHold),
         patch("plugin.mcp_server.is_mcp_server_running", return_value=False),
     ):
         panel_a._execute_agent_backend_effect("hello", model, "writer")
 
     doc_b_ran: list[str] = []
+
+    def doc_b_callback() -> None:
+        doc_b_ran.append("doc_b_chunk")
+
+    scheduled.append(doc_b_callback)
     # Run Doc A's drain slice followed by Doc B's queued UI callback on the same thread.
     scheduled.pop(0)()
     assert panel_a._approval_event is not None
@@ -798,10 +807,7 @@ def test_acp_pending_permission_does_not_block_other_document_ui_callbacks() -> 
     assert any("run command" in text and "shell" in text for text in panel_a.responses)
     adapter.submit_approval.assert_not_called()
 
-    def doc_b_callback() -> None:
-        doc_b_ran.append("doc_b_chunk")
-
-    doc_b_callback()
+    scheduled.pop(0)()
     assert doc_b_ran == ["doc_b_chunk"]
 
     try:
@@ -842,8 +848,9 @@ def test_acp_stop_drops_queued_inline_approvals() -> None:
     cb(("approval_required", "second", "shell", {}, 2))
     assert panel._approval_event is not None
 
-    # Matches StopSendEffect order: mark Stop before dismissing the active card.
+    # Matches StopSendEffect order: mark Stop, abort turn, cancel scope, then dismiss card.
     panel._stop_requested_fallback = True
+    abort_turn(panel)
     scope.cancel()
     panel._events.finish_inline_web_approval(False)
 
@@ -1351,6 +1358,7 @@ def test_acp_approval_default_and_dead_turn():
             self._mcp_off_notice_shown = False
             self._panel_teardown = False
             self._approval_event = None
+            self._approval_on_done = None
             self._approval_query_for_engine = None
             self._approval_ui_backup = None
             self._button_action = ButtonAction.SEND
@@ -1423,6 +1431,7 @@ def test_acp_approval_auto_approve_when_configured():
             self._mcp_off_notice_shown = False
             self._panel_teardown = False
             self._approval_event = None
+            self._approval_on_done = None
             self._events = PanelEventsController(self)
             self.ctx = mock.MagicMock()
             self.frame = mock.MagicMock()
@@ -2300,8 +2309,8 @@ def test_direct_image_records_user_message_only_once():
     session.add_user_message.side_effect = lambda txt: messages.append({"role": "user", "content": txt})
 
     class FoldingPanel(DummyChatbotPanel):
-        def _append_response(self, text, is_thinking=False, role="assistant"):
-            super()._append_response(text, is_thinking, role)
+        def _append_response(self, text, is_thinking=False, role="assistant", *, literal=False):
+            super()._append_response(text, is_thinking, role, literal=literal)
             if role == "user":
                 fold_transcript_chunk(session, text, role="user")
 

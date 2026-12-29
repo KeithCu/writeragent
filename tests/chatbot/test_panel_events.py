@@ -67,6 +67,7 @@ class DummyEventsPanel:
         self._mcp_turn_lock = threading.Lock()
         self._last_mcp_turn: dict[str, Any] = {}
         self._approval_event: Any = None
+        self._approval_on_done: Any = None
         self._approval_query_for_engine: str | None = None
         self._approval_ui_backup: dict[str, Any] | None = None
 
@@ -267,8 +268,12 @@ def test_inline_approval_without_change_keeps_stop_and_runs_on_done():
 
     done_calls: list[tuple[bool, Any, str]] = []
     ev = threading.Event()
-    setattr(ev, "on_done", lambda approved: done_calls.append((approved, panel._approval_event, panel.send_control.model.Label)))
-    controller.begin_inline_web_approval("run shell command", ev, allow_change=False)
+    controller.begin_inline_web_approval(
+        "run shell command",
+        ev,
+        allow_change=False,
+        on_done=lambda approved: done_calls.append((approved, panel._approval_event, panel.send_control.model.Label)),
+    )
 
     assert panel._approval_event is ev
     assert panel.send_control.model.Label == "Accept"
@@ -278,6 +283,7 @@ def test_inline_approval_without_change_keeps_stop_and_runs_on_done():
 
     controller.finish_inline_web_approval(True)
     assert done_calls == [(True, None, "Send")]
+    assert panel._approval_on_done is None
     assert panel.stop_control.model.Label == "Stop"
     assert panel.clear_control.model.Label == "Clear"
 
@@ -287,15 +293,12 @@ def test_inline_approval_finish_preserves_terminal_status():
     controller = PanelEventsController(panel)
     panel._events = controller
 
-    called: list[bool] = []
     ev = threading.Event()
-    setattr(ev, "on_done", called.append)
     controller.begin_inline_web_approval("run shell command", ev, allow_change=False)
     panel.status_control.setText("Ready")
 
-    controller.finish_inline_web_approval(False, notify=False)
+    controller.finish_inline_web_approval(False)
     assert panel.status_control.text == "Ready"
-    assert called == []
     assert panel._approval_event is None
     assert panel.send_control.model.Label == "Send"
 

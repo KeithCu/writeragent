@@ -33,7 +33,7 @@ graph TD
 | **Orchestration Location** | **Server-side** inside the C++ `coolwsd` daemon (`AIChatSession.cpp`). | **Client-side** directly inside the user's LibreOffice instance. |
 | **Document Interaction Bridge** | **Protocol Serialization**: Messages are serialized to protocol text (`extractdocumentstructure`, `transformdocumentstructure`) and sent down via IPC sockets to jail-sandboxed child processes (`ChildSession.cpp`) to run LOKit APIs. | **In-Process Object Bridge**: Direct Python-to-C++ interaction using the **PyUNO bridge**. |
 | **Tool Calling Loop (FSM)** | Multi-round loop in C++ (`Poco::JSON`, `http::Session`); default **5** tool rounds (`toolRoundsRemaining`). | Python FSM in [`plugin/chatbot/tool_loop.py`](../../plugin/chatbot/tool_loop.py); configurable via `chat_max_tool_rounds`. |
-| **User Approvals** | WebSocket `aichatapproval:` / `aichatapprove:` frames. | [`show_approval_dialog`](../../plugin/chatbot/dialogs.py) + send handlers; today mainly web-research HITL. |
+| **User Approvals** | WebSocket `aichatapproval:` / `aichatapprove:` frames. | Inline approval card ([`begin_inline_web_approval`](../../plugin/chatbot/panel_events.py)) + send handlers; used for ACP permissions and web-research HITL. |
 | **Security & Jailing** | Isolated `coolkit` child processes per document. | Host OS permissions for the local LibreOffice process. |
 
 ---
@@ -129,7 +129,7 @@ Collabora Online has implemented several robust, structured AI interactions. Sin
 ### 10. Batch Formula Commit with Approval (`set_cell_formula`)
 
 *   **Collabora**: Batch `{cell, formula}` array; `aichatapproval` summary; on approve runs `.uno:GoToCell` then `.uno:EnterString` per pair (`AIChatSession::handleApprove`).
-*   **WriterAgent**: Extend `write_range` or add `set_cell_formula` tool; wrap in `WriterCompoundUndo`; reuse `show_approval_dialog`. System prompt: always `evaluate_formula` first.
+*   **WriterAgent**: Extend `write_range` or add `set_cell_formula` tool; wrap in `WriterCompoundUndo`; reuse the inline approval card (`begin_inline_web_approval`). System prompt: always `evaluate_formula` first.
 *   **Priority**: P0 (see roadmap).
 
 ### 11. Formula Dependency Diagnosis (`.uno:FormulaDepChain`)
@@ -172,7 +172,7 @@ WriterAgent today uses **atomic** Draw tools ([`plugin/draw/`](../../plugin/draw
 | Sensitive read | — | `extract_document_structure` |
 | Mutate | — | `transform_document_structure`, `set_cell_formula` |
 
-WriterAgent mapping: `ToolBase.is_mutation` + optional `requires_approval` → `show_approval_dialog` in tool loop.
+WriterAgent mapping: `ToolBase.is_mutation` + optional `requires_approval` → inline approval card (`begin_inline_web_approval`) in tool loop.
 
 ### 16. Navigation-Only Transform Fast Path
 
@@ -437,7 +437,7 @@ Prioritized for WriterAgent impact vs effort. Each item lists Collabora referenc
 - `[feature S few]` Optional `filter=` parameter on `get_tree` (`contentcontrol`, `charts`, `slides`, ...) for parity with Collabora structure extraction. (§ 14 Filtered Structure Extraction)
 - `[feature M many]` Batch scattered formula commit with an approval summary and one undo step. (§ 10 Batch Formula Commit with Approval)
 - `[feature M many]` Calc formula error UI "Fix with AI" entry that feeds `FormulaDepChain` JSON into a diagnosis prompt (`XFormulaQuery` precedent collection and `detect_errors` enrichment are already shipped in `plugin/calc/formula_dep_chain.py` `fetch_formula_dep_chain` and `plugin/calc/error_detector.py` `ErrorDetector.explain_error`; `.uno:FormulaDepChain` is a LibreOfficeKit command and is not exposed on UNO documents). (§ 11 Formula Dependency Diagnosis)
-- `[feature M many]` Inspect-vs-mutate approval tiers, with a `requires_approval` flag on tools that routes through `show_approval_dialog` in the tool loop. (§ 15 Inspect vs Mutate Approval Tiers)
+- `[feature M many]` Inspect-vs-mutate approval tiers, with a `requires_approval` flag on tools that routes through the inline approval card (`begin_inline_web_approval`) in the tool loop. (§ 15 Inspect vs Mutate Approval Tiers)
 - `[eng M many]` Wrap whole chat tool batches in one compound undo step instead of only edit-selection. (§ 7 Transactional Undo Context Grouping)
 - `[feature L few]` Re-register the unified Impress `transform_document_structure` tool with an allowlist of `.uno` commands plus `GenerateImage`, `MarkObject` and content controls. (§ C Unified Slide Transform)
 - `[feature S many]` Emit mid-operation `ctx.status_callback` progress lines from long UNO operations in `plugin/writer/`, `plugin/calc/`, and `plugin/draw/` (`StreamQueueKind.STATUS` in `plugin/framework/stream_batch.py`, `_handle_status` in `plugin/framework/async_stream.py`, and `tool_status_callback` / `format_tool_running_ui` in `plugin/chatbot/tool_loop_actions.py` are already shipped and used by `document_research_grep.py`, `specialized_base.py`, `apply_document_content.py`, and `images.py`). (§ 18 Tool Progress Streaming)

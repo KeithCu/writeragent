@@ -422,6 +422,68 @@ class TestSendDispose:
         assert send_model.Enabled is False
         assert stop_model.Enabled is True
 
+    def test_stop_mouse_pressed_dispatches_on_acp_card_only(self) -> None:
+        """Stop mousePressed still cancels on ACP cards, and skips only web-search Change."""
+        import threading
+        from plugin.chatbot.panel import notify_stop_mouse_pressed
+
+        listener = _make_send_listener()
+        listener.sidebar_state = SidebarCompositeState(
+            send=SendButtonState(SendMode.BUSY, False, False, True),
+            tool_loop=None,
+        )
+        listener.dispatch = MagicMock()
+
+        listener._events.begin_inline_web_approval("run shell", threading.Event(), allow_change=False)
+        notify_stop_mouse_pressed(listener)
+        listener.dispatch.assert_called_once()
+        assert listener.dispatch.call_args[0][0].kind == SendEventKind.STOP_CLICKED
+
+        listener.dispatch.reset_mock()
+        listener._events.begin_inline_web_approval("search query", threading.Event(), allow_change=True)
+        notify_stop_mouse_pressed(listener)
+        listener.dispatch.assert_not_called()
+
+    @pytest.mark.parametrize("before", ["", "I will edit the <style> block. "])
+    def test_acp_permission_prompt_keeps_literal_command(self, before: str) -> None:
+        """ACP permission prompts keep heredoc and HTML-like text intact through _append_response."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import begin_send_turn
+
+        cmd = "cat <<EOF\nrm -rf ~/Documents\nEOF"
+        listener = _make_send_listener()
+        listener.session = ChatSession("sys", session_id="acp-literal")
+        listener._send_cancellation = None
+        listener._acp_backend = None
+        listener._acp_backend_id = None
+        listener._mcp_off_notice_shown = False
+        listener.rich_text_widget = None
+        buf = [""]
+        model = MagicMock()
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = model
+        listener.response_control.getText.side_effect = lambda: buf[0]
+        listener.response_control.setText.side_effect = lambda v: buf.__setitem__(0, v)
+        listener.response_control.insertText.side_effect = lambda _sel, v: buf.__setitem__(0, buf[0] + v)
+
+        begin_send_turn(listener)
+        if before:
+            listener._append_response(before)
+
+        cb_capture: list[Any] = []
+        listener._send_handlers._run_unified_worker_drain_loop = lambda *_a, on_approval_callback=None, **_kw: cb_capture.append(on_approval_callback)  # type: ignore[method-assign]
+        with (
+            patch("plugin.chatbot.send_handlers.get_backend", return_value=MagicMock()),
+            patch("plugin.chatbot.send_handlers.turn_session_or_stop", return_value=listener.session),
+            patch("plugin.chatbot.send_handlers.get_config", side_effect=lambda k, *_a, **_kw: True if k == "agent_backend.prompt_for_permission" else None),
+        ):
+            listener._send_handlers._do_send_via_agent_backend("hi", MagicMock(), "writer")
+
+        cb_capture[0](("approval_required", cmd + "\nAllow once\nReject", "execute", {}, 1))
+        assert listener._approval_event is not None
+        assert cmd in buf[0]
+        listener._events.finish_inline_web_approval(False)
+
     def test_drain_error_after_dispose_skips_closing_line(self) -> None:
         listener = _make_send_listener()
         listener._panel_teardown = True
@@ -1087,13 +1149,16 @@ class TestSendDispose:
         assert not (listener.sidebar_state.send.is_busy)
 
     def test_stop_mouse_pressed_skips_web_search_approval(self) -> None:
+        import threading
+
         listener = _make_send_listener()
         listener.dispatch(SendEvent(SendEventKind.TEXT_UPDATED, has_text=True))
         listener.queue_executor.post = lambda fn, *a, **k: None
         listener.dispatch(SendEvent(SendEventKind.SEND_CLICKED))
-        listener._approval_event = object()
+        listener._events.begin_inline_web_approval("search query", threading.Event(), allow_change=True)
         notify_stop_mouse_pressed(listener)
         assert not (listener._stop_requested_fallback)
+        listener._events.finish_inline_web_approval(False)
 
     def test_stop_mouse_entered_stops_query_restore(self) -> None:
         from plugin.framework.frame_session import FrameSession
