@@ -16,7 +16,7 @@ from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework import async_drain_guard, queue_executor
 from plugin.framework.doc_type import is_writer
-from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break
+from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break, is_text_table
 from plugin.framework.errors import best_effort, document_is_disposed, is_disposal, reraise_if_disposed
 from plugin.framework.blocking_wait import run_blocking_in_thread
 from plugin.framework.i18n import _
@@ -224,8 +224,8 @@ def _style_is_heading12(para_style: str) -> bool:
 
 
 def _style_is_preformatted(para_style: str) -> bool:
-    # The fallback style is stdout, not a cell boundary; otherwise
-    # clear_cell_output stops early and re-runs stack duplicate stdout.
+    # STYLE_NOTEBOOK_OUT is the output style. Preformatted Text also counts:
+    # documents imported earlier use it, and it is the fallback.
     compact = _style_compact(para_style)
     return compact in ("preformattedtext", "preformatted") or compact == _style_compact(STYLE_NOTEBOOK_OUT)
 
@@ -390,6 +390,48 @@ def _is_next_cell_boundary(para_style: str, content: str, notebook_in_resolved: 
     return bool(stripped and _style_compact(para_style))
 
 
+def _paragraph_before_first_table(text: Any, start: Any, end: Any) -> Any | None:
+    """Paragraph immediately before the first table from *start* through *end*.
+
+    ``SwXTextCursor::createEnumeration`` (``sw/source/core/unocore/unoobj.cxx``)
+    yields only the paragraphs and tables in the selected range.
+    ``SwXParagraphEnumerationImpl::NextElement_Impl``
+    (``sw/source/core/unocore/unoobj2.cxx``) yields a ``TextTable`` as its own
+    element. ``SwXTextCursor::gotoNextParagraph`` (``unoobj.cxx``) then
+    ``GoNextPara`` (``sw/source/core/crsr/pam.cxx``) moves to the next content
+    node, so from the paragraph before a table the cursor lands after the
+    table. A run writes text and pictures, never a table. The table anchor is
+    not a valid body cursor position, so the caller parks on the paragraph
+    returned here.
+    """
+    sel = text.createTextCursorByRange(start)
+    sel.gotoRange(end, True)
+    prev_para = None
+    enum = sel.createEnumeration()
+    while enum_has_more(enum):
+        element = enum.nextElement()
+        if is_text_table(element):
+            return prev_para
+        prev_para = element
+    return None
+
+
+def _park_before_table(text: Any, end: Any, prev_para: Any) -> None:
+    """Move *end* so ``setString("")`` stops before the table after *prev_para*.
+
+    An empty paragraph immediately before that table stays, matching the
+    spacer kept before the next cell. Otherwise the selection ends at the
+    end of *prev_para*, which clears that paragraph's text and leaves the
+    table in place.
+    """
+    probe = text.createTextCursorByRange(prev_para.getStart())
+    if _is_leftover_empty_paragraph(probe) and not _paragraph_has_frame(probe):
+        end.gotoRange(prev_para.getStart(), False)
+        end.gotoStartOfParagraph(False)
+        return
+    end.gotoRange(prev_para.getEnd(), False)
+
+
 def _selection_start_range(doc: Any) -> Any | None:
     """Collapsed start of the view cursor / selection, or None if unavailable."""
 
@@ -551,7 +593,7 @@ def _split_if_stdout_mashed_onto_chrome(doc: Any, text: Any, cursor: Any, displa
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
     enter_paragraph_after_break(cursor)
 
-    # Leftover inherits Preformatted from fill, so _is_next_cell_boundary
+    # Leftover inherits the output style from fill, so _is_next_cell_boundary
     # would skip (stdout style). Restore markdown/gutter from the text.
     if IN_PROMPT_RE.match(leftover_text):
         _apply_para_style(cursor, notebook_in)
@@ -566,13 +608,18 @@ def _split_if_stdout_mashed_onto_chrome(doc: Any, text: Any, cursor: Any, displa
 
 
 def _ensure_one_spacer_before_next_cell(text: Any, cursor: Any, notebook_in: str | None) -> None:
-    """If output sits flush against the next cell boundary or foreign frame, insert exactly one blank.
+    """If output sits flush against the next cell, foreign frame, or table, insert exactly one blank.
 
     ``clear_cell_output`` may have kept a spacer; do not add a second, and do
     not insert a trailing blank when there is no following cell.
+    ``gotoNextParagraph`` steps over a table, so a table between *cursor* and
+    the next paragraph is the flush-against-table case.
     """
     nxt = text.createTextCursorByRange(cursor)
     if not nxt.gotoNextParagraph(False):
+        return
+    if _paragraph_before_first_table(text, cursor, nxt) is not None:
+        text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         return
     nxt_text = _paragraph_string(nxt)
     if not nxt_text.strip() and not _paragraph_has_frame(nxt):
@@ -625,7 +672,9 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
     Re-anchor the point bookmark to the ▶+field paragraph first and start the
     deletion at the *next* paragraph so ``setString("")`` does not delete the
     bookmark. Still clear whitespace-only ranges so empty paragraphs do not
-    accumulate under the cell.
+    accumulate under the cell. A table ends the range the same way the next
+    cell does: the paragraph walk steps over a table, so ``setString("")``
+    would remove it.
     """
     _reanchor_output_bookmark(doc, cell)
     text = doc.getText()
@@ -667,6 +716,9 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
             last_empty_before_boundary = None
     if not found_boundary:
         end.gotoEnd(False)
+    prev_para = _paragraph_before_first_table(text, range_start, end)
+    if prev_para is not None:
+        _park_before_table(text, end, prev_para)
     sel = text.createTextCursorByRange(range_start)
     sel.gotoStartOfParagraph(False)
     sel.gotoRange(end.getStart(), True)
@@ -714,7 +766,7 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
                 # rather than inserting another break (field | blank | stdout).
                 target = nxt
     elif not _paragraph_string(cursor).strip() and not _style_is_heading12(_para_style_name(cursor)):
-        # Leftover empty gap (Text Body) or empty Preformatted: fill in place.
+        # Leftover empty gap (Text Body) or empty output style: fill in place.
         # Never write into a ▶+field paragraph (this cell or the next).
         if _paragraph_has_frame(cursor):
             cursor.gotoEndOfParagraph(False)

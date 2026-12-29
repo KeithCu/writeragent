@@ -43,7 +43,7 @@ In LibrePy/WriterAgent, **`=PY(code; [data1; data2; ...])`** (aliased as `=PYTHO
 - **Collabora Online / Web Desktop:** A thin C++ AddIn (`libpythoncomputelo.so`) queues volatile `#BUSY!` requests through `coolwsd` via outbound HTTP (`POST /v1/execute`, JSON or `multipart/form-data`) to a containerised **Python Compute Service**.
 
 **Two session modes:**
-- **Isolated (default):** Every `=PY()` cell starts from a fresh namespace seeded from the workbook's **Initialization Script** (if set, run once and reused as the starting namespace for each cell); deterministic and side-effect free while still sharing common imports, constants, and helper functions.
+- **Isolated (default):** Every `=PY()` cell starts from a fresh namespace seeded from the workbook's **Initialization Script** (if set, run once and reused as the starting namespace for each cell); deterministic and side-effect free while still sharing common imports, constants, and helper functions. pandas options and matplotlib `rcParams` are restored after each isolated cell so one cell's display or plot settings do not reach the next.
 - **Shared workbook kernel:** Cells in the same document share one Python namespace (`session_id` scoped per document) so variables and helper functions persist across cells, seeded by the workbook **Initialization Script** when the session initializes and cleared via **Reset Python Session**.
 
 **Key Calc integration features:**

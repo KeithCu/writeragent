@@ -2,7 +2,7 @@
 
 import sys
 import threading
-from typing import Iterator
+from typing import Any, Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -121,6 +121,84 @@ def test_trigger_wraps_bootstrap_errors(monkeypatch) -> None:
     job.trigger("")
 
 
+def test_trigger_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch) -> None:
+    """Uninitialized LibrePy trigger on a Dummy thread posts to main instead of bootstrapping there."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import MainThread
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    job = main_core.MainBootstrapJob(ctx)
+    booted: list[Any] = []
+
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(main_core, "bootstrap", lambda c: booted.append(c))
+    monkeypatch.setattr(
+        "plugin.chatbot.extension_update_check.schedule_extension_update_check_once",
+        lambda _ctx, _ext: None,
+    )
+    monkeypatch.setattr(MainThread, "poke", lambda _executor: None)
+
+    run_in_dummy_thread(lambda: job.trigger(""))
+    assert booted == []
+    assert queue_main.pending_work_count() == 1
+
+    queue_main.process_queue()
+    assert booted == [ctx]
+
+
+@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
+def test_trigger_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy) -> None:
+    """In the uno helper, LibrePy trigger shows a restart box and does not bootstrap."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
+    ctx, toolkit = _helper_dispatch_ctx()
+    job = main_core.MainBootstrapJob(ctx)
+    booted: list[Any] = []
+    posted: list[Any] = []
+
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(main_core, "bootstrap", lambda c: booted.append(c))
+    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
+
+    if from_dummy:
+        run_in_dummy_thread(lambda: job.trigger("main.settings"))
+    else:
+        job.trigger("main.settings")
+
+    toolkit.createMessageBox.assert_called_once()
+    assert posted == []
+    assert booted == []
+    assert queue_main.pending_work_count() == 0
+
+
+def test_trigger_post_failure_reports_error(monkeypatch) -> None:
+    """If AsyncCallback cannot be created, LibrePy trigger reports the error and does not raise."""
+    import plugin.main_core as main_core
+    from plugin.framework import main_shared
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr(main_shared, "_action_error_ui", None)
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = None
+    ctx.getServiceManager.return_value.createInstanceWithContext.return_value = None
+    job = main_core.MainBootstrapJob(ctx)
+
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+
+    run_in_dummy_thread(lambda: job.trigger("main.settings"))
+    mock_report.assert_called_once()
+
+
 def test_dispatch_command_reports_handler_failure(monkeypatch) -> None:
     import plugin.main_core as main_core
     from plugin.framework.main_shared import register_action_handler, _ACTION_HANDLERS
@@ -138,7 +216,7 @@ def test_dispatch_command_reports_handler_failure(monkeypatch) -> None:
 
     register_action_handler("test", "action", bad_handler)
     try:
-        main_core._dispatch_command("test.action")
+        main_core._dispatch_command("test.action", MagicMock())
         assert len(reported) == 1
         assert reported[0][0] == "test.action"
         assert isinstance(reported[0][1], RuntimeError)
@@ -156,11 +234,8 @@ def test_dispatch_reports_failure_once(monkeypatch) -> None:
     url.Path = "test.action"
     url.Complete = "org.extension.librepy:test.action"
 
-    reported: list[tuple[str, Exception]] = []
-    monkeypatch.setattr(
-        "plugin.main_core.report_action_failure",
-        lambda cmd, exc: reported.append((cmd, exc)),
-    )
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
     monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
     monkeypatch.setattr(main_core, "bootstrap", lambda _ctx: None)
 
@@ -169,9 +244,154 @@ def test_dispatch_reports_failure_once(monkeypatch) -> None:
 
     monkeypatch.setattr(main_core, "_dispatch_command", boom)
     handler.dispatch(url, ())
-    assert len(reported) == 1
-    assert reported[0][0] == "test.action"
-    assert isinstance(reported[0][1], RuntimeError)
+    mock_report.assert_called_once()
+
+
+def test_dispatch_off_dummy_thread_before_bootstrap_posts_to_main(monkeypatch) -> None:
+    """Uninitialized LibrePy dispatch on a Dummy thread posts to main instead of bootstrapping there."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import MainThread
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    dispatched: list[tuple[str, Any]] = []
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+    monkeypatch.setattr(
+        main_core,
+        "_dispatch_command",
+        lambda cmd, c: dispatched.append((cmd, c)),
+    )
+    monkeypatch.setattr(MainThread, "poke", lambda _executor: None)
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert dispatched == []
+    assert queue_main.pending_work_count() == 1
+
+    queue_main.process_queue()
+    assert dispatched == [("test.action", ctx)]
+
+
+def test_deferred_dispatch_reports_command_failure(monkeypatch) -> None:
+    """A deferred LibrePy dispatch that raises on the main thread still reports the failure."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+
+    def boom(_cmd, _ctx):
+        raise RuntimeError("deferred dispatch error")
+
+    monkeypatch.setattr(main_core, "_dispatch_command", boom)
+
+    posted: list[Any] = []
+    monkeypatch.setattr(queue_main, "has_async_callback", lambda: True)
+    monkeypatch.setattr(queue_main, "post", lambda fn, *args, **kwargs: posted.append(fn))
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    mock_report.assert_not_called()
+    posted[0]()
+    mock_report.assert_called_once()
+
+
+def test_dispatch_post_failure_reports_error(monkeypatch) -> None:
+    """If AsyncCallback cannot be created, LibrePy dispatch reports the error instead of parking the command."""
+    import plugin.main_core as main_core
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = None
+    ctx.getServiceManager.return_value.createInstanceWithContext.return_value = None
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    mock_report = MagicMock()
+    monkeypatch.setattr("plugin.chatbot.dialogs.msgbox_with_report", mock_report)
+    dispatched: list[str] = []
+    monkeypatch.setattr(main_core, "_dispatch_command", lambda cmd, _c: dispatched.append(cmd))
+
+    run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    assert dispatched == []
+    mock_report.assert_called_once()
+
+
+def _helper_dispatch_ctx() -> tuple[Any, MagicMock]:
+    """Context whose Toolkit records createMessageBox; Desktop supplies a parent window."""
+    ctx = MagicMock()
+    desktop = MagicMock()
+    frame = MagicMock()
+    window = MagicMock()
+    toolkit = MagicMock()
+    box = MagicMock()
+    desktop.getCurrentFrame.return_value = frame
+    frame.getContainerWindow.return_value = window
+    toolkit.createMessageBox.return_value = box
+
+    def create(name: str, _ctx: Any) -> Any:
+        if name == "com.sun.star.frame.Desktop":
+            return desktop
+        if name == "com.sun.star.awt.Toolkit":
+            return toolkit
+        return MagicMock()
+
+    ctx.ServiceManager.createInstanceWithContext.side_effect = create
+    ctx.getServiceManager.return_value.createInstanceWithContext.side_effect = create
+    return ctx, toolkit
+
+
+@pytest.mark.parametrize("from_dummy", [False, True], ids=["main", "dummy"])
+def test_dispatch_in_uno_helper_shows_restart_and_does_not_run(monkeypatch, from_dummy) -> None:
+    """In the uno helper, uninitialized LibrePy dispatch shows a restart box and does not post or run."""
+    import plugin.main_core as main_core
+    from plugin.framework.queue_executor import main as queue_main
+    from tests.testing_utils import run_in_dummy_thread
+
+    bootstrap.mark_uninitialized()
+    monkeypatch.setattr("plugin.framework.uno_context.desktop_create_is_unsafe", lambda: True)
+    ctx, toolkit = _helper_dispatch_ctx()
+    handler = main_core.DispatchHandler(ctx)
+    url = MagicMock()
+    url.Protocol = "org.extension.librepy:"
+    url.Path = "test.action"
+    url.Complete = "org.extension.librepy:test.action"
+
+    dispatched: list[str] = []
+    monkeypatch.setattr(main_core, "_dispatch_command", lambda cmd, _c: dispatched.append(cmd))
+    monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)
+    posted: list[Any] = []
+    monkeypatch.setattr(queue_main, "post", lambda *args, **kwargs: posted.append(args))
+
+    if from_dummy:
+        run_in_dummy_thread(lambda: handler.dispatch(url, ()))
+    else:
+        handler.dispatch(url, ())
+
+    toolkit.createMessageBox.assert_called_once()
+    assert posted == []
+    assert dispatched == []
+    assert queue_main.pending_work_count() == 0
 
 
 def test_dispatch_survives_report_failure(monkeypatch) -> None:
@@ -184,11 +404,11 @@ def test_dispatch_survives_report_failure(monkeypatch) -> None:
     url.Path = "test.action"
     url.Complete = "org.extension.librepy:test.action"
 
-    def report_boom(_cmd, _exc):
+    def report_boom(*_args, **_kwargs):
         raise RuntimeError("report failed")
 
     monkeypatch.setattr(
-        "plugin.main_core.report_action_failure",
+        "plugin.chatbot.dialogs.msgbox_with_report",
         report_boom,
     )
     monkeypatch.setattr(main_core, "init_logging", lambda _ctx: None)

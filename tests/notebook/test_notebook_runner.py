@@ -457,6 +457,31 @@ class _FakeCursor:
         assert value == ""
         del self.paras[self.index : self._end_index]
 
+    def createEnumeration(self) -> _FakeEnum:
+        lo = min(self.index, self._end_index)
+        hi = max(self.index, self._end_index)
+        items = [_FakeParaElement() for i in range(lo, hi + 1) if 0 <= i < len(self.paras)]
+        return _FakeEnum(items)
+
+
+class _FakeParaElement:
+    def supportsService(self, name: str) -> bool:
+        return name == "com.sun.star.text.Paragraph"
+
+
+class _FakeEnum:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+        self._index = 0
+
+    def hasMoreElements(self) -> bool:
+        return self._index < len(self._items)
+
+    def nextElement(self) -> Any:
+        item = self._items[self._index]
+        self._index += 1
+        return item
+
 
 class _FakeXText:
     def __init__(self, paras: list[tuple[str, str]], collapsed: bool = False) -> None:

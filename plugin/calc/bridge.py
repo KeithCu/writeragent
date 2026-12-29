@@ -23,14 +23,18 @@ sheets, cells, and ranges.
 
 from typing import Any, NamedTuple
 
-from plugin.framework.errors import CalcError, UnoObjectError, name_miss_details, uno_read
+from plugin.framework.errors import CalcError, UnoObjectError, is_disposal, name_miss_details, uno_read
 from plugin.calc.address_utils import (
+    MAX_COL,
     format_range_address,
+    is_cell_token,
     parse_address,
     parse_range_string,
     qualify_a1,
     split_sheet_and_name,
     split_sheet_prefix,
+    split_sheet_prefix_with_names,
+    unreadable_range_message,
 )
 from plugin.framework.doc_type import is_calc
 
@@ -127,6 +131,38 @@ class CalcBridge:
         """
         return self.get_sheet(name) if name else self.get_active_sheet()
 
+    def _sheet_names(self) -> tuple[str, ...]:
+        return tuple(self.doc.getSheets().getElementNames())
+
+    def split_prefix(self, ref: str) -> tuple[str | None, str]:
+        """Split *ref* into ``(sheet, rest)`` using this document's sheet names.
+
+        A token with neither ``.`` nor ``!`` cannot be a sheet prefix, so the
+        sheet list is not read. Known names are tried first so an apostrophe
+        written without doubling (``Bob's list.B1``), an unquoted dotted name
+        (``v1.2.B1``), and a range that repeats the sheet on the end cell
+        (``Sheet1.A1:Sheet1.B5``) resolve when those sheets exist.
+        """
+        if "." not in ref and "!" not in ref:
+            return split_sheet_prefix(ref)
+        return split_sheet_prefix_with_names(ref, self._sheet_names())
+
+    def ref_with_known_sheet(self, ref: str) -> str:
+        """Rewrite *ref* to Calc's quoted prefix when it names a document sheet.
+
+        ``split_sheet_prefix`` needs a doubled apostrophe (``'Bob''s list'.B1``).
+        Models write ``Bob's list.B1``, ``'Bob's list'.B1``, an unquoted dotted
+        sheet (``v1.2.B1``), and a range that repeats the sheet on the end cell
+        (``Sheet1.A1:Sheet1.B5``). :meth:`split_prefix` recovers those spellings
+        and this rewrite quotes the sheet so later parsers can read it. A token
+        with neither ``.`` nor ``!`` cannot be a sheet prefix, so the sheet
+        list is not read.
+        """
+        sheet, rest = self.split_prefix(ref)
+        if sheet is None:
+            return ref
+        return qualify_a1(sheet, rest)
+
     def resolve(self, ref: str, sheet_name: str | None = None) -> tuple[Any, str]:
         """Resolve a possibly sheet-qualified reference.
 
@@ -134,7 +170,7 @@ class CalcBridge:
         prefix on the reference wins over *sheet_name*; disagreeing is an
         error rather than a silent choice.
         """
-        address, name = split_sheet_and_name(ref, sheet_name)
+        address, name = split_sheet_and_name(self.ref_with_known_sheet(ref), sheet_name)
         sheet = self.sheet_or_active(name)
         return sheet, address
 
@@ -198,6 +234,7 @@ class CalcBridge:
 
         *sheet_name* applies to bare A1 addresses only; a sheet prefix or named range ignores it.
         """
+        ref = self.ref_with_known_sheet(ref)
         hit = self.find_named_range(ref)
         if hit is not None:
             cells = hit.named_range.getReferredCells()
@@ -231,6 +268,11 @@ class CalcBridge:
         if prefix is not None:
             sheet = self.get_sheet(prefix)
         start, end = parse_range_string(range_str)
+        # parse_range_string accepts columns past XFD; getCellRangeByPosition then
+        # throws IndexOutOfBoundsException
+        # (sc/source/ui/unoobj/cellsuno.cxx:ScCellRangeObj::getScCellRangeByPosition).
+        if end[0] > MAX_COL:
+            raise ValueError("Range is past Calc's last column (XFD): '%s'" % range_str)
         return sheet.getCellRangeByPosition(start[0], start[1], end[0], end[1])
 
     def resolve_range_or_address(self, range_or_address: str, sheet_name: str | None = None) -> Any:
@@ -248,7 +290,8 @@ class CalcBridge:
         chart's placement sheet, which is not where its data must live); a sheet
         prefix on the reference wins without error, and a named range ignores it.
         """
-        range_or_address = range_or_address.strip()
+        original = range_or_address.strip()
+        range_or_address = self.ref_with_known_sheet(original)
         hit = self.find_named_range(range_or_address)
         if hit is not None:
             cells = hit.named_range.getReferredCells()
@@ -259,18 +302,38 @@ class CalcBridge:
         sheet, address = self.resolve(range_or_address, None if prefix else sheet_name)
 
         if ":" in address:
-            return self.get_cell_range(sheet, address)
+            try:
+                return self.get_cell_range(sheet, address)
+            except ValueError as exc:
+                raise self._unreadable_range(original, str(exc)) from exc
 
-        try:
+        # is_cell_token rejects columns past XFD; parse_address accepts any letter
+        # count, and getCellByPosition then throws IndexOutOfBoundsException
+        # (sc/source/ui/unoobj/cellsuno.cxx:ScCellRangeObj::GetCellByPosition_Impl).
+        if is_cell_token(address):
             col, row = parse_address(address)
             return sheet.getCellByPosition(col, row)
-        except ValueError:
-            # Reached only by a colon-free token that is not an A1 address and that
-            # find_named_range did not match; Calc's own parser
-            # (ScCellRangeObj::getScCellRangeByName, cellsuno.cxx) then accepts a
-            # database range name and raises RuntimeException for anything else,
-            # including a named expression.
+        # Reached only by a colon-free token that is not an A1 address and that
+        # find_named_range did not match; Calc's own parser
+        # (ScCellRangeObj::getScCellRangeByName, cellsuno.cxx) then accepts a
+        # database range name and raises RuntimeException for anything else,
+        # including a named expression.
+        try:
             return sheet.getCellRangeByName(address)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            raise self._unreadable_range(original) from exc
+
+    def _unreadable_range(self, original: str, reason: str | None = None) -> CalcError:
+        """Build the INVALID_PARAM error for a range string that could not be read.
+
+        The error lists agent-visible sheet names and a quoted example. A
+        successful lookup of a prefixed ref already read the workbook's sheet
+        names to recover the prefix.
+        """
+        visible = filter_agent_sheet_names(self._sheet_names())
+        return CalcError(unreadable_range_message(original, visible, reason), code="INVALID_PARAM")
 
 
 def calc_selection_to_a1(doc: Any) -> str | None:

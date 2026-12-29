@@ -71,13 +71,6 @@ def bootstrap(ctx: Any | None = None) -> None:
     )
 
 
-def bootstrap_complete() -> bool:
-    """Return True if bootstrap has fully completed and initialized."""
-    from plugin import bootstrap as bootstrap_mod
-
-    return bootstrap_mod.bootstrap_initialized()
-
-
 def get_services() -> Any:
     if _services is None:
         bootstrap()
@@ -160,11 +153,11 @@ def _module_for_command(command: str) -> tuple[ModuleBase | None, str, str]:
     return None, mod_name, action
 
 
-def dispatch_command(command: str) -> None:
+def dispatch_command(command: str, ctx: Any) -> None:
     """Dispatch command using handler registry, falling back to module actions."""
     from plugin import bootstrap as bootstrap_mod
 
-    bootstrap()
+    bootstrap(ctx)
     if command.startswith("chatbot.debug_sidebar"):
         # Dev/debug only. sidebar_test_hooks is omitted from release OXTs.
         try:

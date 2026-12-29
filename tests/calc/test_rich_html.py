@@ -62,6 +62,15 @@ def _cell_and_docs():
     active_sheet.getColumns.return_value.getCount.return_value = 1024
     active_sheet.getRows.return_value.getCount.return_value = 1048576
     active_sheet.createCursorByRange.return_value.getIsMerged.return_value = False
+    used = MagicMock()
+    used.EndColumn = 0
+    used.EndRow = 0
+    sheet_cursor = MagicMock()
+    sheet_cursor.getRangeAddress.return_value = used
+    active_sheet.createCursor.return_value = sheet_cursor
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    active_sheet.getCellRangeByPosition.return_value.queryContentCells.return_value = empty_formulas
     cell.getSpreadsheet.return_value = active_sheet
     calc_ctrl.getActiveSheet.return_value = active_sheet
     calc_doc = mark_calc(MagicMock())
@@ -372,6 +381,7 @@ def test_disposed_document_mid_insert_is_document_disposed():
         patch("plugin.calc.rich_html.get_desktop", return_value=desktop),
         patch("plugin.calc.rich_html.CalcBridge") as mock_bridge_cls,
         patch("plugin.calc.rich_html.html_import") as mock_fmt,
+        patch("plugin.calc.cells.refuse_while_user_types"),
     ):
         mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html
@@ -452,23 +462,131 @@ def test_clean_rtf_transferable_strips_falt_and_drops_embed_source():
     assert rb"\falt" not in cleaned
 
 
+class _FakeEnum:
+    def __init__(self, items):
+        self._items = list(items)
+        self._index = 0
+
+    def hasMoreElements(self) -> bool:
+        return self._index < len(self._items)
+
+    def nextElement(self):
+        item = self._items[self._index]
+        self._index += 1
+        return item
+
+
+class _FakePara:
+    def __init__(self, text: str = "") -> None:
+        self._text = text
+
+    def getString(self) -> str:
+        return self._text
+
+
+class _FakeCell:
+    def __init__(self, elements) -> None:
+        self._elements = list(elements)
+
+    def createEnumeration(self) -> _FakeEnum:
+        return _FakeEnum(self._elements)
+
+
+class _FakeTable:
+    def __init__(self, rows, separators=None) -> None:
+        self._rows = rows
+        self._separators = separators or [()] * len(rows)
+        self._cells = {}
+        names = []
+        for r_idx, row in enumerate(rows):
+            for c_idx, cell in enumerate(row):
+                name = f"{chr(ord('A') + c_idx)}{r_idx + 1}"
+                names.append(name)
+                self._cells[name] = cell
+        self._names = tuple(names)
+
+    def getRows(self):
+        rows = self._rows
+        separators = self._separators
+
+        class _Rows:
+            def getCount(self_inner):
+                return len(rows)
+
+            def getByIndex(self_inner, index):
+                row = MagicMock()
+                row.getPropertyValue.return_value = separators[index]
+                return row
+
+        return _Rows()
+
+    def getCellNames(self):
+        return self._names
+
+    def getCellByName(self, name: str):
+        return self._cells[name]
+
+
 def test_paste_footprint_counts_paragraphs_and_leading_table():
     from plugin.calc.rich_html import _paste_footprint
 
-    para1, para2, tbl = MagicMock(), MagicMock(), MagicMock()
-    row_first, row_wide, row_mid = MagicMock(), MagicMock(), MagicMock()
-    row_first.getPropertyValue.return_value = ()
-    row_wide.getPropertyValue.return_value = (object(), object(), object())
-    row_mid.getPropertyValue.return_value = (object(),)
-    rows = [row_first, row_wide, row_mid]
-    tbl.getRows.return_value.getCount.return_value = len(rows)
-    tbl.getRows.return_value.getByIndex.side_effect = lambda i: rows[i]
+    para1, para2 = MagicMock(), MagicMock()
+    tbl = _FakeTable(
+        [
+            [_FakeCell([_FakePara("a")])],
+            [_FakeCell([_FakePara("b")])],
+            [_FakeCell([_FakePara("c")])],
+        ],
+        separators=[(), (object(), object(), object()), (object(),)],
+    )
 
-    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: el is tbl):
+    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)):
         assert _paste_footprint([]) == (1, 1)
         assert _paste_footprint([para1, para2]) == (1, 2)
         assert _paste_footprint([tbl]) == (4, 4)
         assert _paste_footprint([para1, tbl]) == (4, 4)
+
+
+def test_paste_footprint_counts_rows_under_nested_table():
+    from plugin.calc.rich_html import _paste_footprint
+
+    nested = _FakeTable(
+        [
+            [_FakeCell([_FakePara("n1")])],
+            [_FakeCell([_FakePara("n2")])],
+            [_FakeCell([_FakePara("n3")])],
+        ]
+    )
+    leading = _FakeTable([[_FakeCell([nested, _FakePara("")])]])
+    with_host = _FakeTable([[_FakeCell([_FakePara("caption"), nested, _FakePara("")])]])
+    nested_then_row = _FakeTable(
+        [
+            [_FakeCell([nested, _FakePara("")])],
+            [_FakeCell([_FakePara("bottom")])],
+        ]
+    )
+    para = _FakePara("after")
+
+    with patch("plugin.calc.rich_html.is_text_table", side_effect=lambda el: isinstance(el, _FakeTable)):
+        # Leading table: one blank row, the three nested rows, then the empty
+        # paragraph Writer leaves after the nested table.
+        assert _paste_footprint([leading]) == (1, 5)
+        # Host text before the nested table flattens it into the outer row.
+        assert _paste_footprint([with_host]) == (1, 2)
+        # Nested rows, the empty paragraph after them, then the following outer row.
+        assert _paste_footprint([nested_then_row]) == (1, 6)
+        # A paragraph after the table sits below that empty nested-table row.
+        assert _paste_footprint([leading, para]) == (1, 6)
+        # A nested table whose first cell holds three list paragraphs occupies
+        # those extra rows, so the leading outer table covers six Calc rows.
+        bullets = _FakeTable(
+            [
+                [_FakeCell([_FakePara("a"), _FakePara("b"), _FakePara("c")])],
+                [_FakeCell([_FakePara("d")])],
+            ]
+        )
+        listed = _FakeTable([[_FakeCell([bullets, _FakePara("")])]])
+        assert _paste_footprint([listed]) == (1, 6)
 
 
 def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor():
@@ -483,6 +601,9 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
     footprint_range = MagicMock()
     footprint_range.getSpreadsheet.return_value = sheet
     footprint_range.AbsoluteName = "$Sheet1.$A$1:$A$2"
+    empty_formulas = MagicMock()
+    empty_formulas.getRangeAddresses.return_value = ()
+    footprint_range.queryContentCells.return_value = empty_formulas
     sheet.getCellRangeByPosition.return_value = footprint_range
     fake_undo = FakeUndoManager()
     calc_doc.getUndoManager.return_value = fake_undo
@@ -498,6 +619,7 @@ def test_protected_sheet_refuses_locked_paste_footprint_without_clearing_anchor(
         patch("plugin.calc.rich_html._top_level_elements", return_value=[para1, para2]),
         patch("plugin.calc.rich_html.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
         patch("plugin.calc.manipulator.range_has_locked_cell", side_effect=lambda rng: rng is footprint_range),
+        patch("plugin.calc.cells.refuse_while_user_types"),
     ):
         mock_bridge_cls.return_value.get_cell_by_address.return_value = cell
         mock_fmt.ensure_html_linebreaks.side_effect = lambda html: html

@@ -430,3 +430,193 @@ def test_llm_request_lane_status_callback_holder_then_own_hold() -> None:
                 _LLM_REQUEST_LOCK.release()
             except RuntimeError:
                 pass
+
+
+def test_lane_hold_pause_lets_another_caller_in() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, llm_request_lane, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    other_got = threading.Event()
+    hold.acquire()
+    try:
+        hold.pause()
+        assert not _LLM_REQUEST_LOCK.locked()
+
+        def other() -> None:
+            with llm_request_lane(timeout=1.0):
+                other_got.set()
+
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        assert other_got.is_set()
+        hold.close()
+        assert not _LLM_REQUEST_LOCK.locked()
+    finally:
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_lane_hold_close_after_pause_does_not_release_foreign_holder() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, llm_request_lane, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    foreign_holding = threading.Event()
+    release_foreign = threading.Event()
+    hold.acquire()
+    hold.pause()
+
+    def foreign() -> None:
+        with llm_request_lane(timeout=1.0):
+            foreign_holding.set()
+            release_foreign.wait(2.0)
+
+    t = threading.Thread(target=foreign)
+    t.start()
+    try:
+        assert foreign_holding.wait(timeout=2.0)
+        hold.close()
+        assert _LLM_REQUEST_LOCK.locked()
+    finally:
+        release_foreign.set()
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_lane_hold_resume_retakes_after_pause() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=1.0)
+    hold.acquire()
+    try:
+        pause_no = hold.pause()
+        hold.resume(pause_no)
+        assert _LLM_REQUEST_LOCK.locked()
+    finally:
+        hold.close()
+        assert not _LLM_REQUEST_LOCK.locked()
+
+
+def test_lane_hold_newer_pause_cancels_older_resume() -> None:
+    from plugin.framework.i18n import _
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, _LLM_REQUEST_LOCK
+
+    status_calls: list[str] = []
+    waiting = threading.Event()
+    waiting_text = _("Waiting for another document's reply...")
+
+    def status_cb(msg: str) -> None:
+        status_calls.append(msg)
+        if msg == waiting_text:
+            waiting.set()
+
+    hold = LlmRequestLaneHold(timeout=2.0, status_callback=status_cb, resume_status="Thinking...")
+    other_holding = threading.Event()
+    release_other = threading.Event()
+    resume_done = threading.Event()
+    hold.acquire()
+    pause_no = hold.pause()
+
+    def other() -> None:
+        _LLM_REQUEST_LOCK.acquire()
+        try:
+            other_holding.set()
+            release_other.wait(5.0)
+        finally:
+            _LLM_REQUEST_LOCK.release()
+
+    def retake() -> None:
+        hold.resume(pause_no)
+        resume_done.set()
+
+    other_thread = threading.Thread(target=other, name="other-lane-holder")
+    resume_thread = threading.Thread(target=retake, name="older-lane-retake")
+    resume_started = False
+    other_thread.start()
+    try:
+        assert other_holding.wait(timeout=2.0)
+        resume_thread.start()
+        resume_started = True
+        # The second pause starts only after the retake is waiting on the lane.
+        assert waiting.wait(timeout=2.0)
+        hold.pause()
+        # The other holder keeps the lane until the outdated retake has returned.
+        resume_thread.join(timeout=2.0)
+        assert not resume_thread.is_alive()
+        assert resume_done.is_set()
+        assert _LLM_REQUEST_LOCK.locked()
+        assert waiting_text in status_calls
+        assert "Thinking..." in status_calls
+        assert status_calls.index("Thinking...") > status_calls.index(waiting_text)
+    finally:
+        release_other.set()
+        other_thread.join(timeout=2.0)
+        if resume_started:
+            resume_thread.join(timeout=2.0)
+        assert not other_thread.is_alive()
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass
+
+
+def test_lane_hold_resume_after_close_returns_without_lane() -> None:
+    from plugin.framework.llm_lanes import LlmRequestLaneHold, _LLM_REQUEST_LOCK
+
+    hold = LlmRequestLaneHold(timeout=2.0)
+    other_holding = threading.Event()
+    release_other = threading.Event()
+    resume_done = threading.Event()
+    hold.acquire()
+    pause_no = hold.pause()
+    hold.close()
+
+    def other() -> None:
+        _LLM_REQUEST_LOCK.acquire()
+        try:
+            other_holding.set()
+            release_other.wait(5.0)
+        finally:
+            _LLM_REQUEST_LOCK.release()
+
+    def retake() -> None:
+        hold.resume(pause_no)
+        resume_done.set()
+
+    other_thread = threading.Thread(target=other, name="other-lane-holder-closed")
+    resume_thread = threading.Thread(target=retake, name="closed-hold-retake")
+    resume_started = False
+    other_thread.start()
+    try:
+        assert other_holding.wait(timeout=2.0)
+        resume_thread.start()
+        resume_started = True
+        resume_thread.join(timeout=1.0)
+        assert not resume_thread.is_alive()
+        assert resume_done.is_set()
+        assert _LLM_REQUEST_LOCK.locked()
+    finally:
+        release_other.set()
+        other_thread.join(timeout=2.0)
+        if resume_started:
+            resume_thread.join(timeout=2.0)
+        assert not other_thread.is_alive()
+        hold.close()
+        if _LLM_REQUEST_LOCK.locked():
+            try:
+                _LLM_REQUEST_LOCK.release()
+            except RuntimeError:
+                pass

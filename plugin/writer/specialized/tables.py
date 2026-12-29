@@ -67,7 +67,7 @@ from plugin.writer.replace_refusals import (
 from ..match_location import describe_match_location
 from ..range_copy import tracked_row_of, writer_cell_position  # range_copy and table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
-from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
+from ..table_grid import BandDeleteFormulaState, CellValueBackup, TableFormulaRefresh, WordTotalsZeroGuard, band_cell_names, band_insert_formula_notes, bind_other_table_formulas, column_grid, finish_formulas_after_band_delete, get_table, nesting_for, not_nested, prepare_formulas_for_band_delete, protected_merge_covers_band, row_spanning_cells, text_tables, warnings_after_band_delete, warnings_after_refused_band_delete, wide_box, writer_named_cells, writer_nesting
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     TablesKeptApart,
@@ -341,6 +341,13 @@ def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], 
         return record_write(doc, uno_ctx, apply)
 
 
+def _with_zeroed_totals(exc: ToolExecutionError, zeroed: list[str]) -> ToolExecutionError:
+    """*exc* with the *zeroed* Word-total warnings added to its message, or *exc* itself when there are none."""
+    if not zeroed:
+        return exc
+    return ToolExecutionError("%s %s" % (exc.message, " ".join(zeroed)), code=exc.code, details=exc.details)
+
+
 def _hosted_in_band(table: Any, axis_arg: str, idx: int) -> list[str]:
     """Nested table names hosted in the row/column about to be deleted.
 
@@ -515,6 +522,45 @@ class TableGetCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _cell_paragraph_write_texts(
+    texts: list[str],
+    new_text: str,
+    *,
+    attach_following_blank_lines: bool = False,
+) -> list[str]:
+    """Map *new_text* onto *texts* by each paragraph's current line count.
+
+    Each string in *texts* is one paragraph's visible text, with a manual line
+    break as ``\\n``, the same character a paragraph break uses in *new_text*.
+    A paragraph whose lines are unchanged keeps them. Any other paragraph takes
+    its current line count, but leaves enough lines for the paragraphs after it.
+    Trailing blank lines the new text leaves out are not held back. Leftover
+    lines become extra paragraphs. When *attach_following_blank_lines* is true,
+    blank lines immediately after a paragraph's share stay with that paragraph
+    so a host cell does not grow empty paragraphs that a later read would drop.
+    """
+    chunks: list[str] = []
+    rest = new_text.split("\n")
+    counts = [text.count("\n") + 1 for text in texts]
+    old = "\n".join(texts)
+    # Agents often leave out a cell's trailing blank lines. Keeping lines back for them would
+    # push a paragraph's last line into the next paragraph.
+    dropped = max(0, (len(old) - len(old.rstrip("\n"))) - (len(new_text) - len(new_text.rstrip("\n"))))
+    for i, text in enumerate(texts):
+        if not rest:
+            break
+        count = counts[i]
+        if rest[:count] != text.split("\n"):
+            count = max(1, min(count, len(rest) - max(0, sum(counts[i + 1 :]) - dropped)))
+        if attach_following_blank_lines:
+            while count < len(rest) and not rest[count]:
+                count += 1
+        chunks.append("\n".join(rest[:count]))
+        rest = rest[count:]
+    chunks += rest
+    return chunks
+
+
 def _set_plain_cell_paragraphs(
     session: EditReviewSession,
     doc: Any,
@@ -527,61 +573,64 @@ def _set_plain_cell_paragraphs(
     para0_start: Any = None,
     before_write: Callable[[list[Any]], None],
 ) -> write_report.FormattingOutcome:
-    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
+    """Write *new_text* onto *cell* paragraph by paragraph, keeping each paragraph's line breaks.
 
-    If any differing line's raw text already equals its requested line, returns
-    ``FORMATTING_UNCHANGED`` before writing anything so the caller refuses with
-    ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed lines go through
-    ``record_preserve_replace``, returning the strongest ``FormattingOutcome`` across
-    all touched lines. Checkboxes and drop-downs in the cell are kept; a write that would strike
-    one while recording or drop a line holding one, or, while recording, append after a last line
-    whose field is pending deletion, raises ``OBJECT_IN_REPLACE_RANGE``. *before_write* checks the
-    ranges each write touches (the changed words of a line, or the paragraphs a trim deletes); the
-    append branch inserts at the cell end, which cannot fall inside a redline.
+    A ``\\n`` in *new_text* fills a manual line break already in that paragraph before
+    it starts a new paragraph. If any differing paragraph's raw text already equals
+    its requested text, returns ``FORMATTING_UNCHANGED`` before writing anything so
+    the caller refuses with ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed
+    paragraphs go through ``record_preserve_replace``, returning the strongest
+    ``FormattingOutcome`` across all touched paragraphs. Checkboxes and drop-downs in
+    the cell are kept; a write that would strike one while recording or drop a
+    paragraph holding one, or, while recording, append after a last paragraph whose
+    field is pending deletion, raises ``OBJECT_IN_REPLACE_RANGE``. *before_write*
+    checks the ranges each write touches (the changed words of a paragraph, or the
+    paragraphs a trim deletes); the append branch inserts at the cell end, which
+    cannot fall inside a redline.
     """
-    lines = new_text.split("\n")
-    common = min(len(paras), len(lines))
-
-    def _line(i: int) -> Any:
+    def _para_range(i: int) -> Any:
         cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
         cur.gotoRange(paras[i].getEnd(), True)
         return cur
 
+    # Read every paragraph before the first write: *deletions* holds the redlines from before this edit.
+    shown = [deletions.text_of(_para_range(i)) for i in range(len(paras))]
+    texts = _cell_paragraph_write_texts(shown, new_text)
+    common = min(len(paras), len(texts))
+
     def _doomed_tail() -> Any:
-        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur = cell.createTextCursorByRange(paras[len(texts) - 1].getEnd())
         cur.gotoEnd(True)
         return cur
 
-    # Read every line before the first write: *deletions* holds the redlines from before this edit.
-    shown = [deletions.text_of(_line(i)) for i in range(common)]
-    # A differing line whose raw text already matches holds the requested text only as another
-    # author's pending deletion; writing the other lines would report ok while Accept All drops it.
+    # A differing paragraph whose raw text already matches holds the requested text only as another
+    # author's pending deletion; writing the other paragraphs would report ok while Accept All drops it.
     if any(
-        shown[i] != lines[i] and normalize_linebreaks(_line(i).getString()) == lines[i]
+        shown[i] != texts[i] and normalize_linebreaks(_para_range(i).getString()) == texts[i]
         for i in range(common)
     ):
         return write_report.FORMATTING_UNCHANGED
-    # Recorded append after a line whose checkbox or drop-down is pending deletion makes
+    # Recorded append after a paragraph whose checkbox or drop-down is pending deletion makes
     # LibreOffice's Accept All and Reject All throw std::out_of_range after any ODF export,
     # because SwXMLWriter::Write_ (sw/source/filter/xml/wrtxml.cxx) hides and re-shows redlines.
     # Probed safe with Track Changes off (untracked paragraph breaks survive export + Accept/Reject).
     # *deletions* holds the redlines from before this edit; _write_check stops this edit from
     # striking a field itself.
-    if recording and len(lines) > len(paras) and any(
+    if recording and len(texts) > len(paras) and any(
         deletions.overlaps(field)
-        for field in range_portions(_line(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
+        for field in range_portions(_para_range(len(paras) - 1), ZERO_RANGE_TEXT_PORTIONS)
     ):
         raise ToolExecutionError(_STRUCK_FORM_FIELD_APPEND_REFUSAL, code="OBJECT_IN_REPLACE_RANGE")
     # setString("") on trimmed paragraphs would delete any checkbox or drop-down with no trace
     # when Track Changes is off; the shared engine refuses to erase a paragraph holding an object
     # (format_preserving_replace._kept_object_label). A recorded strike of it is refused for the
     # same reason as _write_check below. Checked up front so nothing is written before refusing.
-    if len(lines) < len(paras):
+    if len(texts) < len(paras):
         refuse_form_field_in_ranges([_doomed_tail()], _CELL_FORM_FIELD_REFUSAL)
 
     def _write_check(ranges: list[Any]) -> None:
         # While recording, a strike over a checkbox or drop-down is refused (as in footnote_edit),
-        # so no line this write strikes can leave the shape guarded above. Echoed fields reach this
+        # so no paragraph this write strikes can leave the shape guarded above. Echoed fields reach this
         # check only as field-free gaps (form_field_gaps). With Track Changes off the engine keeps
         # fields itself and refuses writes at them, and _whole() legitimately passes a range
         # holding a kept field, so this check is recording-only.
@@ -591,24 +640,24 @@ def _set_plain_cell_paragraphs(
 
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for i in range(common):
-        if shown[i] != lines[i]:
-            line_outcome = record_preserve_replace(
-                session, doc, _line(i), lines[i], session.enabled, before_write=_write_check
+        if shown[i] != texts[i]:
+            para_outcome = record_preserve_replace(
+                session, doc, _para_range(i), texts[i], session.enabled, before_write=_write_check
             )
-            report.note_formatting(line_outcome)
-    if len(lines) > len(paras):
-        def _append_lines() -> None:
+            report.note_formatting(para_outcome)
+    if len(texts) > len(paras):
+        def _append_paragraphs() -> None:
             cur = cell.createTextCursor()
             cur.gotoEnd(False)
-            for line in lines[len(paras):]:
+            for para_text in texts[len(paras):]:
                 cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
                 cur.gotoEnd(False)
-                cell.insertString(cur, line, False)
+                cell.insertString(cur, para_text, False)
                 cur.gotoEnd(False)
 
-        session.record_mutation(_append_lines)
+        session.record_mutation(_append_paragraphs)
         report.note_formatting(write_report.FORMATTING_KEPT)
-    elif len(lines) < len(paras):
+    elif len(texts) < len(paras):
         doomed = _doomed_tail()
         before_write([doomed])
         session.record_mutation(lambda: doomed.setString(""))
@@ -626,10 +675,11 @@ def _set_host_cell_paragraphs(
     """Rewrite a nested-table host cell's own paragraphs with Track Changes off, keeping run formatting.
 
     Targets non-empty host paragraphs first (or ``hosts[0]`` when all host paragraphs are empty)
-    so a trailing blank paragraph after a nested table stays untouched. Each target receives as
-    many lines from *new_text* as it currently holds (soft line breaks plus one) plus any blank
-    lines immediately following them, joined with ``\\n``, through
-    ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
+    so a trailing blank paragraph after a nested table stays untouched. ``_cell_paragraph_write_texts``
+    maps *new_text* onto each target's current lines (soft line breaks plus one), keeping a
+    paragraph whose lines are unchanged and leaving enough lines for later paragraphs, plus any
+    blank lines immediately following them, joined with ``\\n``. Each chunk goes
+    through ``record_preserve_replace(..., allow_host_cell=True)`` on a cursor spanning only that
     paragraph so soft breaks stay soft breaks, blank lines stay attached instead of becoming
     empty paragraphs dropped on read, and later paragraphs stay aligned. Extra lines append at
     the last target's end, and surplus host paragraphs that receive no lines are cleared without
@@ -639,20 +689,17 @@ def _set_host_cell_paragraphs(
         session.record_mutation(lambda: set_host_paragraphs(cell, new_text))
         return write_report.FORMATTING_KEPT
     targets = [para for para in hosts if para.getString()] or [hosts[0]]
-    lines = new_text.split("\n")
-    pos = 0
-    clear_from = len(targets)
+    chunks = _cell_paragraph_write_texts(
+        [normalize_linebreaks(para.getString()) for para in targets],
+        new_text,
+        attach_following_blank_lines=True,
+    )
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     for idx, para in enumerate(targets):
-        if pos >= len(lines):
-            clear_from = idx
+        if idx >= len(chunks):
             break
         old = normalize_linebreaks(para.getString())
-        want = old.count("\n") + 1
-        while pos + want < len(lines) and not lines[pos + want]:
-            want += 1
-        chunk = "\n".join(lines[pos : pos + want])
-        pos += want
+        chunk = chunks[idx]
         if old != chunk:
             span = cell.createTextCursorByRange(para.getStart())
             span.gotoRange(para.getEnd(), True)
@@ -660,9 +707,9 @@ def _set_host_cell_paragraphs(
                 session, doc, span, chunk, session.enabled, allow_host_cell=True
             )
             report.note_formatting(outcome)
-    if pos < len(lines):
+    if len(chunks) > len(targets):
         tail = targets[-1]
-        extra_lines = lines[pos:]
+        extra_lines = chunks[len(targets):]
 
         def _append_host_lines() -> None:
             cur = cell.createTextCursorByRange(tail.getEnd())
@@ -672,8 +719,8 @@ def _set_host_cell_paragraphs(
 
         session.record_mutation(_append_host_lines)
         report.note_formatting(write_report.FORMATTING_KEPT)
-    elif clear_from < len(targets):
-        extras = targets[clear_from:]
+    elif len(chunks) < len(targets):
+        extras = targets[len(chunks):]
 
         def _clear_extras() -> None:
             for extra in extras:
@@ -1031,7 +1078,17 @@ class ManageTableStructure(ToolWriterTableBase):
                 # with a U+200D dummy character in its cells. Both tracked and untracked inserts call
                 # SetFieldsDirty(true) (SwDoc::InsertRow / InsertCol, ndtbl.cxx).
                 zero_guard = WordTotalsZeroGuard.capture(ctx.doc)
-                _unused, tracked = record_write(ctx.doc, uno_ctx, lambda: edit_table_band(band, action, idx, axis_arg))
+
+                def _insert() -> None:
+                    # InsertRow/InsertCol convert only this table's formulas
+                    # (SwDoc::InsertRow / InsertCol, sw/source/core/docnode/ndtbl.cxx),
+                    # including a tracked insert, which still inserts the row.
+                    # Validate first: a bind then rollback would drop pending Redo.
+                    check_table_band(band, action, idx, axis_arg)
+                    bind_other_table_formulas(ctx.doc, name)
+                    edit_table_band(band, action, idx, axis_arg)
+
+                _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
                 formula_warnings.extend(zero_guard.warnings())
             else:
                 band_cells = [table.getCellByName(n) for n in band_names]
@@ -1052,6 +1109,18 @@ class ManageTableStructure(ToolWriterTableBase):
                     # adds an undo action, so a refusal after it has to be rolled back, which drops
                     # the user's pending Redo.
                     check_table_band(band, "delete", idx, axis_arg)
+                    not_deleted = (
+                        "LibreOffice left this %s in place. A protected merged cell may reach into it "
+                        "(the user can clear that with Table > Unprotect Cells), or the table may be a DDE link. "
+                        "Leave it and tell the user; other rows and columns can still be deleted."
+                        % axis_arg
+                    )
+                    # A covered box of this row is not in band_names, so edit_lock
+                    # misses it. Refuse before formula rewrites: prepare would
+                    # setFormula, and the refused delete would then refresh fields
+                    # and zero unrelated Word amounts.
+                    if axis_arg == "row" and protected_merge_covers_band(table, idx):
+                        raise ToolExecutionError(not_deleted, code="TABLE_BAND_NOT_DELETED")
                     formula_state = prepare_formulas_for_band_delete(
                         ctx.doc, table, name, axis_arg, band_names
                     )
@@ -1059,13 +1128,7 @@ class ManageTableStructure(ToolWriterTableBase):
                     # removeByIndex ignores the outcome of SwDoc::DeleteRow/DeleteCol, and a
                     # protected cell merged from above is not in the band's names but may still block.
                     if band.getCount() == count:
-                        raise ToolExecutionError(
-                            "LibreOffice left this %s in place. A protected merged cell may reach into it "
-                            "(the user can clear that with Table > Unprotect Cells), or the table may be a DDE link. "
-                            "Leave it and tell the user; other rows and columns can still be deleted."
-                            % axis_arg,
-                            code="TABLE_BAND_NOT_DELETED",
-                        )
+                        raise ToolExecutionError(not_deleted, code="TABLE_BAND_NOT_DELETED")
                     finish_formulas_after_band_delete(ctx.doc, formula_state)
                     formula_warnings.extend(warnings_after_band_delete(formula_state, axis_arg))
                     return False
@@ -1076,14 +1139,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 except (RollbackFailedError, UndoContextLeakError):
                     raise
                 except ToolExecutionError as exc:
-                    zeroed = warnings_after_refused_band_delete(formula_state)
-                    if zeroed:
-                        raise ToolExecutionError(
-                            "%s %s" % (exc.message, " ".join(zeroed)),
-                            code=exc.code,
-                            details=exc.details,
-                        ) from exc
-                    raise
+                    raise _with_zeroed_totals(exc, warnings_after_refused_band_delete(formula_state))
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1174,12 +1230,20 @@ class TableMergeCells(ToolWriterTableBase):
         # SwDoc::MergeTable sets RedlineFlags::Ignore (sw/source/core/docnode/ndtbl.cxx), so merges
         # are never recorded as tracked changes; this is not wrapped in record_write.
         # mergeRange returns False on a DDE table or an old-model table whose block LibreOffice rejects.
-        if not (cursor.gotoCellByName(last, True) and cursor.mergeRange()):
-            return self._tool_error(
-                "LibreOffice could not merge %s:%s in table '%s'. "
-                "Leave the cells as they are and edit their text with table_set_cell."
-                % (first, last, name)
-            )
+        # Bind writes other tables' formulas, so group that with the merge as one Ctrl+Z step.
+        rewrote = False
+        try:
+            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Merge cells")):
+                rewrote = bind_other_table_formulas(ctx.doc, name)
+                if not (cursor.gotoCellByName(last, True) and cursor.mergeRange()):
+                    raise ToolExecutionError(
+                        "LibreOffice could not merge %s:%s in table '%s'. "
+                        "Leave the cells as they are and edit their text with table_set_cell."
+                        % (first, last, name)
+                    )
+        except ToolExecutionError as exc:
+            # Refresh only after a formula write: a refresh turns Word currency totals into 0 by itself.
+            return format_error_payload(_with_zeroed_totals(exc, zero_guard.warnings(refresh=rewrote)))
         # After mergeRange the cursor sits on the merged box, so getRangeName() is its name.
         result = _writer_grid_ok(table, name, merged_cell=str(cursor.getRangeName()))
         flag_untracked(
@@ -1250,15 +1314,23 @@ class TableSplitCell(ToolWriterTableBase):
         # records the new rows and Reject All removes them; SwTable::SplitCol (tblrwcl.cxx) records
         # nothing. A legacy old-model table splits rows through OldSplitRow (tblrwcl.cxx), which also
         # records nothing, but UNO does not expose the table model, so such a split is reported tracked.
-        split, recorded = record_write(
-            ctx.doc, resolve_uno_context(ctx), lambda: cursor.splitRange(parts - 1, direction == "rows")
-        )
-        if not split:
-            return self._tool_error(
-                "LibreOffice could not split cell %s in table '%s'. "
-                "Leave the cells as they are and edit their text with table_set_cell."
-                % (cell_name, name)
-            )
+        rewrote = False
+
+        def _split() -> None:
+            nonlocal rewrote
+            rewrote = bind_other_table_formulas(ctx.doc, name)
+            if not cursor.splitRange(parts - 1, direction == "rows"):
+                raise ToolExecutionError(
+                    "LibreOffice could not split cell %s in table '%s'. "
+                    "Leave the cells as they are and edit their text with table_set_cell."
+                    % (cell_name, name)
+                )
+
+        try:
+            _split_unused, recorded = record_write(ctx.doc, resolve_uno_context(ctx), _split)
+        except ToolExecutionError as exc:
+            # Refresh only after a formula write: a refresh turns Word currency totals into 0 by itself.
+            return format_error_payload(_with_zeroed_totals(exc, zero_guard.warnings(refresh=rewrote)))
         result = _writer_grid_ok(table, name, cell=cell_name, direction=direction, parts=parts)
         if recorded and direction == "rows":
             flag_tracked(result)

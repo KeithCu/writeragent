@@ -8,7 +8,8 @@
 ``next_state`` contains only pure state transitions and effect descriptions:
 no UNO calls, no I/O, no UI formatting, and only a strict JSON check for
 cut-off tool arguments, except that ``with_ids_and_names`` generates random
-UUID4 ids when a tool call has a blank or duplicate id. ``as_dict`` and
+UUID4 ids when a tool call has a blank or duplicate id, including an id
+already used on this session's tool rows. ``as_dict`` and
 ``format_running_tool_line`` are helpers for callers (the latter lives here to
 avoid a cycle between ``tool_loop_actions`` and ``memory``). Other UI
 formatting and side effects are performed by the action interpreter in
@@ -98,15 +99,16 @@ def next_tool_group(pending: List[Any], cap: int) -> List[Any]:
     return pending[:size]
 
 
-def with_ids_and_names(tool_calls: List[Any]) -> List[Any]:
+def with_ids_and_names(tool_calls: List[Any], used_ids: frozenset[str] = frozenset()) -> List[Any]:
     """Copy *tool_calls*, giving each dict a unique non-blank id and a non-blank function.name.
 
     Generated ids use UUID4 because compaction shortens old results by id
     (``_apply_tail_stubs``), so an id must stay unique across questions, not
-    only within one reply.
+    only within one reply. *used_ids* are the ids already on this session's
+    tool rows.
     """
     # crosshair: off
-    seen: set[str] = set()
+    seen: set[str] = set(used_ids)
     out: List[Any] = []
     for tc in tool_calls:
         if type(tc) is dict:
@@ -391,6 +393,10 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # Backends may finish with tool calls only and no text. Show a localized
                 # message instead of an empty assistant bubble.
                 msg = _("Reached the maximum number of tool rounds.")
+                # Paint first so the open row holds this text; AddMessageEffect
+                # then replaces that row. Committing first leaves the paint as a
+                # leftover open transcript after the turn ends.
+                effects.append(ToolLoopUIEffect(kind=UIEffectKind.APPEND, text=msg + "\n"))
                 effects.append(
                     AddMessageEffect(
                         role=MessageRole.ASSISTANT,
@@ -398,7 +404,6 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                         reasoning_replay=reasoning_replay_from_assistant_response(event_data),
                     )
                 )
-                effects.append(ToolLoopUIEffect(kind=UIEffectKind.APPEND, text=msg + "\n"))
             return _ready_transition(state, effects)
 
         case EventKind.ERROR:
@@ -478,7 +483,8 @@ def next_state(state: ToolLoopState, event: ToolLoopEvent) -> FsmTransition[Tool
                 # whitespace-only names together with their error results, so
                 # fill them in here before the assistant message and the
                 # pending list are built from them.
-                tool_calls = with_ids_and_names(tool_calls)
+                used_ids = event_data["used_ids"]
+                tool_calls = with_ids_and_names(tool_calls, used_ids=used_ids)
                 last_cut_off = False
                 last_tc = object_dict_or_empty(tool_calls[-1])
                 last_func = object_dict_or_empty(last_tc.get("function"))

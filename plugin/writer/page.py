@@ -38,6 +38,7 @@ from plugin.doc.text_helpers import (
     iter_elements,
     iter_elements_limited,
     iter_portions,
+    iter_xtext_paragraphs,
     keep_style_alive,
     record_walk_cap,
     visible_range_text,
@@ -55,15 +56,23 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.i18n import N_, _
-from plugin.framework.uno_context import supports_service
-from . import write_report
+from plugin.framework.uno_context import uno_same
+from . import review_authors, write_report
 from .recorded_edit import flag_style_unreviewed, flag_tracked, record_write, run_in_review_session
 from .record_changes import is_recording_changes
 from .replace_refusals import UNRECORDED_REFUSAL_MESSAGES, unrecorded_replace_refusals
 from .surgical_replace import record_preserve_replace
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
-from .edit_locks import raise_if_pending_changes_untracked
+from .edit_locks import (
+    EditLock,
+    append_locked_matches_note,
+    is_value_or_formula_cell,
+    raise_if_pending_changes_untracked,
+)
+from .table_grid import TableFormulaRefresh
+from .table_protection import edit_lock
+from .table_redlines import refuse_edit_over_pending_insertion
 from .html_replace import replace_xtext_with_html
 from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, is_graphic, iter_nested_texts, region_shapes, shape_name, table_is_struck
@@ -155,6 +164,7 @@ def _mirrored_region_skip(style_name: str, region: str) -> dict[str, Any]:
     return {
         "status": "skipped",
         "style": style_name,
+        "style_name": style_name,
         "region": region,
         "mirrored": True,
         "message": mirrored_region_message(region),
@@ -664,10 +674,70 @@ def resolve_page_style(doc: Any, style_name: str = "Standard") -> Any:
     return styles.getByName(style_name)
 
 
+def _page_styles_in_use(doc: Any) -> list[str]:
+    """Names of page styles that currently lay out a page of *doc*.
+
+    ``SwXStyle::isInUse`` looks the style up with ``SfxStyleSearchBits::Used``
+    (sw/source/core/unocore/unostyle.cxx).
+    """
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    return [name for name in styles.getElementNames() if styles.getByName(name).isInUse()]
+
+
 def _other_page_styles_in_use(doc: Any, style_name: str) -> list[str]:
     """Names of the page styles that lay out pages of *doc*, without *style_name*."""
+    return [name for name in _page_styles_in_use(doc) if name != style_name]
+
+
+def _first_page_style_name(doc: Any) -> str:
+    """Page style of the document's first page.
+
+    Walk body elements rather than a cursor at the start: ``SwXTextCursor::gotoStart``
+    (sw/source/core/unocore/unoobj.cxx) steps over a leading table, and a hidden
+    element has no page style. The view cursor is not used, because moving it
+    would move the user's caret.
+    """
+    for element in iter_elements(doc.getText().createEnumeration()):
+        holder = element.getCellByName("A1").createTextCursor() if is_text_table(element) else element
+        name = holder.getPropertyValue("PageStyleName")
+        if name:
+            return str(name)
+    return "Standard"
+
+
+def default_page_style_name(doc: Any) -> str:
+    """``Standard`` when a page uses it; otherwise the style of the first page.
+
+    Word imports often give each section its own page style, so ``Standard`` can
+    exist and still lay out no page.
+    """
     styles = doc.getStyleFamilies().getByName("PageStyles")
-    return [name for name in styles.getElementNames() if name != style_name and styles.getByName(name).isInUse()]
+    if styles.hasByName("Standard") and styles.getByName("Standard").isInUse():
+        return "Standard"
+    return _first_page_style_name(doc)
+
+
+def page_style_name_for_tool(doc: Any, style_name: str | None) -> str:
+    """Named *style_name* when the caller passed one; otherwise ``default_page_style_name``."""
+    return style_name if style_name else default_page_style_name(doc)
+
+
+def _unused_page_style_note(doc: Any, style_name: str) -> str | None:
+    """Note when *style_name* lays out no page, so a header or footer on it does not show."""
+    if resolve_page_style(doc, style_name).isInUse():
+        return None
+    in_use = _page_styles_in_use(doc)
+    used = ", ".join("'%s'" % name for name in in_use) if in_use else "none"
+    return "No page uses page style '%s', so nothing shows. Page styles in use: %s." % (style_name, used)
+
+
+def attach_unused_page_style_note(doc: Any, style_name: str, result: dict[str, Any]) -> bool:
+    """Put the unused-style note on *result* when no page uses *style_name*. True when it did."""
+    unused = uno_read(lambda: _unused_page_style_note(doc, style_name), None)
+    if unused:
+        result["note"] = unused
+        return True
+    return False
 
 
 def _region_graphics_report(doc: Any, src_text: Any, dest_text: Any) -> tuple[int, list[str]]:
@@ -828,10 +898,17 @@ def get_page_style_properties(doc: Any, style_name: str = "Standard") -> dict[st
     return {"status": "ok", "properties": props}
 
 
+# Shared omit-style sentence for page tools and header/footer image_insert.
+OMITTED_PAGE_STYLE_DESCRIPTION = (
+    "Omit to use Standard when a page uses it, otherwise the style of the first page."
+)
+
 _STYLE_PROPERTY = {
     "type": "string",
-    "default": "Standard",
-    "description": "The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).",
+    "description": (
+        "The name of the page style (see style_list(family='PageStyles')). "
+        + OMITTED_PAGE_STYLE_DESCRIPTION
+    ),
 }
 
 
@@ -949,7 +1026,7 @@ class PageGetStyleProperties(ToolWriterPageBase):
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"style": _STYLE_PROPERTY}, "required": []}
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        return get_page_style_properties(ctx.doc, kwargs["style"])
+        return get_page_style_properties(ctx.doc, page_style_name_for_tool(ctx.doc, kwargs.get("style")))
 
 
 class PageSetStyleProperties(ToolWriterPageBase):
@@ -1018,7 +1095,7 @@ class PageSetStyleProperties(ToolWriterPageBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(doc, kwargs.get("style"))
         resolved = _resolve_page_style_target(doc, style_name)
         if isinstance(resolved, dict):
             return resolved
@@ -1142,7 +1219,7 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
     }
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         region = kwargs["region"]
         include_images = kwargs["include_images"]
 
@@ -1170,6 +1247,7 @@ class PageGetHeaderFooterText(ToolWriterPageBase):
             "is_on": is_on,
             "format": "html",
         }
+        attach_unused_page_style_note(ctx.doc, style_name, result)
         if text_obj is not None:
             # Extras only; an unreadable walk reports no fields or images rather than failing the read.
             scan = uno_read(lambda: _scan_region_content(ctx.doc, text_obj), _empty_scan())
@@ -1245,7 +1323,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         region = kwargs["region"]
         content = kwargs["content"]
 
@@ -1348,13 +1426,14 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                         }
                     ],
                 )
-            others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
-            if others:
-                res["note"] = (
-                    f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
-                    + ", ".join(f"'{name}'" for name in others)
-                    + "."
-                )
+            if not attach_unused_page_style_note(ctx.doc, style_name, res):
+                others: list[str] = uno_read(lambda: _other_page_styles_in_use(ctx.doc, style_name), [])
+                if others:
+                    res["note"] = (
+                        f"Only page style '{style_name}' was changed. Other page styles in use, not updated: "
+                        + ", ".join(f"'{name}'" for name in others)
+                        + "."
+                    )
             if recording:
                 flag_tracked(res)
             return res
@@ -1439,20 +1518,22 @@ def _find_region_matches(
     """Return ``(portion, offset_in_portion)`` hits and any walk-cap notes.
 
     The offset counts inside the Text portion holding the match's first character. A match may
-    span portions (mixed bold). It does not span a paragraph break, and skips tables and struck text.
+    span portions (mixed bold). It does not span a paragraph break, and skips struck text.
+    ``iter_xtext_paragraphs`` walks table cells in reading order, including nested tables, so
+    ``occurrence`` and ``all_matches`` count those matches with the region's own paragraphs.
     """
     hits: list[tuple[Any, int]] = []
     notes: list[str] = []
-    enum = uno_read(text_obj.createEnumeration, None)
-    if enum is None:
-        return hits, notes
     state = TrackedDeletions(doc).state_at(text_obj)
     seen = 0
-    for para in iter_elements_limited(enum, _SCAN_PARA_LIMIT):
+    for para, para_state in iter_xtext_paragraphs(text_obj, state):
+        if seen >= _SCAN_PARA_LIMIT:
+            msg = walk_cap_warning("paragraphs", seen, _SCAN_PARA_LIMIT)
+            log.warning("%s", msg)
+            notes.append(msg)
+            break
         seen += 1
-        if supports_service(para, "com.sun.star.text.TextTable"):
-            continue
-        runs = _paragraph_runs(para, state)
+        runs = _paragraph_runs(para, para_state)
         if runs is None:
             continue
         hay = "".join(text for _p, text in runs)
@@ -1463,7 +1544,6 @@ def _find_region_matches(
                     hits.append((portion, rem))
                     break
                 rem -= len(text)
-    record_walk_cap(enum, seen, _SCAN_PARA_LIMIT, "paragraphs", notes)
     return hits, notes
 
 
@@ -1478,9 +1558,11 @@ def _grow_cursor(cursor: Any, offset: int, length: int) -> bool:
     return True
 
 
-def _cursor_for_match(text_obj: Any, portion: Any, offset: int, length: int) -> Any | None:
+def _cursor_for_match(portion: Any, offset: int, length: int) -> Any | None:
     """Collapsed cursor grown to the match. None when goRight cannot land there."""
-    cursor = uno_read(lambda: text_obj.createTextCursorByRange(portion.getStart()), None)
+    # SwXTextPortion::getText returns the parent XText the portion was built with
+    # (sw/source/core/unocore/unoport.cxx:143).
+    cursor = uno_read(lambda: portion.getText().createTextCursorByRange(portion.getStart()), None)
     if cursor is None or not uno_read(lambda: _grow_cursor(cursor, offset, length), False):
         return None
     return cursor
@@ -1512,13 +1594,20 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
         if uno_read(lambda: shape.getPropertyValue("AnchorType"), None) != AT_CHARACTER:
             continue
         for cursor in cursors:
-            if _anchor_point_in_match(text_obj, anchor, cursor):
+            # A cell match lives on the cell's XText. SwXText::ComparePositions
+            # (sw/source/core/unocore/unotext.cxx) throws when a range is not in this text.
+            if _anchor_point_in_match(cursor.getText(), anchor, cursor):
                 return shape_name(shape)
     return None
 
 
 def _apply_match_cursors(
-    session: EditReviewSession, doc: Any, text_obj: Any, cursors: list[Any], new_text: str
+    session: EditReviewSession,
+    doc: Any,
+    text_obj: Any,
+    cursors: list[Any],
+    new_text: str,
+    uno_ctx: Any,
 ) -> tuple[int, int, write_report.FormattingOutcome]:
     """Replace from the last match backward. Returns (fields, shapes, formatting outcome).
 
@@ -1526,6 +1615,9 @@ def _apply_match_cursors(
     ``record_preserve_replace``, which narrows the write to the changed words so unchanged
     words keep their formatting and links, and records its own change.
     An unrecorded replace over another author's pending insertion raises before anything is written.
+    While recording, a cell match over another author's pending table or row insertion raises
+    ``CELL_IN_PENDING_INSERTION`` before anything is written.
+    A cell edit recalculates Writer table formulas that read that cell, including on Undo and Redo.
     A locked undo manager raises ``UNDO_UNAVAILABLE`` before anything is written.
     A failed replace rolls back and raises ToolExecutionError with the replace's own code
     (such as ``OBJECT_IN_REPLACE_RANGE``) or the undo layer's code.
@@ -1536,14 +1628,34 @@ def _apply_match_cursors(
         for code in unrecorded_replace_refusals(doc, TrackedDeletions(doc), cursors):
             if code is not None:
                 raise ToolExecutionError(UNRECORDED_REFUSAL_MESSAGES[code], code=code)
+    elif in_cells := [c for c in cursors if not uno_same(c.getText(), text_obj)]:
+        # Another author's deletion stacked on a pending table or row insertion splits that
+        # Insert, so Reject All would keep an empty table or row
+        # (SwTableLine::UpdateTextChangesOnly, sw/source/core/table/swtable.cxx).
+        author = review_authors.office_author(uno_ctx)
+        for cursor in in_cells:
+            refuse_edit_over_pending_insertion(doc, cursor, author)
     before = _scan_region_content(doc, text_obj)
     after_box: list[dict[str, Any]] = [before]
     report = write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED)
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        for cursor in reversed(cursors):
-            report.note_formatting(record_preserve_replace(session, doc, cursor, new_text, session.enabled))
+        with TableFormulaRefresh(doc) as refresh:
+            for cursor in reversed(cursors):
+                # A match never leaves one paragraph, so it cannot span a nested table in the host cell.
+                in_cell = not uno_same(cursor.getText(), text_obj)
+                report.note_formatting(
+                    record_preserve_replace(
+                        session,
+                        doc,
+                        cursor,
+                        new_text,
+                        session.enabled,
+                        allow_host_cell=True,
+                        before_write=refresh.before_write if in_cell else None,
+                    )
+                )
         after = _scan_region_content(doc, text_obj)
         after_box[0] = after
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
@@ -1614,7 +1726,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         region = kwargs["region"]
         old_content = kwargs["old_content"]
         new_text = kwargs["content"]
@@ -1644,10 +1756,12 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         is_on_prop, text_prop = REGION_PROPS[region]
         if not _region_is_on(style, is_on_prop):
-            return self._tool_error(
+            region_off = self._tool_error(
                 "The %s is off on page style '%s'. Turn it on before replacing text."
                 % (region, style_name)
             )
+            attach_unused_page_style_note(ctx.doc, style_name, region_off)
+            return region_off
         text_obj = uno_read(lambda: style.getPropertyValue(text_prop), None)
         if text_obj is None:
             return self._tool_error(
@@ -1665,6 +1779,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             ctx, style_name, region, text_obj, old_content, new_text, occurrence, all_matches, cs, hits, notes
         )
         res.update(MatchMode(cs, False).result_fields())
+        attach_unused_page_style_note(ctx.doc, style_name, res)
         return res
 
     def _replace_in_region_text(
@@ -1698,8 +1813,11 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             chosen = [hits[occurrence]]
 
         cursors: list[Any] = []
+        locks: list[EditLock] = []
         for portion, offset in chosen:
-            cursor = _cursor_for_match(text_obj, portion, offset, len(old_content))
+            # A header cursor steps past a table, never into a cell (`SwUnoCursor::IsSelOvr`,
+            # `sw/source/core/unocore/unocrsr.cxx`), so the match is selected on the portion's own XText.
+            cursor = _cursor_for_match(portion, offset, len(old_content))
             if cursor is None:
                 return self._tool_error(
                     "Could not select '%s' in the %s. Nothing was changed." % (old_content, region)
@@ -1712,7 +1830,29 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
                     "The match for '%s' did not line up with the text (a field or control may sit inside it). "
                     "Nothing was changed." % old_content
                 )
+            match_text = cursor.getText()
+            if not uno_same(match_text, text_obj):
+                lock = edit_lock(doc, cursor, replacing=True)
+                if lock is None and is_value_or_formula_cell(match_text):
+                    # An in-place text replace leaves the stored number or formula, so an .odt
+                    # reload would restore the old value. table_set_cell rewrites those cells.
+                    cell_name = str(match_text.CellName)
+                    table_name = str(cursor.getPropertyValue("TextTable").getName())
+                    subject = "%s of table '%s'" % (cell_name, table_name)
+                    lock = EditLock(
+                        "VALUE_OR_FORMULA_CELL",
+                        subject,
+                        "Cell %s holds a number or formula, so replacing the displayed text would leave "
+                        "the stored value unchanged. Nothing was changed. Use table_set_cell to edit "
+                        "number and formula cells. While Track Changes is on, table_set_cell refuses "
+                        "these cells too; tell the user." % subject,
+                    )
+                if lock is not None:
+                    locks.append(lock)
+                    continue
             cursors.append(cursor)
+        if not cursors:
+            return self._tool_error(locks[0].message, code=locks[0].code)
 
         blocked = _character_anchor_in_matches(doc, text_obj, cursors)
         if blocked:
@@ -1723,7 +1863,9 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         try:
             (fields_preserved, shapes_preserved, formatting), recording = run_in_review_session(
-                doc, ctx.ctx, lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text)
+                doc,
+                ctx.ctx,
+                lambda session: _apply_match_cursors(session, doc, text_obj, cursors, new_text, ctx.ctx),
             )
         except ToolExecutionError as e:
             return self._tool_error(
@@ -1732,6 +1874,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
         result: dict[str, Any] = {
             "status": "ok",
             "style": style_name,
+            "style_name": style_name,
             "region": region,
             "replaced_count": len(cursors),
             "fields_preserved": fields_preserved,
@@ -1741,8 +1884,13 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
             result["warning"] = notes[0]
         if formatting == write_report.FORMATTING_UNCHANGED:
             result.update(replaced_count=0, message=write_report.NO_CHANGE_MESSAGE)
+            append_locked_matches_note(result, locks)
             return result
+        if locks:
+            # append_locked_matches_note only appends; Track Changes off leaves this result without a message.
+            result["message"] = "Replaced %d match(es)." % len(cursors)
         write_report.apply_formatting_outcome(result, formatting)
+        append_locked_matches_note(result, locks)
         if recording:
             flag_tracked(result)
         return result
@@ -1756,7 +1904,7 @@ class PageGetColumns(ToolWriterPageBase):
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"style": _STYLE_PROPERTY}, "required": []}
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         target = _resolve_text_columns(ctx.doc, style_name)
         if isinstance(target, dict):
             return target
@@ -1797,7 +1945,7 @@ class PageSetColumns(ToolWriterPageBase):
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        style_name = kwargs["style"]
+        style_name = page_style_name_for_tool(ctx.doc, kwargs.get("style"))
         column_count: int = kwargs["column_count"]
         spacing_mm = kwargs.get("spacing_mm")
 

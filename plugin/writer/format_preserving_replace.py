@@ -67,7 +67,48 @@ from .record_changes import (
 from .search_normalize import is_word_char
 from .table_nesting import raise_if_range_hosts_nested_table
 
+# Look copied onto text appended at a paragraph end. Range reads keep
+# _COPIED_CHAR_PROPERTIES; this list is only for that append. Underline colour
+# and theme colour share a LibreOffice attribute with CharUnderline and
+# CharColor (sw/source/core/unocore/unomap1.cxx:185-202), so those names follow
+# the base property.
+_APPENDED_LOOK_PROPERTIES = (
+    "CharStyleName",
+    "CharFontName",
+    "CharFontNameAsian",
+    "CharFontNameComplex",
+    "CharHeight",
+    "CharHeightAsian",
+    "CharHeightComplex",
+    "CharWeight",
+    "CharWeightAsian",
+    "CharWeightComplex",
+    "CharPosture",
+    "CharPostureAsian",
+    "CharPostureComplex",
+    "CharUnderline",
+    "CharUnderlineColor",
+    "CharUnderlineHasColor",
+    "CharStrikeout",
+    "CharColor",
+    "CharComplexColor",
+    "CharColorTintOrShade",
+    "CharBackColor",
+    "CharHighlight",
+    "CharCaseMap",
+    "CharEscapement",
+    "CharEscapementHeight",
+    "CharHidden",
+    "CharKerning",
+    "CharShadowed",
+    "CharContoured",
+    "CharRelief",
+    "CharScaleWidth",
+)
+
 log = logging.getLogger("writeragent.writer")
+
+
 def _text_runs(
     target_range: Any,
     *,
@@ -1832,6 +1873,41 @@ def _replace_untracked(
         if before_write is not None:
             before_write()
         cursor = text.createTextCursorByRange(target_range.getStart())
+        last = text.createTextCursorByRange(cursor)
+        # Word stores paragraph-mark formatting in w:pPr/w:rPr. LibreOffice keeps those
+        # Char* values as an empty hint at the paragraph end
+        # (DomainMapper_Impl::finishParagraph,
+        # sw/source/writerfilter/dmapper/DomainMapper_Impl.cxx:2675-2687; the erase of
+        # the empty hint is commented out). insertString at that point takes the hint.
+        # Give the new text the last character's look instead. Text added after a
+        # link stays outside the link, as a bare insertString already does.
+        # Equal values are left alone: formatting stored on the whole paragraph
+        # reads as default on its text, and a reset would remove it.
+        if (
+            cursor.isEndOfParagraph()
+            and not cursor.isStartOfParagraph()
+            and last.goLeft(1, True)
+            and not last.getPropertyValue("HyperLinkURL")
+        ):
+            states = last.getPropertyStates(_APPENDED_LOOK_PROPERTIES)
+            values = last.getPropertyValues(_APPENDED_LOOK_PROPERTIES)
+            added = text.createTextCursorByRange(cursor)
+            text.insertString(added, new_text, True)
+
+            def _look_matches(name: str, wanted: Any) -> bool:
+                got = added.getPropertyValue(name)
+                if name == "CharComplexColor":
+                    return got.getThemeColorType() == wanted.getThemeColorType()
+                return got == wanted
+
+            for name, state, wanted in zip(_APPENDED_LOOK_PROPERTIES, states, values):
+                if _look_matches(name, wanted):
+                    continue
+                if state.value != "DIRECT_VALUE":
+                    added.setPropertyToDefault(name)
+                if not _look_matches(name, wanted):
+                    added.setPropertyValue(name, wanted)
+            return
         text.insertString(cursor, new_text, False)
         return
     if not parsed_paras:

@@ -3574,7 +3574,7 @@ def test_shape_delete_then_edit_undo_keeps_deleted_uno(ctx, doc):
     moved = upsert.execute(tctx, action="edit", page=0, name="ToMove", x=9000, y=6000)
     assert moved.get("status") == "ok", moved
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
 
     names = [settled_shape(page, i).Name for i in range(page.getCount())]
@@ -5798,6 +5798,7 @@ def test_writer_text_frame_bold_caption_keeps_table_cell_weight_uno(ctx, doc):
     res = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New", bold=True)
 
     assert res["status"] == "ok", res
+    assert res.get("warnings") == [_TABLE_TEXT_WARNING], res
     caption_weights = [
         (portion.getString(), portion.CharWeight)
         for el in iter_elements(text.createEnumeration())
@@ -5807,6 +5808,108 @@ def test_writer_text_frame_bold_caption_keeps_table_cell_weight_uno(ctx, doc):
     ]
     assert caption_weights == [("New", 150.0)], caption_weights
     assert _text_weights(cell) == [("cell", 100.0)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_frame_edit_reports_tracked_redlines_uno(ctx, doc):
+    """A recorded text-frame text or bold edit reports tracked; fill-only stays untracked; mixed text and fill warns."""
+    from plugin.framework.config import get_config, save
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    prev_mode = get_config("doc.agent_edit_review_mode")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res_text = UpsertShape().execute(tctx, action="edit", name="PlainFrame", text="New text")
+        assert res_text["status"] == "ok", res_text
+        assert res_text.get("tracked") is True, res_text
+        assert res_text.get("pending_review") is True, res_text
+        assert "is not tracked" not in str(res_text.get("warning") or ""), res_text
+        assert doc.getRedlines().getCount() >= 1
+
+        # A later bold can fold into the existing redlines without raising the count.
+        res_bold = UpsertShape().execute(tctx, action="edit", name="PlainFrame", bold=True)
+        assert res_bold["status"] == "ok", res_bold
+        assert res_bold.get("warnings") in (None, []), res_bold
+        assert res_bold.get("tracked") is True, res_bold
+        assert "is not tracked" not in str(res_bold.get("warning") or ""), res_bold
+
+        before_fill = doc.getRedlines().getCount()
+        res_fill = UpsertShape().execute(tctx, action="edit", name="PlainFrame", fill_color="#FF0000")
+        assert res_fill["status"] == "ok", res_fill
+        assert res_fill.get("tracked") is False, res_fill
+        assert "is not tracked" in str(res_fill.get("warning") or ""), res_fill
+        assert doc.getRedlines().getCount() == before_fill
+
+        res_mixed = UpsertShape().execute(
+            tctx, action="edit", name="PlainFrame", text="Mixed text", fill_color="#00FF00"
+        )
+        assert res_mixed["status"] == "ok", res_mixed
+        assert res_mixed.get("tracked") is True, res_mixed
+        assert "are not tracked" in str(res_mixed.get("warning") or ""), res_mixed
+
+        text.insertString(text.getEnd(), " pending", False)
+        doc.setPropertyValue("RecordChanges", False)
+        save({"doc.agent_edit_review_mode": "record"})
+        res_record = UpsertShape().execute(tctx, action="edit", name="PlainFrame", bold=True)
+        assert res_record["status"] == "ok", res_record
+        assert res_record.get("tracked") is False, res_record
+        assert "is not tracked" in str(res_record.get("warning") or ""), res_record
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+        save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_text_frame_batch_edit_reports_tracked_redlines_uno(ctx, doc):
+    """A recorded batch text-frame edit reports tracked; a mixed batch also warns."""
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("PlainFrame")
+    frame.setSize(Size(6000, 4000))
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    doc.getText().insertTextContent(doc.getText().getEnd(), frame, False)
+    text = frame.getText()
+    text.insertString(text.getStart(), "Old text", False)
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    created = UpsertShape().execute(
+        tctx, action="create", shape_type="rectangle", name="Box", x=1000, y=1000, width=2000, height=2000
+    )
+    assert created["status"] == "ok", created
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        batch_text = UpsertShapesMany().execute(
+            tctx, shapes=[{"action": "edit", "name": "PlainFrame", "text": "New text"}]
+        )
+        assert batch_text["status"] == "ok", batch_text
+        assert batch_text.get("tracked") is True, batch_text
+        assert "is not tracked" not in str(batch_text.get("warning") or ""), batch_text
+        assert not any("is not tracked" in str(w) for w in (batch_text.get("warnings") or [])), batch_text
+
+        batch_mixed = UpsertShapesMany().execute(
+            tctx,
+            shapes=[
+                {"action": "edit", "name": "PlainFrame", "text": "Again"},
+                {"action": "edit", "name": "Box", "fill_color": "#FF0000"},
+            ],
+        )
+        assert batch_mixed["status"] == "ok", batch_mixed
+        assert batch_mixed.get("tracked") is True, batch_mixed
+        mixed_blob = str(batch_mixed.get("warning") or "") + " ".join(
+            str(w) for w in (batch_mixed.get("warnings") or [])
+        )
+        assert "is not tracked" in mixed_blob, batch_mixed
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -6036,7 +6139,7 @@ def test_impress_text_box_edit_keeps_autogrow_and_undo_uno(ctx, doc):
     assert shape.getPropertyValue("TextAutoGrowHeight") is True
     assert shape.getSize().Height > before_h, f"expected height > {before_h}, got {shape.getSize().Height}"
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getString() == "One line"
     assert shape.getSize().Height == before_h, f"expected Undo height {before_h}, got {shape.getSize().Height}"
@@ -6098,7 +6201,7 @@ def test_impress_text_box_edit_undo_keeps_min_height_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     assert shape.getPropertyValue("TextMinimumFrameHeight") == 100
     shape.setString("x")
@@ -6138,7 +6241,7 @@ def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
     assert res["status"] == "ok", res
     assert shape.getSize().Height > before_h
 
-    undone = Undo().execute(tctx, steps=1)
+    undone = Undo().execute(tctx, steps=1, user_asked=True)
     assert undone.get("status") == "ok" and undone.get("undone") == 1, undone
     after_pos = shape.getPosition()
     assert (after_pos.X, after_pos.Y) == (before_pos.X, before_pos.Y), (

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.calc.base import ToolCalcPythonBase
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError
 from plugin.framework.queue_executor import main
@@ -90,10 +91,18 @@ class SymbolicMathTool(ToolCalcPythonBase):
         try:
             is_calc = ctx.doc_type == "calc"
             if is_calc:
-                main.call(insert_symbolic_result_into_doc, ctx.ctx, ctx.doc, result, display_block=display_block)
+                def _insert_calc() -> None:
+                    with track_tool_undo(ctx.doc):
+                        insert_symbolic_result_into_doc(ctx.ctx, ctx.doc, result, display_block=display_block)
+
+                main.call(_insert_calc)
                 recorded = False
             else:
-                recorded = main.call(insert_symbolic_result_into_writer, ctx.ctx, ctx.doc, result, display_block=display_block)
+                def _insert_writer() -> bool:
+                    with track_tool_undo(ctx.doc):
+                        return insert_symbolic_result_into_writer(ctx.ctx, ctx.doc, result, display_block=display_block)
+
+                recorded = main.call(_insert_writer)
             # Calc writes cells via tabular_egress; math_inserted is true only when a Math object is inserted.
             result["math_inserted"] = not is_calc
             result["message"] = "Symbolic result written to active sheet" if is_calc else "Math formula inserted in document"

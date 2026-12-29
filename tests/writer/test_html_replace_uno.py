@@ -12,6 +12,8 @@ from typing import Any
 
 import uno  # noqa: F401
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
+from com.sun.star.awt.FontUnderline import SINGLE
 from com.sun.star.style.TabAlign import RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
@@ -33,6 +35,8 @@ from plugin.writer.range_copy import shape_name
 from tests.writer.doc_builders import (
     accept_all_changes,
     add_range_bookmark,
+    apply_own_look,
+    assert_kept_look,
     body_paragraphs,
     body_shape,
     body_structure,
@@ -44,6 +48,7 @@ from tests.writer.doc_builders import (
     reset_body,
     seed_direct_margins,
     seed_three_paras,
+    word_look,
 )
 from tests.writer.roundtrip import roundtrip
 
@@ -1108,6 +1113,21 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
     assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
 
+    # 6b. One-paragraph body with AT_PARAGRAPH frame whose own text changes in HTML leaves one updated frame.
+    _seed(body, ("Solo",), "frame", anchor_para=0)
+    read = get_tool.execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    edited_box_html = read["content"].replace("Box text", "Box CHANGED")
+    res = apply_tool.execute(tctx, target="search", old_content="Solo", content=edited_box_html)
+    assert res.get("status") == "ok", res
+    assert body.getString().count("Solo") == 1, repr(body.getString())
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",), doc.getTextFrames().getElementNames()
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box CHANGED"
+    undo_mgr.undo()
+    assert tuple(doc.getTextFrames().getElementNames()) == ("KeepBox",)
+    assert doc.getTextFrames().getByName("KeepBox").getText().getString() == "Box text"
+    assert body.getString() == "Solo"
+
     # 7. Whole body holding a TextSection and AT_PARAGRAPH frame replaced with HTML returns ok (no crash).
     _seed(body, ("Aa", "Bb", "Cc"), "frame", anchor_para=0)
     sec_cur = body.createTextCursor()
@@ -1122,3 +1142,292 @@ def test_multi_para_header_and_plain_empty_replace_keep_frames_uno(ctx: Any, doc
     assert body.getString() == "New", repr(body.getString())
     undo_mgr.undo()
     assert body.getString() == "Aa\nBb\nCc" and _dp_names() == ["KeepBox"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_keeps_deleted_word_look_uno(ctx: Any, doc: Any) -> None:
+    """Bolding a formatted word keeps its underline, italic, colour, size, font, highlight and small caps."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    undo_mgr = doc.getUndoManager()
+    text = doc.getText()
+
+    def _seed(paragraph: str, span: str) -> None:
+        reset_body(doc, ctx, paragraph)
+        rng = find_first(doc, span)
+        assert rng is not None, span
+        apply_own_look(rng)
+        undo_mgr.clear()
+
+    # A word that is a run of its own, then the first and last word of a longer run.
+    for paragraph, span, word in (
+        ("Amount due: $500 today", "$500", "$500"),
+        ("Amount due: five hundred today", "five hundred", "five"),
+        ("Amount due: five hundred today", "five hundred", "hundred"),
+    ):
+        label = f"{span}/{word}"
+        _seed(paragraph, span)
+        before_amount = word_look(doc, "Amount")
+        res = tool.execute(tctx, target="search", old_content=word, content=f"<b>{word}</b>")
+        assert res.get("status") == "ok", f"{label}: {res}"
+        assert text.getString() == paragraph, f"{label}: {text.getString()!r}"
+        assert_kept_look(word_look(doc, word), bold=True, label=label)
+        after_amount = word_look(doc, "Amount")
+        assert after_amount["CharWeight"] == before_amount["CharWeight"], f"{label}: {after_amount}"
+        assert int(after_amount["CharColor"]) == int(before_amount["CharColor"]), f"{label}: {after_amount}"
+        assert int(after_amount["CharUnderline"]) == int(before_amount["CharUnderline"]), f"{label}: {after_amount}"
+        undo_mgr.undo()
+        assert text.getString() == paragraph, f"{label} undo: {text.getString()!r}"
+        assert_kept_look(word_look(doc, word), bold=False, label=f"{label} undo")
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_markup_old_content_and_overrides_uno(ctx: Any, doc: Any) -> None:
+    """HTML old_content does not restore bold; new HTML colour and weight win; a plain neighbour stays plain."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    reset_body(doc, ctx, "say two now")
+    two = find_first(doc, "two")
+    two.setPropertyValue("CharWeight", 150.0)
+    two.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="<b>two</b>", content="<i>two</i>")
+    assert res.get("status") == "ok", res
+    look = word_look(doc, "two")
+    assert look["CharPosture"] == ITALIC, look
+    assert float(look["CharWeight"]) == 100.0, look
+    assert int(look["CharColor"]) == 0xFF0000, look
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    paid.setPropertyValue("CharUnderline", SINGLE)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="color:#0000ff">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert int(paid.getPropertyValue("CharColor")) == 0x0000FF
+    assert int(paid.getPropertyValue("CharUnderline")) == SINGLE
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharWeight", 150.0)
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="font-weight:normal">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert float(paid.getPropertyValue("CharWeight")) == 100.0
+    assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+    reset_body(doc, ctx, "plain red next")
+    red = find_first(doc, "red")
+    red.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="plain", content="<b>plain</b>")
+    assert res.get("status") == "ok", res
+    plain = find_first(doc, "plain")
+    assert float(plain.getPropertyValue("CharWeight")) >= 150.0
+    assert int(plain.getPropertyValue("CharColor")) != 0xFF0000
+    assert text.getString() == "plain red next"
+    assert int(find_first(doc, "red").getPropertyValue("CharColor")) == 0xFF0000
+    assert float(find_first(doc, "red").getPropertyValue("CharWeight")) == 100.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_search_html_replace_mixed_runs_and_tag_styles_uno(ctx: Any, doc: Any) -> None:
+    """Mixed deleted runs follow the neighbours; nested tag styles keep both looks."""
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # Keep this case first: reset_body keeps earlier character formatting, so a later
+    # run can still see DejaVu Sans from a previous case even if the shaded word lost its font.
+    # <strong> over a shaded word keeps the word's font.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharFontName", "DejaVu Sans")
+    paid.setPropertyValue("CharShadingValue", 0)
+    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert paid.getPropertyValue("CharFontName") == "DejaVu Sans", paid.getPropertyValue("CharFontName")
+    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
+
+    # Mixed deleted fonts keep the paragraph font the neighbours share.
+    reset_body(doc, ctx, "The Seller shall pay now")
+    para = find_first(doc, "The Seller shall pay now")
+    para.setPropertyValue("CharFontName", "DejaVu Sans")
+    para.setPropertyValue("CharHeight", 11.0)
+    seller = find_first(doc, "Seller")
+    seller.setPropertyValue("CharFontName", "Liberation Serif")
+    res = tool.execute(tctx, target="search", old_content="Seller shall", content="<b>Buyer must</b>")
+    assert res.get("status") == "ok", res
+    buyer = find_first(doc, "Buyer must")
+    assert buyer.getPropertyValue("CharFontName") == "DejaVu Sans", buyer.getPropertyValue("CharFontName")
+    assert float(buyer.getPropertyValue("CharHeight")) == 11.0
+    assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
+
+    # A phrase that is all red but only partly underlined stays red.
+    reset_body(doc, ctx, "The Seller shall pay now")
+    phrase = find_first(doc, "Seller shall")
+    phrase.setPropertyValue("CharColor", 0xFF0000)
+    find_first(doc, "Seller").setPropertyValue("CharUnderline", SINGLE)
+    res = tool.execute(tctx, target="search", old_content="Seller shall", content="<b>Buyer must</b>")
+    assert res.get("status") == "ok", res
+    buyer = find_first(doc, "Buyer must")
+    assert int(buyer.getPropertyValue("CharColor")) == 0xFF0000
+    assert float(buyer.getPropertyValue("CharWeight")) >= 150.0
+
+    # <strong> still bolds a word that is directly not bold.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharWeight", 100.0)
+    paid.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="$500", content="<strong>$500</strong>")
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert float(paid.getPropertyValue("CharWeight")) >= 150.0
+    assert int(paid.getPropertyValue("CharColor")) == 0xFF0000
+
+    # A new background replaces Word highlighting.
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharHighlight", 0xFFFF00)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="background-color:#00ff00">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    assert int(paid.getPropertyValue("CharBackColor")) == 0x00FF00
+    highlight = int(paid.getPropertyValue("CharHighlight"))
+    assert highlight in (-1, 0xFFFFFFFF), highlight
+
+    reset_body(doc, ctx, "Amount due: $500 today")
+    paid = find_first(doc, "$500")
+    paid.setPropertyValue("CharHighlight", 0xFFFF00)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="$500",
+        content='<span style="background-color:transparent">$500</span>',
+    )
+    assert res.get("status") == "ok", res
+    paid = find_first(doc, "$500")
+    highlight = int(paid.getPropertyValue("CharHighlight"))
+    assert highlight in (-1, 0xFFFFFFFF), highlight
+
+    # A regex needle with \[ is still plain text, so bold and underline stay.
+    reset_body(doc, ctx, "Fill [Date] today")
+    dated = find_first(doc, "[Date]")
+    dated.setPropertyValue("CharWeight", 150.0)
+    dated.setPropertyValue("CharUnderline", SINGLE)
+    dated.setPropertyValue("CharPosture", ITALIC)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content=r"\[Date\]",
+        regex=True,
+        content="<span>May 1</span>",
+    )
+    assert res.get("status") == "ok", res
+    filled = find_first(doc, "May 1")
+    assert float(filled.getPropertyValue("CharWeight")) >= 150.0
+    assert int(filled.getPropertyValue("CharUnderline")) == SINGLE
+    assert filled.getPropertyValue("CharPosture") == ITALIC
+
+    # Tagged anchors do not restore the deleted run's bold.
+    reset_body(doc, ctx, "say one two three now")
+    span = find_first(doc, "one two three")
+    span.setPropertyValue("CharWeight", 150.0)
+    res = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="<b>one",
+        end_anchor="three</b>",
+        content="<i>uno</i>",
+    )
+    assert res.get("status") == "ok", res
+    uno_word = find_first(doc, "uno")
+    assert uno_word.getPropertyValue("CharPosture") == ITALIC
+    assert float(uno_word.getPropertyValue("CharWeight")) == 100.0
+
+    # A sentence in a character style keeps that style on text after a two-paragraph replace.
+    styles = doc.getStyleFamilies().getByName("CharacterStyles")
+    if not styles.hasByName("Defined"):
+        style = doc.createInstance("com.sun.star.style.CharacterStyle")
+        styles.insertByName("Defined", style)
+    styles.getByName("Defined").setPropertyValue("CharPosture", ITALIC)
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    sentence = find_first(doc, "Pay the Net Amount now")
+    sentence.setPropertyValue("CharStyleName", "Defined")
+    sentence.setPropertyValue("CharFontName", "DejaVu Sans")
+    sentence.setPropertyValue("CharHeight", 11.0)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Net Amount",
+        content="<p><strong>One</strong></p><p>Two</p>",
+    )
+    assert res.get("status") == "ok", res
+    two = find_first(doc, "Two")
+    assert two.getPropertyValue("CharStyleName") == "Defined", two.getPropertyValue("CharStyleName")
+    assert two.getPropertyValue("CharPosture") == ITALIC
+
+    # A hand-set colour on a character style stays after <b>.
+    styles.getByName("Defined").setPropertyValue("CharColor", 0x0000FF)
+    reset_body(doc, ctx, "Net Amount")
+    amount = find_first(doc, "Net Amount")
+    amount.setPropertyValue("CharStyleName", "Defined")
+    amount.setPropertyValue("CharColor", 0xFF0000)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<b>Net Amount</b>")
+    assert res.get("status") == "ok", res
+    amount = find_first(doc, "Net Amount")
+    assert int(amount.getPropertyValue("CharColor")) == 0xFF0000, amount.getPropertyValue("CharColor")
+
+    # Nested <strong> and <em> keep both looks over a word that is directly not bold.
+    for content in ("<strong><em>$700</em></strong>", "<em><strong>$700</strong></em>"):
+        reset_body(doc, ctx, "Pay $700 now")
+        paid = find_first(doc, "$700")
+        paid.setPropertyValue("CharWeight", 100.0)
+        paid.setPropertyValue("CharPosture", SLANT_NONE)
+        res = tool.execute(tctx, target="search", old_content="$700", content=content)
+        assert res.get("status") == "ok", f"{content}: {res}"
+        paid = find_first(doc, "$700")
+        assert float(paid.getPropertyValue("CharWeight")) >= 150.0, content
+        assert paid.getPropertyValue("CharPosture") == ITALIC, content
+
+    # A mixed complex-script weight does not drop the shared western bold.
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    phrase = find_first(doc, "Net Amount")
+    phrase.setPropertyValue("CharWeight", 150.0)
+    find_first(doc, "Amount").setPropertyValue("CharWeightComplex", 150.0)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<i>Net Amount</i>")
+    assert res.get("status") == "ok", res
+    kept = find_first(doc, "Net Amount")
+    assert float(kept.getPropertyValue("CharWeight")) >= 150.0
+    assert kept.getPropertyValue("CharPosture") == ITALIC
+
+    # A mixed complex-script size does not drop the shared western size.
+    reset_body(doc, ctx, "Pay the Net Amount now")
+    phrase = find_first(doc, "Net Amount")
+    phrase.setPropertyValue("CharHeight", 15.0)
+    find_first(doc, "Amount").setPropertyValue("CharHeightComplex", 15.0)
+    res = tool.execute(tctx, target="search", old_content="Net Amount", content="<b>Net Amount</b>")
+    assert res.get("status") == "ok", res
+    kept = find_first(doc, "Net Amount")
+    assert float(kept.getPropertyValue("CharHeight")) == 15.0
+    assert float(kept.getPropertyValue("CharWeight")) >= 150.0

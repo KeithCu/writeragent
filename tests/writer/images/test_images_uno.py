@@ -17,10 +17,16 @@ from plugin.doc.text_helpers import clone_text_range, iter_elements, paragraph_c
 from plugin.framework.i18n import _ as tr
 from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context, TestingFactory, with_native_doc
+from plugin.tests.testing_utils import (
+    logo_32_path,
+    pinned_writer_tool_context,
+    TestingFactory,
+    with_native_doc,
+    writer_services_tool_context,
+)
 from plugin.writer.images.image_tools import insert_image_at_locator
 from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList, ImageSetProperties
-from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
+from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING, _scan_region_content
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, list_redlines, reject_all_changes
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
@@ -578,6 +584,53 @@ def test_image_insert_header_failure_warns_when_undo_was_cleared_uno(ctx, doc):
         assert "boom" in res_kept.get("message", ""), res_kept
         assert undo_titles(doc) == before_second
         assert "warning" not in res_kept, res_kept
+
+
+def _header_images(doc, style):
+    if not style.getPropertyValue("HeaderIsOn"):
+        return []
+    return list(_scan_region_content(doc, style.getPropertyValue("HeaderText")).get("images") or [])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_image_insert_header_omitted_style_follows_pages_in_use_uno(ctx, doc):
+    """Omitted header image_insert follows pages in use, same as the page tools."""
+    from plugin.app import get_tools
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    tctx = writer_services_tool_context(doc, ctx)
+    tools = get_tools()
+    logo = logo_32_path()
+
+    def insert_header():
+        return tools.execute(
+            "image_insert",
+            tctx,
+            path=logo,
+            target="header",
+            width_mm=10,
+            height_mm=10,
+        )
+
+    text = doc.getText()
+    text.setString("Body")
+    wrote = insert_header()
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "Standard", wrote
+    assert _header_images(doc, styles.getByName("Standard"))
+
+    # The only paragraph starts on its own page style, so Standard lays out no page.
+    text.setString("Only")
+    text.createTextCursor().setPropertyValue("PageDescName", "First Page")
+    assert not styles.getByName("Standard").isInUse()
+    assert styles.getByName("First Page").isInUse()
+    styles.getByName("Standard").setPropertyValue("HeaderIsOn", False)
+    wrote = insert_header()
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "First Page", wrote
+    assert _header_images(doc, styles.getByName("First Page"))
+    assert not _header_images(doc, styles.getByName("Standard"))
 
 
 @native_test

@@ -532,3 +532,145 @@ def test_resolve_range_or_address_prefixed_range_wins_over_sheet_name():
 
     assert CalcBridge(doc).resolve_range_or_address("Data.A1:B2", sheet_name="Sheet1") is sentinel
     data.getCellRangeByPosition.assert_called_once_with(0, 0, 1, 1)
+
+
+def _named_sheets_doc(*names: str, active: str) -> tuple[MagicMock, dict[str, MagicMock]]:
+    """Calc doc with the given sheet names; each sheet has empty NamedRanges."""
+    doc = mark_calc(MagicMock())
+    doc.NamedRanges.hasByName.return_value = False
+    by_name: dict[str, MagicMock] = {}
+    ordered: list[MagicMock] = []
+    for name in names:
+        sheet = _sheet(name)
+        sheet.NamedRanges.hasByName.return_value = False
+        sheet.getCellByPosition.return_value = object()
+        sheet.getCellRangeByPosition.return_value = object()
+        sheet.getCellRangeByName.side_effect = RuntimeError("no such range")
+        by_name[name] = sheet
+        ordered.append(sheet)
+    doc.getCurrentController.return_value.getActiveSheet.return_value = by_name[active]
+    sheets = MagicMock()
+    sheets.hasByName.side_effect = lambda n: n in by_name
+    sheets.getByName.side_effect = lambda n: by_name[n]
+    sheets.getElementNames.return_value = names
+    sheets.getCount.return_value = len(names)
+    sheets.getByIndex.side_effect = lambda i: ordered[i]
+    doc.getSheets.return_value = sheets
+    return doc, by_name
+
+
+def test_resolve_q1_cell_when_sheet_is_named_q1():
+    doc, by_name = _named_sheets_doc("Summary", "Q1", active="Summary")
+    summary = by_name["Summary"]
+    cell = object()
+    summary.getCellByPosition.return_value = cell
+    bridge = CalcBridge(doc)
+    assert bridge.resolve_range_or_address("Q1") is cell
+    summary.getCellByPosition.assert_called_with(16, 0)
+    assert bridge.resolve_cell("Q1") == (summary, 16, 0)
+    assert bridge.resolve_range_or_address("q1") is cell
+    assert bridge.resolve_cell("$Q1") == (summary, 16, 0)
+
+
+def test_resolve_database_range_sales_when_sheet_is_named_sales():
+    doc, by_name = _named_sheets_doc("Summary", "Sales", active="Summary")
+    db_range = object()
+    by_name["Summary"].getCellRangeByName.side_effect = None
+    by_name["Summary"].getCellRangeByName.return_value = db_range
+    assert CalcBridge(doc).resolve_range_or_address("Sales") is db_range
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["Bob's list.B1", "'Bob's list'.B1", "Bob's list!B1"],
+)
+def test_resolve_range_or_address_apostrophe_sheet_cell(spelling: str):
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
+    bobs = by_name["Bob's list"]
+    cell = object()
+    bobs.getCellByPosition.return_value = cell
+    assert CalcBridge(doc).resolve_range_or_address(spelling) is cell
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+def test_resolve_range_or_address_apostrophe_sheet_range():
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
+    bobs = by_name["Bob's list"]
+    rng = object()
+    bobs.getCellRangeByPosition.return_value = rng
+    assert CalcBridge(doc).resolve_range_or_address("Bob's list.B1:C3") is rng
+    bobs.getCellRangeByPosition.assert_called_once_with(1, 0, 2, 2)
+
+
+def test_resolve_range_or_address_known_sheet_range_spellings():
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", "v1.2", active="Sheet1")
+    sheet1 = by_name["Sheet1"]
+    bobs = by_name["Bob's list"]
+    dotted = by_name["v1.2"]
+    rng = object()
+    sheet1.getCellRangeByPosition.return_value = rng
+    bobs.getCellRangeByPosition.return_value = rng
+    dotted.getCellRangeByPosition.return_value = rng
+    bridge = CalcBridge(doc)
+    assert bridge.resolve_range_or_address("v1.2.A1:B5") is rng
+    dotted.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("Sheet1.A1:Sheet1.B5") is rng
+    sheet1.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("v1.2.A1:v1.2.B5") is rng
+    dotted.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    assert bridge.resolve_range_or_address("Bob's list.A1:Bob's list.B5") is rng
+    bobs.getCellRangeByPosition.assert_called_with(0, 0, 1, 4)
+    with pytest.raises((UnoObjectError, CalcError)):
+        bridge.resolve_range_or_address("Sheet1.A1:v1.2.B5")
+
+
+def test_resolve_sheet_local_name_with_undoubled_apostrophe_prefix():
+    doc, by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
+    bobs = by_name["Bob's list"]
+    cells = object()
+    named = MagicMock()
+    named.getReferredCells.return_value = cells
+    bobs.NamedRanges.hasByName.side_effect = lambda n: n == "MyName"
+    bobs.NamedRanges.getByName.return_value = named
+    bridge = CalcBridge(doc)
+    assert bridge.resolve_range_or_address("Bob's list.MyName") is cells
+    addr = MagicMock(StartColumn=1, EndColumn=1, StartRow=0, EndRow=0)
+    cells_obj = MagicMock()
+    cells_obj.getRangeAddress.return_value = addr
+    cells_obj.getSpreadsheet.return_value = bobs
+    named.getReferredCells.return_value = cells_obj
+    assert bridge.resolve_cell("Bob's list.MyName") == (bobs, 1, 0)
+
+
+def test_unreadable_range_keeps_parser_reason_and_fixed_example():
+    doc, _by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
+    bridge = CalcBridge(doc)
+    with pytest.raises(CalcError) as inverted:
+        bridge.resolve_range_or_address("B5:A1")
+    assert inverted.value.code == "INVALID_PARAM"
+    assert "start cell must be top-left" in str(inverted.value)
+    assert "'Bob''s list'.B1" in str(inverted.value)
+    with pytest.raises(CalcError) as mistyped:
+        bridge.resolve_range_or_address("Sheet1.NoSuch")
+    assert "'Bob''s list'.B1" in str(mistyped.value)
+    assert str(mistyped.value).count("Sheet1.NoSuch") == 1
+
+
+def test_column_past_xfd_is_unreadable_range():
+    doc, _by_name = _named_sheets_doc("Sheet1", "Bob's list", active="Sheet1")
+    bridge = CalcBridge(doc)
+    for ref in ("XFE1", "A1:XFE5"):
+        with pytest.raises(CalcError) as exc_info:
+            bridge.resolve_range_or_address(ref)
+        assert exc_info.value.code == "INVALID_PARAM"
+        assert "Could not read range" in str(exc_info.value)
+        assert "IndexOutOfBounds" not in str(exc_info.value)
+
+
+def test_unreadable_range_on_internal_only_sheet_is_invalid_param():
+    doc, _by_name = _named_sheets_doc("_data", active="_data")
+    bridge = CalcBridge(doc)
+    for ref in ("NoSuch", "B5:A1"):
+        with pytest.raises(CalcError) as exc_info:
+            bridge.resolve_range_or_address(ref)
+        assert exc_info.value.code == "INVALID_PARAM"

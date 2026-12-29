@@ -42,11 +42,12 @@ from plugin.doc.visual_helpers import color_param, flush_writer_layout
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range_address, parse_address, split_sheet_and_name, split_sheet_prefix
+from plugin.calc.address_utils import format_range_address, parse_address
 from plugin.calc.base import ToolCalcChartBase
 from plugin.calc.bridge import CalcBridge
 from plugin.framework.doc_type import DOCUMENT_SERVICES, DocumentType, get_document_type
 from plugin.framework.errors import (
+    CalcError,
     ToolExecutionError,
     WriterAgentException,
     document_is_disposed,
@@ -950,10 +951,11 @@ def _resolve_chart_data_range(bridge: CalcBridge, data_range: str, sheet_name: s
     try:
         cell_range = bridge.resolve_range_or_address(data_range, sheet_name)
     except Exception as exc:
-        if is_disposal(exc) or isinstance(exc, WriterAgentException):
+        if is_disposal(exc) or (isinstance(exc, WriterAgentException) and not isinstance(exc, CalcError)):
             raise
+        detail = str(exc) if isinstance(exc, CalcError) else _format_chart_exception_msg(exc)
         raise ToolExecutionError(
-            f"Invalid data_range '{data_range}': {_format_chart_exception_msg(exc)}",
+            f"Invalid data_range '{data_range}': {detail}",
             code="INVALID_PARAM",
         ) from exc
     return cell_range.getRangeAddress()
@@ -1014,14 +1016,12 @@ class SheetCharts:
         pos_str = kwargs.get("position")
         if pos_str:
             target_name = target_sheet_name or sheet.getName()
-            try:
-                bare_pos, _unused = split_sheet_and_name(pos_str, target_name)
-            except ValueError as exc:
-                pos_prefix = split_sheet_prefix(pos_str)[0]
+            pos_prefix, bare_pos = bridge.split_prefix(pos_str)
+            if pos_prefix is not None and pos_prefix.casefold() != str(target_name).casefold():
                 raise ToolExecutionError(
                     f"Position names sheet '{pos_prefix}' but placement sheet is '{target_name}'.",
                     code="INVALID_PARAM",
-                ) from exc
+                )
             try:
                 parse_address(bare_pos)
                 cell_obj = sheet.getCellRangeByName(bare_pos)

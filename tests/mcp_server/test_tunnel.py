@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import sys
 import threading
 import time
@@ -7,6 +8,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 
 from plugin.mcp_server.tunnel import (
+    CloudflareProvider,
     TailscaleProvider,
     TunnelManager,
     binary_available,
@@ -16,6 +18,7 @@ from plugin.mcp_server.tunnel import (
     normalize_public_base,
     parse_bore_provider_config,
     parse_bore_url,
+    parse_cloudflare_config,
     parse_cloudflare_url,
     parse_ngrok_url,
     parse_tailscale_url,
@@ -101,13 +104,46 @@ def test_parse_cloudflare_url():
     # Generic marketing/doc URLs logged by cloudflared banner must be ignored
     assert parse_cloudflare_url("INF Visit https://www.cloudflare.com to manage tunnels") is None
     assert parse_cloudflare_url("INF Docs at https://developers.cloudflare.com/pages") is None
-    # Token tunnels may log a custom hostname.
+    # The box is the quick tunnel's; its host need not be under trycloudflare.com
+    # because the quick service returns it.
     assert parse_cloudflare_url("INF | https://mcp.example.com") == "https://mcp.example.com"
     assert parse_cloudflare_url("INF connected https://1.1.1.1") is None
     assert parse_cloudflare_url("INF | https://1.1.1.1") is None
     assert parse_cloudflare_url("see https://mcp.example.com for docs") is None
     assert parse_cloudflare_url("INF | https://api.cloudflare.com") is None
 
+
+_CLOUDFLARE_TOKEN_CONFIG_LINE = (
+    '2026-12-28T10:00:00Z INF Updated to new configuration config="'
+    '{\\"ingress\\":[{\\"hostname\\":\\"wa.example.com\\",\\"originRequest\\":{},'
+    '\\"service\\":\\"http://localhost:18765\\"},{\\"service\\":\\"http_status:404\\"}],'
+    '\\"warp-routing\\":{\\"enabled\\":false}}" version=2'
+)
+
+
+_CLOUDFLARE_WILDCARD_THEN_HOST_CONFIG_LINE = (
+    '2026-12-28T10:00:00Z INF Updated to new configuration config="'
+    '{\\"ingress\\":[{\\"hostname\\":\\"*.example.com\\",\\"originRequest\\":{},'
+    '\\"service\\":\\"http://localhost:18765\\"},{\\"hostname\\":\\"wa.example.com\\",'
+    '\\"originRequest\\":{},\\"service\\":\\"http://localhost:18765\\"},'
+    '{\\"service\\":\\"http_status:404\\"}],'
+    '\\"warp-routing\\":{\\"enabled\\":false}}" version=2'
+)
+
+
+def test_parse_cloudflare_config(caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18765) == "https://wa.example.com"
+    assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18766) is None
+    assert parse_cloudflare_config(_CLOUDFLARE_TOKEN_CONFIG_LINE[:120], 18765) is None
+    # The cut line is unreadable; the warning must not carry the hostname.
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert "wa.example.com" not in caplog.text
+    assert parse_cloudflare_config(_CLOUDFLARE_WILDCARD_THEN_HOST_CONFIG_LINE, 18765) == "https://wa.example.com"
+    assert CloudflareProvider().parse_line(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18765) == "https://wa.example.com"
+    assert CloudflareProvider().parse_line(_CLOUDFLARE_TOKEN_CONFIG_LINE, 18766) is None
 
 
 def test_parse_bore_url_adds_http_scheme():
@@ -267,6 +303,141 @@ def test_start_parses_url_and_restarts_on_provider_change(monkeypatch, caplog):
     assert "bore.pub:9999" not in caplog.text
 
 
+def test_later_tunnel_url_replaces_snippet_same_url_does_not_notify(monkeypatch):
+    """A reconnect that prints a new address must update Status and the snippet."""
+    from plugin.mcp_server import mcp_ui
+    from plugin.mcp_server.mcp_ui import set_active_settings_dialog, sync_mcp_config_snippet
+
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mcp_ui._tested_provider_tunnel_urls.clear()
+    mcp_ui._active_settings_dialog_ref = None
+    snippet = MagicMock()
+    snippet.getText.return_value = ""
+    tunnel_on = MagicMock()
+    tunnel_on.getState.return_value = 1
+    provider_ctrl = MagicMock()
+    provider_ctrl.getText.return_value = "cloudflare"
+    port_ctrl = MagicMock()
+    port_ctrl.getValue.return_value = 18765
+    port_ctrl.getText.return_value = "18765"
+    controls = {
+        "mcp__client_config_snippet": snippet,
+        "mcp__tunnel_enabled": tunnel_on,
+        "mcp__tunnel_provider": provider_ctrl,
+        "mcp__mcp_port": port_ctrl,
+    }
+    dlg = MagicMock()
+    dlg.getControl.side_effect = lambda name: controls.get(name)
+    stdout_cb_ref: dict = {"fn": None}
+    notifies: list[str] = []
+    real_notify = mcp_ui.notify_tunnel_url_acquired
+
+    def _counting_notify(provider: str, url: str) -> None:
+        notifies.append(url)
+        real_notify(provider, url)
+
+    mgr = TunnelManager()
+    try:
+        set_active_settings_dialog(dlg)
+        with (
+            patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+            patch(
+                "plugin.framework.worker_pool.AsyncProcess",
+                side_effect=_make_fake_async_process(
+                    stdout_cb_ref=stdout_cb_ref,
+                    on_start=lambda _c, _out, err: err and err("INF |  https://first.trycloudflare.com"),
+                ),
+            ),
+            patch("plugin.mcp_server.mcp_ui.notify_tunnel_url_acquired", side_effect=_counting_notify),
+        ):
+            assert mgr.start(18765, "cloudflare") is True
+            assert mgr.mcp_public_url() == "https://first.trycloudflare.com/mcp"
+            sync_mcp_config_snippet(dlg)
+            assert json.loads(snippet.setText.call_args[0][0])["mcpServers"]["libreoffice"]["url"] == (
+                "https://first.trycloudflare.com/mcp"
+            )
+            assert notifies == ["https://first.trycloudflare.com/mcp"]
+
+            feed = stdout_cb_ref["fn"]
+            assert callable(feed)
+            feed("INF |  https://first.trycloudflare.com")
+            assert mgr.mcp_public_url() == "https://first.trycloudflare.com/mcp"
+            assert notifies == ["https://first.trycloudflare.com/mcp"]
+
+            feed("INF |  https://second.trycloudflare.com")
+            assert mgr.mcp_public_url() == "https://second.trycloudflare.com/mcp"
+            sync_mcp_config_snippet(dlg)
+            assert json.loads(snippet.setText.call_args[0][0])["mcpServers"]["libreoffice"]["url"] == (
+                "https://second.trycloudflare.com/mcp"
+            )
+            assert notifies == [
+                "https://first.trycloudflare.com/mcp",
+                "https://second.trycloudflare.com/mcp",
+            ]
+            mgr.stop()
+    finally:
+        mcp_ui._tested_provider_tunnel_urls.clear()
+        mcp_ui._active_settings_dialog_ref = None
+
+
+_CLOUDFLARE_REQUEST_FAILED = (
+    '2026-12-28T10:01:00Z ERR Request failed error="Incoming request ended abruptly: context canceled" dest=%s type=http'
+)
+
+
+def test_token_tunnel_keeps_config_address_when_request_fails(monkeypatch):
+    """A visitor dest= URL must not replace the token tunnel's dashboard hostname."""
+    from plugin.mcp_server.cors import is_safe_host
+
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    stdout_cb_ref: dict = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(stdout_cb_ref=stdout_cb_ref),
+        ),
+    ):
+        assert mgr.start(18765, "cloudflare", provider_token="cf-tok") is True
+        feed = stdout_cb_ref["fn"]
+        assert callable(feed)
+        feed(_CLOUDFLARE_TOKEN_CONFIG_LINE)
+        assert mgr.mcp_public_url() == "https://wa.example.com/mcp"
+        with patch("plugin.mcp_server.current_tunnel", return_value=mgr):
+            assert is_safe_host("wa.example.com")
+        feed(_CLOUDFLARE_REQUEST_FAILED % "https://wa.example.com/mcp?x=https://evil.trycloudflare.com")
+        assert mgr.mcp_public_url() == "https://wa.example.com/mcp"
+        mgr.stop()
+
+
+def test_quick_tunnel_keeps_box_address_when_request_fails(monkeypatch):
+    """A visitor dest= URL must not replace the quick tunnel's box hostname."""
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    stdout_cb_ref: dict = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(
+                stdout_cb_ref=stdout_cb_ref,
+                on_start=lambda _c, _out, err: err
+                and err("2026-12-28T10:00:00Z INF |  https://real.trycloudflare.com                    |"),
+            ),
+        ),
+    ):
+        assert mgr.start(18765, "cloudflare") is True
+        assert mgr.mcp_public_url() == "https://real.trycloudflare.com/mcp"
+        feed = stdout_cb_ref["fn"]
+        assert callable(feed)
+        feed(_CLOUDFLARE_REQUEST_FAILED % "http://real.trycloudflare.com/mcp?x=https://evil.trycloudflare.com")
+        assert mgr.mcp_public_url() == "https://real.trycloudflare.com/mcp"
+        mgr.stop()
+
+
 def test_start_passes_provider_config_per_provider(monkeypatch):
     monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
     mgr = TunnelManager()
@@ -315,6 +486,9 @@ def test_detect_tunnel_auth_error():
         "ngrok authtoken required or invalid"
     )
     assert detect_tunnel_auth_error("cloudflare", "ERR invalid tunnel token") == (
+        "cloudflare tunnel token invalid or unauthorized"
+    )
+    assert detect_tunnel_auth_error("cloudflare", "Provided Tunnel token is not valid.") == (
         "cloudflare tunnel token invalid or unauthorized"
     )
     assert detect_tunnel_auth_error("bore", "listening at bore.pub:1") is None
@@ -2021,8 +2195,8 @@ def test_test_tunnel_connectivity_snapshots_public_url_and_probes_tunnel_origin(
 
 def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     """A running retry-start reports starting rather than a stale last_error."""
-    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...")
-    assert classify_tunnel_status(tunnel, None) == ("starting", None)
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=True, last_error="connection dropped; reconnecting...", last_line="")
+    assert classify_tunnel_status(tunnel, None) == ("starting", None, "")
     line = tunnel_status_line("Cloudflare", tunnel, None, True)
     assert line == "Public tunnel via Cloudflare starting…"
 
@@ -2038,7 +2212,7 @@ def test_tunnel_status_line_prefers_starting_over_stale_last_error() -> None:
     ],
 )
 def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled, expected_state, expected_substr) -> None:
-    tunnel = MagicMock(spec_set=TunnelManager, **tunnel_attrs) if tunnel_attrs else None
+    tunnel = MagicMock(spec_set=TunnelManager, last_line="", **tunnel_attrs) if tunnel_attrs else None
     if expected_state is not None:
         assert classify_tunnel_status(tunnel, public_url)[0] == expected_state
     line = tunnel_status_line("Cloudflare", tunnel, public_url, tunnel_enabled)
@@ -2050,6 +2224,166 @@ def test_tunnel_status_line_all_states(tunnel_attrs, public_url, tunnel_enabled,
 
 def test_classify_tunnel_status_reads_last_error_once() -> None:
     """A last_error cleared mid-call must not produce ("failed", None)."""
-    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=False)
+    tunnel = MagicMock(spec_set=TunnelManager, is_reconnecting=False, is_running=False, last_line="")
     type(tunnel).last_error = PropertyMock(side_effect=["boom", None])
-    assert classify_tunnel_status(tunnel, None) == ("failed", "boom")
+    assert classify_tunnel_status(tunnel, None) == ("failed", "boom", "")
+
+
+def test_on_failed_once_for_missing_binary_refused_token_and_retries(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    calls: list[int] = []
+    mgr = TunnelManager(on_failed=lambda: calls.append(1))
+
+    with patch("plugin.mcp_server.tunnel.binary_available", return_value="bore binary not found on PATH"):
+        assert mgr.start(18765, "bore") is False
+    assert calls == [1]
+    mgr.stop()
+    assert calls == [1]
+
+    calls.clear()
+    assert mgr.start(18765, "bore", provider_token=None) is False
+    assert calls == [1]
+    mgr.stop()
+
+    calls.clear()
+    exits: list = []
+
+    def _fake_die_process(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        proc = MagicMock()
+        proc.is_running = True
+        exits.append(on_exit_cb)
+        proc.start = MagicMock()
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_fake_die_process),
+    ):
+        assert mgr.start(18765, "bore", max_retries=1) is True
+        exits[0](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        _fire_current_retry_timer(mgr)
+        exits[1](1)
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+    stdout_cb_ref: dict = {}
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(stdout_cb_ref=stdout_cb_ref),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        stdout_cb_ref["fn"]("Error: server error: invalid secret")
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+
+    def _boom_process(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        proc = MagicMock()
+        proc.is_running = False
+        proc.start = MagicMock(side_effect=OSError("spawn failed"))
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_boom_process),
+    ):
+        assert mgr.start(18765, "bore") is False
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+        assert calls == [1]
+
+    calls.clear()
+    exits = []
+    spawn_ok = {"ok": True}
+
+    def _spawn_then_boom(cmd, stdout_cb=None, stderr_cb=None, on_exit_cb=None, **kwargs):
+        if not spawn_ok["ok"]:
+            return _boom_process(cmd, stdout_cb, stderr_cb, on_exit_cb, **kwargs)
+        proc = MagicMock()
+        proc.is_running = True
+        exits.append(on_exit_cb)
+        proc.start = MagicMock()
+        proc.terminate = MagicMock()
+        return proc
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_spawn_then_boom),
+    ):
+        assert mgr.start(18765, "bore", max_retries=1) is True
+        exits[0](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        spawn_ok["ok"] = False
+        _fire_current_retry_timer(mgr)
+        assert mgr.status == TunnelStatus.FAILED
+        assert calls == [1]
+        mgr.stop()
+
+
+def test_on_failed_not_called_on_stop_or_reconnect(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    calls: list[int] = []
+    mgr = TunnelManager(on_failed=lambda: calls.append(1))
+    exit_cb = {"fn": None}
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(
+                exit_cb=exit_cb,
+                on_start=lambda _c, out, _err: out and out("listening at bore.pub:1111"),
+            ),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        exit_cb["fn"](1)
+        assert mgr.is_reconnecting is True
+        assert calls == []
+        mgr.stop()
+        assert calls == []
+
+
+def test_status_line_keeps_cli_hint_until_restart(monkeypatch) -> None:
+    monkeypatch.delenv("WRITERAGENT_TESTING", raising=False)
+    mgr = TunnelManager()
+    hint = "Funnel is not enabled on this tailnet; open the admin console."
+    coloured = "\x1b[2m" + hint + "\x1b[0m"
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch(
+            "plugin.framework.worker_pool.AsyncProcess",
+            side_effect=_make_fake_async_process(on_start=lambda _c, out, _err: out and out(coloured)),
+        ),
+    ):
+        assert mgr.start(18765, "bore") is True
+        assert mgr.status == TunnelStatus.STARTING
+        line = tunnel_status_line("Bore", mgr, None, True)
+        assert line == "Public tunnel via Bore starting…\n" + hint
+        mgr.stop()
+
+    with (
+        patch("plugin.mcp_server.tunnel.binary_available", return_value=None),
+        patch("plugin.framework.worker_pool.AsyncProcess", side_effect=_make_fake_async_process()),
+    ):
+        assert mgr.start(18765, "bore") is True
+        line = tunnel_status_line("Bore", mgr, None, True)
+        assert line == "Public tunnel via Bore starting…"
+        assert hint not in (line or "")
+        mgr.stop()

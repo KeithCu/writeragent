@@ -78,6 +78,8 @@ def create_event(kind: EventKind, **kwargs):
             kwargs["parsed_tool_args"] = parsed_args
         if "concurrent_ok" not in kwargs:
             kwargs["concurrent_ok"] = [False] * len(kwargs["parsed_tool_args"])
+        if "used_ids" not in kwargs:
+            kwargs["used_ids"] = frozenset()
     elif kind == EventKind.TOOL_RESULT:
         if "result_data" not in kwargs:
             res_str = kwargs.get("result")
@@ -169,6 +171,7 @@ def test_final_done_empty_content_shows_out_of_tool_rounds_message():
     assert msg_effect.role == "assistant"
     ui_effect = next(e for e in tr.effects if isinstance(e, ToolLoopUIEffect) and e.kind == UIEffectKind.APPEND)
     assert ui_effect.text == expected_msg + "\n"
+    assert tr.effects.index(ui_effect) < tr.effects.index(msg_effect)
 
     tr_missing = next_state(state, create_event(EventKind.FINAL_DONE))
     assert any(isinstance(e, ExitLoopEffect) for e in tr_missing.effects)
@@ -1181,6 +1184,16 @@ def test_stream_done_deduplicates_tool_call_ids() -> None:
     assert all(isinstance(cid, str) and cid.strip() for cid in ids)
     assert len(set(ids)) == 2
     assert [tc["id"] for tc in tr.state.pending_tools] == ids
+
+
+def test_with_ids_and_names_avoids_used_ids() -> None:
+    from plugin.chatbot.tool_loop_state import with_ids_and_names
+
+    calls = [{"id": "call_0", "function": {"name": "doc_edit", "arguments": "{}"}}]
+    out = with_ids_and_names(calls, used_ids=frozenset({"call_0"}))
+    assert out[0]["id"] != "call_0"
+    assert out[0]["id"].startswith("call_")
+    assert calls[0]["id"] == "call_0"
 
 
 def test_stream_done_length_marks_only_cut_last_tool_call() -> None:

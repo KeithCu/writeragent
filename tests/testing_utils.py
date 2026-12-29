@@ -32,13 +32,15 @@ from unittest.mock import MagicMock, patch
 # plugin.tests.testing_utils; alias both so keeper/pool state is shared.
 def _register_testing_utils_aliases() -> None:
     this = sys.modules[__name__]
-    # Parent packages must exist before the dotted names are injected
-    # Import order: parent packages must exist before dotted names land in sys.modules.
-    import plugin.tests  # noqa: F401
-    import tests  # noqa: F401
+    # sys.modules alone is not enough: pytest monkeypatch walks parent
+    # attributes. The first import may be either dotted name, so bind both.
+    import plugin.tests as plugin_tests
+    import tests as tests_pkg
 
-    for name in ("plugin.tests.testing_utils", "tests.testing_utils"):
-        sys.modules[name] = this
+    sys.modules["plugin.tests.testing_utils"] = this
+    sys.modules["tests.testing_utils"] = this
+    plugin_tests.testing_utils = this
+    tests_pkg.testing_utils = this
 
 
 _register_testing_utils_aliases()
@@ -851,6 +853,16 @@ def _reset_calc_workbook_state(doc) -> None:
     state.clear()
 
 
+def _clear_calc_conditional_format_ranges(sheet) -> None:
+    """Clear leftover conditional formats after the used-area wipe.
+
+    A rule on an empty cell sits outside the used area. Clearing each remaining
+    rule's range removes the cell attribute and the list entry.
+    """
+    for fmt in list(sheet.ConditionalFormats.getConditionalFormats()):
+        fmt.getPropertyValue("Range").clearContents(_CALC_CLEAR_ALL)
+
+
 def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer reset
     _native_teardown_progress("native_doc: _reset_calc_doc start")
     _reset_calc_workbook_state(doc)
@@ -890,11 +902,20 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
             cursor.merge(False)
         except Exception:
             pass
+        # gotoEndOfUsedArea uses GetTableArea / GetPrintArea
+        # (sc/source/ui/unoobj/cursuno.cxx ScCellCursorObj::gotoEndOfUsedArea,
+        # sc/source/core/data/table1.cxx ScTable::GetPrintArea). Direct formatting
+        # expands that area. A conditional format on an empty cell sits outside it.
         cursor.clearContents(_CALC_CLEAR_ALL)
+        _clear_calc_conditional_format_ranges(sheet)
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents done")
     except Exception:
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents fallback start")
-        sheet.getCellRangeByName("A1:AMJ1048576").clearContents(_CALC_CLEAR_ALL)
+        cursor = sheet.createCursor()
+        cursor.gotoStartOfUsedArea(False)
+        cursor.gotoEndOfUsedArea(True)
+        cursor.clearContents(_CALC_CLEAR_ALL)
+        _clear_calc_conditional_format_ranges(sheet)
         _native_teardown_progress("native_doc: _reset_calc_doc clearContents fallback done")
     _clear_named_container(getattr(doc, "NamedRanges", None))
     try:

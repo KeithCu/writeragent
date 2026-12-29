@@ -25,9 +25,10 @@ from tests.edit_checks.calc import (
     NO_CHANGE,
     Allowed,
     CalcSnap,
-    apply_row_delete,
+    delete_adds_ref_error,
     empty_cell,
     filter_header_is_region,
+    _conditional_by_cell,
     merged_addrs,
     occupied_addrs,
     open_basic_calc,
@@ -73,30 +74,6 @@ def _block_values_match(cells: dict[str, Any], sc: int, sr: int, values: list[li
             elif got.get("shown") != str(expected):
                 return False
     return True
-
-
-def _row_delete_adds_ref_error(view: CalcSnap, target_sheet: str, row_idx: int) -> bool:
-    """True when deleting 0-based *row_idx* on *target_sheet* introduces a new ``#REF!`` in any formula or named range."""
-    after = apply_row_delete(view, target_sheet, row_idx)
-    for sheet_name, body in after["by_sheet"].items():
-        orig_cells = view["by_sheet"][sheet_name]["cells"]
-        for addr, cell in body["cells"].items():
-            if cell["type"] != "FORMULA" or "#REF!" not in str(cell["formula"]):
-                continue
-            if sheet_name == target_sheet:
-                col, row = parse_address(addr)
-                orig_addr = format_address(col, row if row < row_idx else row + 1)
-            else:
-                orig_addr = addr
-            orig_formula = str(orig_cells.get(orig_addr, {}).get("formula", ""))
-            if "#REF!" not in orig_formula:
-                return True
-    orig_names = {(n["scope"], n["name"]): str(n["content"]) for n in view["names"]}
-    for item in after["names"]:
-        new_content = str(item["content"])
-        if "#REF!" in new_content and "#REF!" not in orig_names.get((item["scope"], item["name"]), ""):
-            return True
-    return False
 
 
 def _cell_range_free(view: CalcSnap, sheet: str, sc: int, sr: int, ec: int, er: int) -> bool:
@@ -594,12 +571,10 @@ def _make_replace_regex(view: CalcSnap, _rng: random.Random) -> Call[CalcSnap, A
     sales = view["by_sheet"].get("Sales")
     if sales is None:
         return None
-    filtered = set(sales["filtered_rows"])
     matches: list[tuple[str, str]] = []
     for addr, cell in sales["cells"].items():
-        if cell["type"] == "TEXT" and parse_address(addr)[1] not in filtered:
-            if re.search(r"^(Apple|Pear)s$", cell["shown"]):
-                matches.append((addr, re.sub(r"^(Apple|Pear)s$", r"\1_R", cell["shown"])))
+        if cell["type"] == "TEXT" and re.search(r"^(Apple|Pear)s$", cell["shown"]):
+            matches.append((addr, re.sub(r"^(Apple|Pear)s$", r"\1_R", cell["shown"])))
     if not matches:
         return None
 
@@ -618,8 +593,6 @@ def _make_replace_all_sheets(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
     pivot_headers = pivot_header_cells(view)
     by_text: dict[str, list[tuple[str, str]]] = {}
     for sheet, addr, text in text_cells(view):
-        if parse_address(addr)[1] in view["by_sheet"][sheet]["filtered_rows"]:
-            continue
         if text.isalpha() and len(text) >= 4:
             by_text.setdefault(text, []).append((sheet, addr))
     multi = [
@@ -1163,29 +1136,24 @@ def _make_cf_partial_overlap(view: CalcSnap, _rng: random.Random) -> Call[CalcSn
                 if er - sr < 2:
                     continue
                 sub_label = format_range(sc, sr, ec, er - 1)
-                orig_rules = list(entry["rules"])
-                allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
+                # Only the sub-range may change, so the neighbour check covers the rest of the format.
+                allowed_cf = _cf_ranges_cells(sheet, [sub_label])
 
-                def landed(_b: CalcSnap, after: CalcSnap) -> bool:
-                    after_cf = after["by_sheet"][sheet]["conditional"]
-                    has_sub = any(
-                        sub_label in item["ranges"]
-                        and any(
-                            r.get("operator") == 1  # ConditionFormatOperator.LESS
-                            and r.get("formula1") == "3"
-                            and r.get("style") == "Bad"
-                            for r in item["rules"]
+                def landed(before: CalcSnap, after: CalcSnap) -> bool:
+                    before_by = _conditional_by_cell(before["by_sheet"][sheet]["conditional"], sheet)
+                    after_by = _conditional_by_cell(after["by_sheet"][sheet]["conditional"], sheet)
+
+                    def gained_rule(addr: str) -> bool:
+                        # The first matching rule wins in Calc, so the new one goes last and the others keep their order.
+                        rules = after_by.get(addr, [])
+                        return (
+                            rules[:-1] == before_by[addr]
+                            and rules[-1].get("operator") == 1  # ConditionFormatOperator.LESS
+                            and rules[-1].get("formula1") == "3"
+                            and rules[-1].get("style") == "Bad"
                         )
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
-                    )
-                    last_cell = format_address(sc, er)
-                    tail_kept = any(
-                        last_cell in merged_addrs(item["ranges"])
-                        and all(orig in item["rules"] for orig in orig_rules)
-                        for item in after_cf
-                    )
-                    return has_sub and tail_kept
+
+                    return all(gained_rule(addr) for addr in merged_addrs([sub_label]))
 
                 return Call(
                     args={
@@ -1208,8 +1176,7 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                 if len(entry["rules"]) < min_rules or not entry["ranges"]:
                     continue
                 label = entry["ranges"][0]
-                allowed_cf = _cf_ranges_cells(sheet, entry["ranges"])
-                remaining = entry["rules"][1:] if remove_one else []
+                allowed_cf = _cf_ranges_cells(sheet, [label])
                 args: dict[str, Any] = {"range": [qualify(sheet, label)]}
                 if remove_one:
                     args["rule_index"] = 0
@@ -1218,7 +1185,10 @@ def _make_cf_remove_action(name: str, *, remove_one: bool) -> Action[CalcSnap, A
                     matched = [item for item in after["by_sheet"][sheet]["conditional"] if label in item["ranges"]]
                     if not remove_one:
                         return not matched
-                    return len(matched) == 1 and matched[0]["rules"] == remaining
+                    # Only the entry that now holds this range counts: LibreOffice can leave a stale entry over it.
+                    kept = _conditional_by_cell([{"ranges": entry["ranges"], "rules": entry["rules"][1:]}], sheet)
+                    left_by = _conditional_by_cell(matched, sheet)
+                    return all(left_by.get(addr, []) == kept[addr] for addr in merged_addrs([label]))
 
                 return Call(args=args, allowed=Allowed(conditional=allowed_cf), landed=landed)
         return None
@@ -1398,7 +1368,7 @@ def _make_delete_row_action(name: str, *, confirm: bool) -> Action[CalcSnap, All
                 landed=landed,
             )
         # Only expect a refusal when deleting Costs row 3 introduces a new #REF! in a formula or named range.
-        if not _row_delete_adds_ref_error(view, "Costs", 2):
+        if not delete_adds_ref_error(view, "Costs", 2, axis="row"):
             return None
         return Call(
             args=args,

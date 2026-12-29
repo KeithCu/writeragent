@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import json
 import os
 import queue
+import ssl
 import subprocess
 import threading
 import time
@@ -19,8 +20,10 @@ import pytest
 
 from plugin.contrib.lsp.json_rpc_framing import read_exactly
 from plugin.writer.locale.harper import (
+    HarperLockTimeoutError,
     HarperLSClient,
     HarperRuntimeState,
+    HarperSuggestionsError,
     _harper_lsp_settings,
     harper_try_lint,
     lsp_range_to_offset,
@@ -36,12 +39,24 @@ import plugin.writer.locale.harper as harper_module
 import plugin.writer.locale.harper_binary as harper_binary_module
 
 
+def _join_harper_proofread_threads() -> None:
+    """Join the delayed PROOFREAD_AGAIN thread after the runtime has stopped it."""
+    for thread in threading.enumerate():
+        if thread.name == "harper-proofread-again":
+            thread.join(timeout=1.0)
+
+
 @pytest.fixture(autouse=True)
 def _reset_harper_client_cache() -> None:
     """Each run_harper_lint test owns a fresh LSP client and mocked stdout stream."""
     shutdown_harper_runtime()
+    _join_harper_proofread_threads()
     yield
     shutdown_harper_runtime()
+    _join_harper_proofread_threads()
+    from plugin.writer.locale.grammar_obs import set_grammar_status
+
+    set_grammar_status(None)
 
 
 def test_lsp_range_to_offset_single_line() -> None:
@@ -1133,8 +1148,7 @@ def test_ensure_missing_binary_still_fails_and_cools_down(ensure_jobs: list[str]
         harper_module.runtime.ensure_body("/tmp/cfg", "en-US")
     assert harper_module.runtime.state is HarperRuntimeState.FAILED
     assert harper_module.runtime.clients == {}
-    mock_status.failed.assert_called_once()
-    assert mock_status.failed.call_args[0][0] == "Harper"
+    mock_status.start_failed.assert_called_once()
     assert harper_try_lint("Hello.", "/tmp/cfg", bcp47="en-US", ctx=object()) is None
     assert ensure_jobs == []
 
@@ -1356,6 +1370,9 @@ def test_main_thread_state_lock_does_not_wait_out_a_held_runtime_lock() -> None:
             mock_bg.assert_not_called()
             assert harper_module.runtime.state is HarperRuntimeState.READY
             assert harper_module.runtime.is_ready() is False
+            harper_module.runtime.start_failed()
+            harper_module.runtime.note_start_failure_shown()
+            harper_module.runtime.show_start_failure_once()
             assert not release.is_set()
             assert holder.is_alive()
     finally:
@@ -1436,6 +1453,30 @@ def test_harper_try_lint_gives_up_on_sentence_after_three_failures(ensure_jobs: 
     assert len(ensure_jobs) == 4
 
 
+def test_harper_try_lint_last_stalled_code_action_keeps_errors(ensure_jobs: list[str]) -> None:
+    """After two stalled suggestion fetches, the last try gives up and keeps the underline."""
+    sentence = "this is text."
+    results: list[dict[str, Any] | None] = []
+    for _ in range(3):
+        client = _bare_harper_client()
+        _publish_one_diagnostic(client)
+        client.stdout_queue.put(None)
+        with patch.object(client, "_write", lambda _payload: None):
+            _ready_runtime(client)
+            results.append(harper_try_lint(sentence, "/tmp", bcp47="en-US", ctx=object()))
+    assert results[0] is None
+    assert results[1] is None
+    last = results[2]
+    assert last is not None
+    assert last.get("gave_up") is True
+    errors = last["errors"]
+    assert len(errors) == 1
+    assert errors[0]["wrong"] == "this"
+    assert errors[0]["suggestions"] == []
+    assert errors[0]["correct"] == ""
+    assert ensure_jobs == ["harper-ensure-ready"] * 3
+
+
 def test_harper_try_lint_success_resets_failed_lint_count(ensure_jobs: list[str]) -> None:
     mock_client = MagicMock()
     mock_client.is_alive.return_value = True
@@ -1490,23 +1531,77 @@ def _publish_one_diagnostic(client: HarperLSClient) -> None:
 
 
 def test_lint_eof_after_publish_diagnostics_raises() -> None:
-    """EOF during codeAction must fail the lint instead of storing empty suggestions."""
+    """EOF during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     client.stdout_queue.put(None)
-    with patch.object(client, "_write", lambda _payload: None), pytest.raises(RuntimeError, match="closed before textDocument/codeAction response"):
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US")
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert "closed before textDocument/codeAction response" in str(raised.value.__cause__)
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
     assert client.proc is None
 
 
 def test_lint_code_action_timeout_raises() -> None:
-    """Timeout during codeAction must fail the lint instead of storing empty suggestions."""
+    """Timeout during codeAction raises HarperSuggestionsError carrying the published diagnostic."""
     client = _bare_harper_client()
     _publish_one_diagnostic(client)
     sent: list[str] = []
-    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(TimeoutError):
+    with patch.object(client, "_write", lambda payload: sent.append(payload["method"])), pytest.raises(HarperSuggestionsError) as raised:
         client.lint("this is text.", bcp47="en-US", deadline=time.monotonic() + 0.5)
+    assert isinstance(raised.value.__cause__, TimeoutError)
     assert "textDocument/codeAction" in sent
+    assert len(raised.value.results) == 1
+    assert raised.value.results[0]["diagnostic"]["code"] == "SentenceCapitalization"
+    assert client.proc is None
+
+
+def test_lint_second_code_action_failure_keeps_first_suggestion() -> None:
+    """A later codeAction stall keeps suggestions that already arrived on earlier diagnostics."""
+    client = _bare_harper_client()
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": client.uri,
+                "version": 1,
+                "diagnostics": [
+                    {
+                        "code": "One",
+                        "message": "first",
+                        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+                    },
+                    {
+                        "code": "Two",
+                        "message": "second",
+                        "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                    },
+                ],
+            },
+        }
+    )
+    client.stdout_queue.put(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": [
+                {
+                    "kind": "quickfix",
+                    "edit": {"changes": {client.uri: [{"newText": "FIX"}]}},
+                }
+            ],
+        }
+    )
+    client.stdout_queue.put(None)
+    with patch.object(client, "_write", lambda _payload: None), pytest.raises(HarperSuggestionsError) as raised:
+        client.lint("one two.", bcp47="en-US")
+    results = raised.value.results
+    assert len(results) == 2
+    assert results[0]["suggestions"] == ["FIX"]
+    assert results[1]["suggestions"] == []
     assert client.proc is None
 
 
@@ -1850,8 +1945,12 @@ def test_off_caller_timeout_cancels_worker_and_releases_lock() -> None:
     _ready_runtime(client)
 
     t0 = time.monotonic()
-    with patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait):
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
+        patch("plugin.writer.locale.harper.harper_ensure_ready_async") as mock_ensure,
+    ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
+    mock_ensure.assert_called_once()
     assert time.monotonic() - t0 < 3.0
     assert harper_module.runtime.lock.acquire(timeout=0.5)
     harper_module.runtime.lock.release()
@@ -1952,12 +2051,14 @@ def test_abort_lint_closes_client_without_taking_lock() -> None:
 
 def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     """When a cancelled lint wait times out joining the worker, client.close() is called."""
+    started = threading.Event()
     client = MagicMock()
     client.is_alive.return_value = True
     unblock = threading.Event()
 
     def blocked_lint(*args: object, **kwargs: object) -> list[object]:
         del args, kwargs
+        started.set()
         unblock.wait(5.0)
         return []
 
@@ -1965,6 +2066,7 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
 
     def fake_wait(done: threading.Event, ctx: object, *, timeout: float) -> bool:
         del done, ctx, timeout
+        assert started.wait(2.0)
         return False
 
     _ready_runtime(client)
@@ -1972,8 +2074,10 @@ def test_run_lint_off_caller_thread_closes_client_on_cancel_timeout() -> None:
     with (
         patch("plugin.framework.vcl_pumping.wait_while_pumping", fake_wait),
         patch("plugin.writer.locale.harper._HARPER_CANCEL_JOIN_SEC", 0.05),
+        patch("plugin.writer.locale.harper.harper_ensure_ready_async") as mock_ensure,
     ):
         assert harper_try_lint("Hi.", "/tmp", bcp47="en-US", ctx=object()) is None
+    mock_ensure.assert_called_once()
 
     unblock.set()
     client.close.assert_called_once()
@@ -2034,6 +2138,112 @@ def test_ensure_failure_while_resolving_sets_failed_and_cooldown_allows_restart(
     with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
         assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is True
         mock_bg.assert_called_once()
+
+
+def test_ensure_async_grows_pause_after_second_start_failure() -> None:
+    """After a second failed start, ensure waits 60 s: refuse at 31 s, accept at 61 s."""
+
+    def _fail(*_args: Any, **_kwargs: Any) -> str:
+        raise OSError("harper-ls missing")
+
+    with patch.object(harper_module, "get_harper_binary", side_effect=_fail):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+
+    assert harper_module.runtime.start_failures == 2
+    harper_module.runtime.failed_at -= 31.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is False
+        mock_bg.assert_not_called()
+
+    harper_module.runtime.failed_at -= 30.0
+    with patch("plugin.framework.worker_pool.run_in_background") as mock_bg:
+        assert harper_module.harper_ensure_ready_async("/tmp", "en-US") is True
+        mock_bg.assert_called_once()
+
+
+def _wrap_harper_failure(msg: str, cause: BaseException) -> RuntimeError:
+    try:
+        raise RuntimeError(msg) from cause
+    except RuntimeError as exc:
+        return exc
+
+
+def _api_harper_failure(cause: BaseException) -> RuntimeError:
+    return _wrap_harper_failure(f"Harper releases API request failed: {cause}", cause)
+
+
+@pytest.mark.parametrize(
+    ("download", "exc", "expected"),
+    [
+        (
+            True,
+            _wrap_harper_failure(
+                "Harper releases API request failed: <urlopen error CERTIFICATE_VERIFY_FAILED>",
+                urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper asset harper-ls-x86_64-unknown-linux-gnu.tar.gz not found in latest release v2"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            RuntimeError("Harper release asset is missing a sha256 digest"),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: [Errno 13] Permission denied: '/home/u/Downloads/LOPortable/user/harper/harper-ls'",
+                PermissionError(13, "Permission denied"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            False,
+            _wrap_harper_failure(
+                "Failed to start/initialize harper-ls: Harper LSP operation timed out",
+                TimeoutError("Harper LSP operation timed out"),
+            ),
+            "couldn't start the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "rate limit exceeded", {}, None)),
+            "couldn't download the grammar checker (GitHub request limit). It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.HTTPError("https://api.github.com/x", 500, "Server Error", {}, None)),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+        (
+            True,
+            _api_harper_failure(urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required"))),
+            "couldn't download the grammar checker (proxy). It tries again while you write.",
+        ),
+        (
+            True,
+            _wrap_harper_failure(
+                "Failed to auto-download Harper binary: [Errno 28] No space left on device",
+                OSError(28, "No space left on device"),
+            ),
+            "couldn't download the grammar checker. It tries again while you write.",
+        ),
+    ],
+)
+def test_harper_start_failure_message_uses_stage_and_chain(
+    download: bool, exc: BaseException, expected: str
+) -> None:
+    assert harper_module.harper_start_failure_message(exc, download=download) == expected
 
 
 def test_harper_initialize_spawns_through_managed_subprocess() -> None:
@@ -2374,3 +2584,288 @@ def test_lint_dialect_switches_do_not_reuse_previous_diagnostics() -> None:
     opens = [m["params"]["textDocument"]["uri"] for m in server.sent if m.get("method") == "textDocument/didOpen"]
     assert len(opens) == 5  # first lint plus one fresh document per dialect change
     assert len(set(opens)) == len(opens)
+
+
+def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed first start shows the reason once, ends the bar, then a later start checks."""
+    from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.grammar_obs import StatusBarGrammarStatus, set_grammar_status
+    from plugin.writer.locale.grammar_settings import GrammarProfile
+
+    def _download_failed(*_args: Any, **_kwargs: Any) -> str:
+        raise RuntimeError("Harper releases API request failed: no connection") from urllib.error.URLError("no connection")
+
+    sink = StatusBarGrammarStatus()
+    set_grammar_status(sink)
+    mock_indicator = MagicMock()
+    mock_frame = MagicMock()
+    mock_frame.createStatusIndicator.return_value = mock_indicator
+    monkeypatch.setattr("plugin.writer.locale.grammar_obs._HARPER_START_FAILURE_VISIBLE_SEC", 0.0)
+
+    ctx = MagicMock()
+    with (
+        patch("plugin.framework.logging.init_logging"),
+        patch("plugin.writer.locale.grammar_persistence.grammar_registry.register_live_proofreader"),
+        patch("plugin.writer.locale.harper.maybe_start_harper_async"),
+    ):
+        pr = WriterAgentAiGrammarProofreader(ctx)
+    pr._profile = GrammarProfile("harper", "harper", False)
+
+    with (
+        patch.object(harper_module, "get_harper_binary", side_effect=_download_failed),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=None),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+
+    assert harper_module.runtime.state is HarperRuntimeState.FAILED
+    mock_indicator.start.assert_not_called()
+
+    with (
+        patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+        patch("plugin.writer.locale.harper.harper_try_lint", return_value=None),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+        patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+        patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+    ):
+        pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], [], checker_identity="harper")
+        shown = mock_indicator.start.call_args.args[0]
+        assert "Starting" not in shown
+        assert "couldn't download the grammar checker (no connection)" in shown
+        handle = sink._dismiss_handle
+        assert handle is not None
+        handle.join(timeout=2.0)
+        mock_indicator.end.assert_called()
+        assert sink._indicator is None
+
+        mock_indicator.start.reset_mock()
+        mock_indicator.setText.reset_mock()
+        mock_indicator.end.reset_mock()
+        pr._try_harper_fast_path("doc", "en-US", [(0, 12, "Second one.")], [], checker_identity="harper")
+        mock_indicator.start.assert_not_called()
+        mock_indicator.setText.assert_not_called()
+
+    client = MagicMock()
+    client.is_alive.return_value = True
+    with (
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+        patch.object(sink, "ready", wraps=sink.ready) as mock_ready,
+    ):
+        _ready_runtime(client)
+    assert harper_module.runtime.start_failures == 0
+    mock_ready.assert_called_once()
+    assert mock_ready.call_args.kwargs.get("result") == "Harper ready"
+    assert harper_module.runtime.is_ready()
+
+    combined: list[dict[str, Any]] = []
+    with (
+        patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+        patch("plugin.writer.locale.harper.harper_try_lint", return_value={"errors": []}) as mock_lint,
+        patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+        patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+        patch("plugin.writer.locale.grammar_proofread_cache.normalize_errors_for_text", return_value=[]),
+        patch("plugin.writer.locale.grammar_proofread_cache.cache_put_sentence"),
+        patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=False),
+        patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
+        patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
+        patch("plugin.writer.locale.grammar_obs.resolve_status_bar_frame", return_value=mock_frame),
+        patch(
+            "plugin.framework.queue_executor.main.post",
+            side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+        ),
+        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
+        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
+    ):
+        pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], combined, checker_identity="harper")
+    mock_lint.assert_called_once()
+
+
+def _wait_lint_done(done: threading.Event, _ctx: Any, *, timeout: float, poll_sec: float = 0.075) -> bool:
+    del poll_sec
+    return done.wait(timeout=timeout)
+
+
+def _restart_ready_scripted(client: HarperLSClient) -> None:
+    """Bring Harper back with *client* as the live harper-ls stand-in."""
+    with (
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+    assert harper_module.runtime.is_ready()
+
+
+_RESTART_DELAY_SEC = 0.3
+_RESTART_GAP_SEC = 0.1
+
+
+def _record_broadcasts(broadcasts: list[float], broadcasted: threading.Event) -> None:
+    broadcasts.append(time.monotonic())
+    broadcasted.set()
+
+
+def _dead_ready_client() -> HarperLSClient:
+    client = _bare_harper_client()
+    _ready_runtime(client)
+    client.proc.poll.return_value = 1
+    return client
+
+
+def test_missed_lint_broadcasts_once_after_restart_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A None during the walk, then ready at once, still broadcasts once after that None."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", _RESTART_DELAY_SEC)
+    _dead_ready_client()
+    broadcasts: list[float] = []
+    broadcasted = threading.Event()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: _record_broadcasts(broadcasts, broadcasted)),
+    ):
+        last = time.monotonic()
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        _restart_ready_scripted(_bare_harper_client())
+        assert broadcasted.wait(timeout=2.0)
+        time.sleep(_RESTART_DELAY_SEC * 0.5)
+        assert len(broadcasts) == 1
+        assert broadcasts[0] - last >= _RESTART_DELAY_SEC
+
+
+def test_two_missed_sentences_broadcast_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two sentences that both got None lead to one delayed broadcast after the last None."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", _RESTART_DELAY_SEC)
+    _dead_ready_client()
+    broadcasts: list[float] = []
+    broadcasted = threading.Event()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: _record_broadcasts(broadcasts, broadcasted)),
+    ):
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        time.sleep(_RESTART_GAP_SEC)
+        last = time.monotonic()
+        assert harper_try_lint("We was here.", "/tmp", bcp47="en-US", ctx=object()) is None
+        _restart_ready_scripted(_bare_harper_client())
+        assert broadcasted.wait(timeout=2.0)
+        time.sleep(_RESTART_DELAY_SEC * 0.5)
+        assert len(broadcasts) == 1
+        assert broadcasts[0] - last >= _RESTART_DELAY_SEC
+
+
+def test_none_after_broadcast_waits_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later None after the delayed broadcast starts the wait again."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", _RESTART_DELAY_SEC)
+    _dead_ready_client()
+    broadcasts: list[float] = []
+    broadcasted = threading.Event()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: _record_broadcasts(broadcasts, broadcasted)),
+    ):
+        last = time.monotonic()
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        restarted = _bare_harper_client()
+        _restart_ready_scripted(restarted)
+        assert broadcasted.wait(timeout=2.0)
+        assert len(broadcasts) == 1
+        assert broadcasts[0] - last >= _RESTART_DELAY_SEC
+        restarted.proc.poll.return_value = 1
+        broadcasted.clear()
+        last = time.monotonic()
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        _restart_ready_scripted(_bare_harper_client())
+        assert broadcasted.wait(timeout=2.0)
+        assert len(broadcasts) == 2
+        assert broadcasts[1] - last >= _RESTART_DELAY_SEC
+
+
+def test_none_while_failed_does_not_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A None while Harper is FAILED does not broadcast when the wait ends."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", _RESTART_DELAY_SEC)
+    _failed_runtime(monkeypatch, cooled_down=False)
+    broadcasts: list[float] = []
+    broadcasted = threading.Event()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: _record_broadcasts(broadcasts, broadcasted)),
+    ):
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        assert not broadcasted.wait(timeout=_RESTART_DELAY_SEC + 0.15)
+        assert broadcasts == []
+
+
+@pytest.mark.parametrize("exc", [HarperLockTimeoutError("lock"), RuntimeError("EOF")])
+def test_lint_exception_none_broadcasts_after_delay(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
+    """Lock timeout and a lint crash each wait one delay after the None, then broadcast once."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", _RESTART_DELAY_SEC)
+    _ready_runtime(_bare_harper_client())
+    broadcasts: list[float] = []
+    broadcasted = threading.Event()
+
+    with (
+        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait_lint_done),
+        patch.object(harper_module, "harper_ensure_ready_async", return_value=True),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: _record_broadcasts(broadcasts, broadcasted)),
+        patch.object(harper_module.HarperRuntime, "lint_now", side_effect=exc),
+    ):
+        last = time.monotonic()
+        assert harper_try_lint("They is late.", "/tmp", bcp47="en-US", ctx=object()) is None
+        # A lock timeout leaves Harper ready, so the timer alone brings the broadcast.
+        if not isinstance(exc, HarperLockTimeoutError):
+            _restart_ready_scripted(_bare_harper_client())
+        assert broadcasted.wait(timeout=2.0)
+        time.sleep(_RESTART_DELAY_SEC * 0.5)
+        assert len(broadcasts) == 1
+        assert broadcasts[0] - last >= _RESTART_DELAY_SEC
+
+
+def test_ready_without_missed_lint_does_not_delay_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing missed: warmup posts once, and the delayed recovery stays quiet."""
+    monkeypatch.setattr(harper_module, "_HARPER_PROOFREAD_AGAIN_DELAY_SEC", 0.05)
+    client = _bare_harper_client()
+    broadcasts: list[str] = []
+    with (
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status"),
+        patch.object(harper_module, "_schedule_proofread_again", side_effect=lambda: broadcasts.append("PROOFREAD_AGAIN")),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+        time.sleep(0.12)
+        assert broadcasts == ["PROOFREAD_AGAIN"]
+        assert harper_module.runtime.last_none_at is None

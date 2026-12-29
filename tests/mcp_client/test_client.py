@@ -375,6 +375,7 @@ def test_400_on_known_session_raises_after_one_retry(fake):
         ((200, "application/json", b""), "unreadable reply"),
         ((200, "text/html", b"<html>502 Bad Gateway</html>"), "unreadable reply"),
         ((200, "application/json", b"[1, 2, 3]"), "invalid JSON-RPC reply"),
+        ((500, "text/plain", b"Internal Server Error"), "HTTP 500"),
         ((502, "text/plain", b"Bad Gateway"), "HTTP 502"),
         ((504, "text/plain", b"Gateway Timeout"), "HTTP 504"),
         ((524, "text/plain", b"A timeout occurred"), "HTTP 524"),

@@ -17,13 +17,21 @@
 
 import sys
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
 
+from com.sun.star.table.CellContentType import EMPTY
 from com.sun.star.uno import RuntimeException
 
 from plugin.framework.errors import UnoObjectError
 from plugin.tests.testing_utils import FakeUndoManager, mark_calc
+from plugin.calc.formula_dialect import (
+    GROUP_ARRAY_SEPARATORS,
+    GROUP_SPECIAL,
+    SPECIAL_BAD,
+    XL_ENGLISH,
+)
 from plugin.calc.named_ranges import (
     _defined_name_error,
     _extract_range_info,
@@ -92,6 +100,17 @@ def test_named_range_unknown_sheet_prefix_errors(monkeypatch):
     pos = _parse_base_address(doc, "Data.B2")
     assert pos.Sheet == 1
     assert (pos.Column, pos.Row) == (1, 1)
+
+    bobs = _doc_with_sheet_names("Sheet1", "Bob's list")
+    apostrophe = _parse_base_address(bobs, "Bob's list.B2")
+    assert apostrophe.Sheet == 1
+    assert (apostrophe.Column, apostrophe.Row) == (1, 1)
+    quoted = _parse_base_address(bobs, "'Bob's list'.B2")
+    assert quoted.Sheet == 1
+    dotted = _doc_with_sheet_names("Sheet1", "v1.2")
+    dotted_pos = _parse_base_address(dotted, "v1.2.B2")
+    assert dotted_pos.Sheet == 1
+    assert (dotted_pos.Column, dotted_pos.Row) == (1, 1)
 
     sheet4 = MagicMock()
     sheet4.getRangeAddress.return_value = MagicMock(Sheet=4)
@@ -347,10 +366,79 @@ def _named_container(items: dict[str, MagicMock]) -> MagicMock:
     return container
 
 
+def _probe_cell() -> MagicMock:
+    cell = MagicMock()
+    cell.getType.return_value = EMPTY
+    cell.getError.return_value = 0
+    cell.getFormula.return_value = ""
+    cell.getString.return_value = ""
+    cell.getValue.return_value = 0.0
+    return cell
+
+
+def _attach_formula_parser(doc: MagicMock, unread: dict[str, list[str]] | None = None) -> None:
+    """Stand-in FormulaParser and mapper: *unread* maps content to bad parts."""
+    unread = unread or {}
+    parser = MagicMock()
+
+    def parse_formula(text: str, _pos: Any) -> list[MagicMock]:
+        parts = unread.get(text)
+        if parts:
+            tokens = []
+            for part in parts:
+                token = MagicMock()
+                token.OpCode = 14
+                token.Data = part
+                tokens.append(token)
+            return tokens
+        token = MagicMock()
+        token.OpCode = 0
+        token.Data = None
+        return [token]
+
+    parser.parseFormula.side_effect = parse_formula
+
+    mapper = MagicMock()
+
+    def get_mappings(lang: int, group: int) -> list[Any]:
+        if lang == XL_ENGLISH and group == GROUP_SPECIAL:
+            entries = []
+            for _idx in range(SPECIAL_BAD + 1):
+                entry = MagicMock()
+                entry.Token.OpCode = 14
+                entries.append(entry)
+            return entries
+        if lang == XL_ENGLISH and group == GROUP_ARRAY_SEPARATORS:
+            seps = []
+            for name, opcode in (("{", 25), ("}", 26), (";", 27), (",", 28)):
+                entry = MagicMock()
+                entry.Name = name
+                entry.Token.OpCode = opcode
+                seps.append(entry)
+            return seps
+        entry = MagicMock()
+        entry.Name = "API"
+        entry.Token.OpCode = 1
+        return [entry]
+
+    mapper.getAvailableMappings.side_effect = get_mappings
+
+    def create_instance(service: str) -> Any:
+        if service == "com.sun.star.sheet.FormulaParser":
+            return parser
+        if service == "com.sun.star.sheet.FormulaOpCodeMapper":
+            return mapper
+        return MagicMock()
+
+    doc.createInstance.side_effect = create_instance
+
+
 def _sheet(name: str, items: dict[str, MagicMock]) -> MagicMock:
     sheet = MagicMock()
     sheet.getName.return_value = name
     sheet.NamedRanges = _named_container(items)
+    sheet.getCellByPosition.return_value = _probe_cell()
+    sheet.isProtected.return_value = False
     return sheet
 
 
@@ -363,9 +451,12 @@ def _workbook(active_name: str, sheets: list[MagicMock], global_items: dict[str,
     sheets_obj.getByIndex.side_effect = lambda i: sheets[i]
     sheets_obj.hasByName.side_effect = lambda n: n in by_name
     sheets_obj.getByName.side_effect = lambda n: by_name[n]
+    sheets_obj.getElementNames.return_value = tuple(by_name)
     doc.getSheets.return_value = sheets_obj
     doc.getCurrentController.return_value.getActiveSheet.return_value = by_name[active_name]
     doc.getUndoManager.return_value = FakeUndoManager()
+    doc.RecordChanges = False
+    _attach_formula_parser(doc)
     ctx = MagicMock()
     ctx.doc = doc
     return ctx
@@ -718,3 +809,123 @@ def test_edit_allows_case_only_rename():
     res_target_spelling = tool.execute_safe(ctx_fresh, name="QTY", new_name="QTY", scope="global")
     assert res_target_spelling["status"] == "ok"
     fresh_qty.setName.assert_called_once_with("QTY")
+
+
+def test_unreadable_named_range_content_is_refused():
+    """Bad formula tokens refuse add/edit, name the unread part, and leave the workbook unchanged."""
+    sheet1 = _sheet("Sheet1", {})
+    budget = _sheet("Budget", {})
+    bobs = _sheet("Bob's list", {})
+    my_sheet = _sheet("My Sheet", {})
+    q1 = _sheet("Q1 Data", {})
+    q1_2 = _sheet("Q1 Data 2", {})
+    data2 = _sheet("Data 2", {})
+    year = _sheet("2024", {})
+    ctx = _workbook(
+        "Sheet1",
+        [sheet1, budget, bobs, my_sheet, q1, q1_2, data2, year],
+        {"TaxRate": _nr("TaxRate", "$Sheet1.$A$1")},
+    )
+    _attach_formula_parser(
+        ctx.doc,
+        {
+            "Bugdet.B2": ["bugdet.b2"],
+            "Bugdet!B2": ["bugdet"],
+            "$Bob's list.$B$2:$B$3": ["$bob", "'s list.$b$2:$b$3"],
+            "$Bob's list.$B$2+$Bob's list.$B$3": ["$bob", "'s list.$b$2+$bob", "'s list.$b$3"],
+            "Bob's list!B2": ["bob's list"],
+            "$Budget.$A$1:$A$3x": ["$a$3x"],
+            "$'My Sheet'.$B$2+Bugdet.B1": ["bugdet.b1"],
+            "$Q1 Data 2.$A$1": ["$q1", "data", "2.$a$1"],
+            "$Q9 Data 2.$A$1": ["$q9", "data", "2.$a$1"],
+            "SUM(My Sheet.B2;Q1 Data.B3)": ["my sheet.b2", "q1 data.b3"],
+            "$My Sheet.$A$1:$Q1 Data.$B$2": ["$my", "sheet.$a$1:$q1", "data.$b$2"],
+            'IF($A$1="My Sheet.B2";My Sheet.B2;1)': ["my sheet.b2"],
+        },
+    )
+    add = calc_tool("named_range_add")
+
+    miss = add.execute_safe(ctx, name="Sales", content="Bugdet.B2", scope="global", base_cell="A1")
+    assert miss["status"] == "error"
+    assert miss["code"] == "INVALID_PARAM"
+    assert "bugdet.b2" in miss["message"]
+    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, Data 2, 2024" in miss["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    bang = add.execute_safe(ctx, name="Sales", content="Bugdet!B2", scope="global", base_cell="A1")
+    assert bang["code"] == "INVALID_PARAM"
+    assert '"bugdet"' in bang["message"]
+    assert "Available:" in bang["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    quoted = add.execute_safe(ctx, name="Sales", content="$Bob's list.$B$2:$B$3", scope="global", base_cell="A1")
+    assert quoted["code"] == "INVALID_PARAM"
+    assert '"$bob"' in quoted["message"]
+    assert "\"'s list.$b$2:$b$3\"" in quoted["message"]
+    assert "Available: Sheet1, Budget, Bob's list, My Sheet, Q1 Data, Q1 Data 2, Data 2, 2024" in quoted["message"]
+    assert "$'Bob''s list'.$B$2:$B$3" in quoted["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    bang_quote = add.execute_safe(ctx, name="Sales", content="Bob's list!B2", scope="global", base_cell="A1")
+    assert bang_quote["code"] == "INVALID_PARAM"
+    assert "'Bob''s list'!B2" in bang_quote["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    both = add.execute_safe(ctx, name="Sales", content="$Bob's list.$B$2+$Bob's list.$B$3", scope="global", base_cell="A1")
+    assert both["code"] == "INVALID_PARAM"
+    assert "$'Bob''s list'.$B$2+$'Bob''s list'.$B$3" in both["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    trailing = add.execute_safe(ctx, name="Sales", content="$Budget.$A$1:$A$3x", scope="global", base_cell="A1")
+    assert trailing["code"] == "INVALID_PARAM"
+    assert "$a$3x" in trailing["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    mixed = add.execute_safe(ctx, name="Sales", content="$'My Sheet'.$B$2+Bugdet.B1", scope="global", base_cell="A1")
+    assert mixed["code"] == "INVALID_PARAM"
+    assert "$''My Sheet''" not in mixed["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    longer = add.execute_safe(ctx, name="Sales", content="$Q1 Data 2.$A$1", scope="global", base_cell="A1")
+    assert longer["code"] == "INVALID_PARAM"
+    assert "$'Q1 Data 2'.$A$1" in longer["message"]
+    assert "$'Q1 Data' 2.$A$1" not in longer["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    two_sheets = add.execute_safe(
+        ctx, name="Sales", content="SUM(My Sheet.B2;Q1 Data.B3)", scope="global", base_cell="A1"
+    )
+    assert two_sheets["code"] == "INVALID_PARAM"
+    assert "SUM('My Sheet'.B2;'Q1 Data'.B3)" in two_sheets["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    spanned = add.execute_safe(
+        ctx, name="Sales", content="$My Sheet.$A$1:$Q1 Data.$B$2", scope="global", base_cell="A1"
+    )
+    assert spanned["code"] == "INVALID_PARAM"
+    assert "$'My Sheet'.$A$1:$'Q1 Data'.$B$2" in spanned["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    missing_join = add.execute_safe(ctx, name="Sales", content="$Q9 Data 2.$A$1", scope="global", base_cell="A1")
+    assert missing_join["code"] == "INVALID_PARAM"
+    assert "Use " not in missing_join["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    in_string = add.execute_safe(
+        ctx,
+        name="Sales",
+        content='IF($A$1="My Sheet.B2";My Sheet.B2;1)',
+        scope="global",
+        base_cell="A1",
+    )
+    assert in_string["code"] == "INVALID_PARAM"
+    assert 'IF($A$1="My Sheet.B2";\'My Sheet\'.B2;1)' in in_string["message"]
+    assert "\"'My Sheet'.B2\"" not in in_string["message"]
+    ctx.doc.NamedRanges.addNewByName.assert_not_called()
+
+    nr = ctx.doc.NamedRanges.getByName("TaxRate")
+    edit = calc_tool("named_range_edit").execute_safe(ctx, name="TaxRate", content="Bugdet.B2")
+    assert edit["code"] == "INVALID_PARAM"
+    assert "bugdet.b2" in edit["message"]
+    nr.setContent.assert_not_called()
+    assert nr.getContent() == "$Sheet1.$A$1"

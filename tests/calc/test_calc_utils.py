@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,12 +20,13 @@ from plugin.calc.calc_utils import (
     elapsed_format_key,
     get_cell_geometry,
     query_interface,
+    refuse_while_user_types,
     resolve_document_locale,
     resolve_sheet_and_cell,
     selection_top_left_cell,
     standard_temporal_format_keys,
 )
-from plugin.framework.errors import DocumentDisposedError
+from plugin.framework.errors import CalcError, DocumentDisposedError
 from plugin.tests.testing_utils import CalcDocStub, DisposedException, mark_calc
 
 
@@ -109,6 +111,7 @@ class TestSheetAndCellResolution:
         mock_sheets = MagicMock()
         mock_sheets.hasByName.return_value = True
         mock_sheets.getByName.return_value = mock_sheet
+        mock_sheets.getElementNames.return_value = ("Data",)
 
         doc = MagicMock()
         doc.getSheets.return_value = mock_sheets
@@ -116,11 +119,28 @@ class TestSheetAndCellResolution:
         resolved = resolve_sheet_and_cell(doc, "Data.C10")
         assert resolved == (mock_sheet, 2, 9)
 
+    def test_resolve_sheet_and_cell_apostrophe_sheet_prefix(self):
+        from tests.doc_stubs import CalcSheetStub
+
+        doc = CalcDocStub(sheets=[CalcSheetStub("Sheet1"), CalcSheetStub("Bob's list")])
+        resolved = resolve_sheet_and_cell(doc, "Bob's list.B2")
+        assert resolved is not None
+        got_sheet, col, row = resolved
+        assert got_sheet.getName() == "Bob's list"
+        assert col == 1
+        assert row == 1
+
     def test_resolve_sheet_and_cell_invalid_address(self):
         doc = MagicMock()
         assert resolve_sheet_and_cell(doc, "") is None
         assert resolve_sheet_and_cell(doc, "InvalidAddress") is None
         assert resolve_sheet_and_cell(None, "A1") is None
+
+    def test_resolve_sheet_and_cell_document_without_sheets_returns_none(self):
+        class _NoSheets:
+            pass
+
+        assert resolve_sheet_and_cell(_NoSheets(), "Sheet1.B2") is None
 
     def test_resolve_sheet_and_cell_disposal_propagates(self):
         doc = mark_calc(MagicMock())
@@ -314,3 +334,80 @@ def test_preserve_calc_view_tolerates_controller_without_sheet_or_selection():
     with PreserveCalcView(doc):
         ran = True
     assert ran is True
+
+
+def _insert_mode_ctx(
+    *,
+    insert_mode: bool = False,
+    select_all: bool = True,
+    toggle_relative: bool = True,
+    dispatch: object | None = True,
+) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Mock UNO context, document, and per-command dispatch for refuse_while_user_types."""
+    enabled = {
+        ".uno:InsertMode": insert_mode,
+        ".uno:SelectAll": select_all,
+        ".uno:ToggleRelative": toggle_relative,
+    }
+    transformer = MagicMock()
+    transformer.parseStrict.side_effect = lambda url: (True, url)
+    uno_ctx = MagicMock()
+    uno_ctx.getServiceManager.return_value.createInstanceWithContext.return_value = transformer
+
+    frame = MagicMock()
+    listener_dispatch = MagicMock()
+    if dispatch is None:
+        frame.queryDispatch.return_value = None
+    else:
+        def _add(listener: Any, url: Any) -> None:
+            listener.statusChanged(SimpleNamespace(IsEnabled=enabled[url.Complete]))
+
+        listener_dispatch.addStatusListener.side_effect = _add
+        frame.queryDispatch.return_value = listener_dispatch
+
+    controller = MagicMock()
+    controller.getFrame.return_value = frame
+    doc = MagicMock()
+    doc.getCurrentController.return_value = controller
+    return uno_ctx, doc, listener_dispatch
+
+
+def test_refuse_while_user_types_raises_when_insert_mode_is_enabled():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(insert_mode=True)
+    with pytest.raises(CalcError) as raised:
+        refuse_while_user_types(uno_ctx, doc)
+    assert raised.value.code == "USER_IS_TYPING"
+    dispatch.removeStatusListener.assert_called()
+
+
+def test_refuse_while_user_types_allows_when_insert_mode_is_disabled():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(insert_mode=False)
+    refuse_while_user_types(uno_ctx, doc)
+    dispatch.removeStatusListener.assert_called()
+
+
+def test_refuse_while_user_types_allows_when_nobody_can_be_asked():
+    uno_ctx, doc, _dispatch = _insert_mode_ctx(insert_mode=True)
+    doc.getCurrentController.return_value = None
+    refuse_while_user_types(uno_ctx, doc)
+
+    uno_ctx, doc, _dispatch = _insert_mode_ctx(insert_mode=True, dispatch=None)
+    refuse_while_user_types(uno_ctx, doc)
+
+
+def test_refuse_while_user_types_raises_when_pointing_in_formula_mode():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(
+        insert_mode=False, select_all=False, toggle_relative=True
+    )
+    with pytest.raises(CalcError) as raised:
+        refuse_while_user_types(uno_ctx, doc)
+    assert raised.value.code == "USER_IS_TYPING"
+    dispatch.removeStatusListener.assert_called()
+
+
+def test_refuse_while_user_types_allows_when_select_all_and_toggle_relative_are_off():
+    uno_ctx, doc, dispatch = _insert_mode_ctx(
+        insert_mode=False, select_all=False, toggle_relative=False
+    )
+    refuse_while_user_types(uno_ctx, doc)
+    dispatch.removeStatusListener.assert_called()

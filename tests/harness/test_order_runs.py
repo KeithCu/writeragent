@@ -7,8 +7,14 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
+
 import pytest
 
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from tests.harness.order_runs import (
     CHAT_ORDERS_ENV,
     CHAT_SEED_ENV,
@@ -16,6 +22,8 @@ from tests.harness.order_runs import (
     COMPUTE_SEED_ENV,
     OrderFailure,
     OrderRun,
+    kill_live_pids,
+    record_started_pids,
     resolve_seeds,
     run_orders,
 )
@@ -65,6 +73,18 @@ def test_custom_env_vars_override_seeds_and_replay_command(monkeypatch: pytest.M
     assert "Events (0):" in msg_no_target
 
 
+def test_run_orders_timeout_names_the_seed() -> None:
+    """pytest-timeout raises Failed, which is not an Exception, so the seed must still be named."""
+
+    def timed_out(run: OrderRun) -> None:
+        run.record("started")
+        raise pytest.fail.Exception("Timeout (>1.0s) from pytest-timeout.")
+
+    with pytest.raises(pytest.fail.Exception, match="seed=42") as exc_info:
+        run_orders(timed_out, [42], respect_env=False)
+    assert "Timeout (>1.0s) from pytest-timeout." in str(exc_info.value)
+
+
 def test_skip_predicate_filters_counts_but_not_explicit_seed_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(CHAT_SEED_ENV, raising=False)
     monkeypatch.delenv(CHAT_ORDERS_ENV, raising=False)
@@ -90,3 +110,38 @@ def test_skip_predicate_filters_counts_but_not_explicit_seed_env(monkeypatch: py
         skip=_is_even,
     )
     assert seen == [1, 3, 5]
+
+
+def test_record_started_pids_lists_child_and_restores_start() -> None:
+    orig = ManagedSubprocess.start
+    proc = ManagedSubprocess(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        register=False,
+    )
+    try:
+        with record_started_pids() as started:
+            proc.start()
+            assert proc.popen is not None
+            assert int(proc.popen.pid) in started
+        assert ManagedSubprocess.start is orig
+    finally:
+        proc.kill_tree()
+        popen = proc.popen
+        if popen is not None:
+            popen.wait(timeout=5)
+        proc.join_stderr(1.0)
+        proc.unregister()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_kill_live_pids_kills_a_stopped_child_and_skips_a_reaped_one() -> None:
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait(timeout=30)
+    stopped = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        os.kill(stopped.pid, signal.SIGSTOP)
+        assert kill_live_pids([gone.pid, stopped.pid, stopped.pid]) == [stopped.pid]
+        assert stopped.wait(timeout=30) == -signal.SIGKILL
+    finally:
+        stopped.kill()
+        stopped.communicate()

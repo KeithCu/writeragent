@@ -24,8 +24,14 @@ from plugin.chatbot.sticky_reply import StickyReplyToUserTool
 from plugin.chatbot.memory import MemoryTool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
-from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model
-from plugin.contrib.smolagents.monitoring import Timing
+from plugin.contrib.smolagents.models import (
+    ChatMessage,
+    ChatMessageToolCall,
+    ChatMessageToolCallFunction,
+    MessageRole,
+    Model,
+)
+from plugin.contrib.smolagents.monitoring import LogLevel, Timing
 from plugin.contrib.smolagents.tools import Tool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.framework.log_redaction import register_known_secret
@@ -461,7 +467,7 @@ def test_smol_tool_adapter_rejects_bad_enum_like_registry():
 
 
 def test_smol_tool_adapter_valid_call_runs_with_coerced_args():
-    ctx = SimpleNamespace(read_only_target=False, caller="specialized", doc_type="writer")
+    ctx = SimpleNamespace(read_only_target=False, caller="specialized", doc_type="writer", doc=None)
     tool = _EnumTool()
     tool.execute_safe = MagicMock(return_value={"status": "ok"})
     adapter = SmolToolAdapter(tool, ctx, safe=True, inputs_style="specialized")
@@ -507,7 +513,7 @@ def test_smol_tool_adapter_read_only_target_allows_non_mutation():
         name = "apply_fake"
         is_mutation = False
 
-    ctx = SimpleNamespace(read_only_target=True, caller=None, doc_type="writer")
+    ctx = SimpleNamespace(read_only_target=True, caller=None, doc_type="writer", doc=None)
     tool = FlaggedRead()
     tool.execute = MagicMock(return_value={"status": "ok"})
     adapter = SmolToolAdapter(tool, ctx, safe=False, inputs_style="librarian")
@@ -1413,7 +1419,7 @@ def test_inner_call_recorder_records_editing_tool_that_raises():
         description = "Mutates then raises."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -1450,7 +1456,7 @@ def _make_edit_doc_tool():
         description = "Mutates document."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -1479,7 +1485,9 @@ def _make_unstarted_test_recorders():
 def _called_tool_name(fn) -> str | None:
     """Read the tool name from the bound method wrapped by SmolToolAdapter's functools.partial."""
     import functools
+    import inspect
 
+    fn = inspect.unwrap(fn)
     target = fn.func if isinstance(fn, functools.partial) else fn
     return getattr(getattr(target, "__self__", None), "name", None)
 
@@ -1661,7 +1669,7 @@ def _make_partial_turn_agent(mock_model):
         description = "Another tool."
         parameters = {"type": "object", "properties": {}}
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return False
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -1960,6 +1968,107 @@ def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
     assert "s3cr" not in out
 
 
+class _EchoSmolTool(Tool):
+    name = "echo"
+    description = "Echo a value."
+    inputs = {"text": {"type": "string", "description": "Text"}}
+    output_type = "string"
+
+    def forward(self, text: str) -> str:
+        return text
+
+
+class _StepLimitThenModel(Model):
+    """First generate is a tool call; the wrap-up generate then succeeds or fails."""
+
+    def __init__(self, wrap_up: ChatMessage | Exception) -> None:
+        super().__init__()
+        self._wrap_up = wrap_up
+        self.calls = 0
+
+    def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(name="echo", arguments={"text": "hi"}),
+                        id="c1",
+                        type="function",
+                    )
+                ],
+            )
+        if isinstance(self._wrap_up, Exception):
+            raise self._wrap_up
+        return self._wrap_up
+
+
+def _step_limit_agent(model: Model) -> ToolCallingAgent:
+    return ToolCallingAgent(
+        tools=[_EchoSmolTool()],
+        model=model,
+        max_steps=1,
+        verbosity_level=LogLevel.OFF,
+    )
+
+
+def test_failed_final_request_at_step_limit_is_an_error() -> None:
+    from plugin.chatbot.smol_agent import SmolAgentExecutor
+
+    ctx = SimpleNamespace(append_thinking_callback=None, status_callback=None, send_cancellation=None)
+    agent = _step_limit_agent(_StepLimitThenModel(RuntimeError("provider boom")))
+    result = SmolAgentExecutor(ctx).execute_safe(  # type: ignore[arg-type]
+        agent, "task", stop_message="stopped", error_prefix="failed"
+    )
+
+    assert isinstance(result, dict)
+    assert result["status"] == "error"
+    assert "provider boom" in result["message"]
+    assert "Error in generating final LLM output" in result["message"]
+
+
+def test_successful_wrap_up_at_step_limit_is_still_the_answer() -> None:
+    from plugin.chatbot.smol_agent import SmolAgentExecutor
+
+    ctx = SimpleNamespace(append_thinking_callback=None, status_callback=None, send_cancellation=None)
+    wrap_up = ChatMessage(role=MessageRole.ASSISTANT, content="real wrap-up answer")
+    agent = _step_limit_agent(_StepLimitThenModel(wrap_up))
+    result = SmolAgentExecutor(ctx).execute_safe(  # type: ignore[arg-type]
+        agent, "task", stop_message="stopped", error_prefix="failed"
+    )
+
+    assert str(result) == "real wrap-up answer"
+
+
+def test_run_smol_side_turn_failed_final_request_is_an_error() -> None:
+    from plugin.chatbot.smol_agent import run_smol_side_turn
+
+    ctx = MagicMock()
+    ctx.send_cancellation = None
+    ctx.append_thinking_callback = None
+    ctx.status_callback = None
+    with (
+        patch("plugin.chatbot.smol_agent.create_smol_model", return_value=_StepLimitThenModel(RuntimeError("provider boom"))),
+        patch("plugin.chatbot.smol_agent.get_config", return_value=1),
+    ):
+        out = run_smol_side_turn(
+            ctx,
+            query="topic",
+            history_text=None,
+            tools=[],
+            instructions="inst",
+            examples_key="deep_research",
+            status_message="Deep research...",
+            stop_message="Deep research stopped by user.",
+            error_prefix="Deep research failed",
+        )
+
+    assert out["status"] == "error"
+    assert "provider boom" in str(out.get("message") or "")
+
+
 def test_step_console_logger_masks_bracketed_known_secret_in_error(capsys):
     register_known_secret("s3cr[et]42xx")
     AgentToolExecutionError("with arguments {'k': 's3cr[et]42xx'}", StepConsoleLogger())
@@ -2054,7 +2163,7 @@ def _make_cutoff_test_tool(name: str, seen: list[tuple[str, dict[str, object]]])
             },
         }
 
-        def detects_mutation(self) -> bool:
+        def detects_mutation(self, arguments=None) -> bool:
             return True
 
         def execute(self, ctx: ToolContext, **kwargs):
@@ -2184,11 +2293,10 @@ def test_subagent_cut_off_last_call_with_duplicate_id() -> None:
         list(agent._step_stream(step))
 
     assert str(exc_info.value) == f"Tool 'edit_doc' did not run: {TOOL_CALL_CUT_OFF_MESSAGE}"
-    assert seen == []
-    assert [(c.name, c.result["code"]) for c in calls] == [
-        ("edit_doc", TOOL_CALL_CUT_OFF_CODE),
-        ("other_edit", "TOOL_EXECUTION_ERROR"),
-    ]
+    assert seen == [("edit_doc", {"content": "A"}), ("other_edit", {"content": "B"})]
+    assert calls[0].result == {"status": "ok", "content": "A"}
+    assert calls[1].result == {"status": "ok", "content": "B"}
+    assert calls[2].result["code"] == TOOL_CALL_CUT_OFF_CODE
 
 
 def test_subagent_refuses_cut_off_finish_tool_without_finishing() -> None:
@@ -2220,3 +2328,22 @@ def test_subagent_still_runs_complete_or_non_truncated_calls() -> None:
 
     assert seen == [("edit_doc", {"content": "done"})]
     assert is_cut_off_tool_args("tool_calls", '{"content": "ok",}') is False
+
+
+@pytest.mark.parametrize("raw_args", ['{"text": "Hello wor', '\n{"text": "Hello wor'])
+def test_subagent_refuses_invalid_json_arguments_when_not_marked_cut_off(raw_args: str) -> None:
+    agent, step, seen, calls = _run_cutoff_step(
+        [_tool_call_dict("call_bad", "edit_doc", raw_args)],
+        "tool_calls",
+    )
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        pytest.raises(AgentToolExecutionError) as exc_info,
+    ):
+        list(agent._step_stream(step))
+
+    assert "did not run because its arguments aren't valid JSON" in str(exc_info.value)
+    assert seen == []
+    assert len(calls) == 1
+    assert calls[0].mutating is False
+    assert calls[0].result["status"] == "error"

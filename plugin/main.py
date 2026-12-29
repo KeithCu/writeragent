@@ -60,8 +60,7 @@ try:
 except ImportError:
     pass
 
-from plugin.framework.logging import init_logging, log_exception
-
+from plugin.framework.logging import init_logging
 
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.uno_context import (
@@ -83,7 +82,12 @@ import plugin.bootstrap as bootstrap
 from plugin.bootstrap import (
     MainBootstrapJob as BaseMainBootstrapJob,
 )
-from plugin.framework.main_shared import ExtensionProtocolHandler, open_dialog_safely, register_action_handler, report_action_failure
+from plugin.framework.main_shared import (
+    ExtensionProtocolHandler,
+    open_dialog_safely,
+    register_action_handler,
+    run_guarded_ui_command,
+)
 
 
 def _install_terminate_listener(ctx: Any) -> None:
@@ -373,25 +377,29 @@ class MainBootstrapJob(BaseMainBootstrapJob):
             init_logging(self.ctx)
         except Exception:  # UNO boundary: XJobExecutor.trigger entry point
             log.exception("MainBootstrapJob.trigger: init_logging failed")
+        run_guarded_ui_command(
+            self.ctx,
+            DispatchHandler.PRODUCT_TITLE,
+            lambda: self._run_trigger(Event),
+        )
 
-        try:
-            if Event and "." in Event:
-                cmd = Event.removeprefix("plugin.")
-                app.dispatch_command(cmd)
-                return
+    def _run_trigger(self, Event: str) -> None:
+        """Run one shortcut command after the guard has placed it on a safe thread."""
+        if Event and "." in Event:
+            cmd = Event.removeprefix("plugin.")
+            app.dispatch_command(cmd, self.ctx)
+            return
 
-            model = get_active_document(self.ctx)
-            from plugin.framework.doc_type import get_document_type, DocumentType
+        model = get_active_document(self.ctx)
+        from plugin.framework.doc_type import get_document_type, DocumentType
 
-            doc_type = get_document_type(model)
-            if doc_type in (DocumentType.WRITER, DocumentType.CALC) and Event in ("ExtendSelection", "EditSelection"):
-                # Accelerators call bootstrap before ExtendSelection/EditSelection handlers run.
-                app.bootstrap()
-                from plugin.chatbot.selection import do_selection_action_for_document
+        doc_type = get_document_type(model)
+        if doc_type in (DocumentType.WRITER, DocumentType.CALC) and Event in ("ExtendSelection", "EditSelection"):
+            # Accelerators call bootstrap before ExtendSelection/EditSelection handlers run.
+            app.bootstrap(self.ctx)
+            from plugin.chatbot.selection import do_selection_action_for_document
 
-                do_selection_action_for_document(self.ctx, model, Event == "EditSelection")
-        except Exception as exc:  # UNO boundary: XJobExecutor.trigger entry point
-            report_action_failure(str(Event or "trigger"), exc)
+            do_selection_action_for_document(self.ctx, model, Event == "EditSelection")
 
 
 class DispatchHandler(ExtensionProtocolHandler):
@@ -403,32 +411,20 @@ class DispatchHandler(ExtensionProtocolHandler):
 
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
+    PRODUCT_TITLE: ClassVar[str] = "WriterAgent"
 
     # ── XDispatch ────────────────────────────────────────────────
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+    def _run_dispatch(self, URL: UnoURL) -> None:
+        """Run one menu command and refresh menu text."""
         command = command_from_dispatch_url(URL)
-        try:
-            init_logging(self.ctx)
-            log.info(f"Dispatch entered: {command}")
-            app.dispatch_command(command)
-            # After action, push updated menu text
-            from plugin.framework.worker_pool import run_in_background
+        init_logging(self.ctx)
+        log.info(f"Dispatch entered: {command}")
+        app.dispatch_command(command, self.ctx)
+        # After action, push updated menu text
+        from plugin.framework.worker_pool import run_in_background
 
-            run_in_background(menu_status.publish)
-        except Exception as e:  # UNO boundary: XDispatch.dispatch entry point
-            log_exception(e, context="Dispatch")
-            from plugin.chatbot.dialogs import msgbox_with_report
-            from plugin.framework.i18n import _
-
-            msgbox_with_report(
-                self.ctx,
-                _("Dispatch Error"),
-                str(e),
-                reportable=True,
-                report_title="Dispatch Error",
-                report_extra=str(e),
-            )
+        run_in_background(menu_status.publish)
 
     def addStatusListener(self, Control: Any, URL: UnoURL) -> None:
         menu_status.add(Control, URL)

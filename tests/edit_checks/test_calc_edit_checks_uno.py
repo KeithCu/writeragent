@@ -24,8 +24,11 @@ from tests.edit_checks.calc import (
     INSERT_ROW,
     MERGE_CELLS,
     REPLACE_TEXT,
+    SET_BOLD,
     SHEET_CREATE,
     SORT_RANGE,
+    WRITE_FORMULA,
+    WRITE_VALUE,
     Allowed,
     CalcSnap,
     _rename_sheet_in_snap,
@@ -38,6 +41,9 @@ from tests.edit_checks.calc_actions import (
     CALC_EXTRA_ACTIONS,
     CALC_KNOWN_FAILURES as KNOWN_FAILURES,
     CALC_SETUP_BEFORE as _SETUP_BEFORE,
+    CF_ADD_FORMULA,
+    CF_ADD_PARTIAL_OVERLAP,
+    CF_REMOVE_ALL,
     SET_THEMED_FONT_COLOR,
 )
 from tests.edit_checks.calc_faults import (
@@ -74,10 +80,16 @@ _CALC_SAVE_ACTIONS = frozenset({
 
 # Start of every diagnostic line each known failure may report.
 _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
-    ("write_over_2000_cells", "undo"): ("by_sheet.Costs.used:", "by_sheet.Costs.cells.", "by_sheet.Costs.row_heights:"),
+    ("write_over_2000_cells", "undo"): (
+        "undoing step",
+        "by_sheet.Costs.used:",
+        "by_sheet.Costs.cells.",
+        "by_sheet.Costs.row_heights:",
+    ),
     ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
+        "undoing step",
         "by_sheet.Summary.cells.C",
         "by_sheet.Summary.cells.D",
         "by_sheet.Summary.pivots: length 1 -> 0",
@@ -186,7 +198,7 @@ def test_calc_starter_actions_uno(ctx: Any) -> None:
     _assert_baseline(baseline)
 
 
-@native_test(timeout=180)
+@native_test(timeout=360)
 def test_calc_extra_actions_uno(ctx: Any) -> None:
     """Each additional Calc action runs once on the basic workbook and passes or stands in KNOWN_FAILURES."""
     cached = _BASELINE_CACHE.get(id(ctx))
@@ -240,6 +252,105 @@ def test_calc_planted_faults_uno(ctx: Any) -> None:
     assert not fault_problems, "planted fault check failures:\n" + "\n".join(fault_problems)
 
 
+def _conditional_diffs(before: CalcSnap, after: CalcSnap, allowed: Allowed | None) -> list[str]:
+    return [diff for diff in calc_differences(before, after, allowed) if ".conditional." in diff]
+
+
+@native_test
+def test_calc_conditional_relative_rule_survives_range_holes_uno(ctx: Any) -> None:
+    """A relative rule still matches after a middle cell, Undo of that hole, the top cell, and a row insert."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        sales = doc.getSheets().getByName("Sales")
+        for row, value in ((5, 4), (6, 5), (7, 6)):
+            sales.getCellByPosition(1, row - 1).setValue(value)
+        added = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {
+                "range": ["Sales.B5:B7"],
+                "operator": "FORMULA",
+                "formula1": "AND(B5>3;B5<9)",
+                "style": "Bad",
+            },
+            doc_type="calc",
+        )
+        assert added.get("status") == "ok", added
+        before = calc_snapshot(doc)
+        cleared_middle = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B6"]}, doc_type="calc"
+        )
+        assert cleared_middle.get("status") == "ok", cleared_middle
+        after_middle = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_middle, Allowed(conditional=frozenset({("Sales", "B6")}))) == []
+
+        doc.getUndoManager().undo()
+        after_undo = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_undo, None) == []
+
+        cleared_middle = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B6"]}, doc_type="calc"
+        )
+        assert cleared_middle.get("status") == "ok", cleared_middle
+        after_middle = calc_snapshot(doc)
+        assert _conditional_diffs(before, after_middle, Allowed(conditional=frozenset({("Sales", "B6")}))) == []
+
+        cleared_top = TestingFactory.execute_tool(
+            doc, ctx, "conditional_formatting_remove", {"range": ["Sales.B5"]}, doc_type="calc"
+        )
+        assert cleared_top.get("status") == "ok", cleared_top
+        after_top = calc_snapshot(doc)
+        assert _conditional_diffs(after_middle, after_top, Allowed(conditional=frozenset({("Sales", "B5")}))) == []
+
+        inserted = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "insert_structure",
+            {"structure_type": "rows", "start": 1, "count": 1, "sheet": "Sales"},
+            doc_type="calc",
+        )
+        assert inserted.get("status") == "ok", inserted
+        after_insert = calc_snapshot(doc)
+        assert _conditional_diffs(after_top, after_insert, Allowed(insert_row=("Sales", 0), formula_results=True)) == []
+
+
+@native_test
+def test_calc_cf_overlap_insert_chain_uno(ctx: Any) -> None:
+    """The formula, remove-all, partial-overlap, insert-row chain snapshots without crashing."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        failures = check_edits(
+            ctx,
+            doc,
+            CALC_APP,
+            [CF_ADD_FORMULA, CF_REMOVE_ALL, CF_ADD_PARTIAL_OVERLAP, INSERT_ROW],
+            seed=1,
+            check_save=False,
+        )
+    assert not failures, "conditional-format overlap chain failures:\n" + "\n".join(
+        f"{item.action} [{item.check}]: {item.details}" for item in failures
+    )
+
+
+@native_test
+def test_calc_short_chain_with_new_checks_uno(ctx: Any) -> None:
+    """A three-edit Calc chain passes with per-step Undo and the stale-result check on."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        failures = check_edits(
+            ctx,
+            doc,
+            CALC_APP,
+            [WRITE_VALUE, SET_BOLD, WRITE_FORMULA],
+            seed=_SEED,
+            check_save=False,
+        )
+    assert not failures, "short Calc chain failures:\n" + "\n".join(
+        f"{item.action} [{item.check}]: {item.details}" for item in failures
+    )
+
+
 @native_test
 def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
     """A row insert followed by a sort still finds SalesData and the moved rows."""
@@ -251,6 +362,30 @@ def test_calc_insert_then_sort_chain_uno(ctx: Any) -> None:
     assert not failures, "insert-then-sort chain failures:\n" + "\n".join(
         f"{item.action} [{item.check}]: {item.details}" for item in failures
     )
+
+
+@native_test
+def test_reset_basic_calc_clears_conditional_formats_outside_fixture_uno(ctx: Any) -> None:
+    """A reused workbook must not keep a previous test's rule outside the fixture range."""
+    with TestingFactory.native_doc(ctx, doc_type="calc", hidden=False) as doc:
+        _rebuild(ctx, doc)
+        added = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sales.Z20"], "operator": "GREATER", "formula1": "0", "style": "Result"},
+            doc_type="calc",
+        )
+        assert added.get("status") == "ok", added
+        _rebuild(ctx, doc)
+        sales = doc.getSheets().getByName("Sales")
+        leftover = [
+            (int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow))
+            for fmt in sales.ConditionalFormats.getConditionalFormats()
+            for addr in fmt.getPropertyValue("Range").getRangeAddresses()
+        ]
+        assert leftover == [(1, 1, 1, 3)], leftover
+        assert sales.getCellRangeByName("Z20").getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE"
 
 
 @native_test
@@ -269,7 +404,13 @@ def test_calc_snapshot_stable_uno(ctx: Any) -> None:
     assert first["by_sheet"]["Sales"]["charts"]
     assert first["by_sheet"]["Summary"]["pivots"]
     assert first["by_sheet"]["Sales"]["validation"] == [
-        {"cell": "A2", "type": "LIST", "formula1": '"Apples";"Pears";"Plums"', "operator": "NONE"}
+        {
+            "cell": "A2",
+            "type": "LIST",
+            "formula1": '"Apples";"Pears";"Plums"',
+            "formula2": "0",
+            "operator": "NONE",
+        }
     ]
     assert "A5" in third["by_sheet"]["Costs"]["cells"]
 
@@ -317,6 +458,8 @@ def _sheet() -> dict[str, Any]:
         "merges": [],
         "col_widths": [(0, 4000)],
         "default_width": 2258,
+        # Live snapshots always carry default_look; insert inherit skips cells that match it.
+        "default_look": _look(),
         "row_heights": [(0, None)],
         "hidden_rows": [9],
         "filtered_rows": [],
@@ -558,11 +701,13 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     merge_view["by_sheet"]["Sales"]["merges"] = ["H6:I6"]
     assert MERGE_CELLS.make(merge_view, random.Random(7)) is None
 
-    # Replace skips a unique text whose row is filtered.
+    # Replace includes a unique text whose row is filtered.
     replace_view = copy.deepcopy(before)
     replace_view["by_sheet"]["Sales"]["cells"]["A1"] = _cell("West", "West", "West", cell_type="TEXT")
     replace_view["by_sheet"]["Sales"]["filtered_rows"] = [0]
-    assert REPLACE_TEXT.make(replace_view, random.Random(0)) is None
+    replace_call = REPLACE_TEXT.make(replace_view, random.Random(0))
+    assert replace_call is not None
+    assert replace_call.allowed.content == {("Sales", "A1")}
 
     # A database range that lies entirely in the deleted column is dropped.
     db = copy.deepcopy(before)
@@ -674,7 +819,7 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     c2 = _cell('=$Sales.A1&"Sales.A1"&ERROR.TYPE(A1)', 1.0, "1", cell_type="FORMULA")
     dollar_open_1["by_sheet"]["Sales"]["cells"]["C2"] = c2
     dollar_saved_1["by_sheet"]["Sales"]["cells"]["C2"] = copy.deepcopy(c2)
-    assert calc_save_differences([dollar_open, dollar_open_1], dollar_saved, dollar_saved_1) == []
+    assert calc_save_differences([dollar_open, dollar_open_1], dollar_saved, dollar_saved_1, ".xlsx") == []
 
     broken_open = _with_formula(before, '=IFERROR(A1;"#REF!")')
     broken_open_1 = _with_formula(before, '=IFERROR(B1;"#REF!")')
@@ -701,7 +846,7 @@ def test_calc_differences_allowances_uno(ctx: Any) -> None:
     dr_after["by_sheet"]["Sales"]["cells"]["C1"]["error"] = 524
     dr_after["by_sheet"]["Sales"]["hidden_rows"] = [8]
     dr_after["by_sheet"]["Sales"]["charts"] = [{"name": "Chart_0", "ranges": [("Sales", 0, 0, 1, 0)]}]
-    dr_after["names"][0]["content"] = "$Sales.$B#REF!"
+    dr_after["names"][0]["content"] = "$Sales.$B$#REF!"
     assert calc_differences(dr_before, dr_after, Allowed(delete_row=("Sales", 1), formula_results=True)) == []
 
     nr_before = _with_formula(before, '=SUM(QtyBlock)&"QtyBlock"')

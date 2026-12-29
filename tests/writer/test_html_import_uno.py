@@ -29,7 +29,7 @@ from plugin.framework.uno_context import create_property_value, enum_has_more
 from plugin.framework.worker_pool import run_in_background
 from plugin.writer import html_insert, hyperlink_fixup
 from plugin.writer.apply_document_content import ApplyDocumentContent
-from plugin.writer.page import PageSetHeaderFooterText
+from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -63,6 +63,7 @@ from tests.writer.roundtrip import assert_roundtrip, roundtrip
 from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
+from com.sun.star.style.CaseMap import SMALLCAPS, UPPERCASE
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import NONE as BREAK_NONE, PAGE_AFTER, PAGE_BEFORE, PAGE_BOTH
 from com.sun.star.style.ParagraphAdjust import (
@@ -5435,8 +5436,8 @@ def test_multi_block_search_keeps_later_paragraph_props_uno(ctx: Any, doc: Any) 
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno(ctx: Any, doc: Any) -> None:
-    """full_document restores direct paragraph properties on equal counts and skips on count mismatch."""
+def test_full_document_keeps_surviving_paragraph_props_when_a_block_is_inserted_uno(ctx: Any, doc: Any) -> None:
+    """full_document restores direct paragraph properties on equal counts and on a surviving line after an insert."""
     from plugin.writer.get_document_content import GetDocumentContent
 
     text = doc.getText()
@@ -5449,8 +5450,8 @@ def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno
     assert res.get("status") == "ok", res
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
 
-    # 2. Extra paragraph inserted: neither Inserted nor Bravo takes direct widows or tab stops.
-    _seed_direct_props_body(doc)
+    # 2. Extra paragraph inserted: Inserted has no direct widows or tab stops; Bravo keeps its snapshot.
+    expected_bravo = _seed_direct_props_body(doc)
     blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
     expanded = "\n".join([blocks[0], '<p data-lo-style="Textbody">Inserted.</p>', *blocks[1:]])
     res = ApplyDocumentContent().execute(tctx, target="full_document", content=expanded)
@@ -5463,9 +5464,47 @@ def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno
         "Charlie clause.",
         "Delta clause.",
     ]
-    for para in (paras[1], paras[2]):
-        assert para.getPropertyState("ParaWidows").value != "DIRECT_VALUE"
-        assert para.getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+    assert paras[1].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert _direct_props_snapshot(paras[2]) == expected_bravo
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_add_line_keeps_first_page_style_once_uno(ctx: Any, doc: Any) -> None:
+    """Adding a line above the first paragraph leaves that paragraph's page style on the new first paragraph only."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Agreement title."),
+            ("Text body", "Bravo clause."),
+            ("Text body", "Charlie clause."),
+        ],
+    )
+    body_paragraphs(text)[0].setPropertyValue("PageDescName", "First Page")
+    html = GetDocumentContent().execute(tctx, scope="full")["content"]
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content='<p data-lo-style="Textbody">Draft notice.</p>' + html,
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Draft notice.",
+        "Agreement title.",
+        "Bravo clause.",
+        "Charlie clause.",
+    ]
+    assert paras[0].getPropertyValue("PageDescName") == "First Page"
+    assert paras[1].getPropertyValue("PageDescName") in ("", None)
+    assert paras[2].getPropertyValue("PageDescName") in ("", None)
+    assert paras[3].getPropertyValue("PageDescName") in ("", None)
+    assert doc.getCurrentController().getPropertyValue("PageCount") == 1
 
 
 @native_test(nightly=True)
@@ -8084,8 +8123,8 @@ def test_search_replace_between_two_colors_is_not_white_uno(ctx: Any, doc: Any) 
 
 @native_test
 @with_native_doc("writer")
-def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, doc: Any) -> None:
-    """Text put between runs underlined in different colours keeps an automatic underline colour."""
+def test_search_replace_keeps_deleted_underline_color_uno(ctx: Any, doc: Any) -> None:
+    """Replacing a word keeps that word's underline colour; tagged old_content follows the neighbours."""
     reset_body(doc, ctx, "The letter makes a point.")
     cur = doc.getText().createTextCursor()
     cur.goRight(len("The letter makes"), True)
@@ -8108,6 +8147,33 @@ def test_search_replace_between_two_underline_colors_is_not_white_uno(ctx: Any, 
     word.goRight(len("Rep"), True)
     assert word.getString() == "Rep"
     assert word.getPropertyValue("CharUnderline") == 1
+    assert word.getPropertyValue("CharUnderlineHasColor") is True
+    assert int(word.getPropertyValue("CharUnderlineColor")) == 0xFF0000
+
+    reset_body(doc, ctx, "The letter makes a point.")
+    cur = doc.getText().createTextCursor()
+    cur.goRight(len("The letter makes"), True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0xFF0000)
+    cur.collapseToEnd()
+    cur.gotoEnd(True)
+    cur.setPropertyValue("CharUnderline", 1)
+    cur.setPropertyValue("CharUnderlineHasColor", True)
+    cur.setPropertyValue("CharUnderlineColor", 0x0000FF)
+    with without_edit_review():
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="<b>makes</b>",
+            content="<b>Rep</b>",
+        )
+    assert res.get("status") == "ok", res
+    [para] = body_paragraphs(doc.getText())
+    word = doc.getText().createTextCursorByRange(para.getStart())
+    word.goRight(len("The letter "), False)
+    word.goRight(len("Rep"), True)
+    assert word.getString() == "Rep"
     assert word.getPropertyValue("CharUnderlineHasColor") is False
 
 
@@ -9146,6 +9212,79 @@ def test_insert_before_keeps_page_breaks_on_inline_and_empty_import_uno(ctx: Any
 
 @native_test
 @with_native_doc("writer")
+def test_empty_insert_before_page_break_adds_no_undo_uno(ctx: Any, doc: Any) -> None:
+    """Empty <p></p> or a comment before a page break leaves the break and adds no undo step."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+
+    for content in ("<p></p>", "<!-- empty -->", "<!-- costs $$ -->"):
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("BreakType", PAGE_BEFORE)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
+        assert res["status"] == "ok", (content, res)
+        kept = body_paragraphs(text)[1]
+        assert kept.getString() == "Target"
+        assert kept.getPropertyValue("BreakType") == PAGE_BEFORE
+        assert kept.getPropertyState("BreakType").value == "DIRECT_VALUE"
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+        seed_styled_body(doc, [("Standard", "Before"), ("Standard", "Target"), ("Standard", "After")])
+        target = body_paragraphs(text)[1]
+        target.setPropertyValue("PageDescName", "First Page")
+        target.setPropertyValue("PageNumberOffset", 3)
+        undo_mgr.clear()
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
+        assert res["status"] == "ok", (content, res)
+        kept = body_paragraphs(text)[1]
+        assert kept.getString() == "Target"
+        assert kept.getPropertyValue("PageDescName") == "First Page"
+        assert kept.getPropertyValue("PageNumberOffset") == 3
+        assert undo_mgr.isUndoPossible() is False, (content, undo_mgr.getAllUndoActionTitles())
+
+
+@native_test
+@with_native_doc("writer")
+def test_angle_bracket_text_and_id_anchor_are_not_dropped_uno(ctx: Any, doc: Any) -> None:
+    """Angle-bracket prose and an id bookmark are written; they are not treated as empty inserts."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    doc.setPropertyValue("RecordChanges", False)
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    res = tool.execute(tctx, target="search", old_content="Target word", content="<b><Client></b>")
+    assert res.get("status") == "ok", res
+    assert "<Client>" in body_paragraphs(text)[1].getString()
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    para = body_paragraphs(text)[1]
+    sel = text.createTextCursorByRange(para.getStart())
+    sel.goRight(len("Target "), False)
+    sel.goRight(len("word"), True)
+    doc.getCurrentController().select(sel)
+    res = tool.execute(tctx, target="selection", content="<Client>")
+    assert res.get("status") == "ok", res
+    assert "<Client>" in body_paragraphs(text)[1].getString()
+
+    reset_body(doc, ctx, "Before", "Target word here", "After")
+    clear_bookmarks(doc)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Target word",
+        position="before",
+        content='<span id="bm1"></span>',
+    )
+    assert res.get("status") == "ok", res
+    assert doc.getBookmarks().hasByName("bm1")
+
+
+@native_test
+@with_native_doc("writer")
 def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     text_body = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Text body")
     text_body.setPropertyValue("ParaLeftMargin", 600)
@@ -9277,3 +9416,239 @@ def test_text_body_style_indents_survive_html_writes_uno(ctx, doc):
     assert paras[1].getPropertyState("ParaFirstLineIndent").value != "DIRECT_VALUE"
     assert paras[1].getPropertyValue("ParaFirstLineIndent") == 1270
     assert_style_indents(paras[2], "mid-paragraph third block")
+
+
+def _run_cases(para: Any) -> list[tuple[str, int]]:
+    return [
+        (run.getString(), int(run.getPropertyValue("CharCaseMap")))
+        for run in iter_elements(para.createEnumeration())
+        if run.getString()
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_normal_case_paragraph_in_capitals_style_stays_normal_uno(ctx: Any, doc: Any) -> None:
+    """A paragraph set back to normal case in a capitals style stays normal in the body and a header."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Standard").setPropertyValue("CharCaseMap", UPPERCASE)
+    text = doc.getText()
+    text.setString("Hello World Now")
+    para = body_paragraphs(text)[0]
+    para.setPropertyValue("CharCaseMap", 0)
+    word = text.createTextCursorByRange(para.getStart())
+    word.goRight(6, False)
+    word.goRight(5, True)
+    word.setPropertyValue("CharCaseMap", SMALLCAPS)
+    caps = text.createTextCursorByRange(para.getEnd())
+    caps.goLeft(3, True)
+    caps.setPropertyValue("CharCaseMap", UPPERCASE)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    html = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")["content"]
+    assert "text-transform:none" in html, html
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=html)
+    assert res["status"] == "ok", res
+    assert _run_cases(body_paragraphs(text)[0]) == [
+        ("Hello ", 0),
+        ("World", SMALLCAPS),
+        (" ", 0),
+        ("Now", UPPERCASE),
+    ], html
+
+    bold_html = (
+        '<p style="text-transform:none">a <b style="text-transform:uppercase">Bold</b> z</p>'
+    )
+    bold_res = ApplyDocumentContent().execute(tctx, target="full_document", content=bold_html)
+    assert bold_res["status"] == "ok", bold_res
+    bold_cases = _run_cases(body_paragraphs(text)[0])
+    assert ("Bold", UPPERCASE) in bold_cases, bold_cases
+    assert all(case != UPPERCASE or run == "Bold" for run, case in bold_cases), bold_cases
+
+    page_ctx = writer_services_tool_context(doc, ctx)
+    page_style = text.createTextCursor().getPropertyValue("PageStyleName")
+    styles.getByName("Header").setPropertyValue("CharCaseMap", UPPERCASE)
+    header_html = (
+        '<p style="text-transform:none">Hello <span style="font-variant:small-caps">World</span>'
+        ' <span style="text-transform:uppercase">Now</span></p>'
+    )
+    set_header = PageSetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", content=header_html
+    )
+    assert set_header["status"] == "ok", set_header
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    header_para = body_paragraphs(header)[0]
+    header_para.setPropertyValue("CharCaseMap", 0)
+    header_word = header.createTextCursorByRange(header_para.getStart())
+    header_word.goRight(6, False)
+    header_word.goRight(5, True)
+    header_word.setPropertyValue("CharCaseMap", SMALLCAPS)
+    header_caps = header.createTextCursorByRange(header_para.getEnd())
+    header_caps.goLeft(3, True)
+    header_caps.setPropertyValue("CharCaseMap", UPPERCASE)
+    got = PageGetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", include_images=False
+    )
+    assert got["status"] == "ok", got
+    again = PageSetHeaderFooterText().execute(
+        page_ctx, style=page_style, region="header", content=got["content"]
+    )
+    assert again["status"] == "ok", again
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    assert _run_cases(body_paragraphs(header)[0]) == [
+        ("Hello ", 0),
+        ("World", SMALLCAPS),
+        (" ", 0),
+        ("Now", UPPERCASE),
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unnumbered_heading_stays_unnumbered_after_rewrite_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting a paragraph whose numbering is off leaves it unnumbered; an insert at a blank unnumbered heading still numbers."""
+    styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    styles.getByName("Heading 2").setPropertyValue("NumberingStyleName", "Numbering 123")
+    styles.getByName("Text body").setPropertyValue("CharFontName", "Arial")
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    before_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    before_first = str(paras[0].getPropertyValue("ListLabelString") or "")
+    assert before_first and before_after, (before_first, before_after)
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+
+    undo_mgr = doc.getUndoManager()
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>Plain</h2>", content="<h2>Plain edited</h2>"
+    )
+    assert res["status"] == "ok", res
+    paras = body_paragraphs(text)
+    assert paras[1].getString() == "Plain edited"
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[0].getPropertyValue("ListLabelString") or "") == before_first
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == before_after
+    undo_mgr.undo()
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First", "Plain", "After"]
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+
+    numbered = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>First</h2>", content="<h2>First edited</h2>"
+    )
+    assert numbered["status"] == "ok", numbered
+    paras = body_paragraphs(text)
+    assert paras[0].getString() == "First edited"
+    assert str(paras[0].getPropertyValue("ListLabelString") or "") == before_first
+
+    listed = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>Plain</h2>", content="<ol><li>Item</li></ol>"
+    )
+    assert listed["status"] == "ok", listed
+    item = next(p for p in body_paragraphs(text) if p.getString() == "Item")
+    assert numbering_style_name(item.getPropertyValue("NumberingStyleName")), item.getPropertyValue("NumberingStyleName")
+    assert str(item.getPropertyValue("ListLabelString") or "")
+
+    styles_fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    if not styles_fam.hasByName("Clause L2"):
+        clause = doc.createInstance("com.sun.star.style.ParagraphStyle")
+        styles_fam.insertByName("Clause L2", clause)
+    styles_fam.getByName("Clause L2").setPropertyValue("NumberingStyleName", "Numbering 123")
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Clause L2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    clause_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    assert clause_after
+    clause_res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<p>Plain</p>", content="<p>Plain edited</p>"
+    )
+    assert clause_res["status"] == "ok", clause_res
+    paras = body_paragraphs(text)
+    assert paras[1].getString() == "Plain edited"
+    assert paras[1].getPropertyValue("ParaStyleName") == "Clause L2"
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == clause_after
+
+    text.setString("First\rPlain\rAfter")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[1].setPropertyValue("NumberingStyleName", "")
+    two_after = str(paras[2].getPropertyValue("ListLabelString") or "")
+    two_res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="<h2>First</h2><h2>Plain</h2>",
+        content="<h2>First x</h2><h2>Plain x</h2>",
+    )
+    assert two_res["status"] == "ok", two_res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["First x", "Plain x", "After"]
+    assert str(paras[1].getPropertyValue("ListLabelString") or "") == ""
+    assert str(paras[2].getPropertyValue("ListLabelString") or "") == two_after
+
+    page_ctx = writer_services_tool_context(doc, ctx)
+    page_style = text.createTextCursor().getPropertyValue("PageStyleName")
+    page = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style)
+    page.setPropertyValue("HeaderIsOn", True)
+    header = page.getPropertyValue("HeaderText")
+    header.setString("Plain\rNext")
+    header_paras = body_paragraphs(header)
+    for para in header_paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    header_paras[0].setPropertyValue("NumberingStyleName", "")
+    header_next = str(header_paras[1].getPropertyValue("ListLabelString") or "")
+    assert header_next
+    header_res = PageSetHeaderFooterText().execute(
+        page_ctx,
+        style=page_style,
+        region="header",
+        content="<h2>Plain x</h2><h2>Next x</h2>",
+    )
+    assert header_res["status"] == "ok", header_res
+    header = doc.getStyleFamilies().getByName("PageStyles").getByName(page_style).getPropertyValue("HeaderText")
+    header_paras = body_paragraphs(header)
+    assert header_paras[0].getString() == "Plain x"
+    assert header_paras[1].getString() == "Next x"
+    assert str(header_paras[0].getPropertyValue("ListLabelString") or "") == ""
+    assert str(header_paras[1].getPropertyValue("ListLabelString") or "") == header_next
+
+    text.setString("First\rPlain\r")
+    paras = body_paragraphs(text)
+    for para in paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    paras[2].setPropertyValue("NumberingStyleName", "")
+    end_res = ApplyDocumentContent().execute(tctx, target="end", content="<h2>New sec</h2>")
+    assert end_res["status"] == "ok", end_res
+    new_sec = next(p for p in body_paragraphs(text) if p.getString() == "New sec")
+    assert str(new_sec.getPropertyValue("ListLabelString") or "")
+
+    text.setString("")
+    table = insert_named_table(doc, "HeadCell", 1, 1, {"A1": ""})
+    cell = table.getCellByName("A1")
+    cell_text = cell.getText()
+    cell_text.setString("In a cell\rNext cell")
+    cell_paras = body_paragraphs(cell_text)
+    for para in cell_paras:
+        para.setPropertyValue("ParaStyleName", "Heading 2")
+    cell_paras[0].setPropertyValue("NumberingStyleName", "")
+    next_label = str(cell_paras[1].getPropertyValue("ListLabelString") or "")
+    assert next_label
+    cell_res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="<h2>In a cell</h2>", content="<h2>In my cell</h2>"
+    )
+    assert cell_res["status"] == "ok", cell_res
+    cell_paras = body_paragraphs(cell.getText())
+    assert cell_paras[0].getString() == "In my cell"
+    assert str(cell_paras[0].getPropertyValue("ListLabelString") or "") == ""
+    assert str(cell_paras[1].getPropertyValue("ListLabelString") or "") == next_label
+    undo_mgr.undo()
+    cell_paras = body_paragraphs(table.getCellByName("A1").getText())
+    assert cell_paras[0].getString() == "In a cell"
+    assert str(cell_paras[0].getPropertyValue("ListLabelString") or "") == ""

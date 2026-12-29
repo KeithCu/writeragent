@@ -412,6 +412,12 @@ def test_bypass_thread_guard_still_works_via_registry(monkeypatch):
         def validate(self, arguments, *, doc_type=None, caller=None):
             return True, None
 
+        def detects_mutation(self, arguments=None):
+            return False
+
+        def is_async(self):
+            return False
+
         def execute(self, ctx, **kwargs):
             calls.append("execute")
             return {"status": "ok"}

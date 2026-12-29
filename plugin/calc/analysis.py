@@ -37,7 +37,7 @@ from plugin.framework.errors import (
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBaseDummy
 from plugin.framework.uno_context import enum_has_more
-from plugin.calc.address_utils import parse_address, split_sheet_prefix
+from plugin.calc.address_utils import parse_address, split_sheet_prefix_with_names
 from plugin.calc.analysis_egress import insert_analysis_result_into_calc
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.viz_auto_plot import apply_auto_plot_result, run_auto_plot_after_analysis, should_auto_plot
@@ -323,17 +323,18 @@ def run_calc_data_tool(
     return args, result
 
 
-def parse_output_anchor(output_range: str) -> tuple[str | None, int, int]:
+def parse_output_anchor(output_range: str, sheet_names: tuple[str, ...]) -> tuple[str | None, int, int]:
     """Sheet name (if any), column, and row where a generated report should start.
 
-    ``split_sheet_prefix`` keeps quoted names, dots inside quotes, and both
-    ``.`` and ``!``. A last-dot split would hand ``'Q1.Sales'!B2`` to
-    ``parse_address`` still prefixed, and a range (``Sheet1.A1:Sheet1.C10``
-    or ``$A$1:$C$5``) would resolve to the end cell or a token
-    ``parse_address`` rejects. The write starts at the first cell, with
-    ``$`` locks removed.
+    ``split_sheet_prefix_with_names`` keeps quoted names, dots inside quotes,
+    both ``.`` and ``!``, and a document sheet whose name the regex cannot
+    read (``Bob's list.B1``, unquoted ``v1.2.B1``). A last-dot split would
+    hand ``'Q1.Sales'!B2`` to ``parse_address`` still prefixed, and a range
+    (``Sheet1.A1:Sheet1.C10`` or ``$A$1:$C$5``) would resolve to the end
+    cell or a token ``parse_address`` rejects. The write starts at the first
+    cell, with ``$`` locks removed.
     """
-    sheet_name, cell_part = split_sheet_prefix(output_range)
+    sheet_name, cell_part = split_sheet_prefix_with_names(output_range, sheet_names)
     anchor = cell_part.replace("$", "").split(":", 1)[0].strip()
     col, row = parse_address(anchor)
     return sheet_name, col, row
@@ -353,7 +354,8 @@ def write_anchor_result(
         return result
 
     def _write() -> None:
-        sheet, col, row = parse_output_anchor(output_range)
+        names = tuple(ctx.doc.getSheets().getElementNames())
+        sheet, col, row = parse_output_anchor(output_range, names)
         insert_fn(ctx.doc, ctx.ctx, result, sheet_name=sheet, start_col=col, start_row=row)
 
     try:

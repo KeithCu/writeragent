@@ -149,8 +149,20 @@ def test_delegate_unstarted_call_is_error(
 
     import functools
 
+    def _call_target(fn):
+        # Mutating inner tools hop through track_tool_undo, which wraps the partial.
+        while True:
+            wrapped = getattr(fn, "__wrapped__", None)
+            if wrapped is not None:
+                fn = wrapped
+                continue
+            if isinstance(fn, functools.partial):
+                fn = fn.func
+                continue
+            return fn
+
     def _call(fn, *a, **kw):
-        target = fn.func if isinstance(fn, functools.partial) else fn
+        target = _call_target(fn)
         if getattr(getattr(target, "__self__", None), "name", None) == "dummy_structural_tool":
             raise TimeoutError("Main thread busy")
         return fn(*a, **kw)
@@ -240,6 +252,104 @@ def test_delegate_length_truncated_reply_is_incomplete_not_finished(
     assert "finished" not in result
     assert "result" not in result
     assert json.dumps(result).count(partial) == 1
+
+
+def _tool_call_then_fail_client(*tool_names: str) -> MagicMock:
+    """Scripted client: one tool call per name, then the wrap-up request raises."""
+    client = MagicMock()
+    client.config = {"model": "test/local"}
+    remaining = list(tool_names)
+
+    def _request(*_a: Any, **_k: Any) -> dict[str, Any]:
+        if remaining:
+            name = remaining.pop(0)
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": name,
+                        "type": "function",
+                        "function": {"name": name, "arguments": "{}"},
+                    }
+                ],
+                "finish_reason": "tool_calls",
+                "images": None,
+                "usage": {},
+            }
+        raise RuntimeError("HTTP 503 from provider")
+
+    client.request_with_tools.side_effect = _request
+    return client
+
+
+def test_delegate_failed_final_request_after_landed_edit_is_incomplete(
+    writer_gateway: DelegateToSubagent,
+) -> None:
+    """A wrap-up 503 after a landed edit is incomplete and still reports edits and domains."""
+    from plugin.chatbot.smol_agent import WriterAgentSmolModel
+    from plugin.writer.specialized_base import ToolWriterStructuralBase
+
+    class _MutatingStructuralTool(ToolWriterStructuralBase):
+        name = "mutating_structural_tool"
+        description = "A mutating structural tool."
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = True
+
+        def execute(self, ctx, **kw):
+            return {"status": "ok"}
+
+    ctx = _structural_registry(writer_gateway, tool=_MutatingStructuralTool())
+    client = _tool_call_then_fail_client("mutating_structural_tool")
+
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        with patch("plugin.chatbot.smol_agent.create_smol_model", return_value=WriterAgentSmolModel(client, max_tokens=256)), patch("plugin.chatbot.smol_agent.get_config", return_value=1):
+            result = writer_gateway.execute(ctx, domain="structural", task="Edit heading")
+
+    assert result["status"] == "incomplete"
+    assert result["code"] == "SPECIALIZED_WORKFLOW_INCOMPLETE"
+    assert result["edits"] == {"mutating_structural_tool": 1}
+    assert result["domains"] == ["structural"]
+    assert "HTTP 503 from provider" in result["message"]
+
+
+def test_delegate_failed_final_request_keeps_unrecovered_tool_errors(
+    writer_gateway: DelegateToSubagent,
+) -> None:
+    """A wrap-up 503 after a landed edit and a failed edit still reports tool_errors."""
+    from plugin.chatbot.smol_agent import WriterAgentSmolModel
+    from plugin.writer.specialized_base import ToolWriterStructuralBase
+
+    class _OkEdit(ToolWriterStructuralBase):
+        name = "edit_ok"
+        description = "A mutating structural tool."
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = True
+
+        def execute(self, ctx, **kw):
+            return {"status": "ok"}
+
+    class _BadEdit(ToolWriterStructuralBase):
+        name = "edit_bad"
+        description = "A mutating structural tool that fails."
+        parameters = {"type": "object", "properties": {}}
+        is_mutation = True
+
+        def execute(self, ctx, **kw):
+            return {"status": "error", "message": "Heading 'Terms' not found"}
+
+    ctx = _structural_registry(writer_gateway, tool=_OkEdit())
+    ctx.services["tools"].register(_BadEdit())
+    client = _tool_call_then_fail_client("edit_ok", "edit_bad")
+
+    with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+        with patch("plugin.chatbot.smol_agent.create_smol_model", return_value=WriterAgentSmolModel(client, max_tokens=256)), patch("plugin.chatbot.smol_agent.get_config", return_value=2):
+            result = writer_gateway.execute(ctx, domain="structural", task="Edit headings")
+
+    assert result["status"] == "error"
+    assert result["code"] == "SPECIALIZED_TOOL_ERROR"
+    assert result["edits"] == {"edit_ok": 1}
+    assert result["tool_errors"] == [{"tool": "edit_bad", "message": "Heading 'Terms' not found"}]
+    assert "Heading 'Terms' not found" in result["message"]
 
 
 def test_delegate_plain_text_answer_appears_once(

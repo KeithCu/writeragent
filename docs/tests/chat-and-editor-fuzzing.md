@@ -9,7 +9,9 @@ As in [compute fuzzing](compute-fuzzing.md), the bugs are in the *when*: Stop th
 | [Main thread queue](../../tests/framework/test_main_thread_orders.py) | Workers put work onto LibreOffice's main thread while sends are stopped, time out or end |
 | [Chat](../../tests/chatbot/test_chat_orders.py) | One or two documents chat; the person sends, stops, clears and answers approval cards, and other programs use the tools |
 | [Chat modes](../../tests/chatbot/test_chat_mode_orders.py) | Web Research, Edit Selection, messages from other documents, voice, pictures, `/compact`, and closing in the middle of it all |
-| [Compaction](../../tests/chatbot/test_compaction_orders.py) | Automatic compaction and `/compact`, with Stop or Clear while a summary is being written |
+| [Voice](../../tests/chatbot/test_chat_mode_orders.py) ([`test_voice_orders.py`](../../tests/chatbot/test_voice_orders.py) holds the planted faults) | Record by click, by holding or hands-free, in between typing, sending, Stop and Clear, while replies are read aloud |
+| [Compaction](../../tests/chatbot/test_compaction_orders.py) | Long chats that get summarized, on their own or with `/compact`, while the person stops, clears or uses a second document |
+| [Chat failures](../../tests/chatbot/test_chat_failure_orders.py) | The same chats while saving the history, a tool, a tool call or the model goes wrong |
 | [Script editor](../../tests/scripting/test_editor_orders.py) | The person types, saves, runs, switches, creates, deletes, closes and opens something else |
 
 ## How it works
@@ -20,9 +22,11 @@ As in [compute fuzzing](compute-fuzzing.md), the bugs are in the *when*: Stop th
 |---|---|---|
 | Queue | `queue_executor.py` and `send_cancellation.py` | LibreOffice's callback service, the workers |
 | Chat | the sidebar's Send, Stop and Clear code, the tool loop, streaming, the queue, the approval step | the model, the document, three tools, the buttons and text boxes, settings, the recorder |
+| Voice | the recorder's state, the hold and hands-free gestures, the sentence queue of the speech | the recorder's process, transcription, the programs that make and play speech |
+| Compaction | the code that cuts, summarizes and sends again | the model, which writes a summary by copying the names it finds |
 | Script editor | LibreOffice's side, the Python of the window process, the page's JavaScript (in node), the script store | the pipes, the window itself, the text box in it, settings, running a script |
 
-Both use the scheduler of the compute fuzzer, so every lock, wait and sleep is a place where another thread can go on, and time is pretend. A share of the orders also switches threads in the middle of ordinary code, or lets a time limit run out early.
+All of them use the scheduler of the compute fuzzer, so every lock, wait and sleep is a place where another thread can go on, and time is pretend. A share of the orders also switches threads in the middle of ordinary code, or lets a time limit run out early.
 
 **LibreOffice's event loop** is one thread that takes clicks and callbacks, one at a time, in a chosen order. A dialog or a long tool starts a loop inside the loop, as in LibreOffice. That's where many bugs come from: a click is handled in the middle of something else.
 
@@ -35,6 +39,9 @@ Both use the scheduler of the compute fuzzer, so every lock, wait and sleep is a
 - **It ends.** Each answer, save and run is over within a set time, the buttons read right, and nothing is left behind: no thread, queue item, session, lock or "Saving...".
 - **The chat's text** is what the model sent, once and in order, on the screen and in the history. The history is one that a model accepts.
 - **Stop means stop**, and only for the chat where it was clicked.
+- **Every spoken word** ends up in one place, a question or the Ask box, and the microphone is on only when the sidebar says so.
+- **Speech ends** with Stop, Clear, Send, Record and closing.
+- **A summary loses nothing.** Each name from the chat is still in the request, as itself or in the summary, and nothing from before Clear is.
 - **A script** is only stored under the name the window showed with that text.
 - **Typed text** only goes away when it's stored somewhere, or when the person said so.
 - **The window and LibreOffice agree** on what is open and whether it has unsaved edits.
@@ -50,14 +57,18 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 | One failure from it again | `make chat-fuzz REPLAY=build/chat-fuzz/…` |
 | One chat part with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_chat_orders.py` |
 | One seed of a chat part | `WRITERAGENT_CHAT_SEED=17 python -m pytest …` |
+| Compaction with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 tests/chatbot/test_compaction_orders.py` |
+| One compaction seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest tests/chatbot/test_compaction_orders.py` |
+| Voice orders with more seeds | `WRITERAGENT_CHAT_ORDERS=5000 python -m pytest --timeout=0 -k voice tests/chatbot/test_chat_mode_orders.py` ([`voice_sim.py`](../../tests/harness/voice_sim.py) runs the recording scenarios) |
+| One voice seed | `WRITERAGENT_CHAT_SEED=17 python -m pytest -k voice tests/chatbot/test_chat_mode_orders.py` |
 | The editor with more seeds | `WRITERAGENT_EDITOR_ORDERS=200 python -m pytest --timeout=0 tests/scripting/test_editor_orders.py` |
 | One editor seed | `WRITERAGENT_EDITOR_SEED=17 python -m pytest …` |
 
 Use `.venv/bin/python`.
 
-The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more.
+The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
 
-`make chat-fuzz` takes turns between the main-thread, chat, chat-mode and compaction orders. Failures are saved under `build/chat-fuzz/`. The editor orders are a separate pytest run.
+`make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. For the scheduler-based scenarios, one order in four runs with line switching and one in ten also uses `early_jump=0.03`; `sub_agent`, `mcp_server`, and `mcp_client` do not use the thread scheduler and ignore those two options. Failures are saved under `build/chat-fuzz/`. The MCP orders use real sockets, so a replay may need several tries, and one pass does not prove a fix. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. The editor orders are a separate pytest run.
 
 Pull requests run a short share of each part. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make chat-fuzz MINUTES=15` with new seeds.
 
@@ -69,6 +80,8 @@ On December 27, 2026, with a throwaway version of these tests and trial fixes fo
 |---|---|
 | The queue alone | about 11,000 orders |
 | Chat, all modes | more than 23,000 orders |
+| Voice | about 12,000 orders |
+| Compaction | about 5,000 orders with more than 40,000 requests |
 | Script editor | about 8,500 orders, nearly two thirds with a busy LibreOffice |
 
 The queue and the chat ended without a failure. In the editor 39 orders still failed. Not all were traced. Those that were turned out to be false alarms or things listed under "Known limits".
@@ -80,19 +93,18 @@ What it found shows what it's good for:
 - **An edit that came back undone.** After Run, switching to another script and back showed the text from before the edit.
 - **Lost typing.** Opening another cell while LibreOffice was busy replaced unsaved text without a question.
 - **The wrong name in a question.** "Save changes?" named the script that was opened first, not the one with the changes.
+- **A recording that blocked the sidebar.** Clear, right after the end of a recording, left the chat busy for good.
 
 Many failures were false alarms: the check was too strict, or the pretend person did what nobody could. Each one took a trace to find out, so it pays to print what the person did, what the page called and what was stored, with the time.
 
 ## What isn't covered
 
-- **A real model connection.** The client's network code, retries and time limits are replaced. [`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) runs the real `LlmClient` against a local socket server, with cuts, resets and Stop.
+- **The two ends of the chat.** [Model stream and sidebar fuzzing](stream-and-sidebar-fuzzing.md) covers the real model connection and the real sidebar.
 - **A real document.** Edits are noted, not made. [Document fuzzing](document-fuzzing.md) does the opposite.
-- **The real sidebar and window.** Buttons, text boxes, pywebview and the text editor in it are pretend. The [mock sidebar tests](mock-llm-sidebar.md) use the real sidebar, with fixed steps, and [`make sidebar-fuzz`](mock-llm-sidebar.md#5-real-mouse-random-click-fuzzer-make-sidebar-fuzz) clicks through it at random (Linux only, not in CI). The script window has no such run.
+- **The real script window.** pywebview and the text editor in it are pretend. The script window has no such run.
 - **The init script and LaTeX windows.** They share the code of the cell window, but no order opens them.
 
 ### Known limits
-
-When a cell with unsaved edits is opened again and the person answers Save, the new code is stored but the window shows the old code as saved.
 
 These take a lot of bad luck, so they were left alone:
 
@@ -100,11 +112,14 @@ These take a lot of bad luck, so they were left alone:
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
-- A Delete that is still on its way while the name changes, or a Save As is answered, can mark the wrong text as saved.
 - The question about unsaved changes can name a script the window no longer shows.
 - After a refused Save of a built-in helper, that question can name the earlier script.
 
-The full list is in the comment in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py).
+In the chat:
+
+- With two documents, a reply that is read aloud in one is heard by the open microphone of the other.
+- Stop while a refused recording is being transcribed drops the words.
+- A question or tool result that is larger than the model's window fails when it is sent. The next question shortens it and goes on, unless compaction is off or the size of the window is unknown; then the error stays until Clear.
 
 ## Ideas for later
 
@@ -115,6 +130,8 @@ The full list is in the comment in [`test_editor_orders.py`](../../tests/scripti
 - `[eng M few]` Chat and editor in one run on one queue: the chat edits a document while a script runs on it.
 - `[eng M few]` Run other background work the same way, for example the grammar checker's.
 - `[eng S few]` Let the editor's runner cut a failure down to the steps that matter. Traces of 14 to 25 steps take a while to read.
+- `[eng S few]` Compaction and voice in one order. Each runs with the other one off.
+- `[eng S few]` Leave notices like "[No text from model]" out of what is read aloud.
 
 ## Extending it
 

@@ -30,7 +30,7 @@ import unohelper
 if TYPE_CHECKING:
     from com.sun.star.util import URL as UnoURL
 
-from plugin.framework.logging import init_logging, log_exception
+from plugin.framework.logging import init_logging
 from plugin.framework.constants import EXTENSION_ID_LIBREPY
 from plugin.framework.url_utils import dispatch_command_from_url
 
@@ -50,6 +50,7 @@ from plugin.framework.main_shared import (
     open_dialog_safely,
     register_action_handler,
     report_action_failure,
+    run_guarded_ui_command,
 )
 from plugin.menu_handlers import register_common_handlers
 
@@ -106,7 +107,7 @@ def _run_startup(ctx: Any) -> None:
     _bootstrap_and_schedule_update(ctx)
 
 
-def _dispatch_command(command: str, ctx: Any | None = None) -> None:
+def _dispatch_command(command: str, ctx: Any) -> None:
     bootstrap(ctx)
     handler = get_action_handler(command)
     if handler:
@@ -126,32 +127,30 @@ class MainBootstrapJob(BaseMainBootstrapJob):
         _bootstrap_and_schedule_update(ctx)
 
     def trigger(self, Event: str) -> None:
-        _run_startup(self.ctx)
-        if Event and "." in Event:
-            _dispatch_command(Event.removeprefix("plugin."), self.ctx)
+        def _run() -> None:
+            _run_startup(self.ctx)
+            if Event and "." in Event:
+                _dispatch_command(Event.removeprefix("plugin."), self.ctx)
+
+        run_guarded_ui_command(self.ctx, DispatchHandler.PRODUCT_TITLE, _run)
 
 
 class DispatchHandler(ExtensionProtocolHandler):
     EXTENSION_ID: ClassVar[str] = EXTENSION_ID
     IMPL_NAME: ClassVar[str] = f"{EXTENSION_ID}.DispatchHandler"
+    PRODUCT_TITLE: ClassVar[str] = "LibrePy"
 
-    def dispatch(self, URL: UnoURL, Arguments: Any) -> None:
+    def _run_dispatch(self, URL: UnoURL) -> None:
+        """Bootstrap LibrePy if needed, then run one menu command."""
         command = dispatch_command_from_url(URL)
-        try:
-            init_logging(self.ctx)
-            log.debug(
-                "LibrePy dispatch: command=%r complete=%r path=%r",
-                command,
-                URL.Complete,
-                URL.Path,
-            )
-            _dispatch_command(command, self.ctx)
-        except Exception as e:
-            log_exception(e, context="LibrePy dispatch")
-            try:
-                report_action_failure(command, e)
-            except Exception:
-                log.exception("LibrePy dispatch error report failed")
+        init_logging(self.ctx)
+        log.debug(
+            "LibrePy dispatch: command=%r complete=%r path=%r",
+            command,
+            URL.Complete,
+            URL.Path,
+        )
+        _dispatch_command(command, self.ctx)
 
 
 g_ImplementationHelper = unohelper.ImplementationHelper()

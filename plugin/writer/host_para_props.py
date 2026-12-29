@@ -6,19 +6,21 @@
 """Snapshot and restore of the direct paragraph properties a block write replaces.
 
 ``range_host_paragraphs`` / ``host_paragraphs_from_elements`` record each old
-paragraph's style and direct paragraph properties (``HostPara``) before the
-write clears it. ``restore_host_para_props`` gives them back to the imported
+paragraph's style, direct paragraph properties, and text (``HostPara``) before the
+write clears it, including a direct empty ``NumberingStyleName`` (numbering
+turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
-direct break or page style on paragraph 2 or later. The direct paragraph
-property tables and the shared-item reset helper here are also used by the
-StarWriter import engine in ``html_import``. This module does not import
-``html_import``. LibrePy ships it because ``html_import`` and
-``html_block_replace`` import it.
+direct break or page style on paragraph 2 or later, using the same paragraph
+pairing as restore. The direct paragraph property tables and the shared-item
+reset helper here are also used by the StarWriter import engine in
+``html_import``. This module does not import ``html_import``. LibrePy ships
+it because ``html_import`` and ``html_block_replace`` import it.
 """
 
 from __future__ import annotations
 
+import difflib
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from plugin.doc.compound_undo import ControllerLock
@@ -185,10 +187,16 @@ def reset_para_props_preserving_siblings(
 
 
 class HostPara(NamedTuple):
-    """Paragraph style and direct paragraph properties of one paragraph a block write replaces."""
+    """Paragraph style, direct paragraph properties, and text of one paragraph a block write replaces.
+
+    ``props`` also holds ``NumberingStyleName`` ``""`` when that paragraph had numbering
+    turned off directly. A direct list is not saved: putting it back would overwrite
+    numbering the new content asked for.
+    """
 
     style: str
     props: dict[str, Any]
+    text: str = ""
 
 
 def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
@@ -201,7 +209,12 @@ def hosts_have_props(hosts: Sequence[HostPara | None]) -> bool:
 
 
 def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | None, ...]:
-    """Style and direct paragraph properties for each element in *elements*; None for a table."""
+    """Style, direct paragraph properties, and text for each element in *elements*; None for a table.
+
+    A paragraph whose ``NumberingStyleName`` is direct and empty also saves that empty
+    name, so a later restore can keep numbering off. ``NumberingStyleName`` is not in
+    ``HOST_PARA_PROPERTIES``: saving a direct list there would put it back over new text.
+    """
     hosts: list[HostPara | None] = []
     names: tuple[str, ...] = ()
     for el in elements:
@@ -210,12 +223,21 @@ def host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[HostPara | N
             continue
         if not names:
             names = supported_para_names(el, HOST_PARA_PROPERTIES)
-        hosts.append(HostPara(el.getPropertyValue("ParaStyleName"), direct_para_values(el, names)))
+        props = direct_para_values(el, names)
+        # Word numId 0 and a heading whose number was turned off store a direct empty name.
+        if (
+            el.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE"
+            and not el.getPropertyValue("NumberingStyleName")
+        ):
+            props["NumberingStyleName"] = ""
+        hosts.append(
+            HostPara(el.getPropertyValue("ParaStyleName"), props, el.getString())
+        )
     return tuple(hosts)
 
 
 def range_host_paragraphs(rng: Any) -> tuple[HostPara | None, ...]:
-    """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
+    """Style, direct paragraph properties, and text of each element *rng* covers, in order; None for a table.
 
     Enumerates through ``enumerable_range`` so a range inside a table cell yields the cell's
     paragraphs rather than the outer table.
@@ -249,13 +271,21 @@ def restore_host_para_props(
     takes ``hosts[0]`` and every later element is unmapped: no old paragraph's properties
     come back to it, and any *stamped* values it did not ask for are cleared so it shows its
     paragraph style's own values. When *first_host_kept* is false (such as ``full_document``
-    or header/footer rewrites, which clear the region first), a count mismatch changes
-    nothing.
+    or header/footer rewrites, which clear the region first) and the counts differ, old and
+    new paragraphs are paired by text so a surviving line keeps its direct layout. Exact
+    text matches first; a changed block then matches without digits so a page-number field
+    can still pair. Pairing runs only when at least one line matched that way; with no
+    surviving line the write is new text and every imported element stays unmapped. Blank
+    paragraphs pair only between those matched lines. When the old first paragraph moves
+    off the first slot, it keeps layout such as tab stops and margins and leaves its break
+    and page style on the new first paragraph. A new line with no old partner stays unmapped.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
     A name set by that block's ``data-lo-para``, non-break inline ``style="..."``, or own
-    alignment wins. A centered formula-only paragraph keeps its ``ParaAdjust``, like a
+    alignment wins. A list the content asks for (``in_list`` or ``data-lo-list*``) keeps
+    its own ``NumberingStyleName``, so numbering-off from the old paragraph does not
+    overwrite it. A centered formula-only paragraph keeps its ``ParaAdjust``, like a
     ``data-lo-para`` name. A direct value already on the new
     paragraph is kept when it differs from the old paragraph's value, from *stamped*, and from
     the paragraph style's value. *stamped* holds the import target's direct
@@ -275,14 +305,7 @@ def restore_host_para_props(
     Its top and bottom margins do count, because ``apply_block_lo_styles`` writes them itself.
     """
     elems = list(new_elems)
-    if len(elems) == len(hosts):
-        pairs: list[tuple[Any, HostPara | None]] = list(zip(elems, hosts))
-    elif first_host_kept:
-        # No paragraph style is named "", so an unmapped element only loses the stamp.
-        unmapped = HostPara("", {})
-        pairs = [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-    else:
-        return
+    pairs = _host_pairs(elems, hosts, first_host_kept=first_host_kept)
     block_records = html_import_styles.extract_block_lo_styles(content).records
     # Read before the block below turns recording off.
     recording = record_changes.is_recording_changes(model)
@@ -314,6 +337,10 @@ def restore_host_para_props(
             if rec is not None:
                 # Without this a named margin that equals the style's value looks dropped.
                 explicit_uno |= rec.margin_props()
+                # A list the content asks for owns NumberingStyleName; restoring numbering-off
+                # would strip that list from the imported paragraph.
+                if rec.in_list or rec.has_list_attrs():
+                    explicit_uno.add("NumberingStyleName")
             # place_formulas centers a display formula's paragraph before this restore runs.
             # Treat that centering as content so it is neither reset as a stamp nor overwritten
             # by the host's ParaAdjust.
@@ -363,6 +390,130 @@ def restore_host_para_props(
             set_para_props(para, writes)
 
 
+def _match_para_text(text: str) -> str:
+    """Digit-free text used to pair a changed block when counts differ.
+
+    Digits are dropped so a page-number field that reads as ``1`` on the snapshot
+    still matches the same line when the imported field reads as ``0`` or empty.
+    A line that is only a page number keeps a ``#`` key so it can still pair.
+    """
+    compact = " ".join("".join(ch for ch in text if not ch.isdigit()).split())
+    if compact:
+        return compact
+    if any(ch.isdigit() for ch in text):
+        return "#"
+    return ""
+
+
+def _host_pairs(
+    elems: Sequence[Any],
+    hosts: Sequence[HostPara | None],
+    *,
+    first_host_kept: bool,
+) -> list[tuple[Any, HostPara | None]]:
+    """Pair each imported element with the host whose properties restore should apply.
+
+    Equal counts pair by position. When the counts differ and *first_host_kept* is
+    true, only element 0 takes ``hosts[0]`` and later elements stay unmapped. When
+    *first_host_kept* is false, surviving lines pair by text.
+    """
+    if len(elems) == len(hosts):
+        return list(zip(elems, hosts))
+    if first_host_kept:
+        # No paragraph style is named "", so an unmapped element only loses the stamp.
+        unmapped = HostPara("", {})
+        return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
+    return _pair_hosts_when_count_differs(elems, hosts)
+
+
+def _pair_hosts_when_count_differs(
+    elems: Sequence[Any],
+    hosts: Sequence[HostPara | None],
+) -> list[tuple[Any, HostPara | None]]:
+    """Pair imported elements with old hosts by paragraph text when the counts differ.
+
+    Only non-empty paragraphs go into ``difflib``, so a run of blanks cannot outrank
+    real lines and pairing stays cheap on documents with many empty paragraphs.
+    Exact text matches first; the digit-free key runs only inside a ``replace`` block
+    so lines that differ only by number keep their own layout. A same-length
+    ``replace`` on that second pass still pairs a line whose wording changed, but
+    only after at least one line matched exactly or without digits. With no
+    surviving line the write is new text, not an edit, so every element stays
+    unmapped. Empty paragraphs pair only in the gaps between those matched lines.
+    An inserted line stays unmapped.
+    """
+    old = [(i, host.text) for i, host in enumerate(hosts) if host is not None and host.text]
+    new_paras = [
+        (i, el.getString())
+        for i, el in enumerate(elems)
+        if supports_service(el, "com.sun.star.text.Paragraph")
+    ]
+    new = [(i, text) for i, text in new_paras if text]
+    anchors: list[tuple[int, int]] = []
+    matched = False
+
+    def match(
+        old_block: list[tuple[int, str]],
+        new_block: list[tuple[int, str]],
+        key: Callable[[str], str],
+        last: bool,
+    ) -> None:
+        nonlocal matched
+        ops = difflib.SequenceMatcher(
+            None,
+            [key(text) for _idx, text in old_block],
+            [key(text) for _idx, text in new_block],
+            autojunk=False,
+        ).get_opcodes()
+        for op, a1, a2, b1, b2 in ops:
+            matched = matched or op == "equal"
+            if op == "equal" or (last and op == "replace" and a2 - a1 == b2 - b1):
+                anchors.extend((old_block[a1 + k][0], new_block[b1 + k][0]) for k in range(a2 - a1))
+            elif op == "replace" and not last:
+                match(old_block[a1:a2], new_block[b1:b2], _match_para_text, True)
+
+    match(old, new, lambda text: text, False)
+    # With no surviving line this is a new text, not an edit.
+    if not matched:
+        return [(el, None) for el in elems]
+
+    pairs: list[tuple[Any, HostPara | None]] = [(el, None) for el in elems]
+    for old_idx, new_idx in anchors:
+        pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    # Empty paragraphs share one text, so pair them only between lines that already matched.
+    bounds = [(-1, -1), *anchors, (len(hosts), len(elems))]
+    for (old_lo, new_lo), (old_hi, new_hi) in zip(bounds, bounds[1:]):
+        old_empty = [
+            idx
+            for idx in range(old_lo + 1, old_hi)
+            if (host := hosts[idx]) is not None and not host.text
+        ]
+        new_empty = [
+            idx
+            for idx, text in new_paras
+            if new_lo < idx < new_hi and not text
+        ]
+        for old_idx, new_idx in zip(old_empty, new_empty):
+            pairs[new_idx] = (elems[new_idx], hosts[old_idx])
+    # The first new paragraph keeps the old first paragraph's break and page style.
+    first = hosts[0] if hosts else None
+    if first is not None:
+        for new_idx, (elem, host) in enumerate(pairs):
+            if new_idx > 0 and host is first:
+                pairs[new_idx] = (
+                    elem,
+                    first._replace(
+                        props={
+                            name: value
+                            for name, value in first.props.items()
+                            if name not in BREAK_CHECK_PROPS
+                        }
+                    ),
+                )
+                break
+    return pairs
+
+
 def _style_values(model: Any, style_name: str, names: tuple[str, ...]) -> dict[str, Any]:
     """The values paragraph style *style_name* gives for *names*."""
     style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(style_name)
@@ -395,6 +546,7 @@ def raise_if_direct_breaks_lost(
     hosts: Sequence[HostPara | None],
     new_elems: Sequence[Any] | Callable[[], Sequence[Any]],
     *,
+    first_host_kept: bool,
     partial_last: bool = False,
     code: str = "OBJECT_IN_REPLACE_RANGE",
     full_document: bool = False,
@@ -402,11 +554,13 @@ def raise_if_direct_breaks_lost(
     """Raise inside the write's undo group when an untracked replace drops a direct break or page style on paragraph 2+.
 
     *hosts* is the pre-clear element snapshot; index 0 keeps its host paragraph's break and
-    page style, so indices ``1..len(hosts)-1`` are checked against *new_elems*. When
-    *partial_last* is true, the last replaced paragraph's surviving tail is rejoined onto
-    ``new_elems[-1]`` whenever at least two elements remain, so ``hosts[-1]`` maps to
-    ``new_elems[-1]`` even when the total element count changed. Callers run this inside the
-    write's undo group so raising rolls the edit back cleanly.
+    page style, so indices ``1..len(hosts)-1`` are checked against *new_elems*. Pairing is
+    the same as ``restore_host_para_props``: equal counts by position, *first_host_kept*
+    leaving later hosts unmapped when the counts differ, and a full-region rewrite pairing
+    surviving lines by text. When *partial_last* is true and the counts differ, the last
+    replaced paragraph's surviving tail is rejoined onto ``new_elems[-1]`` whenever at
+    least two elements remain, so ``hosts[-1]`` maps to ``new_elems[-1]``. Callers run this
+    inside the write's undo group so raising rolls the edit back cleanly.
     """
     expected = [
         (idx, brks)
@@ -416,16 +570,17 @@ def raise_if_direct_breaks_lost(
     if not expected:
         return
     elems = list(new_elems) if isinstance(new_elems, Sequence) else list(new_elems())
-    same_count = len(elems) == len(hosts)
+    if partial_last and len(elems) != len(hosts):
+        pairs = [(elems[-1], hosts[-1])] if len(elems) >= 2 else []
+    else:
+        pairs = _host_pairs(elems, hosts, first_host_kept=first_host_kept)
+    # Keyed by identity because equal hosts are common. A first host that moved off slot 0
+    # is paired as a copy without its break, so it is not found here; index 0 is never checked.
+    paired = {id(host): elem for elem, host in pairs}
     lost_labels: list[str] = []
     dropped_break = False
     for idx, wanted in expected:
-        if same_count:
-            target = elems[idx]
-        elif partial_last and idx == len(hosts) - 1 and len(elems) >= 2:
-            target = elems[-1]
-        else:
-            target = None
+        target = paired.get(id(hosts[idx]))
         if target is not None and supports_service(target, "com.sun.star.text.Paragraph"):
             actual = set(_direct_para_breaks(direct_para_values(target, BREAK_CHECK_PROPS)))
         else:

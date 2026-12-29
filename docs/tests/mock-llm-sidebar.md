@@ -2,6 +2,10 @@
 
 This document is the comprehensive reference for **automated** Rich Text Control Sidebar tests against the local mock LLM server (`make test-mock-sidebar`): server configuration, trigger phrases, harness hooks, and CI packets B–G, P, and K.
 
+Random clicks on the real sidebar, and broken model streams, are in [model stream and sidebar fuzzing](stream-and-sidebar-fuzzing.md).
+
+Random orders of failures (killed processes, dropped connections, broken speech engines) are in [process and network failure fuzzing](failure-fuzzing.md).
+
 Visual rendering, scroll pin, theme, resize, and “watch the sidebar” cases are **not** part of this harness. Use the product with `make mock-llm` if you care about those.
 
 ---

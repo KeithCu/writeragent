@@ -22,7 +22,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 
-from plugin.contrib.smolagents.agents import ToolCallingAgent
+from plugin.contrib.smolagents.agents import FAILED_FINAL_REQUEST_PREFIX, ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
 from plugin.contrib.smolagents.models import ChatMessage, Model, TokenUsage, remove_content_after_stop_sequences
 from plugin.contrib.smolagents.monitoring import AgentLogger, LogLevel
@@ -46,7 +46,8 @@ from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import is_cancelled
-from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
+from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call, tracks_tool_undo
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.specialized_catalog import InnerToolCall
 
 
@@ -187,7 +188,10 @@ class SmolToolAdapter(SmolTool):
                 _spec_log.debug("SmolToolAdapter executing sync tool '%s' on main thread", self.name)
                 # functools.partial keeps tool kwargs out of main.call's timeout/bound_scope
                 # parameters; execute_args / positional-only ctx on ToolBase.execute_safe avoid ctx collisions.
-                result = main.call(functools.partial(runner, *call_args, **call_kw))
+                call = functools.partial(runner, *call_args, **call_kw)
+                if tracks_tool_undo(tool, ctx, self.name, kwargs):
+                    call = track_tool_undo(ctx.doc)(call)
+                result = main.call(call)
             # Like ToolRegistry.execute: say which arguments were dropped instead of ignoring them silently.
             if prepared.ignored and isinstance(result, dict):
                 result.setdefault("ignored_parameters", prepared.ignored)
@@ -205,7 +209,8 @@ class InnerCallRecorder(SmolToolAdapter):
     ``forward`` means the tool did not run (except at interpreter shutdown); it is logged
     as a failed call and re-raised, which ends the model's current turn.
     ``WriterAgentToolCallingAgent`` also calls ``record_not_run`` for a cut-off
-    call and for calls it skips after a turn has already failed.
+    call, for leftover JSON arguments that are refused before the tool runs,
+    and for calls it skips after a turn has already failed.
     """
 
     _calls: list[InnerToolCall]
@@ -311,6 +316,18 @@ class WriterAgentSmolModel(Model):
         return ChatMessage.from_dict({"role": "assistant", "content": content, "tool_calls": result.get("tool_calls") or None, "finish_reason": result.get("finish_reason")}, raw=result, token_usage=token_usage)
 
 
+def unwrap_failed_final_request(res: Any) -> Any:
+    """Return the wrap-up failure text when *res* is that error, else *res* unchanged.
+
+    Document delegations, the Python-domain loop, and ``research_delegate_read``
+    grade a plain-text return as an unfinished run, so landed edits, tool errors,
+    and peer notes stay on the payload. Other callers keep the error dict.
+    """
+    if isinstance(res, dict) and res.get("code") == "FINAL_REQUEST_FAILED":
+        return res["message"]
+    return res
+
+
 class SmolAgentExecutor:
     """Executes a smolagent and streams its progress to the document chat UI."""
 
@@ -387,6 +404,12 @@ class SmolAgentExecutor:
 
                 self._abort_if_stopped(agent)
 
+            # At the step limit, provide_final_answer turns a failed last request
+            # into answer text. Returning that text would show a provider error as
+            # the reply, and web research would cache it as a successful result.
+            # final_ans is a dict after an accepted finish call, so keep the str check.
+            if isinstance(final_ans, str) and final_ans.startswith(FAILED_FINAL_REQUEST_PREFIX):
+                raise ToolExecutionError(final_ans, code="FINAL_REQUEST_FAILED")
             return final_ans
         finally:
             close_fn = getattr(stream_iter, "close", None)
@@ -459,6 +482,15 @@ def call_tool_unvalidated(
 ) -> Any:
     """Substitute state variables and invoke *tool* without schema validation."""
     resolved_args = agent._substitute_state_variables(arguments)
+    # parse_json_if_needed leaves cut-off JSON as a string when finish_reason is
+    # tool_calls or stop, and passing that string on would write it into the document.
+    # Leading whitespace is ignored so a newline or space before the brace still refuses.
+    if isinstance(resolved_args, str) and resolved_args.lstrip().startswith(("{", "[")):
+        agent.on_call_not_run(ToolCall(tool_name, resolved_args, ""), "its arguments aren't valid JSON")
+        raise AgentToolExecutionError(
+            f"Tool '{tool_name}' did not run because its arguments aren't valid JSON.",
+            agent.logger,
+        )
     try:
         if isinstance(resolved_args, dict):
             return tool(**resolved_args, sanitize_inputs_outputs=True)

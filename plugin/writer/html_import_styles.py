@@ -250,6 +250,8 @@ class BlockRecord:
     in_list: bool = False
     # 1-based position of the outermost <ol>/<ul> holding this block; 0 outside a list.
     list_no: int = 0
+    # Count of open <ol>/<ul> wrappers around this block; 0 outside a list.
+    list_depth: int = 0
     filled: bool = False
     # A tag that names no paragraph style of its own, as <h1> or <pre> does.
     plain: bool = False
@@ -309,6 +311,7 @@ class BlockRecord:
         if other.in_list:
             self.in_list = True
             self.list_no = other.list_no
+            self.list_depth = other.list_depth
         self.plain = self.plain and other.plain
         if other.inline_para_props:
             self.inline_para_props = self.inline_para_props | other.inline_para_props
@@ -721,6 +724,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             list_unnumbered=self._list_unnumbered_of(attrs),
             in_list=in_list,
             list_no=self._list_count if in_list else 0,
+            list_depth=self._list_depth,
             plain=tag in ("p", "li", "div", _TEXT_SLOT),
             inline_para_props=frozenset() if self.loose_content else self._inline_para_props_of(tag, attrs),
             margins={} if self.loose_content or tag == "hr" else inline_vertical_margins(dict(attrs).get("style") or ""),
@@ -1399,19 +1403,19 @@ class FirstBlockLayout(NamedTuple):
 
 
 def first_block_layout(
-    content: str, style: str, list_tag: str | None, list_items: int
+    content: str, style: str, list_tag: str | None, all_list_items: bool
 ) -> FirstBlockLayout:
     """Decide whether *content*'s first block keeps a paragraph's layout and rejoins a same-kind list.
 
     Inspects the first block tag found by ``BLOCK_MARKUP_RE.search`` (so a wrapper
     like ``<div><p>...</p></div>`` or prose before a heading is classed by that first
     tag). ``keep_layout`` is True for text or ``<p>`` without ``data-lo-style``, a list
-    of the same kind with 1 or *list_items* items when it is the only list in *content*,
-    or a block naming *style* itself (its ``data-lo-style`` token, or ``<h2>`` for
-    ``Heading 2``) unless *content* starts with a same-kind list followed by another list
-    (which resets layout so Track Changes does not carry the first list's ``ListId`` onto
-    the later list). ``rejoin_list`` is True when ``keep_layout`` is True and the first
-    block is that same-kind only list.
+    of the same kind when it is the only list in *content* and either *all_list_items*
+    is True or the list has a single ``<li>``, or a block naming *style* itself (its
+    ``data-lo-style`` token, or ``<h2>`` for ``Heading 2``) unless *content* starts with
+    a same-kind list followed by another list (which resets layout so Track Changes
+    does not carry the first list's ``ListId`` onto the later list). ``rejoin_list`` is
+    True when ``keep_layout`` is True and the first block is that same-kind only list.
     """
     match = BLOCK_MARKUP_RE.search(content)
     tag = match.group()[1:].lower() if match else "p"
@@ -1420,7 +1424,7 @@ def first_block_layout(
     starts_same_list = list_tag is not None and tag == list_tag
     if starts_same_list and not all(r.list_no <= 1 for r in records):
         return FirstBlockLayout(False, False, extracted)
-    if starts_same_list and len(_LIST_ITEM_RE.findall(content)) in (1, list_items):
+    if starts_same_list and (all_list_items or len(_LIST_ITEM_RE.findall(content)) == 1):
         tag = "p"
     token = records[0].style if records else None
     if token is None and re.fullmatch("h[1-6]", tag):

@@ -921,6 +921,14 @@ class ToolCallingMixin:
                 is_web_research_call(pending_tool_call_fields(tc)[0], args)
                 for tc, args in zip(calls, parsed_tool_args)
             ]
+            session = session_for_turn(self._panel)
+            used_ids: frozenset[str] = frozenset()
+            if session is not None:
+                used_ids = frozenset(
+                    row["tool_call_id"]
+                    for row in session.messages
+                    if row.get("role") == "tool" and row.get("tool_call_id")
+                )
             return ToolLoopEvent(
                 kind=EventKind.STREAM_DONE,
                 data={
@@ -928,6 +936,7 @@ class ToolCallingMixin:
                     "parsed_tool_args": parsed_tool_args,
                     "concurrent_ok": concurrent_ok,
                     "has_audio": bool(self._panel.audio_wav_path),
+                    "used_ids": used_ids,
                 },
             )
         elif raw_kind == StreamQueueKind.NEXT_TOOL:

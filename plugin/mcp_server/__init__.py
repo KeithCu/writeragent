@@ -37,6 +37,7 @@ from plugin.mcp_server.cors import reload_cors_policy_from_config
 from plugin.mcp_server.routes import HttpRouteRegistry, json_route
 from plugin.mcp_server.server import client_connect_host, mcp_endpoint_url
 from plugin.mcp_server.tunnel import DEFAULT_PROVIDER, TunnelManager, classify_tunnel_status, normalize_provider, provider_label, provider_uses_token, tunnel_status_line
+from plugin.mcp_server.tunnel_state import TunnelStatus
 from plugin.version import EXTENSION_VERSION
 
 log = logging.getLogger("writeragent.http")
@@ -75,6 +76,27 @@ def is_mcp_server_running() -> bool:
     """Return True if the shared HTTP/MCP server is actively running."""
     server = _current_module.server if _current_module is not None else None
     return bool(server and server.is_running())
+
+
+def mcp_trouble() -> str:
+    """Sidebar status line for a failed MCP start or tunnel. Empty when nothing failed."""
+    module = _current_module
+    if module is None:
+        return ""
+    if module._last_start_failure is not None:
+        _host, port, exc = module._last_start_failure
+        if is_port_in_use_error(exc):
+            return _("MCP server is off: port {0} is in use").format(port)
+        return _("MCP server failed to start")
+    tunnel = module.tunnel
+    if tunnel is None or tunnel.status != TunnelStatus.FAILED:
+        return ""
+    provider = normalize_provider(get_config("mcp.tunnel_provider"))
+    line = tunnel_status_line(provider_label(provider), tunnel, tunnel.mcp_public_url(), bool(get_config("mcp.tunnel_enabled")))
+    if not line:
+        return ""
+    # Status may add the CLI's last line; the sidebar stays on the first line.
+    return line.split("\n", 1)[0]
 
 
 _DEBUG_TOKEN_FILENAME = "writeragent_mcp_debug_token"
@@ -155,9 +177,9 @@ class McpModule(ModuleBase):
         global _current_module
 
         self._registry = HttpRouteRegistry()
-        self.tunnel = TunnelManager()
-        register_quit_hook(self._quit_stop_tunnel)
         self._services = services
+        self.tunnel = TunnelManager(on_failed=self._on_tunnel_failed)
+        register_quit_hook(self._quit_stop_tunnel)
         _current_module = self
 
         # Built-in endpoints
@@ -219,8 +241,16 @@ class McpModule(ModuleBase):
             # _start_server already synced the tunnel on success (and _stop_server stopped it on rebind).
             if ok or port_changed:
                 return
-        elif not enabled and bound:
-            self._stop_server()
+        elif not enabled:
+            had_failure = self._last_start_failure is not None
+            # Clearing the stored failure lets a later sidebar stay Ready. An open
+            # sidebar already showing that failure needs http:server_stopped to
+            # replace the line, because _stop_server is skipped when nothing is bound.
+            self._last_start_failure = None
+            if bound:
+                self._stop_server()
+            elif had_failure:
+                self._services.events.emit("http:server_stopped", reason="shutdown")
 
         # Tunnel-only toggles (or bulk save) while the server is already up.
         self._sync_tunnel()
@@ -254,6 +284,7 @@ class McpModule(ModuleBase):
         reload_cors_policy_from_config()
 
         started_status: dict[str, Any] | None = None
+        start_failed = False
         with _srv_lock:
             if not is_mcp_server_running():
                 host = get_config("mcp.host") or "localhost"
@@ -284,8 +315,16 @@ class McpModule(ModuleBase):
                         srv.stop()
                     except Exception:
                         log.debug("HttpServer.stop after failed start", exc_info=True)
-                    return False
-            self._last_start_failure = None
+                    start_failed = True
+            if not start_failed:
+                self._last_start_failure = None
+
+        if start_failed:
+            # EventBus runs subscribers on this thread. A subscriber that starts
+            # or stops the server would deadlock on _srv_lock, so this emit stays
+            # outside the lock.
+            services.events.emit("http:server_failed")
+            return False
 
         if started_status is not None:
             services.events.emit("http:server_started", port=started_status["port"], host=started_status["host"], url=started_status["url"])
@@ -314,6 +353,11 @@ class McpModule(ModuleBase):
         # Quit does not join the post-stop reset; the arm marker retries it on the next launch.
         tunnel.stop()
 
+    def _on_tunnel_failed(self) -> None:
+        # TunnelManager calls this under its lock. The sidebar handler only
+        # posts the status write to the main thread.
+        self._services.events.emit("mcp:tunnel_failed")
+
     def _sync_tunnel(self) -> None:
         """Start or stop the public tunnel to match MCP settings."""
         tunnel = self.tunnel
@@ -322,6 +366,9 @@ class McpModule(ModuleBase):
         want = bool(get_config("mcp.mcp_enabled") and get_config("mcp.tunnel_enabled") and is_mcp_server_running())
         if not want:
             tunnel.stop()
+            # The sidebar restores Ready only over its own failure line, so an
+            # extra event after a stop that was not FAILED is harmless.
+            self._services.events.emit("mcp:tunnel_synced")
             return
         port = get_config("mcp.mcp_port")
         if port is None:
@@ -354,6 +401,8 @@ class McpModule(ModuleBase):
             # a new last_error. Only a refused start or probe/spawn failure is worth logging.
             if not ok and tunnel.last_error and tunnel.last_error != before:
                 log.error("Failed to start MCP public tunnel via %s: %s", provider, tunnel.last_error)
+            if ok:
+                self._services.events.emit("mcp:tunnel_synced")
 
         # config:changed reaches _on_config_changed on the UI thread (config.save posts it there), and get_secret_config() /
         # start()'s binary_available() (subprocess, timeout 10s) can block on
@@ -499,7 +548,7 @@ class McpModule(ModuleBase):
             if tunnel_enabled:
                 set_ctl("TunnelLabel", label=_("Public Tunnel ({0}):").format(pname), visible=True)
                 set_ctl("TunnelUrlField", text=public_url or "", visible=True)
-                state, err = classify_tunnel_status(tunnel, public_url)
+                state, err, hint = classify_tunnel_status(tunnel, public_url)
                 if state == "active":
                     tstatus = _("Status: Active (connected)")
                 elif state == "reconnecting":
@@ -511,8 +560,13 @@ class McpModule(ModuleBase):
                 else:
                     tstatus = _("Status: Not running (is {0} binary installed?)").format(pname)
                 set_ctl("TunnelStatusMsg", label=tstatus, visible=True)
+                # Read-only field so a Tailscale login URL can be selected and copied.
+                if hint:
+                    set_ctl("TunnelHintField", text=hint, visible=True)
+                else:
+                    set_ctl("TunnelHintField", visible=False)
             else:
-                for name in ("TunnelLabel", "TunnelUrlField", "TunnelStatusMsg"):
+                for name in ("TunnelLabel", "TunnelUrlField", "TunnelStatusMsg", "TunnelHintField"):
                     set_ctl(name, visible=False)
 
             dlg.getControl("CopyBtn").addActionListener(CopyListener(dlg, ctx, active_url))

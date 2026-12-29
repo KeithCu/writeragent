@@ -39,6 +39,7 @@ from tests.edit_checks.run import (
     discover_files,
     filter_known_failures,
     format_record_line,
+    known_table_for_each,
     format_summary,
     group_failures,
     group_file_failures,
@@ -434,10 +435,11 @@ def test_group_failures_picks_shortest_replay_and_summary_cli(
 
 def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
     apps = ("writer", "calc", "impress", "draw")
-    assert set(TARGETS) == {*apps, *(f"{app}-objects" for app in apps)}
+    assert set(TARGETS) == {*apps, "calc-random", *(f"{app}-objects" for app in apps)}
     for name, target in TARGETS.items():
         assert target.name == name
-        assert target.app.doc_type == name.removesuffix("-objects")
+        expected_type = "calc" if name == "calc-random" else name.removesuffix("-objects")
+        assert target.app.doc_type == expected_type
         assert target.actions
         assert callable(target.open_doc)
 
@@ -451,6 +453,9 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
     )
     assert replay_command(["slide_add_end"], seed=3, app="impress") == (
         'python tests/edit_checks/run.py --app impress --actions "slide_add_end" --seed 3'
+    )
+    assert replay_command(["random_write_value"], seed=11, app="calc-random", workbook="ledger") == (
+        'python tests/edit_checks/run.py --app calc-random --actions "random_write_value" --seed 11 --workbook ledger'
     )
 
     calc_rec = SequenceRecord(
@@ -498,6 +503,32 @@ def test_app_targets_planning_replay_and_plan_json(tmp_path: Path) -> None:
     assert rc == 0
     assert seen_plans[0]["app"] == "calc"
     assert records[0].app == "calc"
+
+
+def test_calc_random_each_does_not_xpass_a_known_failure_the_draw_missed() -> None:
+    known = {("random_insert", "undo"): "board 88"}
+    assert known_table_for_each("calc-random", known, []) == {}
+    observed = [Failure("undo", "random_insert", "formats")]
+    assert known_table_for_each("calc-random", known, observed) == known
+    assert known_table_for_each("calc", known, []) == known
+
+
+def test_step_undo_failure_without_chain_is_not_dropped_as_known() -> None:
+    """A per-step Undo bug on sort_range stays visible when sheet_delete ran in the same chain."""
+    record = SequenceRecord(
+        names=["sheet_delete", "sort_range"],
+        failures=[{
+            "check": "undo",
+            "action": "sort_range",
+            "details": "undoing step 1 of 2\nby_sheet.Sales.cells.A1.formula: '1' -> '2'",
+        }],
+        seconds=0.5,
+        skipped=[],
+        app="calc",
+    )
+    filtered, omitted = filter_known_failures([record])
+    assert omitted == 0
+    assert filtered[0].failures == record.failures
 
 
 def test_known_failures_filtering_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1003,6 +1034,7 @@ def test_discover_files_filters_extensions_lock_files_and_validates_path(tmp_pat
         "notes.odt",
     ]
     assert discover_files(tmp_path / "alpha.docx") == [(tmp_path / "alpha.docx").resolve()]
+    assert [p.name for p in discover_files(tmp_path, app="calc")] == ["sheet.xlsx"]
     with pytest.raises(ValueError, match="does not exist"):
         discover_files(tmp_path / "missing")
 
@@ -1198,6 +1230,13 @@ def test_file_mode_summary_groups_by_check_edit_property_smallest_file_and_tags(
     assert "  lists: 3/3 file(s) (3 failure(s))" in multi_summary
     # Refused failures stay single-line so multi-line error messages don't spawn bogus kinds.
     assert property_kinds("refused", "unexpected error code 'X': bad\nTry again later") == ("error_code",)
+    assert property_kinds("undo", "undoing step 7 of 20\nby_sheet.Sales.cells.A1.formula: '1' -> '2'") == (
+        "by_sheet.formula",
+    )
+    assert "undoing" not in property_kinds(
+        "undo", "undoing step 2 of 3\nby_sheet.Costs.merges: length 1 -> 0"
+    )
+    assert property_kinds("undo", "stale result Sales.A1: '1' -> '2'") == ("stale_result",)
 
     # not_run records are excluded from tested_files and files_by_tag counts.
     not_run_summary = format_summary([
@@ -1643,9 +1682,13 @@ def test_files_and_tag_cli_validation_and_coordinator(tmp_path: Path, capsys: py
     with pytest.raises(ValueError, match="unknown tag"):
         validate_tag("no_such_tag")
 
-    # --files rejected for non-writer apps, --tag rejected without --files, and --files cannot combine with --recipe.
-    assert main(["--app", "calc", "--files", str(tmp_path), "--each"]) == 2
-    assert "--files is only supported for --app writer" in capsys.readouterr().err
+    # --files rejected for apps other than Writer and Calc, --tag rejected without --files, and --files cannot combine with --recipe.
+    assert main(["--app", "impress", "--files", str(tmp_path), "--each"]) == 2
+    assert "--files is only supported for --app writer, calc, or calc-random" in capsys.readouterr().err
+    assert main(["--app", "calc", "--files", str(tmp_path), "--tag", "tables", "--each"]) == 2
+    assert "--tag is only supported for --app writer" in capsys.readouterr().err
+    assert main(["--workbook", "ledger", "--each"]) == 2
+    assert "--workbook requires --app calc-random" in capsys.readouterr().err
     assert main(["--tag", "tables", "--each"]) == 2
     assert "--tag requires --files" in capsys.readouterr().err
     assert main(["--files", str(tmp_path), "--recipe", "table_first", "--each"]) == 2

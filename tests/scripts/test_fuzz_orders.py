@@ -493,7 +493,14 @@ def test_chat_scenarios_come_from_order_test_functions() -> None:
 
     names = fuzzer.chat_order_scenarios()
     assert len(names) == len(set(names))
-    assert set(names) == {"main_thread"} | set(SCENARIOS) | set(VOICE_SCENARIOS)
+    assert set(names) == {"main_thread", "sub_agent", "mcp_server", "mcp_client"} | set(SCENARIOS) | set(VOICE_SCENARIOS)
+
+
+@pytest.mark.parametrize("scenario", ["sub_agent", "mcp_server", "mcp_client"])
+def test_chat_run_one_direct_scenarios(scenario: str, capsys: pytest.CaptureFixture[str]) -> None:
+    res = fuzzer.ChatSuite().run_one(scenario, {"early_jump": 0.0}, seed=0, use_line_trace=False)
+    assert res is None, res
+    assert capsys.readouterr().out == ""
 
 
 def test_order_scenarios_from_module_keeps_matching_functions() -> None:

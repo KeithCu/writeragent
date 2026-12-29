@@ -14,6 +14,7 @@ from com.sun.star.table import CellAddress
 from com.sun.star.table.CellContentType import EMPTY, TEXT, VALUE
 from com.sun.star.table.CellHoriJustify import CENTER
 from com.sun.star.util import CellProtection
+from com.sun.star.util.NumberFormat import LOGICAL
 
 from plugin.calc.address_utils import parse_address
 from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
@@ -27,6 +28,7 @@ from plugin.scripting.python_runner import insert_result_into_calc
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     execute_calc_tool as _execute_calc_tool,
+    note_windows_html_paste_leftover,
     with_native_doc,
 )
 from tests.harness.uno_profile_config import repo_venv_in_profile
@@ -171,6 +173,149 @@ def test_set_style_v_align_and_merge_center_vertical_justify_uno(ctx, doc):
     c1 = sheet.getCellByPosition(2, 0)
     assert c1.getPropertyValue("VertJustify") == 2
     assert c1.getPropertyValue("HoriJustify") == CENTER
+
+
+def _portion_looks(cell: Any) -> list[tuple[str, float, float, int, str]]:
+    return [
+        (
+            portion.getString(),
+            float(portion.getPropertyValue("CharWeight")),
+            float(portion.getPropertyValue("CharHeight")),
+            int(portion.getPropertyValue("CharColor")),
+            str(portion.getPropertyValue("CharPosture")),
+        )
+        for portion in _portions(cell)
+    ]
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_paints_color_and_size_on_hard_formatted_runs_uno(ctx, doc):
+    """insert_html stamps colour and size on each run; set_style must rewrite those runs and undo in one step."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": "<b>rent</b> and <i>more</i>"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    cell = sheet.getCellByPosition(0, 0)
+    before = _portion_looks(cell)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#c00000", "font_size": 14})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(height == 14.0 and color == 0xC00000 for _text, _weight, height, color, _posture in looks), looks
+    by_text = {text: (weight, posture) for text, weight, _height, _color, posture in looks}
+    assert by_text["rent"][0] == FontWeight.BOLD, looks
+    assert "ITALIC" in by_text["more"][1], looks
+    assert cell.getPropertyValue("CharHeight") == 14.0
+    assert cell.getPropertyValue("CharColor") == 0xC00000
+
+    doc.getUndoManager().undo()
+    assert _portion_looks(cell) == before
+    assert cell.getString() == "rent and more"
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_paints_hard_formatted_cell_inside_plain_range_uno(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setString("plain")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B1", "html": "<b>rent</b> and more"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    sheet.getCellByPosition(2, 0).setValue(3)
+    rich = sheet.getCellByPosition(1, 0)
+    before_rich = _portion_looks(rich)
+
+    styled = _execute_calc_tool(
+        doc, ctx, "set_style", {"range": ["A1:C1"], "font_color": "#c00000", "font_size": 14}
+    )
+    assert styled.get("status") == "ok", styled
+    plain = sheet.getCellByPosition(0, 0)
+    assert plain.getPropertyValue("CharColor") == 0xC00000
+    assert plain.getPropertyValue("CharHeight") == 14.0
+    looks = _portion_looks(rich)
+    assert all(height == 14.0 and color == 0xC00000 for _text, _weight, height, color, _posture in looks), looks
+    assert any(text == "rent" and weight == FontWeight.BOLD for text, weight, _h, _c, _p in looks), looks
+    assert sheet.getCellByPosition(2, 0).getPropertyValue("CharColor") == 0xC00000
+    assert sheet.getCellByPosition(2, 0).getPropertyValue("CharHeight") == 14.0
+
+    doc.getUndoManager().undo()
+    assert plain.getPropertyValue("CharColor") != 0xC00000
+    assert _portion_looks(rich) == before_rich
+    assert sheet.getCellByPosition(2, 0).getValue() == 3
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_keeps_run_size_when_painting_uniform_color_uno(ctx, doc):
+    """When a colour paint makes every run the same, PutData can move the shared size onto the cell; the later cell write must not drop 18 pt."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    html = '<span style="font-size:18pt"><span style="color:#ff0000">rent</span> and more</span>'
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    cell = sheet.getCellByPosition(0, 0)
+    before = _portion_looks(cell)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#0000ff"})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(height == 18.0 and color == 255 for _text, _weight, height, color, _posture in looks), looks
+
+    doc.getUndoManager().undo()
+    assert _portion_looks(cell) == before
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_keeps_named_cell_style_height_uno(ctx, doc):
+    """A colour-only set_style on a named-style cell must leave CharHeight inherited so a later style size still applies."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    styles = doc.getStyleFamilies().getByName("CellStyles")
+    if not styles.hasByName("Mine"):
+        styles.insertByName("Mine", doc.createInstance("com.sun.star.style.CellStyle"))
+    styles.getByName("Mine").setPropertyValue("CharHeight", 12.0)
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setString("rent and more")
+    cell.setPropertyValue("CellStyle", "Mine")
+    cursor = cell.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(4, True)
+    cursor.setPropertyValue("CharColor", 0xFF0000)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#0000ff"})
+    assert styled.get("status") == "ok", styled
+    looks = _portion_looks(cell)
+    assert looks, looks
+    assert all(color == 255 for _text, _weight, _height, color, _posture in looks), looks
+    assert cell.getPropertyState("CharHeight").value == "DEFAULT_VALUE"
+
+
+@native_test
+@with_native_doc("calc")
+def test_set_style_does_not_stamp_color_on_uncolored_runs_uno(ctx, doc):
+    """A bold word with no colour of its own must keep CharColor inherited so a conditional format can still colour the text."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    cell = sheet.getCellByPosition(0, 0)
+    cell.setString("rent and more")
+    cursor = cell.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.goRight(4, True)
+    cursor.setPropertyValue("CharWeight", FontWeight.BOLD)
+
+    styled = _execute_calc_tool(doc, ctx, "set_style", {"range": ["A1"], "font_color": "#ff0000"})
+    assert styled.get("status") == "ok", styled
+    assert cell.getPropertyValue("CharColor") == 0xFF0000
+    portions = _portions(cell)
+    assert portions, portions
+    assert all(portion.getPropertyValue("CharColor") == 0xFF0000 for portion in portions), [
+        (portion.getString(), portion.getPropertyValue("CharColor")) for portion in portions
+    ]
+    assert all(portion.getPropertyState("CharColor").value == "DEFAULT_VALUE" for portion in portions), [
+        (portion.getString(), portion.getPropertyState("CharColor").value) for portion in portions
+    ]
 
 
 @native_test
@@ -528,6 +673,280 @@ def test_range_sort_then_by_reports_tie_only_move(ctx, doc):
     assert "no rows moved" not in res.get("message", "")
     col_a = [sheet.getCellByPosition(0, r).getString() for r in range(5)]
     assert col_a == ["Product", "Tool", "Device", "Widget", "Gadget"]
+
+
+def _sort_warning_cells(res: dict[str, Any]) -> str:
+    warnings = res.get("warnings") or []
+    return " ".join(str(w.get("message", "")) for w in warnings)
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_when_total_row_is_included(ctx, doc):
+    """A total row inside the sort range still sorts, and the warning names its new cell."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 3.0)))
+    sheet.getCellByPosition(0, 4).setString("Total")
+    sheet.getCellByPosition(1, 4).setFormula("=SUM(B2:B4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:B5"], "sort_column": 0, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 5)]
+    assert "Total" in names
+    total_row = names.index("Total") + 1
+    warn = _sort_warning_cells(res)
+    assert f"B{total_row + 1}" in warn, res
+    assert "without the total row" in warn
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_without_total_row_gives_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 3.0)))
+    sheet.getCellByPosition(0, 4).setString("Total")
+    sheet.getCellByPosition(1, 4).setFormula("=SUM(B2:B4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:B4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+    assert sheet.getCellByPosition(0, 4).getString() == "Total"
+    assert "SUM" in sheet.getCellByPosition(1, 4).getFormula()
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_own_row_formulas_give_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:E1").setDataArray((("Item", "Skip", "Qty", "Price", "Line"),))
+    sheet.getCellRangeByName("A2:A4").setDataArray((("South",), ("North",), ("East",)))
+    sheet.getCellRangeByName("C2:D4").setDataArray(((2.0, 5.0), (1.0, 4.0), (3.0, 6.0)))
+    sheet.getCellByPosition(4, 1).setFormula("=C2*D2")
+    sheet.getCellByPosition(4, 2).setFormula("=C3*D3")
+    sheet.getCellByPosition(4, 3).setFormula("=C4*D4")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:E4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_on_running_balance(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:E1").setDataArray((("Item", "Skip", "Skip2", "Amount", "Balance"),))
+    sheet.getCellRangeByName("A2:A4").setDataArray((("South",), ("North",), ("East",)))
+    sheet.getCellRangeByName("D2:D4").setDataArray(((2.0,), (1.0,), (3.0,)))
+    sheet.getCellByPosition(4, 1).setFormula("=D2")
+    sheet.getCellByPosition(4, 2).setFormula("=E2+D3")
+    sheet.getCellByPosition(4, 3).setFormula("=E3+D4")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:E4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    warn = _sort_warning_cells(res)
+    assert warn, res
+    assert "without the total row" in warn
+    assert "E2" in warn, res
+    assert "E3" in warn, res
+    assert "E4" not in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_share_of_total_gives_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:C1").setDataArray((("Item", "Amt", "Share"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(2, 1).setFormula("=B2/SUM($B$2:$B$4)")
+    sheet.getCellByPosition(2, 2).setFormula("=B3/SUM($B$2:$B$4)")
+    sheet.getCellByPosition(2, 3).setFormula("=B4/SUM($B$2:$B$4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_total_row_staying_last_gives_no_warning(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(0, 4).setString("Total")
+    sheet.getCellByPosition(1, 4).setFormula("=SUM(B2:B4)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:B5"], "sort_column": 1, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    assert "no rows moved" not in res.get("message", "")
+    assert not res.get("warnings"), res
+    assert sheet.getCellByPosition(0, 4).getString() == "Total"
+    assert "SUM" in sheet.getCellByPosition(1, 4).getFormula()
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_when_formula_reads_column_outside_range(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:D1").setDataArray((("Item", "Amt", "Calc", "Rate"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellRangeByName("D2:D4").setDataArray(((10.0,), (20.0,), (30.0,)))
+    sheet.getCellByPosition(2, 1).setFormula("=B2*D2")
+    sheet.getCellByPosition(2, 2).setFormula("=B3*D3")
+    sheet.getCellByPosition(2, 3).setFormula("=B4*D4")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    warn = _sort_warning_cells(res)
+    assert "C2" in warn, res
+    assert "C3" in warn, res
+    assert "C4" in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_warns_when_formula_reads_relative_cell_above(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellByPosition(0, 0).setString("Rate")
+    sheet.getCellByPosition(1, 0).setValue(10.0)
+    sheet.getCellRangeByName("A2:C2").setDataArray((("Item", "Amt", "Calc"),))
+    sheet.getCellRangeByName("A3:B5").setDataArray((("South", 2.0), ("North", 1.0), ("East", 5.0)))
+    sheet.getCellByPosition(2, 2).setFormula("=B3*B1")
+    sheet.getCellByPosition(2, 3).setFormula("=B4*$B$1")
+    sheet.getCellByPosition(2, 4).setFormula("=B5*$B$1")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A2:C5"], "sort_column": 1, "ascending": False, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    warn = _sort_warning_cells(res)
+    assert "C4" in warn, res
+    assert "C3" not in warn, res
+    assert "C5" not in warn, res
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_already_ordered_merge_says_no_rows_moved(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:C1").setDataArray((("Item", "Amt", "Note"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("A", 1.0), ("B", 2.0), ("C", 3.0)))
+    sheet.getCellRangeByName("B6:C6").merge(True)
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C6"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    message = res.get("message", "")
+    assert "no rows moved" in message, res
+    assert "merged cells" in message, res
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["A", "B", "C"]
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_merged_cells_names_the_merge(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 3.0)))
+    sheet.getCellRangeByName("A2:B2").merge(True)
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:B4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    message = res.get("message", "")
+    assert "merged cells" in message, res
+    assert "A2:B2" in message, res
+    assert "unmerge=true" in message, res
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["South", "North", "East"]
+
+
+@native_test
+@with_native_doc("calc")
+def test_sort_range_array_formula_names_the_array(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("A1:B1").setDataArray((("Item", "Amount"),))
+    sheet.getCellRangeByName("A2:B4").setDataArray((("South", 2.0), ("North", 1.0), ("East", 3.0)))
+    sheet.getCellRangeByName("C2:C4").setArrayFormula("=SEQUENCE(3)")
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res.get("status") == "ok", res
+    message = res.get("message", "")
+    assert "array formula" in message, res
+    assert "C2:C4" in message, res
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["South", "North", "East"]
+
+    sheet.getCellRangeByName("C2:C4").setArrayFormula("")
+    for n in (2, 3, 4):
+        sheet.getCellRangeByName(f"C{n}").setArrayFormula(f"=SUM(B{n})")
+    res_1x1 = _execute_calc_tool(
+        doc,
+        ctx,
+        "sort_range",
+        {"range": ["A1:C4"], "sort_column": 0, "ascending": True, "has_header": True},
+    )
+    assert res_1x1.get("status") == "ok", res_1x1
+    names = [sheet.getCellByPosition(0, r).getString() for r in range(1, 4)]
+    assert names == ["East", "North", "South"]
 
 
 @native_test
@@ -974,3 +1393,106 @@ def test_script_vision_and_tabular_egress_refuse_locked_cells_uno(ctx, doc):
             code = exc.code
         assert code == "CELLS_PROTECTED", f"{name}: {code}"
         assert all(cell == "" for row in sheet.getCellRangeByName("A1:C2").getDataArray() for cell in row), name
+
+
+def _logical_key(doc, cell) -> int:
+    """LOGICAL format of *cell*'s own format language, matching write_range."""
+    formats = doc.getNumberFormats()
+    locale = formats.getByKey(int(cell.getPropertyValue("NumberFormat"))).getPropertyValue("Locale")
+    return int(formats.getStandardFormat(LOGICAL, locale))
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_number_over_boolean_shows_the_number_uno(ctx, doc):
+    """A number or numeric formula written over TRUE must show the value, and Undo restores TRUE."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    seed = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+    assert seed.get("status") == "ok", seed
+    cell = sheet.getCellByPosition(0, 0)
+    assert cell.getString() == "TRUE", cell.getString()
+
+    for value, shown in ((184, "184"), ("=3*4", "12"), ('="a"&"b"', "ab"), ("=2>1", "TRUE")):
+        again = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert again.get("status") == "ok", again
+        assert cell.getString() == "TRUE", cell.getString()
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": value})
+        assert res.get("status") == "ok", res
+        assert cell.getString() == shown, (value, cell.getString(), cell.getValue())
+        doc.getUndoManager().undo()
+        assert cell.getFormula() == "=1=1", cell.getFormula()
+        assert cell.getString() == "TRUE", cell.getString()
+
+    prior_locale = doc.getPropertyValue("CharLocale")
+    doc.setPropertyValue(
+        "CharLocale",
+        uno.createUnoStruct("com.sun.star.lang.Locale", Language="de", Country="DE", Variant=""),
+    )
+    try:
+        seed_de = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert seed_de.get("status") == "ok", seed_de
+        written = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": 3.5})
+        assert written.get("status") == "ok", written
+        neighbour = sheet.getCellByPosition(1, 0)
+        neighbour.setValue(3.5)
+        assert cell.getString() == neighbour.getString(), (cell.getString(), neighbour.getString())
+    finally:
+        doc.setPropertyValue("CharLocale", prior_locale)
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_boolean_block_undo_uno(ctx, doc):
+    """One write of numbers, a formula, and booleans over mixed TRUE cells undoes as one step."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})["status"] == "ok"
+    assert _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": "=1=1"})["status"] == "ok"
+    b2 = sheet.getCellByPosition(1, 1)
+    b2.setValue(1)
+    b2.setPropertyValue("NumberFormat", _logical_key(doc, b2))
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+    assert b2.getString() == "TRUE"
+
+    res = _execute_calc_tool(
+        doc,
+        ctx,
+        "write_range",
+        {"range": ["A1:C2"], "values": [[10, True, "=3*4"], [False, 20, "=2>1"]]},
+    )
+    assert res.get("status") == "ok", res
+    shown = [sheet.getCellByPosition(col, row).getString() for row in range(2) for col in range(3)]
+    assert shown == ["10", "TRUE", "12", "FALSE", "20", "TRUE"], shown
+
+    doc.getUndoManager().undo()
+    assert sheet.getCellByPosition(0, 0).getFormula() == "=1=1"
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+    assert sheet.getCellByPosition(1, 0).getString() == ""
+    assert sheet.getCellByPosition(2, 0).getFormula() == "=1=1"
+    assert sheet.getCellByPosition(2, 0).getString() == "TRUE"
+    assert sheet.getCellByPosition(0, 1).getString() == ""
+    assert sheet.getCellByPosition(1, 1).getString() == "TRUE"
+    assert sheet.getCellByPosition(2, 1).getString() == ""
+
+
+@native_test
+@with_native_doc("calc")
+def test_write_range_true_uses_boolean_format_only_on_general_uno(ctx, doc):
+    """true into an empty General cell shows TRUE; format 0 keeps showing 1; true over General 1 shows TRUE."""
+    sheet = doc.getCurrentController().getActiveSheet()
+    empty = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": True})
+    assert empty.get("status") == "ok", empty
+    assert sheet.getCellByPosition(0, 0).getString() == "TRUE"
+
+    zero = sheet.getCellByPosition(1, 0)
+    zero_key = _format_key(doc, "0")
+    zero.setPropertyValue("NumberFormat", zero_key)
+    kept = _execute_calc_tool(doc, ctx, "write_range", {"range": ["B1"], "values": True})
+    assert kept.get("status") == "ok", kept
+    assert zero.getString() == "1", zero.getString()
+    assert _cell_key(sheet, 1, 0) == zero_key
+
+    one = sheet.getCellByPosition(2, 0)
+    one.setValue(1)
+    over_one = _execute_calc_tool(doc, ctx, "write_range", {"range": ["C1"], "values": True})
+    assert over_one.get("status") == "ok", over_one
+    assert one.getString() == "TRUE", one.getString()

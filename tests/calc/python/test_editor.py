@@ -38,14 +38,27 @@ def test_confirm_unsaved_cell_edit_maps_yes_no_cancel():
         assert box.dispose.call_count == 3
 
 
+def _editor_save(doc, cell):
+    code, parts, code_cell, code_ref = ed.load_python_cell_editor(doc, cell)
+    save = ed.CellEditorSave(
+        doc,
+        cell,
+        parsed_parts=parts,
+        code_cell=code_cell,
+        code_ref=code_ref,
+    )
+    return save, code, ed.data_binding_display(parts)
+
+
 def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     """Cell open no longer confirms locally. launch_monaco_editor asks for every mode."""
-    cell = MagicMock()
-    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0)
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setString("x")
     with patch.object(ed, "launch_monaco_editor") as launch:
         ed._launch_editor_with_code(
             MagicMock(),
-            MagicMock(),
+            doc,
             cell,
             initial_code="x",
             parsed_parts=None,
@@ -56,15 +69,63 @@ def test_monaco_cell_open_delegates_unsaved_guard_to_launch():
     assert load["mode"] == "calc_cell"
     assert load["cell_address"] == "A1"
     assert load["code"] == "x"
+    cell.setString("saved-edit")
+    refreshed = load["_refresh"](load)
+    assert refreshed["code"] == "saved-edit"
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["inline", "follow"],
+)
+def test_reopened_cell_save_uses_snapshot_after_refresh(setup: str) -> None:
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    if setup == "inline":
+        cell = sheet.getCellByPosition(0, 0)
+        cell.setFormula('=PY("x")')
+        first_plain = False
+        second_plain = False
+        second_code = "edit2"
+    else:
+        code_cell = sheet.getCellByPosition(0, 0)
+        cell = sheet.getCellByPosition(1, 0)
+        code_cell.setString("x")
+        cell.setFormula("=PY($A$1)")
+        first_plain = True
+        second_plain = True
+        second_code = "edit2"
+
+    def open_cell():
+        code, parts, code_cell, code_ref = ed.load_python_cell_editor(doc, cell)
+        with patch.object(ed, "launch_monaco_editor") as launch:
+            ed._launch_editor_with_code(
+                MagicMock(),
+                doc,
+                cell,
+                initial_code=code,
+                parsed_parts=parts,
+                exe="/bin/python",
+                code_cell=code_cell,
+                code_ref=code_ref,
+            )
+        return launch.call_args.kwargs["load_message"], launch.call_args.kwargs["on_save"]
+
+    _load1, save1 = open_cell()
+    load2, save2 = open_cell()
+    assert save1("edit", first_plain, "")["type"] == "saved"
+    refreshed = load2["_refresh"](load2)
+    assert refreshed["code"] == "edit"
+    assert save2(second_code, second_plain, "")["type"] == "saved"
 
 
 def test_same_cell_in_two_untitled_documents_gets_different_target_keys():
-    cell = MagicMock()
-    cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0)
     keys = []
     for uid in ("1", "2", "1"):
-        doc = MagicMock(RuntimeUID=uid)
-        doc.getURL.return_value = ""
+        doc = CalcDocStub()
+        doc.RuntimeUID = uid
+        cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+        cell.setString("x")
         with patch.object(ed, "launch_monaco_editor") as launch:
             ed._launch_editor_with_code(MagicMock(), doc, cell, initial_code="x", parsed_parts=None, exe="/bin/python")
         keys.append(target_identity_key("calc_cell", target_from_load(launch.call_args.kwargs["load_message"])))
@@ -81,11 +142,13 @@ def test_format_cell_a1():
 
 
 def test_monaco_follow_ref_load_shows_code_cell_and_keeps_data():
-    formula_cell = MagicMock()
-    formula_cell.getCellAddress.return_value = SimpleNamespace(Column=1, Row=0, Sheet=0)
-    code_cell = MagicMock()
-    code_cell.getCellAddress.return_value = SimpleNamespace(Column=0, Row=0, Sheet=0)
-    parts = PyFormula.parse("=PY($A$1; C1:C10)")
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    formula_cell = sheet.getCellByPosition(1, 0)
+    code_cell.setString("result = 42")
+    formula_cell.setFormula("=PY($A$1; C1:C10)")
+    parts = PyFormula.parse(formula_cell.getFormula())
     assert parts is not None
     captured: dict = {}
 
@@ -97,7 +160,7 @@ def test_monaco_follow_ref_load_shows_code_cell_and_keeps_data():
     with patch.object(ed, "launch_monaco_editor", side_effect=fake_launch):
         ed._launch_editor_with_code(
             MagicMock(),
-            MagicMock(),
+            doc,
             formula_cell,
             initial_code="result = 42",
             parsed_parts=parts,
@@ -579,3 +642,139 @@ def test_apply_cell_save_follow_skips_locked_unchanged_code_cell():
     assert saved["ok"] is True
     assert code_cell.getString() == "result = 1"
     assert formula_cell.getFormula() == "=PY($A$1;C1)"
+
+
+def test_cell_editor_save_keeps_moved_ranges_when_data_unchanged():
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(3, 4)
+    cell.setFormula('=PY("old";A1:A2)')
+    save, _code, data = _editor_save(doc, cell)
+    cell.setFormula('=PY("old";A2:A3)')
+    outcome = save("new", False, data)
+    assert outcome["type"] == "saved"
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "new"
+    assert parsed.data_args() == ["A2:A3"]
+    assert outcome["data_binding"] == "A2:A3"
+
+
+def test_cell_editor_save_writes_typed_data_binding():
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setFormula('=PY("old";A1:A2)')
+    save, _code, _data = _editor_save(doc, cell)
+    outcome = save("old", False, "B1:B2")
+    assert outcome["type"] == "saved"
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.data_args() == ["B1:B2"]
+
+
+def test_cell_editor_save_refuses_changed_cell_until_second_save():
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(5, 5)
+    cell.setFormula('=PY("old")')
+    save, _code, data = _editor_save(doc, cell)
+    cell.setString("neighbour")
+    refused = save("new", False, data)
+    assert refused["type"] == "error"
+    assert refused["message"] == "This cell was moved or changed since you opened it"
+    assert cell.getString() == "neighbour"
+    saved = save("new", False, data)
+    assert saved["type"] == "saved"
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "new"
+
+
+def test_cell_editor_save_closed_document_keeps_code():
+    from plugin.tests.testing_utils import DisposedException
+
+    doc = CalcDocStub()
+    cell = doc.getSheets().getByIndex(0).getCellByPosition(0, 0)
+    cell.setFormula('=PY("old")')
+    save, _code, data = _editor_save(doc, cell)
+
+    def _closed() -> str:
+        raise DisposedException("gone")
+
+    doc.getURL = _closed
+    outcome = save("copied = 1", False, data)
+    assert outcome == {"type": "error", "message": "The document was closed."}
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "old"
+
+
+def test_cell_editor_save_refuses_changed_follow_code_cell():
+    doc, code_cell, formula_cell, _parts = _setup_follow_doc("=PY($A$1; C1:C2)", code="result = 1")
+    save, _code, data = _editor_save(doc, formula_cell)
+    code_cell.setString("result = 2")
+    refused = save("result = 3", True, data)
+    assert refused["type"] == "error"
+    assert refused["message"] == "This cell was moved or changed since you opened it"
+    assert code_cell.getString() == "result = 2"
+    saved = save("result = 3", True, data)
+    assert saved["type"] == "saved"
+    assert code_cell.getString() == "result = 3"
+
+
+def test_cell_editor_save_follow_accepts_save_after_confirmed_overwrite():
+    doc, code_cell, formula_cell, _parts = _setup_follow_doc("=PY($A$1; C1:C2)", code="result = 1")
+    save, _code, data = _editor_save(doc, formula_cell)
+    formula_cell.setString("note")
+    refused = save("result = 2", True, data)
+    assert refused["type"] == "error"
+    saved = save("result = 2", True, data)
+    assert saved["type"] == "saved"
+    assert code_cell.getString() == "result = 2"
+    again = save("result = 3", True, data)
+    assert again["type"] == "saved"
+    assert code_cell.getString() == "result = 3"
+
+
+def test_cell_editor_save_follow_status_names_written_code_cell():
+    """A formula retargeted at another code cell must not make Save name that other cell."""
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    code_cell = sheet.getCellByPosition(0, 0)
+    other_cell = sheet.getCellByPosition(1, 0)
+    formula_cell = sheet.getCellByPosition(3, 0)
+    code_cell.setString("result = 1")
+    other_cell.setString("other = 1")
+    formula_cell.setFormula("=PY($A$1; C1:C2)")
+    save, _code, data = _editor_save(doc, formula_cell)
+    formula_cell.setFormula("=PY($B$1; C1:C2)")
+    refused = save("result = 2", True, data)
+    assert refused["type"] == "error"
+    saved = save("result = 2", True, data)
+    assert saved["type"] == "saved"
+    assert code_cell.getString() == "result = 2"
+    assert other_cell.getString() == "other = 1"
+    assert "$A$1" in saved["status_ok_text"]
+    assert "$B$1" not in saved["status_ok_text"]
+    again = save("result = 3", True, data)
+    assert again["type"] == "saved"
+    assert code_cell.getString() == "result = 3"
+    assert "$A$1" in again["status_ok_text"]
+    assert "$B$1" not in again["status_ok_text"]
+
+
+def test_cell_editor_save_refuses_second_change_after_refusal():
+    doc = CalcDocStub()
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(5, 5)
+    cell.setFormula('=PY("old")')
+    save, _code, data = _editor_save(doc, cell)
+    cell.setFormula('=PY("other")')
+    refused = save("new", False, data)
+    assert refused["type"] == "error"
+    cell.setFormula('=PY("third")')
+    refused_again = save("new", False, data)
+    assert refused_again["type"] == "error"
+    assert refused_again["message"] == "This cell was moved or changed since you opened it"
+    parsed = PyFormula.parse(cell.getFormula())
+    assert parsed is not None
+    assert parsed.code == "third"

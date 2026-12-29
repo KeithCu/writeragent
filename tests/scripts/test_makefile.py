@@ -214,11 +214,32 @@ def test_make_coverage_runs_unit_pytest_with_html_report_and_no_fail_under() -> 
 
 
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_make_coverage_all_recipe_keeps_unit_selection_and_pr_tier_uno() -> None:
+    """Nightly coverage-all recipe must keep the unit selection, add PR-tier UNO workers, and skip a percentage gate."""
+    out = _make_dry_run("coverage-all")
+    assert "--cov" in out
+    assert "--cov-report=" in out
+    assert "--cov-fail-under" not in out
+    assert "not slow and not integration" in out
+    assert "*_uno.py" in out
+    assert "uno_parallel.py" in out
+    assert "--all" in out
+    assert "--tier pr" in out
+    assert "--workers" in out
+    assert "--coverage-dir" in out
+    assert "coverage_all.py" in out
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
 def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     """sidebar-fuzz defaults to 5 minutes without changing compute-fuzz's 480-minute default."""
     sidebar_out = _make_dry_run("sidebar-fuzz")
     assert "sidebar_fuzz.py" in sidebar_out
     assert '--minutes "5"' in sidebar_out
+
+    mcp_out = _make_dry_run("mcp-live-fuzz")
+    assert "mcp_live_fuzz.py" in mcp_out
+    assert '--minutes "5"' in mcp_out
 
     compute_out = _make_dry_run("compute-fuzz")
     assert "fuzz_orders.py compute" in compute_out
@@ -227,3 +248,17 @@ def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     chat_out = _make_dry_run("chat-fuzz")
     assert "fuzz_orders.py chat" in chat_out
     assert '--minutes "480"' in chat_out
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not on PATH")
+def test_typecheck_nice_prefixes_checkers_not_pytest() -> None:
+    """Checkers add nice -n 5 in front of NICE; pytest stays on NICE; NICE= clears both."""
+    prefix = "nice -n 5 nice -n 10"
+    for target in ("bare-underscore-check", "ruff-fix"):
+        assert prefix in _make_dry_run(target, "NICE=nice -n 10")
+    out = _make_dry_run("pytest", "NICE=nice -n 10")
+    assert prefix not in out
+    assert "nice -n 10" in out
+    for target in ("bare-underscore-check", "ruff-fix", "pytest"):
+        out = _make_dry_run(target, "NICE=").replace(str(PROJECT_ROOT), "")
+        assert "nice" not in out

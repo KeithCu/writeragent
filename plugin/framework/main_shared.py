@@ -22,8 +22,10 @@ import unohelper
 from com.sun.star.frame import DispatchDescriptor, XDispatch, XDispatchProvider
 from com.sun.star.lang import XInitialization, XServiceInfo
 
+from plugin.bootstrap import bootstrap_must_defer
 from plugin.framework import i18n, uno_context
 from plugin.framework.errors import UnoObjectError, best_effort, suppress_disposed
+from plugin.framework.logging import log_exception
 from plugin.framework.url_utils import matches_extension_dispatch_url
 
 _ACTION_HANDLERS: dict[str, Callable[..., Any]] = {}
@@ -38,9 +40,98 @@ def set_action_error_ui(fn: Callable[[Any, str, str, BaseException], None] | Non
     _action_error_ui = fn
 
 
+def _helper_parent_window(ctx: Any) -> Any:
+    # get_desktop() returns None in the uno helper on purpose, so a
+    # parentless msgbox would show nothing. ctx is soffice's context;
+    # take the current frame window from Desktop on that ctx.
+    desktop = ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.frame.Desktop", ctx
+    )
+    return desktop.getCurrentFrame().getContainerWindow()
+
+
+def _show_helper_restart_message(ctx: Any, product_title: str) -> None:
+    from plugin.chatbot.dialogs import msgbox
+
+    msgbox(
+        ctx,
+        product_title,
+        i18n._("Restart LibreOffice to finish installing the extension."),
+        parent_window=_helper_parent_window(ctx),
+    )
+
+
+def _defer_ui_command(ctx: Any, run: Callable[[], None]) -> None:
+    from plugin.framework.queue_executor import main as queue_main
+
+    queue_main.set_context(ctx)
+    # post parks the command when AsyncCallback cannot be created and
+    # returns, so the menu click or shortcut would vanish unless this raises.
+    if not queue_main.has_async_callback():
+        raise RuntimeError("AsyncCallback unavailable")
+    queue_main.post(run)
+
+
+def _report_dispatch_error(ctx: Any, e: Exception) -> None:
+    """Show the Dispatch Error box. This path does not need the bootstrap error-UI hook."""
+    log_exception(e, context="Dispatch")
+    try:
+        from plugin.chatbot.dialogs import msgbox_with_report
+
+        msgbox_with_report(
+            ctx,
+            i18n._("Dispatch Error"),
+            str(e),
+            reportable=True,
+            report_title="Dispatch Error",
+            report_extra=str(e),
+        )
+    except Exception:
+        log.exception("dispatch error report failed")
+
+
+def run_guarded_ui_command(ctx: Any, product_title: str, run: Callable[[], None]) -> None:
+    """Run *run* after the helper-process and uninitialized-thread checks.
+
+    Live .oxt install runs menu dispatch and XJobExecutor shortcuts in the
+    uno helper, which has no VCL thread. A posted command comes back to a
+    bridge worker thread in this process, never to a UI thread, so posting
+    does not help. Bootstrap there can segfault even when
+    ``on_python_main_thread()`` looks true.
+
+    Menu dispatch and shortcut trigger can also arrive on a PyUNO Dummy
+    thread when bootstrap has not completed. ``bootstrap_extension`` refuses
+    that thread, so this posts *run* to LibreOffice's UI (VCL) thread.
+    ``post`` is non-blocking: a synchronous host dispatch waiting on
+    ``main.call`` would deadlock.
+
+    Failures of the guard and of *run* go to ``_report_dispatch_error``, so a
+    posted command's failure is not lost in the queue log and a shortcut that
+    fails before bootstrap still shows a box.
+    """
+
+    def _run_and_report() -> None:
+        try:
+            run()
+        except Exception as e:  # UNO boundary: posted menu or shortcut command
+            _report_dispatch_error(ctx, e)
+
+    try:
+        if uno_context.desktop_create_is_unsafe():
+            _show_helper_restart_message(ctx, product_title)
+            return
+        if bootstrap_must_defer():
+            _defer_ui_command(ctx, _run_and_report)
+            return
+        _run_and_report()
+    except Exception as e:  # UNO boundary: helper restart or defer
+        _report_dispatch_error(ctx, e)
+
+
 class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XInitialization, XServiceInfo):
     EXTENSION_ID: ClassVar[str]
     IMPL_NAME: ClassVar[str]
+    PRODUCT_TITLE: ClassVar[str]
     SERVICE_NAMES: ClassVar[tuple[str, ...]] = ("com.sun.star.frame.ProtocolHandler",)
     ctx: Any
 
@@ -49,6 +140,16 @@ class ExtensionProtocolHandler(unohelper.Base, XDispatch, XDispatchProvider, XIn
 
     def initialize(self, aArguments: Any) -> None:
         pass
+
+    def _run_dispatch(self, URL: Any) -> None:
+        raise NotImplementedError
+
+    def dispatch(self, URL: Any, Arguments: Any) -> None:
+        run_guarded_ui_command(
+            self.ctx,
+            self.PRODUCT_TITLE,
+            lambda: self._run_dispatch(URL),
+        )
 
     def getImplementationName(self) -> str:
         return self.IMPL_NAME

@@ -3,9 +3,9 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared seeded order-run runner, diagnostics, and planted-fault helper.
+"""Shared seeded order-run runner, diagnostics, planted-fault helper, child-pid recorder, and kill_live_pids.
 
-Used by both compute-service and chat/main-thread concurrency fuzz tests.
+Used by compute-service, chat/main-thread, Harper, and Python worker concurrency fuzz tests.
 """
 
 from __future__ import annotations
@@ -15,10 +15,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import inspect
 import os
+import signal
 import sys
 import textwrap
 from typing import Any
 
+import pytest
+
+from plugin.framework.managed_subprocess import ManagedSubprocess
 from tests.harness.thread_scheduler import Scheduler
 
 COMPUTE_SEED_ENV = "WRITERAGENT_COMPUTE_SEED"
@@ -77,6 +81,44 @@ def planted(owner: Any, method: str, old: str, new: str) -> Generator[None, None
         yield
     finally:
         setattr(owner, method, raw_orig)
+
+
+@contextmanager
+def record_started_pids() -> Generator[list[int], None, None]:
+    """Record every ``ManagedSubprocess`` pid started while this context is open.
+
+    Harper and the Python worker both spawn through ``ManagedSubprocess.start``.
+    Reading ``popen.pid`` after that call catches a child that the manager later
+    drops, including a worker retired by a venv path change.
+    """
+    started: list[int] = []
+    orig = ManagedSubprocess.start
+
+    def start(self: ManagedSubprocess, *args: Any, **kwargs: Any) -> None:
+        orig(self, *args, **kwargs)
+        popen = self.popen
+        if popen is not None:
+            started.append(int(popen.pid))
+
+    ManagedSubprocess.start = start  # type: ignore[method-assign]
+    try:
+        yield started
+    finally:
+        ManagedSubprocess.start = orig  # type: ignore[method-assign]
+
+
+def kill_live_pids(pids: Iterable[int]) -> list[int]:
+    """SIGKILL every pid in *pids* and return those that were still alive. POSIX only."""
+    # Do not import tests.testing_utils here for pid_is_alive: scripts/fuzz_orders.py loads this
+    # module before tests.conftest, and make chat-fuzz then crashes in pyuno.
+    live: list[int] = []
+    for pid in set(pids):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        live.append(pid)
+    return live
 
 
 def _take_seeds(count: int, skip: Callable[[int], bool] | None) -> list[int]:
@@ -156,11 +198,16 @@ def run_orders(
         run = OrderRun(seed=seed)
         try:
             scenario(run)
-        except Exception as exc:
+        except (Exception, pytest.fail.Exception) as exc:
+            # pytest-timeout's signal method (the pyproject.toml default for a direct
+            # pytest run) raises Failed, so the seed is named. make pytest uses thread,
+            # which ends the process without naming it.
             msg = (
                 f"Order failed on seed={seed}\n"
                 f"Failed check: {type(exc).__name__}: {exc}\n"
                 f"{format_order_diagnostics(run)}\n"
                 f"Replay: {_replay_command(seed, replay, seed_env=seed_env)}"
             )
+            if isinstance(exc, pytest.fail.Exception):
+                raise pytest.fail.Exception(msg) from exc
             raise OrderFailure(msg) from exc

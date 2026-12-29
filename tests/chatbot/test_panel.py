@@ -29,6 +29,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.tool_loop_actions import (
     STOP_LINE,
+    abort_turn,
     assign_send_outcome,
     begin_send_turn,
     finalize_sidebar_assistant_response,
@@ -516,6 +517,9 @@ class TestSendDispose:
             assert _live_bus_callbacks(local_bus, "mcp:result")
             assert _live_bus_callbacks(local_bus, "http:server_started")
             assert _live_bus_callbacks(local_bus, "http:server_stopped")
+            assert _live_bus_callbacks(local_bus, "http:server_failed")
+            assert _live_bus_callbacks(local_bus, "mcp:tunnel_failed")
+            assert _live_bus_callbacks(local_bus, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(other_bus, "mcp:result")
             assert _live_bus_callbacks(other_bus, "grammar:status")
             listener.disposing(None)
@@ -523,6 +527,9 @@ class TestSendDispose:
             assert not _live_bus_callbacks(local_bus, "mcp:result")
             assert not _live_bus_callbacks(local_bus, "http:server_started")
             assert not _live_bus_callbacks(local_bus, "http:server_stopped")
+            assert not _live_bus_callbacks(local_bus, "http:server_failed")
+            assert not _live_bus_callbacks(local_bus, "mcp:tunnel_failed")
+            assert not _live_bus_callbacks(local_bus, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(other_bus, "grammar:status")
 
     def test_disposing_unsubscribes_when_mcp_and_grammar_share_a_bus(self) -> None:
@@ -543,6 +550,9 @@ class TestSendDispose:
             assert not _live_bus_callbacks(shared, "mcp:result")
             assert not _live_bus_callbacks(shared, "http:server_started")
             assert not _live_bus_callbacks(shared, "http:server_stopped")
+            assert not _live_bus_callbacks(shared, "http:server_failed")
+            assert not _live_bus_callbacks(shared, "mcp:tunnel_failed")
+            assert not _live_bus_callbacks(shared, "mcp:tunnel_synced")
             assert not _live_bus_callbacks(shared, "grammar:status")
 
     def test_off_main_thread_before_bootstrap_defers_mcp_subscribe(self) -> None:
@@ -595,7 +605,7 @@ class TestSendDispose:
         from plugin.chatbot.panel_events import PanelEventsController
 
         with (
-            patch("plugin.app.bootstrap_complete", return_value=(bootstrap_state is BootstrapState.INITIALIZED)),
+            patch("plugin.bootstrap.bootstrap_initialized", return_value=(bootstrap_state is BootstrapState.INITIALIZED)),
             patch("plugin.framework.queue_executor.MainThread.on_python_main_thread", return_value=py_main),
         ):
             assert PanelEventsController.mcp_subscribe_must_defer() is expected
@@ -1499,6 +1509,20 @@ class TestHandsFreeRecord:
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is False
 
+    def test_grey_send_drops_hold_so_keyboard_stop_rec_sends(self) -> None:
+        """A dropped mouse-up must not swallow the next keyboard Stop Rec."""
+        listener, send_model = _hands_free_listener()
+        notify_record_mouse_pressed(listener)
+        listener._voice._on_record_hold_elapsed()
+        assert listener._record_gesture.holding is True
+        listener._set_button_states(False, True)
+        assert listener._record_gesture.holding is False
+        send_model.Label = "Stop Rec"
+        listener._button_action = ButtonAction.STOP_REC
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_busy
+        assert listener.sidebar_state.send.is_recording is False
+
     def test_stop_rec_keeps_sticky_for_restart(self) -> None:
         listener, send_model = _hands_free_listener()
         notify_record_mouse_pressed(listener)
@@ -2236,6 +2260,72 @@ class TestClearButtonAndPeerDrain:
         text = mock_set_text.call_args[0][1]
         assert "Welcome" in text
         assert session.history_notice in text
+
+    def test_clear_forgets_the_kept_acp_session(self) -> None:
+        """Clear empties the chat and drops the agent's session so the next message starts fresh."""
+        session = MagicMock()
+        send_listener = MagicMock()
+        send_listener.sidebar_state = MagicMock()
+        send_listener.sidebar_state.send = MagicMock()
+        send_listener.sidebar_state.send.is_busy = False
+        send_listener._approval_event = None
+        backend = MagicMock()
+        send_listener._acp_backend = backend
+        send_listener._acp_turn_session = session
+        listener = ClearButtonListener(session, MagicMock(), send_listener, "Welcome")
+        with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
+            listener.on_action_performed(MagicMock())
+        backend.forget_session.assert_called_once_with()
+        session.clear.assert_called_once_with()
+
+    def test_clear_on_another_session_keeps_the_agent_session(self) -> None:
+        """Clear on Web Research or Librarian must not drop the Chat agent's session."""
+        chat = MagicMock()
+        web = MagicMock()
+        send_listener = MagicMock()
+        send_listener.sidebar_state = MagicMock()
+        send_listener.sidebar_state.send = MagicMock()
+        send_listener.sidebar_state.send.is_busy = False
+        send_listener._approval_event = None
+        backend = MagicMock()
+        send_listener._acp_backend = backend
+        send_listener._acp_turn_session = chat
+        listener = ClearButtonListener(web, MagicMock(), send_listener, "Welcome")
+        with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
+            listener.on_action_performed(MagicMock())
+        backend.forget_session.assert_not_called()
+        web.clear.assert_called_once_with()
+        chat.clear.assert_not_called()
+
+    def test_clear_on_the_session_the_agent_answers_drops_it(self) -> None:
+        """Clear of the transcript the agent answers starts the next message in a new session."""
+        session = MagicMock()
+        send_listener = MagicMock()
+        send_listener.sidebar_state = MagicMock()
+        send_listener.sidebar_state.send = MagicMock()
+        send_listener.sidebar_state.send.is_busy = False
+        send_listener._approval_event = None
+        backend = MagicMock()
+        send_listener._acp_backend = backend
+        send_listener._acp_turn_session = session
+        listener = ClearButtonListener(session, MagicMock(), send_listener, "Welcome")
+        with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
+            listener.on_action_performed(MagicMock())
+        backend.forget_session.assert_called_once_with()
+        session.clear.assert_called_once_with()
+
+    def test_clear_without_an_acp_backend_still_clears(self) -> None:
+        session = MagicMock()
+        send_listener = MagicMock()
+        send_listener.sidebar_state = MagicMock()
+        send_listener.sidebar_state.send = MagicMock()
+        send_listener.sidebar_state.send.is_busy = False
+        send_listener._approval_event = None
+        send_listener._acp_backend = None
+        listener = ClearButtonListener(session, MagicMock(), send_listener, "Welcome")
+        with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
+            listener.on_action_performed(MagicMock())
+        session.clear.assert_called_once_with()
 
     def test_render_session_messages_writes_plain_text_when_rich_paint_fails(self) -> None:
         """A failed rich paint logs the greeting and leaves the plain transcript in the rich control."""
@@ -3867,6 +3957,48 @@ def test_slash_send_early_exception_restores_command_not_expanded_prompt() -> No
         _continue_do_send(listener, "LONG EXPANDED PROMPT", MagicMock(), "writer", "/summarize")
 
     assert restored == ["/summarize"]
+
+
+def test_slash_send_unavailable_agent_backend_restores_command_not_expanded_prompt() -> None:
+    from plugin.chatbot.slash_commands import SlashRun, parse_slash_text
+
+    listener = _make_send_listener()
+    listener.get_document_model = MagicMock(return_value=MagicMock())
+    listener.cached_doc_type = "writer"
+    ask = _AskBox("/summarize")
+    listener.query_control = ask
+    listener.frame_session = MagicMock()
+    parsed = parse_slash_text("/summarize")
+    assert parsed is not None
+    cmd, _arg = parsed
+    adapter = MagicMock()
+    adapter.is_available.return_value = False
+    adapter.display_name = "Hermes"
+
+    with (
+        patch("plugin.chatbot.panel.parse_slash_text", return_value=(cmd, "")),
+        patch("plugin.chatbot.panel.plan_slash", return_value=SlashRun.ANSWER),
+        patch("plugin.chatbot.panel.slash_run_needs_send", return_value=True),
+        patch("plugin.chatbot.panel.build_slash_answer_query", return_value="LONG EXPANDED PROMPT"),
+        patch("plugin.chatbot.panel.slash_answer_is_local_only", return_value=False),
+        patch("plugin.chatbot.config_ui_helpers.sync_sidebar_text_model"),
+        patch("plugin.acp.registry.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.normalize_backend_id", return_value="hermes"),
+        patch("plugin.chatbot.send_handlers.get_backend", return_value=adapter),
+        patch("plugin.mcp_server.is_mcp_server_running", return_value=True),
+    ):
+        listener._do_send()
+
+    assert ask.getText() == "/summarize"
+
+    # An already aborted turn still puts the typed command back in Ask.
+    ask.setText("")
+    begin_send_turn(listener)
+    abort_turn(listener)
+    listener._send_handlers._execute_agent_backend_effect(
+        "LONG EXPANDED PROMPT", MagicMock(), "writer", user_transcript_text="/summarize"
+    )
+    assert ask.getText() == "/summarize"
 
 
 def test_slash_explain_with_async_voice_keeps_send_time_selection() -> None:

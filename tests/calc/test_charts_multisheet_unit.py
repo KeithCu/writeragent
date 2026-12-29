@@ -20,6 +20,7 @@ from plugin.framework.errors import name_miss_details
 from plugin.tests.testing_utils import mark_calc
 from tests.harness.strip_bundle import skip_if_release_build
 
+from plugin.calc.bridge import CalcBridge
 from plugin.calc.charts import (
     ChartRef,
     DrawPage,
@@ -218,6 +219,7 @@ def _empty_uno_struct(*_args, **_kwargs):
 def _calc_chart_create_parts():
     ctx = MagicMock()
     ctx.doc = mark_calc(MagicMock())
+    ctx.doc.getSheets.return_value.getElementNames.return_value = ("Sheet1", "Bob's list")
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     charts = MagicMock()
@@ -227,6 +229,7 @@ def _calc_chart_create_parts():
     bridge = MagicMock()
     bridge.sheet_or_active.return_value = sheet
     bridge.resolve_range_or_address.return_value = cell_range
+    bridge.split_prefix.side_effect = CalcBridge(ctx.doc).split_prefix
     chart_doc = MagicMock()
     chart_doc.HasLegend = True
     return _tool("chart_upsert"), ctx, charts, chart_doc, bridge
@@ -943,6 +946,34 @@ def test_calc_create_bad_position_does_not_call_add_new_by_name():
         charts.addNewByName.assert_not_called()
 
 
+def test_calc_create_position_accepts_apostrophe_sheet_prefix():
+    _tool, ctx, charts, chart_doc, bridge = _calc_chart_create_parts()
+    sheet = bridge.sheet_or_active()
+    sheet.getName.return_value = "Bob's list"
+    sheet.getCellRangeByName.return_value = SimpleNamespace(
+        Position=SimpleNamespace(X=2500, Y=3500),
+        Size=SimpleNamespace(Width=5000, Height=2000),
+    )
+    rect = MagicMock(Width=12000, Height=8000, X=1000, Y=1000)
+
+    with (
+        patch("plugin.calc.charts.CalcBridge", return_value=bridge),
+        patch("plugin.calc.charts._chart_document_from_host", return_value=chart_doc),
+        patch("plugin.calc.charts._apply_chart_styling", return_value=[]),
+    ):
+        res = SheetCharts(ctx.doc).create(
+            ctx,
+            rect,
+            "com.sun.star.chart.BarDiagram",
+            data_range="A1:B2",
+            sheet="Bob's list",
+            position="Bob's list.B1",
+        )
+    assert res["status"] == "ok"
+    sheet.getCellRangeByName.assert_called_with("B1")
+    charts.addNewByName.assert_called_once()
+
+
 def test_calc_create_position_sheet_check_is_case_insensitive():
     _tool, ctx, charts, _chart_doc, bridge = _calc_chart_create_parts()
     sheet = bridge.sheet_or_active()
@@ -1176,6 +1207,24 @@ def test_calc_create_bad_range_is_invalid_param():
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
     assert res["message"] == "Invalid data_range 'A1:ZZ': ValueError: bad range"
+    charts.addNewByName.assert_not_called()
+
+
+def test_calc_create_calc_error_names_data_range():
+    from plugin.framework.errors import CalcError
+
+    tool, ctx, charts, _chart_doc, bridge = _calc_chart_create_parts()
+    bridge.resolve_range_or_address.side_effect = CalcError(
+        "Could not read range B5:A1: Invalid cell range: start cell must be top-left and end cell bottom-right: 'B5:A1'. A sheet name is written like Sheet1.B1.",
+        code="INVALID_PARAM",
+    )
+    with patch("plugin.calc.charts.CalcBridge", return_value=bridge):
+        res = tool.execute_safe(ctx, chart_type="bar", data_range="B5:A1")
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "data_range" in res["message"]
+    assert "B5:A1" in res["message"]
+    assert "CalcError:" not in res["message"]
     charts.addNewByName.assert_not_called()
 
 

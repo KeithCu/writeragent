@@ -34,12 +34,21 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.calc.address_utils import format_range, index_to_column, parse_address, quote_sheet_name, split_sheet_prefix
+from plugin.calc.address_utils import format_range, index_to_column, quote_sheet_name
 from plugin.calc.bridge import CalcBridge, is_agent_visible_sheet
 from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
-from plugin.calc.calc_utils import range_args
+from plugin.calc.calc_utils import range_args, refuse_while_user_types
 from plugin.calc.inspector import CellInspector, grid_to_cells, grid_to_rows
-from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, check_editable, filtered_copy_note, parse_then_by
+from plugin.calc.manipulator import (
+    WRITE_REPORT_KEYS,
+    CellManipulator,
+    SortKey,
+    SortOutcome,
+    check_editable,
+    count_filtered_rows,
+    filtered_copy_note,
+    parse_then_by,
+)
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import color_param
@@ -102,18 +111,6 @@ def opt_color(kwargs: dict[str, Any], key: str) -> tuple[int | None, str | None]
     return parsed, None
 
 
-def _sheet_prefix_for_clip(range_name: str, resolved: Any) -> str:
-    """A prefix already on range_name wins; an unqualified name (an A1 range or a named range) takes the sheet of the resolved range.
-
-    quote_sheet_name quotes it like every other tool address, in Calc's dot form,
-    so split_sheet_prefix reads it back (apostrophes doubled).
-    """
-    sheet = split_sheet_prefix(range_name)[0]
-    if not sheet:
-        sheet = resolved.getSpreadsheet().getName()
-    return quote_sheet_name(sheet) + "."
-
-
 def _manipulator_context(ctx: ToolContext, range_arg: Any) -> tuple[CalcBridge, CellManipulator, list[Any]]:
     bridge = CalcBridge(ctx.doc)
     return bridge, CellManipulator(bridge), range_args(range_arg)
@@ -123,7 +120,7 @@ def _mutate_ranges(
     doc: Any,
     ranges: list[Any],
     undo_title: str,
-    apply_one: Callable[[Any], str | dict[str, Any]],
+    apply_one: Callable[[Any], str | dict[str, Any] | SortOutcome],
     done_message: str = "",
     format_result: Callable[[list[Any]], dict[str, Any]] | None = None,
     plan_one: Callable[[Any], Any] | None = None,
@@ -226,7 +223,9 @@ def _preview_if_large(bridge: CalcBridge, range_name: str) -> dict[str, Any] | N
         preview_cols = min(cols, _DISTINCT_PEEK_MAX_COLUMNS)
         local = format_range(sc, sr, sc + preview_cols - 1, sr + preview_rows - 1)
 
-        prefix = _sheet_prefix_for_clip(range_name, cell_range)
+        # Quote the resolved sheet so a dotted name such as v1.2 stays that sheet
+        # when the preview range is parsed again.
+        prefix = quote_sheet_name(cell_range.getSpreadsheet().getName()) + "."
         preview_range = f"{prefix}{local}"
 
         return {
@@ -520,13 +519,17 @@ class WriteCellRange(ToolBase):
             source_shape: list[tuple[int, int]] = []
 
             def _paste_target(br: CalcBridge, dest: Any) -> Any:
-                # Check the full pasted extent on the destination sheet, not just its top-left cell.
+                # LibreOffice pastes only the rows a filter leaves visible
+                # (ScDocFunc::MoveBlock, sc/source/ui/docshell/docfunc.cxx).
                 if not source_shape:
-                    source_ra = br.resolve_range_or_address(source).getRangeAddress()
-                    source_shape.append((
-                        int(source_ra.EndRow) - int(source_ra.StartRow) + 1,
-                        int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1,
-                    ))
+                    source_obj = br.resolve_range_or_address(source)
+                    source_ra = source_obj.getRangeAddress()
+                    rows = int(source_ra.EndRow) - int(source_ra.StartRow) + 1
+                    cols = int(source_ra.EndColumn) - int(source_ra.StartColumn) + 1
+                    filtered = count_filtered_rows(source_obj, source_ra)
+                    # ScDocument::GetClipArea (sc/source/core/data/document.cxx)
+                    # counts at least one row when every source row is filtered.
+                    source_shape.append((max(1, rows - filtered), cols))
                 rows, cols = source_shape[0]
                 dest_obj = br.resolve_range_or_address(dest)
                 dest_ra = dest_obj.getRangeAddress()
@@ -538,6 +541,20 @@ class WriteCellRange(ToolBase):
                     int(dest_ra.StartRow) + rows - 1,
                 )
 
+            def _plan_copy(dest: Any) -> Any:
+                # LibreOffice replaces an array the destination completely covers.
+                paste = _paste_target(bridge, dest)
+                addr = paste.getRangeAddress()
+                manipulator.raise_if_intersects_array(
+                    paste.getSpreadsheet(),
+                    int(addr.StartColumn),
+                    int(addr.StartRow),
+                    int(addr.EndColumn),
+                    int(addr.EndRow),
+                    allow_contained=True,
+                )
+                return dest
+
             def _format_copy(results: list[Any]) -> dict[str, Any]:
                 last = results[-1]
                 filtered = last.get("rows_filtered_out", 0)
@@ -547,7 +564,14 @@ class WriteCellRange(ToolBase):
                     msg = f"Copied {rows_copied}×{last['cols_copied']} from {source} onto {len(rn)} ranges."
                     if filtered:
                         msg += filtered_copy_note(filtered, cleared_first_row=rows_copied == 0)
-                extra = {"rows_filtered_out": filtered} if filtered else {}
+                extra: dict[str, Any] = {"rows_filtered_out": filtered} if filtered else {}
+                warnings: list[Any] = []
+                for res in results:
+                    for warn in res.get("warnings", []):
+                        if warn not in warnings:
+                            warnings.append(warn)
+                if warnings:
+                    extra["warnings"] = warnings
                 return make_tool_ok(
                     message=msg,
                     rows_copied=rows_copied,
@@ -561,6 +585,7 @@ class WriteCellRange(ToolBase):
                 _("WriterAgent: Copy range"),
                 lambda dest: manipulator.copy_formula_range(source, dest),
                 format_result=_format_copy,
+                plan_one=_plan_copy,
                 bridge=bridge,
                 resolve_range=_paste_target,
             )
@@ -669,12 +694,15 @@ class InsertCellHtml(ToolBase):
         if not addr:
             return self._tool_error("cell is required", code="INVALID_PARAM")
         # Check the address here so a bad one answers INVALID_PARAM; insert_cell_html_rich resolves it through the bridge.
-        _prefix, local = split_sheet_prefix(addr)
         try:
-            parse_address(local)
+            CalcBridge(ctx.doc).get_cell_by_address(addr)
         except ValueError as e:
             return self._tool_error(f"Invalid cell address: {e}", code="INVALID_PARAM")
 
+        # insert_cell_html_rich selects the target cell, which ends a cell entry
+        # the user is typing. Scripts and image reading also call that helper, so
+        # the refusal lives on this tool only.
+        refuse_while_user_types(ctx.ctx, ctx.doc)
         replaced = insert_cell_html_rich(ctx.doc, ctx.ctx, addr, html)
         fields: dict[str, Any] = {"message": f"Inserted rich HTML into cell {addr.upper()}."}
         if replaced:
@@ -822,18 +850,18 @@ class MergeCells(ToolBase):
 
         def _apply_merge(r: Any) -> dict[str, Any]:
             outcome = manipulator.merge_cells(r, center=center, unmerge=unmerge)
-            if unmerge:
-                return {"message": f"Unmerged cells {r}"}
             if not outcome.merged:
                 raise CalcError(
                     f"Calc did not merge {r}: it overlaps an existing merged area. "
                     "Unmerge the existing area first (merge_cells unmerge=true) or choose a range that does not overlap it.",
                     code="INVALID_PARAM",
                 )
-            res: dict[str, Any] = {"message": f"Merged cells {r}"}
+            res: dict[str, Any] = {"message": f"{'Unmerged' if unmerge else 'Merged'} cells {r}"}
             if outcome.hidden_count:
                 res["hidden_count"] = outcome.hidden_count
                 res["hidden_cells"] = outcome.hidden_cells
+            if outcome.warnings:
+                res["warnings"] = list(outcome.warnings)
             return res
 
         def _format_merge(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -844,10 +872,13 @@ class MergeCells(ToolBase):
             )
             hidden_count = sum(r.get("hidden_count", 0) for r in results)
             hidden_cells: list[str] = []
-            for r in results:
-                hidden_cells.extend(r.get("hidden_cells", ()))
             fields: dict[str, Any] = {"message": msg}
             warnings: list[Diagnostic] = []
+            for r in results:
+                hidden_cells.extend(r.get("hidden_cells", ()))
+                for warn in r.get("warnings", ()):
+                    if warn not in warnings:
+                        warnings.append(warn)
             if hidden_count:
                 fields["hidden_count"] = hidden_count
                 fields["hidden_cells"] = hidden_cells
@@ -896,7 +927,7 @@ class SortRange(ToolCalcRangeBase):
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
-            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. {CALC_RANGE_LIST_NOTE}"},
+            "range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to sort. Leave total rows out. {CALC_RANGE_LIST_NOTE}"},
             "sort_column": {"type": "integer", "default": 0, "description": ("0-based index of the key column inside the range (0 = leftmost). Use the numeric/metric column, not the label column, when sorting by amount.")},
             "ascending": {"type": "boolean", "default": True, "description": ("true = smallest first; false = largest/highest first.")},
             "then_by": {
@@ -947,12 +978,20 @@ class SortRange(ToolCalcRangeBase):
                 )
             return cell_range
 
+        def _format_sort(results: list[Any]) -> dict[str, Any]:
+            messages: list[str] = []
+            warnings: list[Diagnostic] = []
+            for item in results:
+                messages.append(item.message)
+                warnings.extend(item.warnings)
+            return make_tool_ok(message=" ".join(messages), warnings=warnings)
+
         return _mutate_ranges(
             ctx.doc,
             rn,
             _("WriterAgent: Sort range"),
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
-            format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
+            format_result=_format_sort,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
             bridge=bridge,
             resolve_range=_sort_target,

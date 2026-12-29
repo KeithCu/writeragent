@@ -20,6 +20,8 @@ import plugin.calc.python.image_egress as _image_egress
 import plugin.calc.python.function as _function
 import plugin.calc.python.spill as _spill
 from plugin.calc.calc_utils import EMPTY
+from plugin.calc.python.formula_edit import PyFormula
+from plugin.calc.python.formula_locator_cache import FormulaOrigin
 from plugin.calc.python.function import build_cell_context, finalize_python_return
 from plugin.calc.python.image_egress import _DRAW_GRAPHIC_SERVICE, _IMAGE_ANNOTATION_PREFIX, _format_plot_tag
 from plugin.calc.python.spill import SpillRecord
@@ -30,10 +32,12 @@ from tests.calc.python.test_venv_image import _AnchoredShape, _DrawPage, _NoteLi
 from tests.harness.strip_bundle import skip_if_release_build
 
 
-def _cell(ctx: Any, code: str, doc: Any = None, *, on_main: bool | None = None):
+def _cell(ctx: Any, code: str, doc: Any = None, *, on_main: bool | None = None, data: Any = None):
     from plugin.framework.queue_executor import main
 
-    return build_cell_context(ctx, doc, code, on_main=main.is_current() if on_main is None else on_main)
+    return build_cell_context(
+        ctx, doc, code, on_main=main.is_current() if on_main is None else on_main, data=data
+    )
 
 
 from plugin.tests.testing_utils import CalcDocStub
@@ -167,7 +171,11 @@ def test_insert_image_result_targets_formula_cell_sheet_when_another_sheet_activ
     size = SimpleNamespace(Width=9000, Height=6000)
     monkeypatch.setattr(_image_egress, "get_cell_geometry", lambda _sheet, _cell: (pos, size))
 
-    _image_egress.insert_image_result_on_sheet({"data": b"abc", "format": "png"}, code=code_str, doc=doc)
+    _image_egress.insert_image_result_on_sheet(
+        {"data": b"abc", "format": "png"},
+        origin=FormulaOrigin(sheet_viz, viz_cell, "Viz_Gallery", 6, 3),
+        doc=doc,
+    )
 
     # Must be added to Viz_Gallery's DrawPage, NOT Overview's DrawPage
     sheet_viz.DrawPage.add.assert_called_once_with(shape)
@@ -393,7 +401,9 @@ def test_spilltest_a1_off_main_paints_full_grid(monkeypatch: pytest.MonkeyPatch)
         active_sheet="SpillTest",
         selection="A1",
     )
-    sheet.getCellByPosition(0, 0).setFormula(f'=PY("{spilltest_code}")')
+    formula_cell = sheet.getCellByPosition(0, 0)
+    formula_cell.setFormula(f'=PY("{spilltest_code}")')
+    formula_cell.show_result(11)
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -430,7 +440,9 @@ def test_finalize_python_return_spills_off_main_into_caller_doc(
     """
     doc = CalcDocStub(url="file:///offmain-spill.ods", selection="B2")
     sheet = doc.getSheets().getByName("Sheet1")
-    sheet.getCellByPosition(1, 1).setFormula('=PYTHON("off_main_spill")')
+    formula_cell = sheet.getCellByPosition(1, 1)
+    formula_cell.setFormula('=PYTHON("off_main_spill")')
+    formula_cell.show_result(11)
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -462,7 +474,9 @@ def test_finalize_python_return_spills_dataframe_payload_off_main(
     """DataFrame envelopes must spill header+body off-main, not only the first header."""
     doc = CalcDocStub(url="file:///offmain-df.ods", selection="A1")
     sheet = doc.getSheets().getByName("Sheet1")
-    sheet.getCellByPosition(0, 0).setFormula('=PYTHON("df_spill")')
+    formula_cell = sheet.getCellByPosition(0, 0)
+    formula_cell.setFormula('=PYTHON("df_spill")')
+    formula_cell.show_result("Region")
     ctx = _ctx_with_doc(doc)
 
     reset_calc_workbook_states()
@@ -700,7 +714,7 @@ def test_execute_python_addin_image_failure_still_processes_later_slots(monkeypa
         if image_index == 0:
             raise _image_egress.ImageEgressError("could not anchor plot to the formula cell")
 
-    monkeypatch.setattr(_function, "insert_image_result_on_sheet", fake_insert)
+    monkeypatch.setattr(_image_egress, "insert_image_result_on_sheet", fake_insert)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "plots()", doc=doc)
 
     # Revert target: the try/except around each insert in the =PY() image loop,
@@ -784,7 +798,7 @@ def test_mixed_image_result_drops_values_and_clears_old_spill(monkeypatch: pytes
 
     inserted: list[int] = []
     monkeypatch.setattr(
-        _function,
+        _image_egress,
         "insert_image_result_on_sheet",
         lambda _img, *, image_index, **_k: inserted.append(image_index),
     )
@@ -812,7 +826,7 @@ def test_mixed_dataframe_with_image_column_drops_grid(monkeypatch: pytest.Monkey
     monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
     inserted: list[int] = []
     monkeypatch.setattr(
-        _function,
+        _image_egress,
         "insert_image_result_on_sheet",
         lambda *_a, **_k: inserted.append(1),
     )
@@ -869,9 +883,11 @@ def test_image_result_without_cell_values_keeps_text(
     monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
     monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
-    monkeypatch.setattr(_function, "insert_image_result_on_sheet", lambda *_a, **_k: None)
+    monkeypatch.setattr(_image_egress, "insert_image_result_on_sheet", lambda *_a, **_k: None)
 
-    out = _function.execute_python_addin(_ctx_with_doc(CalcDocStub()), "plots()")
+    doc = CalcDocStub()
+    doc.getSheets().getByName("Sheet1").getCellByPosition(0, 0).setFormula('=PY("plots()")')
+    out = _function.execute_python_addin(_ctx_with_doc(doc), "plots()", doc=doc)
     assert out == expected_text
 
 
@@ -1022,7 +1038,10 @@ def test_finalize_python_return_located_array_skips_spill_and_returns_matrix(mon
     spill_calls: list[Any] = []
     monkeypatch.setattr(_function, "prepare_auto_spill", lambda *a, **k: spill_calls.append(a))
     with (
-        patch("plugin.calc.python.function.locate_formula_cell_in_doc", return_value=(sheet, formula_cell, (0, 0))),
+        patch(
+            "plugin.calc.python.function.locate_formula_origins",
+            return_value=[FormulaOrigin(sheet, formula_cell, "Sheet1", 0, 0)],
+        ),
         patch("uno.Any", side_effect=lambda t, v: (t, v)),
     ):
         monkeypatch.setattr(_function, "cell_is_matrix", lambda _s, _c: True)
@@ -1042,7 +1061,10 @@ def test_finalize_python_return_dataframe_block_returns_matrix(monkeypatch: pyte
     monkeypatch.setattr(_function, "prepare_auto_spill", lambda *a, **k: spill_calls.append(a))
     payload = {"__wa_payload__": "dataframe", "columns": ["n", "s"], "data": [[1.5, "x"], [None, "y"]]}
     with (
-        patch("plugin.calc.python.function.locate_formula_cell_in_doc", return_value=(sheet, formula_cell, (0, 0))),
+        patch(
+            "plugin.calc.python.function.locate_formula_origins",
+            return_value=[FormulaOrigin(sheet, formula_cell, "Sheet1", 0, 0)],
+        ),
         patch("uno.Any", side_effect=lambda t, v: (t, v)),
     ):
         monkeypatch.setattr(_function, "cell_is_matrix", lambda _s, _c: True)
@@ -1061,7 +1083,10 @@ def test_finalize_python_return_auto_spill_off_returns_matrix(monkeypatch: pytes
     spill_calls: list[Any] = []
     monkeypatch.setattr(_function, "prepare_auto_spill", lambda *a, **k: spill_calls.append(a))
     with (
-        patch("plugin.calc.python.function.locate_formula_cell_in_doc", return_value=(sheet, formula_cell, (0, 0))),
+        patch(
+            "plugin.calc.python.function.locate_formula_origins",
+            return_value=[FormulaOrigin(sheet, formula_cell, "Sheet1", 0, 0)],
+        ),
         patch("uno.Any", side_effect=lambda t, v: (t, v)),
     ):
         monkeypatch.setattr(_function, "cell_is_matrix", lambda _s, _c: False)
@@ -1265,8 +1290,8 @@ def test_selection_does_not_suppress_spill(monkeypatch: pytest.MonkeyPatch) -> N
     _install_immediate_spill_timer(monkeypatch)
 
     with patch(
-        "plugin.calc.python.function.locate_formula_cell_in_doc",
-        return_value=(sheet, formula_cell, (0, 0)),
+        "plugin.calc.python.function.locate_formula_origins",
+        return_value=[FormulaOrigin(sheet, formula_cell, "Sheet1", 0, 0)],
     ):
         val = _function.finalize_python_return(_cell(ctx, "code_single", doc), [10, 20, 30])
 
@@ -1279,7 +1304,7 @@ def test_selection_does_not_suppress_spill(monkeypatch: pytest.MonkeyPatch) -> N
     # Second case: locate returns None -> returns UNO matrix without reading selection or queuing spill
     doc.getCurrentController = lambda: pytest.fail("selection must not be read")
     with (
-        patch("plugin.calc.python.function.locate_formula_cell_in_doc", return_value=None),
+        patch("plugin.calc.python.function.locate_formula_origins", return_value=[]),
         patch("uno.Any", side_effect=lambda t, v: (t, v)),
     ):
         val_fallback = _function.finalize_python_return(_cell(ctx, "code_fallback", doc), [10, 20, 30])
@@ -1597,13 +1622,14 @@ def test_finalize_python_return_empty_row_does_not_spill(monkeypatch: pytest.Mon
     assert st is not None
     assert "spill:Sheet1:0:0" not in st.debounce.pending_for_tests()
 
-    # Repeat off the main thread
-    queue_mock = MagicMock()
-    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
-    monkeypatch.setattr("plugin.calc.python.function.queue_off_main_auto_spill", queue_mock)
-    val_off = finalize_python_return(_cell(ctx, "empty_row", doc), [[]])
+    # Repeat off the main thread: the empty row is stored and settled, and no spill is written.
+    on_main = {"value": False}
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: on_main["value"])
+    _install_immediate_spill_timer(monkeypatch, on_main_after_start=on_main)
+    sheet.getCellByPosition(0, 0).show_result("")
+    val_off = finalize_python_return(_cell(ctx, "empty_row", doc, on_main=False), [[]])
     assert val_off == ""
-    queue_mock.assert_not_called()
+    assert ("file:///empty-row.ods", "Sheet1", 0, 0) not in SPILL_REGISTRY
 
 
 def test_execute_python_addin_string_result_returns_text(monkeypatch) -> None:
@@ -1646,14 +1672,13 @@ def test_finalize_python_return_locates_once(monkeypatch: pytest.MonkeyPatch) ->
     _install_immediate_spill_timer(monkeypatch)
 
     calls: list[str] = []
-    real_locate = _function.locate_formula_cell_in_doc
+    real_locate = _function.locate_formula_origins
 
-    def spy_locate(d: Any, c: str) -> Any:
+    def spy_locate(d: Any, c: str, limit: int | None = None) -> Any:
         calls.append(c)
-        return real_locate(d, c)
+        return real_locate(d, c, limit=limit)
 
-    monkeypatch.setattr(_function, "locate_formula_cell_in_doc", spy_locate)
-    monkeypatch.setattr(_spill, "locate_formula_cell_in_doc", spy_locate)
+    monkeypatch.setattr(_function, "locate_formula_origins", spy_locate)
     cell = _function.build_cell_context(ctx, doc, "sp_once", on_main=True)
     out = _function.finalize_python_return(cell, [10, 20, 30])
 
@@ -1843,6 +1868,7 @@ def test_finalize_python_return_off_main_clears_stale_spill(monkeypatch: pytest.
     posted: list[Any] = []
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
+    sheet.getCellByPosition(1, 1).show_result(42)
     val = finalize_python_return(_cell(ctx, "off_stale", doc), 42)
     assert val == 42.0
     assert len(posted) == 1
@@ -1940,9 +1966,11 @@ def test_finalize_python_return_off_main_array_then_scalar_without_flush(
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: False)
     monkeypatch.setattr("plugin.framework.queue_executor.main.post", lambda fn: posted.append(fn))
 
+    formula_cell = sheet.getCellByPosition(1, 1)
     finalize_python_return(_cell(ctx, "off_race", doc), [10, 20, 30])
     assert finalize_python_return(_cell(ctx, "off_race", doc), 42) == 42.0
     assert len(posted) == 2
+    formula_cell.show_result(42)
 
     monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
@@ -2005,7 +2033,7 @@ def test_execute_python_addin_image_only_clears_stale_spill(monkeypatch: pytest.
     monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
     monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
-    monkeypatch.setattr(_function, "insert_image_result_on_sheet", lambda *_a, **_k: None)
+    monkeypatch.setattr(_image_egress, "insert_image_result_on_sheet", lambda *_a, **_k: None)
 
     out = _function.execute_python_addin(ctx, "img_code", doc=doc)
     assert out == "Image inserted"
@@ -2060,9 +2088,9 @@ def test_execute_python_addin_error_clears_stale_spill(monkeypatch: pytest.Monke
         monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": img_payload})
 
         def _raise_img(*_a, **_k):
-            raise _function.ImageEgressError("img fail")
+            raise _image_egress.ImageEgressError("img fail")
 
-        monkeypatch.setattr(_function, "insert_image_result_on_sheet", _raise_img)
+        monkeypatch.setattr(_image_egress, "insert_image_result_on_sheet", _raise_img)
     elif error_kind == "size_error":
         monkeypatch.setattr(_function, "check_python_data_size", lambda *_a, **_k: "too many cells")
 
@@ -2230,12 +2258,17 @@ def test_execute_python_addin_off_main_non_image_recalc_clears_stale_plot(monkey
     _silence_py_host(monkeypatch)
     monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
 
+    b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
     assert out == 42.0
     assert plot in page.shapes
     assert len(posted) == 1
 
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
+    st = WorkbookState.known(doc)
+    assert st is not None
+    st.debounce.flush_for_tests("code:off_plot")
     assert plot not in page.shapes
 
 
@@ -2304,20 +2337,29 @@ def test_off_main_non_image_recalc_skips_locate_when_no_plots(monkeypatch: pytes
     _silence_py_host(monkeypatch)
     monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
 
-    real_locate = _image_egress.locate_formula_cell_in_doc
+    import plugin.calc.python.deferred_results as _deferred
 
-    def _spy_locate(target_doc: Any, code: str) -> Any:
+    real_locate = _deferred.locate_formula_origins
+
+    def _spy_locate(target_doc: Any, code: str, limit: int | None = None) -> Any:
         located.append(code)
-        return real_locate(target_doc, code)
+        return real_locate(target_doc, code, limit=limit)
 
-    monkeypatch.setattr(_image_egress, "locate_formula_cell_in_doc", _spy_locate)
+    monkeypatch.setattr(_deferred, "locate_formula_origins", _spy_locate)
 
+    _b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_plot", doc=doc)
     assert out == 42.0
     assert len(posted) == 1
     assert located == []
 
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
+    st = WorkbookState.known(doc)
+    assert st is not None
+    # An unloaded registry still looks for an old spill; this skip is for a loaded workbook with none.
+    st.loaded = True
+    st.debounce.flush_for_tests("code:off_plot")
     assert located == []
 
 
@@ -2343,14 +2385,19 @@ def test_off_main_non_image_recalc_removes_stale_image_note_without_plot(
     _silence_py_host(monkeypatch)
     monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": 42})
 
+    b2.show_result(42)
     out = _function.execute_python_addin(_ctx_with_doc(doc), "off_note", doc=doc)
     assert out == 42.0
     assert notes.items == [note]
     assert len(posted) == 1
 
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
     posted[0]()
+    st = WorkbookState.known(doc)
+    assert st is not None
+    st.debounce.flush_for_tests("code:off_note")
 
-    # Revert target: _workbook_has_image_egress treats a WriterAgent image: note as egress.
+    # Revert target: image_egress_cells treats a WriterAgent image: note as egress.
     assert notes.items == []
 
 
@@ -2368,7 +2415,7 @@ def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
         lambda code, **kw: sandbox_run(code, one_figure=kw.get("one_figure", False)),
     )
     monkeypatch.setattr(
-        _function,
+        _image_egress,
         "insert_image_result_on_sheet",
         lambda img, **kw: recorded.append((img, kw["image_count"])),
     )
@@ -2379,7 +2426,9 @@ def test_py_cell_inserts_only_the_current_figure(monkeypatch) -> None:
         "f2 = plt.figure(); a2 = f2.add_subplot(); a2.set_gid('second'); a2.plot([2, 3])\n"
         "plt.plot([4, 5])"
     )
-    _function.execute_python_addin(_ctx_with_doc(CalcDocStub()), code)
+    doc = CalcDocStub()
+    doc.getSheets().getByName("Sheet1").getCellByPosition(0, 0).setFormula(PyFormula.compose(code))
+    _function.execute_python_addin(_ctx_with_doc(doc), code, doc=doc)
     assert len(recorded) == 1
     img, image_count = recorded[0]
     assert image_count == 1

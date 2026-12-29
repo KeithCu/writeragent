@@ -1,6 +1,6 @@
 # Edit-check known failures (classified)
 
-Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`, as of master commit `1ffeef01e`.
+Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`.
 
 Categories:
 - **Product bug**: WriterAgent behavior under `plugin/` to fix.
@@ -79,6 +79,18 @@ All 42 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only s
 | `pivot_refresh` | `undo` | LibreOffice / upstream | `ScDBDocFunc::RefreshPivotTables` (`sc/source/ui/docshell/dbdocfun.cxx:1962`) is intentionally not undoable in Calc because it mutates the pivot cache. |
 | `sheet_delete` | `undo` | LibreOffice / upstream | `ScDocument::DeleteTab` removes pivot tables (`sc/source/core/data/document.cxx:688`), and `ScUndoDeleteTab::Undo` (`sc/source/ui/undo/undotab.cxx:384-455`) never restores `ScDPCollection`. |
 
+## `calc_random.py` — `CALC_RANDOM_KNOWN_FAILURES` (7 entries)
+
+| Action | Check | Category | One-line reason |
+| --- | --- | --- | --- |
+| `random_replace` | `undo` | LibreOffice / upstream | Undo of Replace All can leave formula results stale (board issue 57). |
+| `random_insert` | `undo` | LibreOffice / upstream | Undo of an inserted row or column can drop number formats (board issue 88). |
+| `random_delete` | `undo` | LibreOffice / upstream | Undo of a deleted row or column can drop number formats (board issue 88). |
+| `random_copy_block` | `undo` | LibreOffice / upstream | Undo of a copied block leaves dependent sums stale (follow-up 7784). |
+| `random_write_formula` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+| `random_fill` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+| `random_style` | `undo` | LibreOffice / upstream | Undo leaves an inherited percent format on General formula cells (follow-up 7785). |
+
 ## `impress_actions.py` (0 static, 4 version-gated for LO `< 26.8`)
 
 `IMPRESS_KNOWN_FAILURES` and `DRAW_KNOWN_FAILURES` are both empty. `impress_known_failures_for_version` adds 4 entries on LibreOffice `< 26.8`:
@@ -105,7 +117,7 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | writer (2) | `shape_edit_end_points`, `shape_edit_flip` | `undo` | Product bug | `_execute_upsert_shape` writes geometry under `UndoLock` and records its own undo step via `_record_shape_edit_undo` (`plugin/draw/shapes.py`), yet undo does not restore the prior state. |
 | writer (1) | `chart_delete` | `undo` | LibreOffice / upstream (not verified) | `WriterEmbeds.remove` (`plugin/calc/charts.py`) calls `dispose()` once; LibreOffice records the delete (`SwXFrame::dispose`, `sw/source/core/unocore/unoframe.cxx:2608-2634` -> `DocumentLayoutManager::DelLayoutFormat`, `sw/source/core/doc/DocumentLayoutManager.cxx:193-242`, or `DeleteAttributes` for as-character frames); what undo fails to restore is not traced. |
 | writer (1) | `image_delete` | `undo` | LibreOffice / upstream (not verified) | `delete_graphic` (`plugin/doc/visual_helpers.py`) calls `dispose()` once; LibreOffice records the delete via the same `SwXFrame::dispose` path; what undo fails to restore is not traced. |
-| writer (2) | `image_anchor`, `image_alignment` | `undo` | LibreOffice / upstream (not verified) | `ImageSetProperties.execute` (`plugin/writer/images/images.py`) writes `AnchorType`/`HoriOrient` with one `setPropertyValue` each and `picture_undo_names` (`plugin/writer/images/image_tools.py`) records only `GraphicCrop` in Writer; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
+| writer (2) | `image_anchor`, `image_alignment` | `undo` | LibreOffice / upstream (not verified) | `ImageSetProperties.execute` (`plugin/writer/images/images.py`) writes `AnchorType`/`HoriOrient` with one `setPropertyValue` each and `picture_undo_names` (`plugin/writer/images/image_tools.py`) records only `GraphicCrop` for a Writer picture frame; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
 | calc (1) | `form_create_many` | `neighbours` | Product bug (cause not traced) | Calc `form_create` modifies more than its target. |
 | calc (1) | `chart_delete` | `undo` | LibreOffice / upstream | `ScChartsObj::removeByName` (`sc/source/ui/unoobj/chartuno.cxx:269-285`) drops the chart listener and only records `SdrUndoDelObj`. |
 | calc (1) | `form_create_many` | `undo` | Product bug | Calc `FormCreate.execute` / `_commit_form_batch` (`plugin/writer/specialized/forms.py`) leaves the new controls in place on undo despite `record_inserts=True`. |

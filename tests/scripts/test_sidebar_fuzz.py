@@ -11,17 +11,20 @@ import json
 import os
 from pathlib import Path
 import signal
-import subprocess
 import sys
 import time
 from types import SimpleNamespace
 from typing import Any
 import pytest
 
+from scripts import live_fuzz as lf
 from scripts import sidebar_fuzz as sf
 
 
 class _FakeWM:
+    def poll(self) -> int | None:
+        return None
+
     def terminate(self) -> None:
         pass
 
@@ -32,58 +35,22 @@ class _FakeWM:
         pass
 
 
-def test_missing_tools_and_one_line_install_message() -> None:
-    present = {"dbus-run-session", "import"}
-    missing = sf.missing_tools(which=lambda name: f"/usr/bin/{name}" if name in present else None)
-    assert missing == ["xvfb-run", "openbox", "xdotool"]
-    msg = sf.format_missing_tools_message(missing)
-    assert "\n" not in msg
-    assert "xorg-server-xvfb" in msg
-    assert "openbox" in msg
-    assert "xdotool" in msg
-    assert "apt install" in msg
-
-
-def test_missing_tools_accepts_scrot_without_import() -> None:
-    present = {"xvfb-run", "dbus-run-session", "openbox", "xdotool", "scrot"}
-    assert sf.missing_tools(which=lambda name: f"/usr/bin/{name}" if name in present else None) == []
-
-
-def test_isolated_env_uses_fuzz_home(tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    env = sf.isolated_env(
-        home,
-        base_env={
-            "HOME": "/home/real-user",
-            "PATH": "/usr/bin",
-            "WAYLAND_DISPLAY": "wayland-1",
-            "XDG_SESSION_TYPE": "wayland",
-        },
-    )
-    assert env["HOME"] == str(home.resolve())
-    assert env["XDG_CONFIG_HOME"] == str((home / ".config").resolve())
-    assert env["WRITERAGENT_KEYSTORE"] == "0"
-    assert env["PATH"] == "/usr/bin"
-    assert "WAYLAND_DISPLAY" not in env
-    assert env["XDG_SESSION_TYPE"] == "x11"
-
-
 def test_run_in_xvfb_preserves_batch_counts_and_screenshots_before_kill(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     events: list[str] = []
     batch_starts: list[int] = []
 
-    monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: _FakeWM())
+    monkeypatch.setattr(sf, "start_openbox", lambda _env: _FakeWM())
     monkeypatch.setattr(sf.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(sf, "_stop_home_office", lambda _home: events.append("stop"))
+    monkeypatch.setattr(sf, "stop_home_office", lambda _home: events.append("stop"))
 
     def fake_shot(dest: Path) -> str:
         events.append("screenshot")
         dest.write_bytes(b"png")
         return str(dest)
 
-    monkeypatch.setattr(sf, "capture_screenshot", fake_shot)
+    monkeypatch.setattr(lf, "capture_screenshot", fake_shot)
 
     def fake_batch(
         *, state_file: Path, seed: int, tries_done: int, replay_tries: int, **_kw: Any
@@ -165,10 +132,10 @@ def test_run_in_xvfb_counts_post_session_crash_or_hang(
     expected_rc: int,
     expected_artifacts: int,
 ) -> None:
-    monkeypatch.setattr(sf.subprocess, "Popen", lambda *a, **kw: _FakeWM())
+    monkeypatch.setattr(sf, "start_openbox", lambda _env: _FakeWM())
     monkeypatch.setattr(sf.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(sf, "_stop_home_office", lambda _home: None)
-    monkeypatch.setattr(sf, "capture_screenshot", lambda _dest: None)
+    monkeypatch.setattr(sf, "stop_home_office", lambda _home: None)
+    monkeypatch.setattr(lf, "capture_screenshot", lambda _dest: None)
 
     def fake_batch(*, state_file: Path, seed: int, **_kw: Any) -> tuple[int, bool, list[str]]:
         state_file.write_text(
@@ -257,28 +224,6 @@ def test_run_runner_batch_enforces_inactivity_limit_while_printing(
     )
     assert timed_out is True
     assert "soffice warning: noisy stderr" in tail
-
-
-def test_save_failure_artifact_writes_json_when_screenshot_times_out(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(sf.shutil, "which", lambda name: f"/usr/bin/{name}")
-
-    def raise_timeout(cmd: list[str], **_kw: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd, 15)
-
-    monkeypatch.setattr(sf.subprocess, "run", raise_timeout)
-    json_path = sf.save_failure_artifact(
-        tmp_path,
-        seed=99,
-        actions=[],
-        problems=["runner hung"],
-        debug_log="",
-        record=None,
-    )
-    data = json.loads(json_path.read_text(encoding="utf-8"))
-    assert data["problems"] == ["runner hung"]
-    assert data["screenshot"] is None
 
 
 def test_run_runner_batch_flushes_multiline_chunk_immediately(

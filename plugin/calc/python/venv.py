@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from plugin.calc.base import ToolCalcPythonBase
 from plugin.calc.calc_addin_data import resolve_python_data
 from plugin.calc.python.image_egress import insert_image_result_on_sheet
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.framework.doc_type import DOCUMENT_SERVICES
 from plugin.framework.errors import make_tool_ok
 from plugin.framework.queue_executor import main
@@ -137,7 +138,11 @@ def insert_plots_and_report(ctx: ToolContext, images: list[dict[str, Any]], res:
             # Pass ctx.doc: egress raises ImageEgressError without a document. main.call returns
             # only after the main-thread insert finished, so a path is reported as inserted only
             # when the shape is on the sheet.
-            main.call(insert_image_result_on_sheet, img, doc=ctx.doc, image_index=i, image_path=path, image_count=len(images))
+            def _insert_plot() -> None:
+                with track_tool_undo(ctx.doc):
+                    insert_image_result_on_sheet(img, doc=ctx.doc, image_index=i, image_path=path, image_count=len(images))
+
+            main.call(_insert_plot)
         except Exception as exc:
             log.warning("insert_plots_and_report: plot insert failed: %s", exc)
             failures.append(exc)

@@ -113,6 +113,12 @@ ifeq ($(UNAME_S),Linux)
     endif
 endif
 NICE ?=
+# Type checkers, linters and formatters run 5 nice levels below tests, fuzz,
+# CrossHair and UNO runs (plain NICE) so a parallel test run keeps priority.
+# Works only within one terminal or systemd unit, and not at nice 19 or under
+# SCHED_IDLE (e.g. bot shells started by node, which ananicy-cpp makes idle).
+# NICE= turns off both NICE and TYPECHECK_NICE.
+TYPECHECK_NICE = $(if $(strip $(NICE)),nice -n 5 $(NICE))
 
 # Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
 # from another directory resolves repo paths and recursive $(MAKE) calls
@@ -169,10 +175,10 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-shard test-uno-nightly test-roundtrip test-roundtrip-suites test-uno-soak test-mock-sidebar sidebar-fuzz mcp-live-fuzz demo-video test-run test-durations slowtests vhs compute-fuzz chat-fuzz compute-mix test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
-        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install coverage \
+        lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install coverage coverage-all \
         writer calc draw impress \
         set-config vendor docker-build compile-translations compile-translations-core extract-strings merge-translations refresh-pot auto-translate reset-lang preview-translations check ty mypy pyright pyrefly bandit bandit-incr pyspector pyspector-incr pyspector-report ty-run mypy-run mypy-incr-run pyright-run basedpyright basedpyright-run basedpyright-incr-run basedpyright-full-run pyrefly-run \
         ruff ruff-fix ruff-for-build bare-underscore-check ruff-format-check ruff-format-grammar vulture \
@@ -243,6 +249,7 @@ help:
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial; PYTEST_TIER=pr|nightly for one CI tier)"
 	@echo "  make coverage               Unit pytest with coverage of plugin/ and compute_service/; HTML in htmlcov/"
+	@echo "  make coverage-all           Unit pytest + PR-tier UNO coverage combined; HTML in htmlcov/"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full suite on config/helper)"
@@ -258,6 +265,7 @@ help:
 	@echo "  make test-mock-sidebar FILTER=P   Dual Writer+Calc peer Packet (specialized-inner #673)"
 	@echo "  make test-mock-sidebar FILTER=K   Packet K compaction smoke (PR1 #712 + PR2 #713)"
 	@echo "  make sidebar-fuzz           Real-mouse sidebar click fuzzer in Xvfb+openbox (Linux only; MINUTES=5, SEED=..., REPLAY=...)"
+	@echo "  make mcp-live-fuzz          MCP agents and a typing user in real LibreOffice (Linux only; MINUTES=5, SEED=..., REPLAY=...)"
 	@echo "  make excel-py-roundtrip     Excel↔DAG sample fidelity over PythonExcelSamples/"
 	@echo ""
 	@echo "Benchmarks (prompt optimization / eval):"
@@ -374,7 +382,7 @@ release-no-test:
 
 openrouter-catalog:
 	"$(PYTHON)" scripts/sync_orca_openrouter_catalog.py
-	"$(PYTHON)" -m ruff format plugin/framework/default_models.py
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format plugin/framework/default_models.py
 
 open-index:
 	"$(PYTHON)" scripts/generate_open_index.py
@@ -666,11 +674,9 @@ check-ext:
 	@"$(PYTHON)" -c "from plugin._manifest import MODULES; print('Manifest OK: %d modules, %d with config' % (len(MODULES), len([m for m in MODULES if m.get('config')])))"
 
 
-# TYPECHECK_FULL=1 or CI=true: make typecheck runs typecheck-full.
+# TYPECHECK_FULL=1: make typecheck runs typecheck-full. CI=true is ignored because
+# agent shells (Grok CLI) set it too; PR CI passes TYPECHECK_FULL=1 explicitly.
 _USE_FULL_TYPECHECK :=
-ifneq ($(filter true 1,$(CI)),)
-_USE_FULL_TYPECHECK := 1
-endif
 ifneq ($(filter true 1,$(TYPECHECK_FULL)),)
 _USE_FULL_TYPECHECK := 1
 endif
@@ -746,6 +752,21 @@ coverage: proxy-stubs
 	@echo "=== pytest coverage ==="
 	$(PYTEST_UNIT) --cov --cov-report=html --cov-report=term-missing:skip-covered
 	@echo "HTML report: htmlcov/index.html"
+
+# Unit pytest plus PR-tier UNO tests. Combined HTML is written once from the merged data.
+# Data lives under build/ so a previous run cannot mix in; LibreOffice's Python must import coverage.
+# COVERAGE_UNO_TIMEOUT is empty locally; CI sets timeout(1) so a hung UNO run still reaches finish.
+COVERAGE_DATA ?= $(PROJECT_ROOT)/build/coverage-data
+COVERAGE_UNO_WORKERS ?= 3
+COVERAGE_UNO_TIMEOUT ?=
+coverage-all: proxy-stubs _check-lo-python
+	@echo "=== coverage-all (unit + PR-tier UNO) ==="
+	@"$(PYTHON)" "$(SCRIPTS)/coverage_all.py" prepare --lo-python "$(LO_PYTHON)" --data-dir "$(COVERAGE_DATA)"
+	@trap 'exit 130' INT; \
+	unit_rc=0; uno_rc=0; \
+	COVERAGE_FILE="$(COVERAGE_DATA)/.coverage.unit" $(PYTEST_UNIT) --cov --cov-report= || unit_rc=$$?; \
+	$(COVERAGE_UNO_TIMEOUT) $(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all --tier pr --workers "$(COVERAGE_UNO_WORKERS)" --coverage-dir "$(COVERAGE_DATA)" || uno_rc=$$?; \
+	"$(PYTHON)" "$(SCRIPTS)/coverage_all.py" finish --data-dir "$(COVERAGE_DATA)" --workers "$(COVERAGE_UNO_WORKERS)" --unit-rc "$$unit_rc" --uno-rc "$$uno_rc"
 
 # Isolated UNO runner for make test-bot (pool laptop path; skipped when absent).
 UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh
@@ -909,6 +930,14 @@ sidebar-fuzz:
 		--lo-python "$(LO_PYTHON)" \
 		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(SEED)),--seed "$(SEED)",))
 
+mcp-live-fuzz: MINUTES ?= 5
+mcp-live-fuzz: SEED ?=
+mcp-live-fuzz: REPLAY ?=
+mcp-live-fuzz:
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/mcp_live_fuzz.py \
+		--lo-python "$(LO_PYTHON)" \
+		$(if $(strip $(REPLAY)),--replay "$(REPLAY)",--minutes "$(MINUTES)" $(if $(strip $(SEED)),--seed "$(SEED)",))
+
 # Target-scoped so OUT_DIR stays unset for eval-ab, which treats a set OUT_DIR as an override.
 compute-mix: SECONDS ?= 30
 compute-mix: WORKBOOKS ?= 4
@@ -933,24 +962,24 @@ build/uno_thread_safety.yml: $(OPENGREP_DIR)/uno_thread_safety.yml scripts/threa
 opengrep-lint: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 opengrep-lint-incr: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) opengrep-lint; else exit $$rc; fi
 
 thread-safety-lint:
-	$(NICE) "$(PYTHON)" scripts/lint_thread_safety.py plugin
-	$(NICE) "$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" scripts/lint_thread_safety.py plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
 
 uno-thread-lint: opengrep-lint thread-safety-lint
 
 opengrep-lint-advisory: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	$(OPENGREP_ENV) $(TYPECHECK_NICE) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 uno-thread-lint-advisory: opengrep-lint-advisory
 
@@ -959,7 +988,7 @@ opengrep-rules-sync:
 
 opengrep-rules-audit:
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
-	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
+	$(OPENGREP_ENV) $(TYPECHECK_NICE) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
 
 opengrep-install:
 	"$(PYTHON)" "$(SCRIPTS)/install_opengrep.py"
@@ -1128,35 +1157,35 @@ basedpyright: manifest basedpyright-run
 pyrefly: manifest pyrefly-run
 
 ty-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/lib/
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/lib/
 
 mypy-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
 
 mypy-incr-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) mypy-run; else exit $$rc; fi
 
 # Future task: try enabling `reportMissingTypeArgument = true` in pyproject.toml to enforce generic type parameters (dict[str, Any], list[str])
 basedpyright-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
 
 basedpyright-incr-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) basedpyright-run; else exit $$rc; fi
 
 basedpyright-full-run: ensure-uno
 	@test -f pyrightconfig.full.json || (echo "pyrightconfig.full.json missing — without -p config basedpyright scans .venv and hangs" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
 
 pyrefly-run: ensure-uno
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
 
 bandit:
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
 
 bandit-incr:
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) bandit; else exit $$rc; fi
 
 # Cross-file / AI-agent SAST (part of make typecheck-full; not build or default typecheck).
@@ -1190,48 +1219,48 @@ pyspector-report:
 else
 pyspector:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
 
 pyspector-incr:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
+	@$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pyspector; else exit $$rc; fi
 
 pyspector-report:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
 	@$(MKDIR) build
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
+	$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
 endif
 
 # Dead code analysis with repo whitelist
 vulture:
 	@if command -v vulture >/dev/null 2>&1; then \
-		$(NICE) vulture; \
+		$(TYPECHECK_NICE) vulture; \
 	elif command -v uv >/dev/null 2>&1; then \
-		$(NICE) uv run --with vulture vulture; \
+		$(TYPECHECK_NICE) uv run --with vulture vulture; \
 	else \
-		$(NICE) "$(PYTHON)" -m vulture; \
+		$(TYPECHECK_NICE) "$(PYTHON)" -m vulture; \
 	fi
 
 # demos/ is never in the ruff gate (local packs only).
 RUFF_PATHS := plugin tests scripts compute_service
 
 ruff:
-	$(NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
 
 ruff-fix:
-	"$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
 
 # Bare `_` is gettext's name; throwaway bindings must use `_unused` (AGENTS.md, Translations).
 bare-underscore-check:
-	$(NICE) "$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
+	$(TYPECHECK_NICE) "$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
 
 # Build gate: auto-fix then verify (standalone `make ruff` remains check-only).
 ruff-for-build: ruff-fix ruff
 
 ruff-format-check:
-	$(NICE) "$(PYTHON)" -m ruff format --check plugin
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format --check plugin
 
 # Grammar proofreader: formatting this file only is faster than `ruff format plugin`.
 ruff-format-grammar:
-	$(NICE) "$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py
+	$(TYPECHECK_NICE) "$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py

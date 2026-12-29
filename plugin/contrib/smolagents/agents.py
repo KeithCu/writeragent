@@ -101,6 +101,9 @@ from .utils import (
 
 logger = getLogger(__name__)
 
+# WriterAgent: SmolAgentExecutor treats wrap-up text that starts with this as a failed last request.
+FAILED_FINAL_REQUEST_PREFIX = "Error in generating final LLM output:"
+
 
 def _render_toolcalling_system_prompt(
     template_str: str,
@@ -847,9 +850,10 @@ You have been provided with these additional arguments, that you can access dire
             chat_message: ChatMessage = self.model.generate(messages)
             return chat_message
         except Exception as e:
+            # WriterAgent: A list of content parts would be shown as a Python list in the sidebar.
             return ChatMessage(
                 role=MessageRole.ASSISTANT,
-                content=[{"type": "text", "text": f"Error in generating final LLM output: {e}"}],
+                content=f"{FAILED_FINAL_REQUEST_PREFIX} {e}",
             )
 
     def __call__(self, task: str, **kwargs):
@@ -1084,8 +1088,12 @@ class ToolCallingAgent(MultiStepAgent):
         )
         cut_off_call: ToolCall | None = None
         for chat_tool_call in chat_message.tool_calls:
+            call_id = chat_tool_call.id
+            # WriterAgent: Results are stored by id, so a blank, non-string, or repeated id would drop the earlier call.
+            if not (isinstance(call_id, str) and call_id.strip()) or call_id in parallel_calls:
+                call_id = str(uuid.uuid4())
             tool_call = ToolCall(
-                name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=chat_tool_call.id
+                name=chat_tool_call.function.name, arguments=chat_tool_call.function.arguments, id=call_id
             )
             if last_cut_off and chat_tool_call is last_tc:
                 cut_off_call = tool_call
@@ -1166,9 +1174,11 @@ class ToolCallingAgent(MultiStepAgent):
                 self._record_partial_turn(memory_step, parallel_calls, outputs)
             raise
 
-        memory_step.tool_calls = [parallel_calls[k] for k in sorted(parallel_calls.keys())]
+        # WriterAgent: keep request order. Sorting by id can list a later edit first
+        # when a repeated id was replaced with a UUID, or when provider ids sort backwards.
+        memory_step.tool_calls = list(parallel_calls.values())
         memory_step.observations = memory_step.observations or ""
-        for tool_output in [outputs[k] for k in sorted(outputs.keys())]:
+        for tool_output in outputs.values():
             memory_step.observations += tool_output.observation + "\n"
         memory_step.observations = (
             memory_step.observations.rstrip("\n") if memory_step.observations else memory_step.observations

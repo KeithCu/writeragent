@@ -55,10 +55,11 @@ def normalize_provider(name: str | None) -> str:
 
 # ── Provider helpers (pure build/parse) ───────────────────────────────
 
-_CLOUDFLARE_QUICK_URL_RE = re.compile(r"(https://[\w.-]+\.trycloudflare\.com)")
-# cloudflared's route box is a line like "INF |  https://host". Any other
-# https:// on the line (docs, 1.1.1.1, API hosts) must not become the MCP URL.
-_CLOUDFLARE_BANNER_URL_RE = re.compile(r"\|\s*(https://[\w.-]+)")
+# RunQuickTunnel writes the public host in a box line like "INF |  https://host"
+# (cmd/cloudflared/tunnel/quick_tunnel.go:215). Request-failure lines carry dest=
+# URLs a visitor controls (connection/quic_connection.go:211), and this address
+# is also the allowed Host the MCP server accepts.
+_CLOUDFLARE_BOX_URL_RE = re.compile(r"^(?:\S+ )?INF \|\s*(https://[\w.-]+)")
 _BORE_URL_RE = re.compile(r"listening at ([\w.\-]+:\d+)")
 # Real `tailscale funnel` (cmd/tailscale/cli/serve_v2.go messageForPort,
 # msgFunnelAvailable) prints the header and the URL on different lines:
@@ -72,6 +73,9 @@ _BORE_URL_RE = re.compile(r"listening at ([\w.\-]+:\d+)")
 # Funnel hostname wherever it appears (optional :port for 8443/10000; 443
 # omits the port).
 _TAILSCALE_URL_RE = re.compile(r"(https://[\w.-]+\.ts\.net(?::\d+)?)")
+# Bore's tracing-subscriber colours even a pipe unless NO_COLOR is set
+# (src/main.rs fmt::init). Status stores the last CLI line for the user to read.
+_ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 # `tailscale funnel <local-port> off` is legacy. serve_v2.go isLegacyInvocation
 # matches `funnel <uint16> off`, and validateArgs returns before unsetServe,
@@ -113,13 +117,45 @@ def _cloudflare_host_ok(url: str) -> bool:
 
 
 def parse_cloudflare_url(line: str) -> Optional[str]:
-    """Quick-tunnel host, or a hostname printed in cloudflared's route box."""
-    quick = _CLOUDFLARE_QUICK_URL_RE.search(line)
-    if quick and _cloudflare_host_ok(quick.group(1)):
-        return quick.group(1)
-    banner = _CLOUDFLARE_BANNER_URL_RE.search(line)
-    if banner and _cloudflare_host_ok(banner.group(1)):
-        return banner.group(1)
+    """Quick-tunnel hostname from cloudflared's route box.
+
+    The box is written only by RunQuickTunnel (quick_tunnel.go:215). The host
+    need not be under trycloudflare.com because the quick service returns it.
+    """
+    match = _CLOUDFLARE_BOX_URL_RE.search(line)
+    if match and _cloudflare_host_ok(match.group(1)):
+        return match.group(1)
+    return None
+
+
+# Token tunnels (`cloudflared tunnel run`) print no URL. cloudflared logs this
+# line at start and again when dashboard routes change
+# (orchestration/orchestrator.go UpdateConfig).
+_CLOUDFLARE_CONFIG_MARKER = "Updated to new configuration config="
+
+
+def parse_cloudflare_config(line: str, port: int) -> Optional[str]:
+    """Public hostname from a token tunnel's ingress, when it targets *port*."""
+    at = line.find(_CLOUDFLARE_CONFIG_MARKER)
+    if at < 0:
+        return None
+    rest = line[at + len(_CLOUDFLARE_CONFIG_MARKER) :]
+    try:
+        quoted, _consumed = json.JSONDecoder().raw_decode(rest)
+        data = json.loads(quoted)
+        suffix = ":%d" % int(port)
+        for rule in data["ingress"]:
+            service = rule["service"]
+            if service.endswith(suffix):
+                hostname = rule.get("hostname")
+                # cloudflared allows *.example.com as a rule hostname
+                # (ingress/ingress.go:182, :484); a wildcard is not a usable address.
+                if not hostname or hostname.startswith("*"):
+                    continue
+                return "https://%s" % hostname
+    except (TypeError, ValueError, KeyError, AttributeError):
+        # The public hostname is a credential, so the unreadable line stays out of the log.
+        log.warning("Could not read Cloudflare tunnel configuration")
     return None
 
 
@@ -212,7 +248,7 @@ def detect_tunnel_auth_error(provider: str, line: str) -> Optional[str]:
                     return "ngrok authtoken required or invalid"
 
     if provider == "cloudflare":
-        if any(phrase in lower for phrase in ("unauthorized", "invalid token", "invalid tunnel token", "failed to parse tunnel token", "bad tunnel token")):
+        if any(phrase in lower for phrase in ("unauthorized", "invalid token", "invalid tunnel token", "failed to parse tunnel token", "bad tunnel token", "tunnel token is not valid")):
             return "cloudflare tunnel token invalid or unauthorized"
 
     if provider == "bore" and ("unauthorized" in lower or "invalid secret" in lower):
@@ -324,7 +360,7 @@ class Provider:
     def build_command(self, port: int, provider_token: str) -> list[str]:
         raise NotImplementedError
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         raise NotImplementedError
 
     def extra_env(self, provider_token: str) -> dict[str, str]:
@@ -340,8 +376,8 @@ class CloudflareProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_cloudflare_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
-        return parse_cloudflare_url(line)
+    def parse_line(self, line: str, port: int) -> str | None:
+        return parse_cloudflare_url(line) or parse_cloudflare_config(line, port)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
         if not provider_token:
@@ -358,7 +394,7 @@ class BoreProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_bore_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_bore_url(line)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
@@ -379,7 +415,7 @@ class NgrokProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_ngrok_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_ngrok_url(line)
 
     def extra_env(self, provider_token: str = "") -> dict[str, str]:
@@ -403,7 +439,7 @@ class TailscaleProvider(Provider):
     def build_command(self, port: int, provider_token: str = "") -> list[str]:
         return build_tailscale_command(port, provider_token)
 
-    def parse_line(self, line: str) -> str | None:
+    def parse_line(self, line: str, port: int) -> str | None:
         return parse_tailscale_url(line)
 
     @staticmethod
@@ -500,8 +536,10 @@ class TunnelManager:
     _state: TunnelState
     _process: Optional[worker_pool.AsyncProcess]
     _reconnect_timer: Optional[threading.Timer]
+    _on_failed: Callable[[], None] | None
+    _last_line: str
 
-    def __init__(self) -> None:
+    def __init__(self, on_failed: Callable[[], None] | None = None) -> None:
         self._state = TunnelState()
         self._process = None
         self._reconnect_timer = None
@@ -509,6 +547,8 @@ class TunnelManager:
         self._session = object()
         self._pending_start = None
         self._providers = {cls.name: cls() for cls in PROVIDER_CLASSES}
+        self._on_failed = on_failed
+        self._last_line = ""
 
     @property
     def public_url(self) -> Optional[str]:
@@ -540,6 +580,11 @@ class TunnelManager:
         """Short reason for the last failed start / auth / early exit, if any."""
         return self._state.last_error
 
+    @property
+    def last_line(self) -> str:
+        """Last non-empty CLI line from this start, cut to 200 characters."""
+        return self._last_line
+
     def mcp_public_url(self) -> Optional[str]:
         """Streamable-HTTP MCP endpoint on the public tunnel, if known."""
         base = self._state.public_url
@@ -559,7 +604,29 @@ class TunnelManager:
         self._state = transition.state
         pending = self._apply_effects_unlocked(transition.effects, previous_status)
         self._retire_snippet_url_if_not_live(previous_provider, previous_url, previous_status)
+        # Sidebar posts to the main thread, so calling under _lock is safe.
+        # Spawn can dispatch PROCESS_EXITED from inside this transition's
+        # effects. That inner dispatch already notified; this transition's
+        # own state is still STARTING, so reading transition.state avoids a
+        # second call. A second FAILED while already FAILED must not emit again.
+        if transition.state.status == TunnelStatus.FAILED and previous_status != TunnelStatus.FAILED:
+            self._notify_failed_unlocked()
         return pending
+
+    def _notify_failed_unlocked(self) -> None:
+        if self._on_failed is not None:
+            self._on_failed()
+
+    def _fail_unlocked(self, last_error: str) -> None:
+        """Mark FAILED from a start path the state machine does not own.
+
+        Callers dispatch STOP_REQUESTED first, or return unless desired_running
+        is set, so the tunnel is not already FAILED. No CLI ran, so the
+        previous start's last line is cleared.
+        """
+        self._last_line = ""
+        self._state = dataclasses.replace(self._state, status=TunnelStatus.FAILED, last_error=last_error, desired_running=False)
+        self._notify_failed_unlocked()
 
     def _retire_snippet_provider(self, provider: str) -> None:
         """Drop the settings snippet cache for *provider* (no tunnel lock needed)."""
@@ -673,7 +740,7 @@ class TunnelManager:
             if not self._state.desired_running:
                 return
             if failed:
-                self._state = dataclasses.replace(self._state, status=TunnelStatus.FAILED, last_error="%s pre_start failed" % effect.provider, desired_running=False)
+                self._fail_unlocked("%s pre_start failed" % effect.provider)
                 return
             self._spawn_process_unlocked(effect)
 
@@ -681,9 +748,12 @@ class TunnelManager:
         """Start the provider CLI. Caller holds _lock. pre_start has already finished."""
         provider_name = effect.provider
         provider = self._providers[provider_name]
-        parse_line: Callable[[str], Optional[str]] = provider.parse_line
+        parse_line: Callable[[str, int], Optional[str]] = provider.parse_line
         cmd = provider.build_command(effect.port, effect.provider_token)
         log.info("Starting MCP tunnel (%s): %s", provider_name, " ".join(cmd))
+        # A reconnect spawn is a new process; the previous CLI's last line
+        # would otherwise stay on Status until this one prints.
+        self._last_line = ""
         # Identity of the process this pair of callbacks belongs to.
         # Filled in after construction, before start(), so a line or
         # exit that arrives during start() still sees the owner.
@@ -698,15 +768,22 @@ class TunnelManager:
                 # it would publish the old URL or fail the new tunnel.
                 if not _is_current_process():
                     return
-                if self._state.public_url:
-                    return
-                auth_err = detect_tunnel_auth_error(provider_name, line)
-                if auth_err:
-                    log.error("MCP tunnel auth error (%s): %s", provider_name, auth_err)
-                    self._dispatch_unlocked(TunnelEvent(TunnelEventKind.PROCESS_EXITED, {"rc": 1, "auth_error": auth_err}))
-                    return
-                url = parse_line(line)
-                if url:
+                text = _ANSI_SGR_RE.sub("", line).strip()
+                if text:
+                    # Status shows this under starting/reconnecting/failed.
+                    # The sidebar and the log stay on last_error only.
+                    self._last_line = text[:200]
+                # Login errors arrive before a URL. After one is known, a later
+                # line is still parsed so a reconnect that prints a new address
+                # can replace the dead one.
+                if not self._state.public_url:
+                    auth_err = detect_tunnel_auth_error(provider_name, line)
+                    if auth_err:
+                        log.error("MCP tunnel auth error (%s): %s", provider_name, auth_err)
+                        self._dispatch_unlocked(TunnelEvent(TunnelEventKind.PROCESS_EXITED, {"rc": 1, "auth_error": auth_err}))
+                        return
+                url = parse_line(line, effect.port)
+                if url and url != self._state.public_url:
                     # MCP has no auth, so the public URL is the credential and stays out of the log.
                     log.info("MCP tunnel URL acquired (%s)", provider_name)
                     self._dispatch_unlocked(TunnelEvent(TunnelEventKind.URL_ACQUIRED, {"url": url, "now": time.monotonic()}))
@@ -885,7 +962,7 @@ class TunnelManager:
                 self._replace_session()
                 self._pending_start = None
                 self._dispatch_unlocked(TunnelEvent(TunnelEventKind.STOP_REQUESTED))
-                self._state = dataclasses.replace(self._state, status=TunnelStatus.FAILED, last_error=refusal, desired_running=False)
+                self._fail_unlocked(refusal)
             self._retire_snippet_provider(provider)
             return False
 
@@ -924,7 +1001,7 @@ class TunnelManager:
             if probe_error:
                 # Store the probe error string so status UI distinguishes missing binary from other failures.
                 self._dispatch_unlocked(TunnelEvent(TunnelEventKind.STOP_REQUESTED))
-                self._state = dataclasses.replace(self._state, status=TunnelStatus.FAILED, last_error=probe_error, desired_running=False)
+                self._fail_unlocked(probe_error)
                 self._retire_snippet_provider(provider)
                 return False
 
@@ -977,24 +1054,25 @@ class TunnelManager:
 def classify_tunnel_status(
     tunnel: TunnelManager | None,
     public_url: str | None,
-) -> tuple[str, str | None]:
-    """Return ``(state, last_error)`` for the 5-state tunnel status ladder.
+) -> tuple[str, str | None, str]:
+    """Return ``(state, last_error, hint)`` for the 5-state tunnel status ladder.
 
     Checks ``is_running`` before ``last_error`` because ``RETRY_TIMER_EXPIRED``
     in ``tunnel_state.py`` transitions to ``STARTING`` without clearing
-    ``last_error``.
+    ``last_error``. The hint is the CLI's last line for starting, reconnecting,
+    and failed; active and stopped return an empty hint.
     """
     if public_url:
-        return ("active", None)
+        return ("active", None, "")
     if tunnel and tunnel.is_reconnecting:
-        return ("reconnecting", tunnel.last_error)
+        return ("reconnecting", tunnel.last_error, tunnel.last_line)
     if tunnel and tunnel.is_running:
-        return ("starting", None)
+        return ("starting", None, tunnel.last_line)
     # Read once: this runs without _lock, so a worker thread can clear last_error between two reads.
     err = tunnel.last_error if tunnel else None
     if err:
-        return ("failed", err)
-    return ("stopped", None)
+        return ("failed", err, tunnel.last_line if tunnel else "")
+    return ("stopped", None, "")
 
 
 def tunnel_status_line(
@@ -1003,19 +1081,29 @@ def tunnel_status_line(
     public_url: str | None,
     tunnel_enabled: bool,
 ) -> str | None:
-    """One Status/toast line for public tunnel state, or None if tunnel off."""
+    """Status/toast text for public tunnel state, or None if tunnel off.
+
+    The second line, when present, is the program's last line. The sidebar
+    takes only the first.
+    """
     if not tunnel_enabled:
         return None
-    state, err = classify_tunnel_status(tunnel, public_url)
+    state, err, hint = classify_tunnel_status(tunnel, public_url)
     if state == "active":
         return _("Public tunnel via {0} (no auth)").format(pname)
     if state == "reconnecting":
-        return _("Public tunnel via {0}: {1}").format(pname, err or _("reconnecting…"))
-    if state == "starting":
-        return _("Public tunnel via {0} starting…").format(pname)
-    if state == "failed":
-        return _("Public tunnel via {0} failed: {1}").format(pname, err)
-    return _("Public tunnel via {0} not running (is the provider binary installed?)").format(pname)
+        line = _("Public tunnel via {0}: {1}").format(pname, err or _("reconnecting…"))
+    elif state == "starting":
+        line = _("Public tunnel via {0} starting…").format(pname)
+    elif state == "failed":
+        line = _("Public tunnel via {0} failed: {1}").format(pname, err)
+    else:
+        return _("Public tunnel via {0} not running (is the provider binary installed?)").format(pname)
+    # The CLI's last line is Status-only: starting, reconnecting, and failed
+    # often wait or die after printing why, while last_error stays generic.
+    if hint:
+        return line + "\n" + hint
+    return line
 
 
 def _health_probe_ok(url: str, timeout: float) -> bool:

@@ -219,13 +219,13 @@ def _resolve_qualified_ref(
 ) -> Any:
     """Resolve *ref*, qualified by *sheet_arg* when *ref* has no sheet prefix.
 
-    The bridge's own errors (a missing sheet is UNO_OBJECT_ERROR with the sheet
-    names) and a disposed document reach execute_safe unchanged. Any other failure
-    (an unknown name raises a RuntimeException with an empty message, a malformed
-    range a ValueError) is reported with the argument it came from.
+    The bridge's missing-sheet ``UnoObjectError`` and a disposed document reach
+    execute_safe unchanged. A ``CalcError`` from an unreadable range, and any
+    other failure, is reported with the argument it came from.
     """
+    ref = bridge.ref_with_known_sheet(ref)
     prefix = split_sheet_prefix(ref)[0]
-    if prefix is not None and sheet_arg and prefix != sheet_arg:
+    if prefix is not None and sheet_arg and prefix.casefold() != str(sheet_arg).casefold():
         raise ToolExecutionError(
             f"{ref_label} names sheet '{prefix}' but {sheet_label} says '{sheet_arg}' — pass one or the other.",
             code="INVALID_PARAM",
@@ -234,7 +234,9 @@ def _resolve_qualified_ref(
     try:
         return bridge.resolve_range_or_address(resolved)
     except Exception as exc:
-        if isinstance(exc, WriterAgentException) or is_disposal(exc):
+        if is_disposal(exc):
+            raise
+        if isinstance(exc, WriterAgentException) and not isinstance(exc, CalcError):
             raise
         raise ToolExecutionError(f"Cannot resolve {ref_label} '{ref}': {exc}", code="INVALID_PARAM") from exc
 

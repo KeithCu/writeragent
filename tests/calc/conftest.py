@@ -18,4 +18,5 @@ def calc_ctx() -> MagicMock:
     ctx.doc = MagicMock()
     ctx.ctx = MagicMock()
     ctx.doc_type = "calc"
+    ctx.doc.getSheets.return_value.getElementNames.return_value = ("Sheet1",)
     return ctx

@@ -91,7 +91,7 @@ class TestHamburgerMenu:
         ):
             show_hamburger_menu(ctx, frame, button_ctrl)
         get_handler.assert_called_once_with(action)
-        dispatch.assert_called_once_with(action)
+        dispatch.assert_called_once_with(action, ctx)
         invoke.assert_not_called()
 
     def test_plain_writer_hamburger_has_stock_settings_icon_and_no_notebook_items(self, popup_menu):

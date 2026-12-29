@@ -32,6 +32,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     writer_services_tool_context,
 )
+from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes
 
@@ -839,12 +840,12 @@ def test_replace_footer_failed_second_match_drops_the_first_review_record(ctx, d
     footer.setString("a Page b Page c")
     sessions = []
 
-    def fail_second(session, *args):
+    def fail_second(session, *args, **kwargs):
         sessions.append(session)
         if len(sessions) == 2:
             assert session.changes, "the first match recorded nothing"
             raise RuntimeError("second write failed")
-        return record_preserve_replace(session, *args)
+        return record_preserve_replace(session, *args, **kwargs)
 
     with (
         unittest.mock.patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=True),
@@ -1550,6 +1551,277 @@ def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc)
     while enum_has_more(penum):
         kinds.append(penum.nextElement().getPropertyValue("TextPortionType"))
     assert "ContentControl" in kinds, kinds
+
+
+def _header_paragraph_and_table(header):
+    """First live paragraph string and the first table in *header*."""
+    para_text = None
+    table = None
+    enum = header.createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            table = el
+        elif para_text is None:
+            para_text = el.getString()
+    return para_text, table
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_table_cell_text_uno(ctx, doc):
+    """A header table cell is searched with the region's paragraphs; replace stays in the cell."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Draft")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("Logo")
+    cell = tbl.getCellByName("B1")
+    cell.setString("Draft")
+    look = cell.createTextCursor()
+    look.gotoStart(False)
+    look.gotoEnd(True)
+    look.setPropertyValue("CharWeight", BOLD)
+
+    tool = PageReplaceHeaderFooterText()
+    tctx = writer_services_tool_context(doc, ctx)
+    missing = tool.execute(
+        tctx, style=style_name, region="header", old_content="Nope", content="Final", all_matches=False
+    )
+    assert missing["status"] == "error", missing
+    assert missing["message"] == "'Nope' was not found in the header of page style '%s'." % style_name
+
+    second = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content="Draft",
+        content="Final",
+        occurrence=1,
+        all_matches=False,
+    )
+    assert second["status"] == "ok" and second["replaced_count"] == 1, second
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
+    assert table.getCellByName("A1").getString() == "Logo"
+    assert table.getCellByName("B1").getString() == "Final"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft" and table.getCellByName("B1").getString() == "Draft"
+
+    both = tool.execute(
+        tctx, style=style_name, region="header", old_content="Draft", content="Final", all_matches=True
+    )
+    assert both["status"] == "ok" and both["replaced_count"] == 2, both
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Final", para_text
+    assert table.getCellByName("B1").getString() == "Final"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
+    assert table.getCellByName("B1").getString() == "Draft"
+    kept = table.getCellByName("B1").createTextCursor()
+    kept.gotoStart(False)
+    kept.gotoEnd(True)
+    assert kept.getPropertyValue("CharWeight") == BOLD
+
+    table.getCellByName("B1").setPropertyValue("IsProtected", True)
+    locked = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content="Draft",
+        content="Final",
+        occurrence=1,
+        all_matches=False,
+    )
+    assert locked["status"] == "error" and locked.get("code") == "CELLS_PROTECTED", locked
+    assert table.getCellByName("B1").getString() == "Draft"
+    para_text, _table = _header_paragraph_and_table(header)
+    assert para_text == "Draft", para_text
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_skips_locked_and_value_cells_uno(ctx, doc):
+    """all_matches edits a header paragraph and a nested-table host cell, and skips locked cells."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    header.setString("placeholder")
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    number = tbl.getCellByName("A2")
+    number.setValue(1200.0)
+    needle = number.getString()
+    header_para = header.createEnumeration().nextElement()
+    header_para.setString(needle)
+    host = tbl.getCellByName("A1")
+    host.setString("%s host" % needle)
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    host_end = host.createTextCursor()
+    host_end.gotoEnd(False)
+    host.insertTextContent(host_end, inner, False)
+    inner.getCellByName("A1").setString("inner")
+    protected = tbl.getCellByName("B1")
+    protected.setString(needle)
+    protected.setPropertyValue("IsProtected", True)
+    tbl.getCellByName("B2").setString("keep")
+
+    tool = PageReplaceHeaderFooterText()
+    tctx = writer_services_tool_context(doc, ctx)
+    res = tool.execute(
+        tctx, style=style_name, region="header", old_content=needle, content="Final", all_matches=True
+    )
+    assert res["status"] == "ok" and res["replaced_count"] == 2, res
+    assert "B1" in res["message"] and "A2" in res["message"], res
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == "Final", para_text
+    assert table.getCellByName("A1").getString().startswith("Final host")
+    nested = None
+    cell_enum = table.getCellByName("A1").createEnumeration()
+    while enum_has_more(cell_enum):
+        el = cell_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            nested = el
+    assert nested is not None
+    assert nested.getCellByName("A1").getString() == "inner"
+    assert table.getCellByName("B1").getString() == needle
+    assert table.getCellByName("A2").getString() == needle
+    assert table.getCellByName("A2").getValue() == 1200.0
+    assert table.getCellByName("B2").getString() == "keep"
+    header_tables = 0
+    header_enum = header.createEnumeration()
+    while enum_has_more(header_enum):
+        el = header_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            header_tables += 1
+    assert header_tables == 1
+
+    doc.getUndoManager().undo()
+    para_text, table = _header_paragraph_and_table(header)
+    assert para_text == needle, para_text
+    assert table.getCellByName("A1").getString().startswith("%s host" % needle)
+    nested = None
+    cell_enum = table.getCellByName("A1").createEnumeration()
+    while enum_has_more(cell_enum):
+        el = cell_enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable") is True:
+            nested = el
+    assert nested is not None
+    assert nested.getCellByName("A1").getString() == "inner"
+    assert table.getCellByName("B1").getString() == needle
+    assert table.getCellByName("A2").getValue() == 1200.0
+
+    # Reading order: header paragraph, A1 host, B1, A2. Occurrence 3 is the number cell.
+    number_only = tool.execute(
+        tctx,
+        style=style_name,
+        region="header",
+        old_content=needle,
+        content="Final",
+        occurrence=3,
+        all_matches=False,
+    )
+    assert number_only["status"] == "error" and number_only.get("code") == "VALUE_OR_FORMULA_CELL", number_only
+    assert table.getCellByName("A2").getValue() == 1200.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_refuses_cell_in_pending_row_insertion_uno(ctx, doc):
+    """A recorded header-cell replace over Alice's pending row insertion is refused; Reject All still removes the row."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Lead")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("Kept Draft")
+    with recording_as(doc, ctx, "Alice"):
+        tbl.getRows().insertByIndex(1, 1)
+        tbl.getCellByName("A2").setString("Draft row")
+        tbl.getCellByName("B2").setString("x")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = PageReplaceHeaderFooterText().execute(
+            writer_services_tool_context(doc, ctx),
+            style=style_name,
+            region="header",
+            old_content="Draft",
+            content="Final",
+            occurrence=1,
+            all_matches=False,
+        )
+        assert res["status"] == "error" and res.get("code") == "CELL_IN_PENDING_INSERTION", res
+        assert tbl.getCellByName("A2").getString() == "Draft row"
+        assert tbl.getRows().getCount() == 2
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    _para_text, table = _header_paragraph_and_table(header)
+    assert table.getRows().getCount() == 1
+    assert table.getCellByName("A1").getString() == "Kept Draft"
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_header_table_cell_refreshes_formula_uno(ctx, doc):
+    """Replacing text in a header cell recalculates a Writer formula that reads it; Undo and Redo keep both."""
+    style, style_name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Lead")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    end = header.createTextCursor()
+    end.gotoEnd(False)
+    header.insertTextContent(end, tbl, False)
+    tbl.getCellByName("A1").setString("12")
+    tbl.getCellByName("B1").setFormula("<A1>*2")
+    assert tbl.getCellByName("B1").getString() == "24"
+
+    res = PageReplaceHeaderFooterText().execute(
+        writer_services_tool_context(doc, ctx),
+        style=style_name,
+        region="header",
+        old_content="12",
+        content="15",
+        all_matches=False,
+    )
+    assert res["status"] == "ok" and res["replaced_count"] == 1, res
+    assert tbl.getCellByName("A1").getString() == "15"
+    assert tbl.getCellByName("B1").getString() == "30"
+
+    um = doc.getUndoManager()
+    um.undo()
+    assert tbl.getCellByName("A1").getString() == "12"
+    assert tbl.getCellByName("B1").getString() == "24"
+    um.redo()
+    assert tbl.getCellByName("A1").getString() == "15"
+    assert tbl.getCellByName("B1").getString() == "30"
 
 
 @native_test
@@ -2354,3 +2626,158 @@ def test_page_insert_break_after_text_ignores_a_table_further_on_uno(ctx, doc):
     assert para is not None
     assert para.getPropertyValue("BreakType") == PAGE_BEFORE
     assert doc.getTextTables().getByIndex(0).getPropertyValue("BreakType") == NONE
+
+
+def _footer_plain(doc, style_name):
+    style = doc.getStyleFamilies().getByName("PageStyles").getByName(style_name)
+    if not style.getPropertyValue("FooterIsOn"):
+        return ""
+    text = style.getPropertyValue("FooterText")
+    return "" if text is None else text.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_footer_tools_follow_page_styles_in_use_uno(ctx, doc):
+    """Omitted header/footer style follows pages in use; a named unused style says nothing shows."""
+    from plugin.app import get_tools
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    tctx = writer_services_tool_context(doc, ctx)
+    tools = get_tools()
+
+    def get_footer(**kwargs):
+        return tools.execute(
+            "page_get_header_footer_text", tctx, region="footer", include_images=False, **kwargs
+        )
+
+    def set_footer(content, **kwargs):
+        return tools.execute(
+            "page_set_header_footer_text", tctx, region="footer", content=content, **kwargs
+        )
+
+    text = doc.getText()
+    text.setString("Body")
+    wrote = set_footer("<p>StdFooter</p>")
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "Standard", wrote
+    got = get_footer()
+    assert got["status"] == "ok", got
+    assert got["style_name"] == "Standard", got
+    assert "StdFooter" in got["content"]
+
+    # First page uses another style, but Standard still lays out a later page.
+    text.createTextCursor().setPropertyValue("PageDescName", "First Page")
+    text.insertControlCharacter(text.getEnd(), PARAGRAPH_BREAK, False)
+    text.insertString(text.getEnd(), "Later", False)
+    text.createTextCursorByRange(text.getEnd()).setPropertyValue("PageDescName", "Standard")
+    assert styles.getByName("Standard").isInUse()
+    assert styles.getByName("First Page").isInUse()
+    first_wrote = set_footer("<p>FirstFooter</p>", style="First Page")
+    assert first_wrote["status"] == "ok", first_wrote
+    got = get_footer()
+    assert got["style_name"] == "Standard", got
+    assert "StdFooter" in got["content"]
+    assert "FirstFooter" not in got["content"]
+    wrote = set_footer("<p>StdFooter2</p>")
+    assert wrote["style_name"] == "Standard", wrote
+    assert "StdFooter2" in _footer_plain(doc, "Standard")
+    assert "FirstFooter" in _footer_plain(doc, "First Page")
+
+    # The only paragraph starts on its own page style, so Standard lays out no page.
+    text.setString("Only")
+    text.createTextCursor().setPropertyValue("PageDescName", "First Page")
+    assert not styles.getByName("Standard").isInUse()
+    shown = set_footer("<p>ShownFooter</p>", style="First Page")
+    assert shown["status"] == "ok", shown
+    hidden = set_footer("<p>HiddenFooter</p>", style="Standard")
+    assert hidden["status"] == "ok", hidden
+    assert hidden["style_name"] == "Standard", hidden
+    assert "note" in hidden, hidden
+    assert "First Page" in hidden["note"]
+    assert "nothing shows" in hidden["note"]
+    named = get_footer(style="Standard")
+    assert named["style_name"] == "Standard", named
+    assert "HiddenFooter" in named["content"]
+    assert "note" in named, named
+    assert "First Page" in named["note"]
+    got = get_footer()
+    assert got["style_name"] == "First Page", got
+    assert "ShownFooter" in got["content"]
+    assert "HiddenFooter" not in got["content"]
+    wrote = set_footer("<p>ChangedFooter</p>")
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "First Page", wrote
+    assert "ChangedFooter" in _footer_plain(doc, "First Page")
+    assert "HiddenFooter" in _footer_plain(doc, "Standard")
+
+    replaced = tools.execute(
+        "page_replace_header_footer_text",
+        tctx,
+        region="footer",
+        old_content="ChangedFooter",
+        content="ReplacedFooter",
+    )
+    assert replaced["status"] == "ok", replaced
+    assert replaced["style_name"] == "First Page", replaced
+    assert "ReplacedFooter" in _footer_plain(doc, "First Page")
+    missed = tools.execute(
+        "page_replace_header_footer_text",
+        tctx,
+        region="footer",
+        old_content="Nope",
+        content="X",
+        style="Standard",
+    )
+    assert missed["status"] == "error", missed
+    assert "note" in missed, missed
+    assert "nothing shows" in missed["note"]
+    assert "First Page" in missed["note"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_omitted_header_footer_style_uses_leading_table_page_uno(ctx, doc):
+    """A leading table's page style is the omitted-style target when Standard lays out no page."""
+    from plugin.app import get_tools
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Cover")
+    table.setPropertyValue("PageDescName", "First Page")
+    text.insertString(text.getEnd(), "Later", False)
+    for element in iter_elements(text.createEnumeration()):
+        if element.supportsService("com.sun.star.text.Paragraph") and element.getString() == "Later":
+            element.setPropertyValue("PageDescName", "Landscape")
+    assert not styles.getByName("Standard").isInUse()
+    assert styles.getByName("First Page").isInUse()
+    assert styles.getByName("Landscape").isInUse()
+
+    tctx = writer_services_tool_context(doc, ctx)
+    tools = get_tools()
+    first = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>TableFooter</p>", style="First Page"
+    )
+    assert first["status"] == "ok", first
+    later = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>LaterFooter</p>", style="Landscape"
+    )
+    assert later["status"] == "ok", later
+
+    got = tools.execute("page_get_header_footer_text", tctx, region="footer", include_images=False)
+    assert got["status"] == "ok", got
+    assert got["style_name"] == "First Page", got
+    assert "TableFooter" in got["content"]
+    assert "LaterFooter" not in got["content"]
+
+    wrote = tools.execute(
+        "page_set_header_footer_text", tctx, region="footer", content="<p>ChangedTableFooter</p>"
+    )
+    assert wrote["status"] == "ok", wrote
+    assert wrote["style_name"] == "First Page", wrote
+    assert "ChangedTableFooter" in _footer_plain(doc, "First Page")
+    assert "LaterFooter" in _footer_plain(doc, "Landscape")

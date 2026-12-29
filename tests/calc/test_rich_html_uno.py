@@ -155,7 +155,9 @@ def test_failed_paste_restores_cell_text_uno(ctx, doc):
             return getattr(self._inner, name)
 
     try:
-        insert_cell_html_rich(_FailPasteDoc(doc), ctx, "D6", "<b>new</b>")
+        insert_cell_html_rich(
+            _FailPasteDoc(doc), ctx, "D6", "<table><tr><td><b>new</b></td></tr></table>"
+        )
     except ToolExecutionError:
         pass
     else:
@@ -412,6 +414,27 @@ def test_insert_cell_html_keeps_the_cell_attributes_uno(ctx, doc):
     assert _cell_portions(plain)[0].getPropertyValue("CharUnderline") == 1
     assert plain.getPropertyValue("CharUnderline") == 0
 
+    formats = doc.getNumberFormats()
+    locale = doc.getPropertyValue("CharLocale")
+    two_decimals = formats.queryKey("#,##0.00", locale, False)
+    if two_decimals == -1:
+        two_decimals = formats.addNew("#,##0.00", locale)
+    pct = sheet.getCellByPosition(3, 0)
+    pct.setPropertyValue("NumberFormat", two_decimals)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "D1", "html": "50%"})
+    assert res.get("status") == "ok", res
+    assert "%" in pct.getString(), pct.getString()
+    whole = sheet.getCellByPosition(4, 0)
+    whole.setPropertyValue("NumberFormat", two_decimals)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "E1", "html": "5"})
+    assert res.get("status") == "ok", res
+    assert int(whole.getPropertyValue("NumberFormat")) == two_decimals
+    formula = sheet.getCellByPosition(5, 0)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "F1", "html": "<b>=1+1</b>"})
+    assert res.get("status") == "ok", res
+    assert formula.getValue() == 2.0
+    assert formats.getByKey(int(formula.getPropertyValue("NumberFormat"))).getPropertyValue("FormatString") != "@"
+
 
 @native_test
 @with_native_doc("calc")
@@ -439,6 +462,17 @@ def test_insert_cell_html_other_cells_do_not_take_the_anchor_look_uno(ctx, doc):
         portion = _cell_portions(sheet.getCellByPosition(2, row))[0]
         assert portion.getString() == text
         assert (portion.getPropertyValue("CharColor"), portion.getPropertyValue("CharWeight")) == look, text
+
+    # A plain later paragraph over a cell that already has a look gets Default.
+    below = sheet.getCellByPosition(4, 5)
+    below.setString("total")
+    below.setPropertyValue("CharWeight", FontWeight.BOLD)
+    below.setPropertyValue("CharColor", 0xFF0000)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "E5", "html": "<p>a</p><p>plain</p>"})
+    assert res.get("status") == "ok", res
+    portion = _cell_portions(below)[0]
+    assert portion.getString() == "plain"
+    assert (portion.getPropertyValue("CharColor"), portion.getPropertyValue("CharWeight")) == (-1, FontWeight.NORMAL)
 
 
 @native_test
@@ -827,3 +861,257 @@ def test_insert_cell_html_keeps_merged_cells_uno(ctx, doc):
     )
     assert r_arr.get("status") == "error", r_arr
     assert sheet.getCellRangeByName("O5").getString() == "keep"
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_on_array_cell_is_refused_uno(ctx, doc):
+    """insert_html on a cell of an array formula answers an error and leaves the array intact."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("G2:G9").setArrayFormula("=B2:B9+C2:C9")
+    doc.calculateAll()
+    before_formulas = sheet.getCellRangeByName("G2:G9").getFormulaArray()
+    before_data = sheet.getCellRangeByName("G2:G9").getDataArray()
+
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "G4", "html": "<p>nope</p>"})
+    assert res.get("status") == "error", res
+    assert "is part of array" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("G2:G9").getFormulaArray() == before_formulas
+    assert sheet.getCellRangeByName("G2:G9").getDataArray() == before_data
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_array_footprint_and_one_cell_array_uno(ctx, doc):
+    """A multi-row HTML paste refuses an array in the footprint; a one-cell array may be replaced."""
+    sheet = doc.getSheets().getByIndex(0)
+    for r in range(8):
+        sheet.getCellByPosition(1, r + 1).setValue(r + 1)
+        sheet.getCellByPosition(2, r + 1).setValue((r + 1) * 10)
+    sheet.getCellRangeByName("J2:J9").setArrayFormula("=B2:B9+C2:C9")
+    sheet.getCellRangeByName("G2:G3").setArrayFormula("=B2:B3+C2:C3")
+    doc.calculateAll()
+    j_before = sheet.getCellRangeByName("J2:J9").getFormulaArray()
+    g_before = sheet.getCellRangeByName("G2:G3").getFormulaArray()
+
+    two = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J1", "html": "<p>a</p><p>b</p>"})
+    assert two.get("status") == "error", two
+    assert "J2 is part of array J2:J9" in (two.get("message") or ""), two
+    assert sheet.getCellRangeByName("J2:J9").getFormulaArray() == j_before
+
+    three = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "G1", "html": "<p>a</p><p>b</p><p>c</p>"})
+    assert three.get("status") == "error", three
+    assert "G2 is part of array G2:G3" in (three.get("message") or ""), three
+    assert sheet.getCellRangeByName("G2:G3").getFormulaArray() == g_before
+
+    sheet.getCellRangeByName("J1").setArrayFormula("=SUM(B2:B4*C2:C4)")
+    doc.calculateAll()
+    one = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "J1", "html": "<p><b>Total</b> x</p>"})
+    assert one.get("status") == "ok", one
+    assert not str(sheet.getCellRangeByName("J1").getFormula()).startswith("{=")
+    assert "Total" in sheet.getCellRangeByName("J1").getString()
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_nested_table_refuses_array_below_uno(ctx, doc):
+    """A nested-table paste refuses an array in the extra rows that nested table occupies."""
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1").setString("keep")
+    sheet.getCellRangeByName("A3:A4").setArrayFormula("=1+1")
+    doc.calculateAll()
+    before = sheet.getCellRangeByName("A3:A4").getFormulaArray()
+    html = (
+        "<table><tr><td>"
+        "<table><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>"
+        "</td></tr></table>"
+    )
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+    assert res.get("status") == "error", res
+    assert "A3 is part of array A3:A4" in (res.get("message") or ""), res
+    assert sheet.getCellRangeByName("A1").getString() == "keep"
+    assert sheet.getCellRangeByName("A3:A4").getFormulaArray() == before
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_nested_table_array_footprint_uno(ctx, doc):
+    """Nested-table pastes refuse arrays the expanded rows reach and allow arrays just below a flattened paste."""
+    sheet = doc.getSheets().getByIndex(0)
+    nested = "<table><tr><td>n1</td></tr><tr><td>n2</td></tr><tr><td>n3</td></tr></table>"
+    inner = "<table><tr><td>m1</td></tr><tr><td>m2</td></tr></table>"
+    bullets = (
+        "<table><tr><td>"
+        "<table><tr><td><ul><li>a</li><li>b</li><li>c</li></ul></td></tr>"
+        "<tr><td>d</td></tr></table>"
+        "</td></tr></table>"
+    )
+    cases = (
+        (bullets, "A5:A6", True),
+        ("<table><tr><td>" + nested + "<p>mid</p>" + inner + "</td></tr></table>", "A6:A7", True),
+        ("<table><tr><td><br>" + nested + "</td></tr></table>", "A4:A5", False),
+        (
+            "<table><tr><td>f</td></tr></table>"
+            "<table><tr><td>" + nested + "</td></tr></table>",
+            "A5:A6",
+            False,
+        ),
+    )
+    for html, array_range, refused in cases:
+        sheet.getCellRangeByName("A1:A20").clearContents(1023)
+        sheet.getCellRangeByName("A1").setString("keep")
+        sheet.getCellRangeByName(array_range).setArrayFormula("=1+1")
+        doc.calculateAll()
+        before = sheet.getCellRangeByName(array_range).getFormulaArray()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        if refused:
+            assert res.get("status") == "error", res
+            assert "is part of array" in (res.get("message") or ""), res
+            assert sheet.getCellRangeByName("A1").getString() == "keep"
+        else:
+            assert res.get("status") == "ok", res
+        assert sheet.getCellRangeByName(array_range).getFormulaArray() == before, array_range
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_validation_comment_and_conditional_format_uno(ctx, doc):
+    """Paragraph HTML keeps a cell's dropdown, comment, and conditional format, including across Undo."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 30)
+    cell.setString("old")
+    validation = cell.getPropertyValue("Validation")
+    validation.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "LIST"))
+    validation.setFormula1('"Yes";"No"')
+    cell.setPropertyValue("Validation", validation)
+    sheet.getAnnotations().insertNew(cell.getCellAddress(), "keep note")
+    added = _execute_calc_tool(
+        doc,
+        ctx,
+        "conditional_formatting_add",
+        {"range": ["A31:A40"], "operator": "EQUAL", "formula1": '"old"', "bg_color": 0xFF0000},
+    )
+    assert added.get("status") == "ok", added
+
+    # "<b>new</b>" takes the FormulaLocal shortcut; "aa <b>bb</b>" takes the text branch.
+    for html, needle in (("<b>new</b>", "new"), ("aa <b>bb</b>", "bb")):
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A31", "html": html})
+        assert res.get("status") == "ok", res
+        note_windows_html_paste_leftover()
+        assert needle in cell.getString()
+        assert cell.getPropertyValue("Validation").getPropertyValue("Type").value == "LIST"
+        assert cell.getAnnotation().getString() == "keep note"
+        assert cell.getPropertyValue("ConditionalFormat").getCount() == 1
+
+        doc.getUndoManager().undo()
+        assert cell.getString() == "old"
+        assert cell.getPropertyValue("Validation").getPropertyValue("Type").value == "LIST"
+        assert cell.getAnnotation().getString() == "keep note"
+        assert cell.getPropertyValue("ConditionalFormat").getCount() == 1
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_cell_html_keeps_uniform_bold_and_escapement_uno(ctx, doc):
+    """Whole-text bold with a line break stays bold, and sub/superscript stay on their runs."""
+    sheet = doc.getSheets().getByIndex(0)
+
+    cell = sheet.getCellByPosition(0, 40)
+    cell.setString("old2")
+    row = sheet.getRows().getByIndex(40)
+    before_height = row.getPropertyValue("Height")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A41", "html": "<p><b>one<br>two</b></p>"})
+    assert res.get("status") == "ok", res
+    note_windows_html_paste_leftover()
+    assert cell.getString() == "one\ntwo"
+    assert _cell_has_bold_text(cell, "one") and _cell_has_bold_text(cell, "two")
+    assert row.getPropertyValue("Height") > before_height
+
+    sub = sheet.getCellByPosition(0, 41)
+    sub.setString("old2")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A42", "html": "H<sub>2</sub>O"})
+    assert res.get("status") == "ok", res
+    runs = [(p.getString(), p.getPropertyValue("CharEscapement")) for p in _cell_portions(sub)]
+    assert [text for text, _esc in runs] == ["H", "2", "O"], runs
+    assert runs[0][1] == 0 and runs[1][1] != 0 and runs[2][1] == 0, runs
+
+    leak = sheet.getCellByPosition(0, 42)
+    leak.setString("old2")
+    cursor = leak.getText().createTextCursor()
+    cursor.gotoEnd(False)
+    cursor.goLeft(1, True)
+    cursor.setPropertyValue("CharEscapement", 33)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A43", "html": "aa <i>bb</i> cc"})
+    assert res.get("status") == "ok", res
+    assert leak.getString() == "aa bb cc"
+    assert all(p.getPropertyValue("CharEscapement") == 0 for p in _cell_portions(leak))
+
+    over = sheet.getCellByPosition(0, 49)
+    over.setString("old2")
+    cursor = over.getText().createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    cursor.setPropertyValue("CharEscapement", 33)
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A50", "html": "<a href='http://x.y/'>link</a>"})
+    assert res.get("status") == "ok", res
+    over_fields = [p for p in _cell_portions(over) if p.getPropertyValue("TextPortionType") == "TextField"]
+    assert over_fields, _cell_portions(over)
+    assert over_fields[0].getPropertyValue("CharEscapement") == 0
+
+    linked_sub = sheet.getCellByPosition(0, 50)
+    res = _execute_calc_tool(
+        doc, ctx, "insert_html", {"cell": "A51", "html": "H<sub><a href='http://x.y/'>2</a></sub>O"}
+    )
+    assert res.get("status") == "ok", res
+    linked_runs = _cell_portions(linked_sub)
+    linked_fields = [p for p in linked_runs if p.getPropertyValue("TextPortionType") == "TextField"]
+    assert linked_fields, linked_runs
+    assert linked_fields[0].getPropertyValue("CharEscapement") != 0
+    by_text = {p.getString(): p.getPropertyValue("CharEscapement") for p in linked_runs}
+    assert by_text["H"] == 0 and by_text["O"] == 0, linked_runs
+
+    # Mixed text that starts with a number takes the XText branch and keeps the date format.
+    dated = sheet.getCellByPosition(0, 44)
+    dated.FormulaLocal = "2024-03-04"
+    dated_shown = dated.getString()
+    dated_format = dated.getPropertyValue("NumberFormat")
+    res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A45", "html": "<b>5</b> apples"})
+    assert res.get("status") == "ok", res
+    assert dated.getString() == "5 apples"
+    assert dated.getPropertyValue("NumberFormat") == dated_format
+    doc.getUndoManager().undo()
+    assert dated.getString() == dated_shown
+    assert dated.getPropertyValue("NumberFormat") == dated_format
+
+    unlocked = uno.createUnoStruct("com.sun.star.util.CellProtection")
+    unlocked.IsLocked = False
+    protected = sheet.getCellByPosition(0, 43)
+    protected.setString("old")
+    protected.setPropertyValue("CellProtection", unlocked)
+    sheet.protect("")
+    try:
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A44", "html": "<p><b>one<br>two</b></p>"})
+        assert res.get("status") == "ok", res
+        assert _cell_has_bold_text(protected, "one") and _cell_has_bold_text(protected, "two")
+        assert protected.getPropertyValue("CellProtection").IsLocked is False
+    finally:
+        sheet.unprotect("")
+
+
+@native_test
+@with_native_doc("calc")
+def test_insert_html_number_over_boolean_shows_the_number_uno(ctx, doc):
+    """A number, thousands-separated number, or formula over TRUE must show the value; TRUE stays TRUE."""
+    sheet = doc.getSheets().getByIndex(0)
+    cell = sheet.getCellByPosition(0, 0)
+    for html, shown in (("<b>184</b>", "184"), ("<b>1,234</b>", "1234"), ("<b>=3*4</b>", "12"), ("<b>TRUE</b>", "TRUE")):
+        seed = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1"], "values": "=1=1"})
+        assert seed.get("status") == "ok", seed
+        assert cell.getString() == "TRUE", cell.getString()
+        res = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "A1", "html": html})
+        assert res.get("status") == "ok", res
+        note_windows_html_paste_leftover()
+        assert cell.getString() == shown, (html, cell.getString(), cell.getValue())

@@ -591,6 +591,45 @@ class TestTypingIntegration:
         gc.grammar_registry.sentence_cache.clear()
         assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") is None
 
+    def test_harper_fast_path_gave_up_with_errors_caches_memory_only(self, mock_config_fixture) -> None:
+        """A give-up with published errors paints those errors and does not save them with the document."""
+        pr = _make_proofreader()
+        pr._profile = GrammarProfile("harper", "harper", False)
+        doc_id = "test-doc"
+        sentence = "This is text."
+        error = {
+            "wrong": "This",
+            "correct": "",
+            "n_error_start": 0,
+            "n_error_length": 4,
+            "rule_identifier": "harper||SentenceCapitalization",
+            "suggestions": [],
+            "reason": "Start with capital letter",
+            "type": "SentenceCapitalization",
+            "short_comment": "Start with capital letter",
+            "full_comment": "Start with capital letter",
+        }
+        dp = DocumentPersistence(doc_id, model=MagicMock())
+        gc.grammar_registry.doc_persistence_instances[doc_id] = dp
+        combined: list[dict[str, Any]] = []
+
+        with patch(
+            "plugin.writer.locale.harper.harper_try_lint",
+            return_value={"errors": [error], "gave_up": True},
+        ):
+            pr._try_harper_fast_path(doc_id, "en-US", [(0, len(sentence), sentence)], combined, "harper")
+
+        assert len(combined) == 1
+        assert combined[0]["n_error_start"] == 0
+        assert combined[0]["n_error_length"] == 4
+        assert combined[0]["rule_identifier"] == "harper||SentenceCapitalization"
+        cached = gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper")
+        assert cached is not None
+        assert len(cached) == 1
+        # Dropping L1 proves no L2 row was saved in DocumentPersistence.
+        gc.grammar_registry.sentence_cache.clear()
+        assert gc.cache_get_sentence("en-US", sentence, doc_id=doc_id, checker_identity="harper") is None
+
     def test_harper_skips_non_english_locale_before_lint(
         self, mock_config_fixture, mock_queue_fixture
     ) -> None:
@@ -1154,7 +1193,9 @@ def test_try_harper_fast_path_emits_starting_when_ensure(
     mock_config_fixture, mock_locale_fixture, mock_queue_fixture
 ) -> None:
     from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.harper import shutdown_harper_runtime
 
+    shutdown_harper_runtime()
     ctx = MagicMock()
     with (
         patch("plugin.framework.logging.init_logging"),
@@ -1184,6 +1225,60 @@ def test_try_harper_fast_path_emits_starting_when_ensure(
     ):
         pr.doProofreading("doc", "Hello.", mock_locale_fixture, 0, len("Hello."), ())
     mock_queue_fixture.enqueue.assert_not_called()
+
+
+def test_try_harper_fast_path_keeps_start_failure_on_next_sentence() -> None:
+    """A later sentence during the retry pause must not replace the start-failure line with queued."""
+    from plugin.chatbot.grammar_status import format_grammar_status
+    from plugin.framework.event_bus import get_event_bus
+    from plugin.writer.locale.ai_grammar_proofreader import WriterAgentAiGrammarProofreader
+    from plugin.writer.locale.grammar_obs import WriterAgentGrammarStatus, set_grammar_status
+    from plugin.writer.locale.harper import HarperRuntimeState, shutdown_harper_runtime
+    import plugin.writer.locale.harper as harper_module
+
+    shutdown_harper_runtime()
+    reason = "couldn't download the grammar checker (no connection). It tries again while you write."
+    harper_module.runtime.state = HarperRuntimeState.FAILED
+    harper_module.runtime.start_failure_message = reason
+    harper_module.runtime.start_failure_shown = False
+    lines: list[str] = []
+
+    def _on_status(**data: Any) -> None:
+        lines.append(format_grammar_status(data))
+
+    bus = get_event_bus()
+    bus.subscribe("grammar:status", _on_status)
+    sink = WriterAgentGrammarStatus()
+    set_grammar_status(sink)
+    ctx = MagicMock()
+    try:
+        with (
+            patch("plugin.framework.logging.init_logging"),
+            patch("plugin.writer.locale.grammar_persistence.grammar_registry.register_live_proofreader"),
+        ):
+            pr = WriterAgentAiGrammarProofreader(ctx)
+        pr._profile = GrammarProfile("harper", "harper", False)
+        with (
+            patch("plugin.framework.config.user_config_dir", return_value="/tmp"),
+            patch("plugin.writer.locale.harper.harper_try_lint", return_value=None),
+            patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
+            patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
+            patch(
+                "plugin.framework.queue_executor.main.post",
+                side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
+            ),
+            patch("plugin.writer.locale.grammar_obs.desktop_create_is_unsafe", return_value=True),
+        ):
+            pr._try_harper_fast_path("doc", "en-US", [(0, 12, "Hello world.")], [], checker_identity="harper")
+            assert any(reason in line for line in lines)
+            lines.clear()
+            pr._try_harper_fast_path("doc", "en-US", [(0, 21, "Second sentence here.")], [], checker_identity="harper")
+            assert lines == []
+    finally:
+        bus.unsubscribe("grammar:status", _on_status)
+        set_grammar_status(None)
+        shutdown_harper_runtime()
+
 
 @pytest.mark.parametrize(
     ("method_name", "use_locale", "on_main_target", "msg_prefix"),

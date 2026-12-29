@@ -63,10 +63,16 @@ from plugin.framework.model_lru import update_lru_history
 from plugin.doc.document_research import list_nearby_files
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
+from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
-from plugin.writer.page import flag_page_style_undo_cleared, page_style_error
+from plugin.writer.page import (
+    OMITTED_PAGE_STYLE_DESCRIPTION,
+    attach_unused_page_style_note,
+    flag_page_style_undo_cleared,
+    page_style_error,
+)
 from plugin.writer.specialized.textframes import align_paragraph, inline_alignment, text_content_anchor
 from plugin.writer.target_resolver import request_selection_range
 from .image_tools import (
@@ -428,6 +434,10 @@ class ImageGenerate(ToolWriterImageBase):
         def _insert_or_replace() -> dict[str, Any]:
             # Bytes are already in hand. Stop may abort the network wait above;
             # it does not skip this document insert.
+            with track_tool_undo(ctx.doc):
+                return _insert_or_replace_body()
+
+        def _insert_or_replace_body() -> dict[str, Any]:
             insert_cursor = _live_or_none_cursor(pinned_cursor)
             if source is not None:
                 replaced = False
@@ -1080,7 +1090,7 @@ class ImageSetProperties(ToolWriterImageBase):
             return None
 
         title_text = _("WriterAgent: Set image properties")
-        targets = [(graphic, image_tools.picture_undo_names(ctx.doc, new_graphic=False), image_tools.picture_undo_target(ctx.doc, graphic, image_name))]
+        targets = [(graphic, image_tools.picture_undo_names(ctx.doc, graphic, new_graphic=False), image_tools.picture_undo_target(ctx.doc, graphic, image_name))]
         mutation_err = commit_or_rollback_mutation(
             ctx.doc,
             title_text,
@@ -1228,7 +1238,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             return None
 
         title_text = _("WriterAgent: Crop and highlight image")
-        targets = [(obj, image_tools.picture_undo_names(ctx.doc, new_graphic=True), image_tools.picture_undo_target(ctx.doc, obj, image_name))]
+        targets = [(obj, image_tools.picture_undo_names(ctx.doc, obj, new_graphic=True), image_tools.picture_undo_target(ctx.doc, obj, image_name))]
         err = commit_or_rollback_mutation(
             ctx.doc,
             title_text,
@@ -1348,8 +1358,10 @@ class ImageInsert(ToolWriterImageBase):
             ),
             "style": {
                 "type": "string",
-                "default": "Standard",
-                "description": "Page style for header/footer target.",
+                "description": (
+                    "Page style for header/footer target. "
+                    + OMITTED_PAGE_STYLE_DESCRIPTION
+                ),
             },
             "auto_height": {
                 "type": "boolean",
@@ -1382,7 +1394,7 @@ class ImageInsert(ToolWriterImageBase):
         locator = kwargs.get("locator")
         paragraph_index = kwargs.get("paragraph")
         target = kwargs["target"]
-        style_name = kwargs["style"]
+        style_name = kwargs.get("style")
 
         # Capture before a slow URL download so a mid-download caret move does not move the insert.
         pinned_cursor = None
@@ -1396,6 +1408,10 @@ class ImageInsert(ToolWriterImageBase):
         image_path = local_path
 
         def _place() -> dict[str, Any]:
+            with track_tool_undo(ctx.doc):
+                return _place_body()
+
+        def _place_body() -> dict[str, Any]:
             nonlocal paragraph_index
             doc = ctx.doc
             doc_type = visual_helpers.get_visual_doc_type(doc)
@@ -1463,6 +1479,7 @@ class ImageInsert(ToolWriterImageBase):
                 flag_page_style_undo_cleared(result, doc, undo_before, cleared=placed["undo_cleared"])
                 if recorded:
                     flag_tracked(result)
+                attach_unused_page_style_note(doc, placed["style_name"], result)
                 return result
 
             if (locator is not None or paragraph_index is not None) and not visual_helpers.is_writer_like(doc_type):
@@ -1617,6 +1634,10 @@ class ImageReplace(ToolWriterImageBase):
             new_image_path = local_path
 
         def _apply() -> dict[str, Any]:
+            with track_tool_undo(ctx.doc):
+                return _apply_body()
+
+        def _apply_body() -> dict[str, Any]:
             graphic, err = _resolve_graphic(ctx, image_name, sheet_index=sheet_index)
             if err is not None:
                 return err

@@ -324,7 +324,15 @@
       pollInFlight = true;
       window.pywebview.api.poll_messages().then(function (messages) {
         if (messages && messages.length) {
+          // The manager runs ahead so a Delete's list marks the buffer clean before
+          // the shell handles a Run reply; it waits at a load so a requested Save
+          // uses the name the window still shows.
+          var fed = 0;
           for (var i = 0; i < messages.length; i++) {
+            while (window.handleScriptsManagerMessage && fed < messages.length && (fed <= i || !messages[fed] || messages[fed].type !== "load")) {
+              window.handleScriptsManagerMessage(messages[fed]);
+              fed++;
+            }
             var msg = messages[i];
             if (msg && msg.type) {
               if (msg.session_id && sessionId && msg.session_id !== sessionId && msg.type !== "load") {

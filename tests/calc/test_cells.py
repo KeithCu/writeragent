@@ -19,10 +19,10 @@ from xml.etree import ElementTree as ET
 import pytest
 from com.sun.star.util import NotNumericException
 
-from plugin.calc.manipulator import WritePlan
+from plugin.calc.manipulator import SortOutcome, WritePlan
 from plugin.framework.errors import CalcError
 from plugin.framework.tool import prepare_tool_call
-from plugin.tests.testing_utils import DisposedException, FakeUndoManager, TestingFactory, mark_calc
+from plugin.tests.testing_utils import CalcDocStub, CalcSheetStub, DisposedException, FakeUndoManager, TestingFactory, mark_calc
 from tests.calc.tool_lookup import calc_tool
 
 
@@ -56,7 +56,19 @@ def _a1_bridge(named: dict[str, str] | None = None) -> MagicMock:
     bridge = MagicMock()
     sheet = MagicMock()
     sheet.isProtected.return_value = False
-    sheet.getCellRangeByPosition.return_value.getSpreadsheet.return_value = sheet
+
+    def _range_at(c0: int, r0: int, c1: int, r1: int) -> MagicMock:
+        rng = MagicMock()
+        rng.getRangeAddress.return_value = SimpleNamespace(
+            Sheet=0, StartColumn=c0, StartRow=r0, EndColumn=c1, EndRow=r1
+        )
+        rng.getSpreadsheet.return_value = sheet
+        rng.queryVisibleCells.return_value.getRangeAddresses.return_value = (
+            SimpleNamespace(StartRow=r0, EndRow=r1),
+        )
+        return rng
+
+    sheet.getCellRangeByPosition.side_effect = _range_at
 
     def _resolve(ref: str) -> MagicMock:
         target = (named or {}).get(ref, ref)
@@ -65,12 +77,7 @@ def _a1_bridge(named: dict[str, str] | None = None) -> MagicMock:
         if parsed is None:
             raise ValueError(f"Unknown range: {ref}")
         (c0, r0), (c1, r1) = parsed
-        rng = MagicMock()
-        rng.getRangeAddress.return_value = SimpleNamespace(
-            Sheet=0, StartColumn=c0, StartRow=r0, EndColumn=c1, EndRow=r1
-        )
-        rng.getSpreadsheet.return_value = sheet
-        return rng
+        return _range_at(c0, r0, c1, r1)
 
     bridge.resolve_range_or_address.side_effect = _resolve
     bridge.get_active_sheet.return_value = sheet
@@ -821,9 +828,11 @@ def test_preview_if_large_keeps_sheet_prefix():
     from plugin.calc.cells import _preview_if_large
 
     bridge = MagicMock()
-    bridge.resolve_range_or_address.return_value = _range_addr(
+    cell_range = _range_addr(
         start_col=0, end_col=7, start_row=0, end_row=499
     )
+    cell_range.getSpreadsheet.return_value.getName.return_value = "Data Sheet"
+    bridge.resolve_range_or_address.return_value = cell_range
     preview = _preview_if_large(bridge, "'Data Sheet'!A1:H500")
     assert preview is not None
     assert preview["preview_range"] == "'Data Sheet'.A1:H10"
@@ -959,6 +968,7 @@ def test_write_formula_range_s30_format_pass_warning():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     existing_cell = cell_range.getCellByPosition.return_value
@@ -1005,6 +1015,7 @@ def test_write_formula_range_s30_warning_counts_apply_only():
     cell_range = MagicMock()
     cell_range.getRangeAddress.return_value = addr
     sheet = MagicMock()
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = ()
     cell_range.getSpreadsheet.return_value = sheet
     sheet.getCellRangeByPosition.return_value = cell_range
     cell_range.getDataArray.return_value = ((0.0, 0.0),)
@@ -1245,14 +1256,15 @@ def test_commit_skips_restore_when_format_read_fails():
     assert not any(c.args and c.args[0] == "NumberFormat" for c in per_cell.setPropertyValue.call_args_list)
 
 
-def test_commit_skips_format_read_without_text_or_temporal_cells():
-    """A pure float write never reads formats or restores anything."""
+def test_commit_reads_format_keys_for_float_writes():
+    """A float write reads format keys so a BOOLEAN cell can be set back to General."""
     sheet = MagicMock()
+    sheet.getRangeAddress.return_value = SimpleNamespace(Sheet=0)
     doc = MagicMock()
 
     _commit_text_write(sheet, doc, [1.0, 2.0], (1, 0))
 
-    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_not_called()
+    sheet.getCellRangeByPosition.return_value.getUniqueCellFormatRanges.assert_called()
     doc.createInstance.assert_not_called()
 
 
@@ -1589,13 +1601,29 @@ def test_preview_if_large_escapes_doubled_apostrophes():
     from plugin.calc.cells import _preview_if_large
 
     bridge = MagicMock()
-    bridge.resolve_range_or_address.return_value = _range_addr(
+    cell_range = _range_addr(
         start_col=0, end_col=7, start_row=0, end_row=499
     )
+    cell_range.getSpreadsheet.return_value.getName.return_value = "O'Brien"
+    bridge.resolve_range_or_address.return_value = cell_range
     preview = _preview_if_large(bridge, "'O''Brien'!A1:H500")
     assert preview is not None
     assert preview["preview_range"] == "'O''Brien'.A1:H10"
     assert preview["sheet_prefix"] == "'O''Brien'."
+
+
+def test_read_range_oversized_unquoted_dotted_sheet_reads_that_sheet():
+    doc = CalcDocStub(
+        sheets=[
+            CalcSheetStub("v1", data=[["data of v1"]]),
+            CalcSheetStub("v1.2", data=[["data of v1.2"]]),
+        ]
+    )
+    ctx = SimpleNamespace(doc=doc)
+    result = calc_tool("read_range").execute_safe(ctx, range=["v1.2.A1:H500"])
+    entry = _only_entry(result)
+    assert entry["preview_range"] == "'v1.2'.A1:H10"
+    assert entry["result"][0]["rows"][0][0] == "data of v1.2"
 
 
 @pytest.mark.parametrize(
@@ -1630,32 +1658,6 @@ def test_read_cell_range_oversized_unqualified_named_range_clips_on_resolved_she
         assert len(calls) == 2
         assert calls[0].args[0] == "Sales"
         assert calls[1].args[0] == expected_clip_range
-
-
-def test_sheet_prefix_for_clip_quotes_like_quote_sheet_name():
-    from plugin.calc.address_utils import split_sheet_prefix
-    from plugin.calc.cells import _sheet_prefix_for_clip
-
-    cases = [
-        ("2024.A1:H500", "'2024'.", "2024"),
-        ("Q1-Sales.A1:H500", "'Q1-Sales'.", "Q1-Sales"),
-        ("'Sheet1'.A1:H500", "Sheet1.", "Sheet1"),
-        ("A+B.A1", "'A+B'.", "A+B"),
-        ("'$Prices'.$A$1", "'$Prices'.", "$Prices"),
-        ("'Foo!Bar'.A1:H10", "'Foo!Bar'.", "Foo!Bar"),
-        ("'O''Brien'!A1:Z9", "'O''Brien'.", "O'Brien"),
-    ]
-    for range_name, expected_prefix, expected_sheet in cases:
-        prefix = _sheet_prefix_for_clip(range_name, None)
-        assert prefix == expected_prefix
-        assert split_sheet_prefix(prefix + "A1")[0] == expected_sheet
-
-    # Unqualified case: 'Sales' resolved to sheet 2024 uses quote_sheet_name -> '2024'.
-    resolved = MagicMock()
-    resolved.getSpreadsheet.return_value.getName.return_value = "2024"
-    prefix = _sheet_prefix_for_clip("Sales", resolved)
-    assert prefix == "'2024'."
-    assert split_sheet_prefix(prefix + "A1")[0] == "2024"
 
 
 def test_column_distinct_peek_counts_numeric_first_row_as_data():
@@ -2115,6 +2117,22 @@ def test_merge_cells_aggregates_hidden_content():
         assert res["warnings"][0]["code"] == "MERGE_HIDES_CONTENT"
 
 
+def test_merge_cells_forwards_pivot_overwrite_warning():
+    from plugin.calc.manipulator import MergeOutcome
+
+    ctx = SimpleNamespace(doc=_editable_doc())
+    warning = {
+        "code": "PIVOT_TABLE_OVERWRITE",
+        "message": "Changed cells in pivot table 'SalesPivot' (A3:B11). pivot_table_refresh will overwrite those cells.",
+    }
+    with patch("plugin.calc.cells.CellManipulator") as manipulator_cls:
+        manipulator = manipulator_cls.return_value
+        manipulator.merge_cells.return_value = MergeOutcome(True, 0, [], (warning,))
+        res = calc_tool("merge_cells").execute_safe(ctx, range=["A4:B4"])
+        assert res["status"] == "ok"
+        assert any(w.get("code") == "PIVOT_TABLE_OVERWRITE" and "SalesPivot" in w.get("message", "") for w in res.get("warnings", []))
+
+
 def test_merge_cells_refuses_when_calc_did_not_merge():
     from plugin.calc.manipulator import MergeOutcome
 
@@ -2144,7 +2162,7 @@ def test_sort_range_validation():
 
         manipulator.plan_sort.side_effect = None
         manipulator.plan_sort.reset_mock()
-        manipulator.range_sort.return_value = "Sorted"
+        manipulator.range_sort.return_value = SortOutcome("Sorted", [])
         prep_ok = prepare_tool_call(calc_tool("sort_range"), SimpleNamespace(doc_type="calc"), "sort_range", {"range": ["A1:B2"], "has_header": True})
         assert prep_ok.error is None
         res_ok = calc_tool("sort_range").execute_safe(ctx, **prep_ok.kwargs)
@@ -2174,7 +2192,7 @@ def test_sort_range_validation():
         manipulator.range_sort.assert_called_once_with(manipulator.plan_sort.return_value, has_header=True)
 
         manipulator.range_sort.reset_mock()
-        manipulator.range_sort.side_effect = ["A done.", "B done."]
+        manipulator.range_sort.side_effect = [SortOutcome("A done.", []), SortOutcome("B done.", [])]
         res_multi = calc_tool("sort_range").execute_safe(ctx, range=["A1:B2", "D1:E2"], has_header=True, sort_column=0, ascending=True)
         assert res_multi["status"] == "ok"
         assert res_multi["message"] == "A done. B done."
@@ -2384,7 +2402,10 @@ def test_insert_cell_html_execution_and_validation():
     from plugin.calc.cells import InsertCellHtml
 
     ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich:
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich,
+    ):
         res = InsertCellHtml().execute(ctx, cell="A1", html="<b>bold</b>")
         assert res["status"] == "ok"
         assert "replaced_text" not in res
@@ -2401,20 +2422,56 @@ def test_insert_cell_html_execution_and_validation():
     assert "Invalid cell address" in res_inv["message"]
 
 
+def test_insert_html_reaches_apostrophe_sheet() -> None:
+    from plugin.calc.cells import InsertCellHtml
+
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services=None)
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="") as mock_rich,
+    ):
+        res = InsertCellHtml().execute(ctx, cell="Bob's list.B1", html="<b>bold</b>")
+    assert res["status"] == "ok"
+    mock_rich.assert_called_once_with(doc, ctx.ctx, "Bob's list.B1", "<b>bold</b>")
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
 def test_insert_cell_html_reports_replaced_text():
     from plugin.calc.cells import InsertCellHtml
 
     ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="=1+2"):
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value="=1+2"),
+    ):
         res = InsertCellHtml().execute(ctx, cell="A1", html="<b>x</b>")
         assert res["status"] == "ok"
         assert res["replaced_text"] == "=1+2"
 
     long_text = "a" * 300
-    with patch("plugin.calc.rich_html.insert_cell_html_rich", return_value=long_text):
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types"),
+        patch("plugin.calc.rich_html.insert_cell_html_rich", return_value=long_text),
+    ):
         res_long = InsertCellHtml().execute(ctx, cell="A1", html="<b>x</b>")
         assert res_long["status"] == "ok"
         assert res_long["replaced_text"] == ("a" * 200) + "…"
+
+
+def test_insert_html_refuses_while_user_types():
+    from plugin.calc.cells import InsertCellHtml
+
+    ctx = SimpleNamespace(doc=_editable_doc(), ctx=MagicMock(), services=None)
+    err = CalcError("The user is typing in a cell. Nothing was changed; try again in a moment.", code="USER_IS_TYPING")
+    with (
+        patch("plugin.calc.cells.refuse_while_user_types", side_effect=err),
+        patch("plugin.calc.rich_html.insert_cell_html_rich") as mock_rich,
+        pytest.raises(CalcError) as raised,
+    ):
+        InsertCellHtml().execute(ctx, cell="A1", html="<b>bold</b>")
+    assert raised.value.code == "USER_IS_TYPING"
+    mock_rich.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -2662,7 +2719,7 @@ def test_core_calc_schema_defaults_match_runtime(tool_name, base_kwargs):
         ):
             inspector_cls.return_value.read_range.return_value = [[{"address": "A1", "value": 1}]]
             manipulator = manipulator_cls.return_value
-            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[])
+            manipulator.merge_cells.return_value = SimpleNamespace(merged=True, hidden_count=0, hidden_cells=[], warnings=())
             manipulator.delete_structure.return_value = {"message": "deleted"}
             manipulator.insert_structure.return_value = {"message": "inserted"}
             res = tool.execute(ctx, **base_kwargs, **extra_kwargs)
@@ -2773,3 +2830,82 @@ def test_mutate_ranges_leaked_undo_context_propagates():
     assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
     assert "Failed on range" not in str(exc_info.value)
     assert "Ctrl+Z" not in str(exc_info.value)
+
+
+def _bobs_list_doc() -> tuple[MagicMock, MagicMock]:
+    """Calc doc whose second sheet is named Bob's list, with B1 holding ``hello``."""
+    from plugin.calc.calc_utils import TEXT
+
+    doc = mark_calc(MagicMock())
+    doc.isReadonly.return_value = False
+    doc.NamedRanges.hasByName.return_value = False
+    doc.getUndoManager.return_value = FakeUndoManager()
+
+    bobs = MagicMock()
+    bobs.getName.return_value = "Bob's list"
+    bobs.NamedRanges.hasByName.return_value = False
+    bobs.isProtected.return_value = False
+    cell = MagicMock()
+    addr = SimpleNamespace(Sheet=1, StartColumn=1, StartRow=0, EndColumn=1, EndRow=0)
+    cell.getRangeAddress.return_value = addr
+    cell.getCellByPosition.return_value = cell
+    cell.getSpreadsheet.return_value = bobs
+    cell.getDataArray.return_value = (("hello",),)
+    cell.getFormulaArray.return_value = (("hello",),)
+    cell.getType.return_value = TEXT
+    bobs.getCellByPosition.return_value = cell
+    bobs.getCellRangeByName.side_effect = RuntimeError("no such range")
+
+    active = MagicMock()
+    active.getName.return_value = "Sheet1"
+    active.NamedRanges.hasByName.return_value = False
+    active.isProtected.return_value = False
+    active.getCellRangeByName.side_effect = RuntimeError("com.sun.star.uno.RuntimeException")
+    doc.getCurrentController.return_value.getActiveSheet.return_value = active
+
+    sheets = MagicMock()
+    sheets.hasByName.side_effect = lambda n: n in ("Sheet1", "Bob's list")
+    sheets.getByName.side_effect = lambda n: bobs if n == "Bob's list" else active
+    sheets.getElementNames.return_value = ("Sheet1", "Bob's list")
+    sheets.getCount.return_value = 2
+    sheets.getByIndex.side_effect = lambda i: active if i == 0 else bobs
+    doc.getSheets.return_value = sheets
+    return doc, bobs
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["Bob's list.B1", "'Bob's list'.B1", "Bob's list!B1"],
+)
+def test_read_range_reaches_apostrophe_sheet(spelling: str) -> None:
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    res = calc_tool("read_range").execute_safe(ctx, range=[spelling])
+    assert res["status"] == "ok"
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["Bob's list.B1", "'Bob's list'.B1", "Bob's list!B1"],
+)
+def test_write_range_reaches_apostrophe_sheet(spelling: str) -> None:
+    doc, bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    with patch("plugin.calc.cells.CellManipulator") as manip_cls:
+        manip = manip_cls.return_value
+        manip.plan_write.return_value = WritePlan("cells", spelling)
+        manip.commit_write.return_value = {"message": "wrote"}
+        res = calc_tool("write_range").execute_safe(ctx, range=[spelling], values="hello")
+    assert res["status"] == "ok"
+    bobs.getCellByPosition.assert_called_with(1, 0)
+
+
+def test_unreadable_range_message_shows_quoted_sheet_spelling() -> None:
+    doc, _bobs = _bobs_list_doc()
+    ctx = SimpleNamespace(doc=doc)
+    res = calc_tool("read_range").execute_safe(ctx, range=["???"])
+    assert res["status"] == "error"
+    assert "Could not read range" in res["message"]
+    assert "'Bob''s list'.B1" in res["message"]
+    assert "A sheet name is written like" in res["message"]

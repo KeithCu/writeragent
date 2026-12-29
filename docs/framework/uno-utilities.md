@@ -162,6 +162,7 @@ Module: [`plugin/doc/udprops.py`](../../plugin/doc/udprops.py)
 |--------|---------|
 | `get_document_property` | Read `UserDefinedProperties` by name (PropertyBag, not `XNameAccess`). Returns the default, without logging, when there is no model. |
 | `set_document_property` | Add or set a removable string UD prop. Returns `False` when there is no model or the document has no usable `UserDefinedProperties` bag. |
+| `keep_unmodified` | Context manager: snapshot `isModified()`, then restore `setModified(False)` after the body only when the document started clean. Used around session-property writes (Calc Python session id, chat sidebar session id/URL). |
 | `remove_document_property` | Remove a UD prop. Returns `True` when it is absent afterwards (idempotent). |
 | `_user_defined_property_exists` | `PropertySetInfo.hasPropertyByName` (and `hasByName` fallback). |
 
@@ -229,7 +230,7 @@ Shared across Writer / Calc / Draw / Impress image and shape tools. **Not** inse
 | `apply_character_properties` | Batch Char* on a shape/cell/style. Italic sets `CharPosture` to `FontSlant.ITALIC` (IDL value 2). Integer 1 is `OBLIQUE`. |
 | `mm_to_unit` / `mm_to_units` / `px_to_units` / `units_to_px` / `graphic_pixel_size` | 1/100 mm ↔ 96-DPI px (`UNITS_PER_INCH` / `PX_PER_INCH`, rounded both ways). |
 | `px_to_display_units` / `GENERATED_IMAGE_MAX_DISPLAY_MM` | Px → 1/100 mm, then cap longer edge at 135mm (generate resolution ≠ page size). |
-| `is_graphic_object` / `selected_graphic_object` / `graphic_objects_in_selection` | Graphic detection and selection. |
+| `is_graphic_object` / `selected_graphic_object` / `graphic_objects_in_selection` | Graphic detection and selection. A selected Writer header, footer, or repeated-heading layout copy is mapped to its master (`writer_layout_master`) so export can read `Graphic`. |
 | `list_graphic_objects` / `get_graphic_object_by_name` / `find_image` / `no_image_selected_error` / `graphic_from_object` | Name lookup across Writer text + Draw pages (skipping Writer header/footer/repeated-heading layout copies), and shared vision image resolution. |
 | `get_active_draw_page` / `draw_page_for_insert` / `position_on_draw_page` / `remove_graphic_from_draw_pages` | Draw/Impress page and position helpers. |
 | `SHAPE_TOOL_UNO_SERVICES` | Union of Writer/Calc/Draw/Impress services for shared tool names. |

@@ -14,7 +14,7 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 
 | Path | Reuse? | Open | Close |
 |------|--------|------|-------|
-| Calc `@with_native_doc` | Yes for hidden documents (wipe-and-reuse pool). A visible one (`hidden=False`) is opened fresh and closed (except where Windows reuses the pooled Calc), because a pooled one stops being the current view once another document takes over, and Calc's undo of a filter or a sheet insert or move then silently does nothing (`sc/source/ui/undo/undodat.cxx` `ScUndoQuery::Undo`) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`), and shows all rows and columns, because `clearContents` keeps hidden and filtered flags and a filtered row is skipped by `copyRange` and left out of `getSelection()`. The reset detaches `SheetModifyDispatcher` listeners through the sheet object they were added to, because LibreOffice keeps modify listeners per sheet object. On Windows with leftovers open, `reuse=False` Calc tests get this pooled document too |
+| Calc `@with_native_doc` | Yes for hidden documents (wipe-and-reuse pool). A visible one (`hidden=False`) is opened fresh and closed (except where Windows reuses the pooled Calc), because a pooled one stops being the current view once another document takes over, and Calc's undo of a filter or a sheet insert or move then silently does nothing (`sc/source/ui/undo/undodat.cxx` `ScUndoQuery::Undo`) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`), and shows all rows and columns, because `clearContents` keeps hidden and filtered flags and a filtered row is skipped by `copyRange` and left out of `getSelection()`. The reset clears the used-area cursor and then each remaining conditional-format range: a rule on an empty cell sits outside the used area (`ScCellCursorObj::gotoEndOfUsedArea`, `sc/source/ui/unoobj/cursuno.cxx`). The reset detaches `SheetModifyDispatcher` listeners through the sheet object they were added to, because LibreOffice keeps modify listeners per sheet object. On Windows with leftovers open, `reuse=False` Calc tests get this pooled document too |
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
 | Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0 (foreign non-keeper, non-pooled Writers open): skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows skips `setModified`/`gc.collect`, pauses automatic GC, sleeps `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`, then calls `close(True)`). Math OLE Draw still uses `close_doc` so that skip stays |
 
@@ -265,10 +265,12 @@ The traceback exception is `loadComponentFromURL(scalc)`, not
 suites import `plugin.tests.testing_utils` (same file, second object)
 so every prepare printed `keeper=-` and never `setActiveFrame`. Same
 dual-module family as #719 recycle. First load now registers both
-`sys.modules` names onto one object (`_register_testing_utils_aliases`);
-accidental `tests.testing_utils` no longer creates a second keeper.
-Canonical import is `plugin.tests.testing_utils`. Leftover / keeper
-flags live on `_HarnessState` (`_STATE`).
+`sys.modules` names onto one object (`_register_testing_utils_aliases`)
+and binds `testing_utils` on both parent packages, so a first import of
+`tests.testing_utils` still leaves `plugin.tests.testing_utils` reachable
+for pytest monkeypatch. Accidental `tests.testing_utils` no longer creates
+a second keeper. Canonical import is `plugin.tests.testing_utils`.
+Leftover / keeper flags live on `_HarnessState` (`_STATE`).
 
 GHA 34597506651 (`054a03e0`, second #722 tip): keeper sync worked.
 `document_research_uno` all three tests passed (`leftovers open=2

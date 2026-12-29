@@ -43,14 +43,20 @@ The real mix can't choose the order, so it writes down everything that happened 
 
 When it fails, `--replay` runs one workbook's requests from the record on the scheduler, in up to 500 orders, to find one that repeats.
 
+### Many sheets at once
+
+The storm asks a different question: does the service cope when far more cells wait than it can run? It sends what Collabora will send once its open changes are merged ([What Collabora sends](../../compute_service/README.md#what-collabora-sends)). Each document has up to 8 cells under way, or one when its cells share a session, with a new connection per cell and no second try. Most cells only sleep, so the length of the queue doesn't depend on the machine.
+
+- **Every value is right**, also in documents whose cells add to a shared running total.
+- **`/health` answers within 2 seconds**, the limit of the image's own health check.
+- **An overloaded service fails cells only for now.** Collabora keeps an HTTP 200 as the cell's result, errors included, so an isolated cell that ran out of time because of the queue must get another status. The next cell has to work.
+
 ## Running it
 
 | To run | Command |
 |---|---|
 | Everything on the scheduler, for as long as you like | `make compute-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
 | One failure from it again | `make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json` |
-| Chat and main-thread orders, for as long as you like | `make chat-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
-| One chat-order failure again | `make chat-fuzz REPLAY=build/chat-fuzz/two-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
 | Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
@@ -62,9 +68,9 @@ When it fails, `--replay` runs one workbook's requests from the record on the sc
 
 Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, about 8 minutes of one core, and then through the other parts with new seeds until the time is up. A failure doesn't stop it: each kind is saved once under `build/compute-fuzz/`, cut down to fewer events and threads, and listed at the end with the command that replays it.
 
-`make chat-fuzz` uses the same runner. It takes turns between every scenario named by a `test_*_orders` function in [`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py), [`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py), [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) and [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py), with new seeds. One order in four runs with line switching; one in ten also uses `early_jump=0.03`. A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
+`make chat-fuzz` uses the same runner. Commands, seeds and known failures for those orders are in [chat and script editor fuzzing](chat-and-editor-fuzzing.md) and, for the MCP orders, [process and network failure fuzzing](failure-fuzzing.md). A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number.
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm runs only by hand.
 
 ## What was run
 
@@ -89,7 +95,33 @@ What it found shows what it's good for:
 
 Both are fixed.
 
-Everything else that failed was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
+Everything else that failed in those runs was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
+
+### Recalculation storms
+
+On December 28, 2026, with throwaway scripts that are not in the repository, on 4 cores with 2 workers unless noted:
+
+| Run | Size |
+|---|---|
+| Quick cells | 4 to 100 documents at once, up to 20,000 cells in one run |
+| Cells of 50 ms to 3 s, so that the queue gets long | 6 to 20 documents |
+| Cells that read 20,000 rows | 10 documents, JSON and multipart |
+| Shared sessions with running totals | 12 and 60 documents |
+| Synced sheets and their results | 10 sheets of 500 cells, 1 of 5,000, 45 of 100 |
+
+None of the more than 60,000 cells got a wrong value, and the service was back to normal as soon as a storm ended. What the storms did find was cells that failed without need, and all of it is fixed:
+
+- **Refused while waiting.** A cell that waited 30 seconds for a thread was turned away, though it had 60.
+- **A health check that waits in line.** From 6 busy documents on, `/health` queued behind the cells, so a working service looked dead.
+- **Errors that stay.** A cell that started late and ran out of time got an answer that Collabora keeps.
+- **Dropped connections**, once about 60 documents recalculated at the same moment.
+- **Workers replaced too often.** A new worker needs seconds to load its libraries, and in a storm of quick cells that took most of the time.
+
+What a storm still does:
+
+- **The time limit includes the wait.** An isolated cell typically waits about documents × 8 × seconds per cell ÷ workers. Waiting cells are served in arrival order. The limit is 60 seconds when Collabora sends its own limit with the cell, which is a change still in review. Until then the service's default of 30 applies (`default_timeout_sec`). With 2 workers, 4 documents of 2 second cells pass 30, and 8 pass 60. More workers move the limit. Collabora shows `#VALUE!` until a recalculation at least 30 seconds later.
+- **There are no turns between documents.** A small sheet waits behind the big ones, about 20 seconds next to 6 documents of 1 second cells.
+- **About 750 quick cells a second is the most**, with 1, 2 or 4 workers. The likely limit is the one process that handles HTTP.
 
 ## What isn't covered
 
@@ -97,7 +129,8 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - **OCR workers.** They use the same pool, but no run gives them work.
 - **Cells that read a cell below them.** The clients only read upward.
 - **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
-- **Days of uptime:** memory, and speed under load.
+- **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
+- **Days of uptime:** memory. The longest run of the real mix in the repository was 20 minutes.
 
 ## Ideas for later
 
@@ -109,7 +142,14 @@ Everything else that failed was a false alarm, mostly from the client: it kept a
 - `[eng M few]` Bring the scheduler run of the real worker handling into the repository.
 - `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
-- `[eng M few]` A run of many hours that watches memory and speed.
+- `[eng M few]` A run of many hours that watches memory.
+- `[eng S few]` Run the recalculation storm in the nightly workflow.
+- `[eng M few]` Run a storm through Collabora Online with the Docker image, and see what the sheets show during and after it.
+- `[eng S many]` Load the libraries when a worker starts. Now the first cell does it, and waits 3 to 4 seconds.
+- `[eng M many]` Take turns between documents, so that a small sheet doesn't wait behind big ones. Isolated cells carry no document id today, so Collabora would have to send one.
+- `[eng M many]` Let Collabora ask a second time by itself when the service answers 503 or 504. 503 is safe to repeat, 504 only for isolated cells, and both only after a delay. Then an overloaded sheet would fill in without another recalculation.
+- `[eng M few]` Find out what limits quick cells to about 750 a second.
+- `[eng M few]` Keep a busy worker's shared sessions from taking every permit while another worker is idle. It matters once Collabora sends shared sessions.
 
 ## Extending it
 
@@ -136,23 +176,16 @@ with Scheduler(random_chooser(42), max_steps=500, max_virtual_sec=60.0) as sched
 - By default, only the usual names are replaced: `Lock`, `RLock`, `Condition`, `Event`, `Semaphore`, `get_ident`, `run_in_background`, and `monotonic`, `perf_counter`, `time` and `sleep`. Passing `passthrough_threading=True` also lets `current_thread`, `main_thread`, `Thread`, `_DummyThread` and `local` through to the real `threading` module, and `patch_queue=True` replaces `queue.Queue`. Any other name still raises `AttributeError`.
 - `run()` returns when every thread has ended, so a service with a background loop needs a thread that shuts it down.
 
-[`test_main_thread_orders.py`](../../tests/framework/test_main_thread_orders.py) uses the same scheduler and runner for the UI-thread queue ([`queue_executor.py`](../../plugin/framework/queue_executor.py)) with Stop. Set `WRITERAGENT_CHAT_ORDERS=5000` to run more seeds, or `WRITERAGENT_CHAT_SEED=17` to repeat one.
-
-[`test_chat_orders.py`](../../tests/chatbot/test_chat_orders.py) runs the real sidebar (Send, Stop, Clear, approval, one or two documents) on the same scheduler with a pretend LibreOffice, document and model. [`test_chat_mode_orders.py`](../../tests/chatbot/test_chat_mode_orders.py) runs the other sidebar modes and entry points on the same scheduler: Web Research, Image, voice, `/compact`, Edit Selection, peer messages, closing a panel, nested repaints, and the recording, transcription, and read-aloud scenarios (`voice_rec_*`). [`test_compaction_orders.py`](../../tests/chatbot/test_compaction_orders.py) runs automatic compaction and `/compact` with the real `compact_session`, a small context window, and Stop or Clear landing while a summary is being written. `WRITERAGENT_CHAT_ORDERS` and `WRITERAGENT_CHAT_SEED` apply to all three. [`test_voice_orders.py`](../../tests/chatbot/test_voice_orders.py) holds the same-seed and planted-fault tests for those recording scenarios. `make chat-fuzz` runs those scenarios, and the main-thread orders, for as long as you like.
-
-[`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) runs the real script-editor host, child, and page on the same scheduler with a pretend LibreOffice, pipes, and window. A pretend person types, saves, runs, switches scripts, and opens cells or Run Python Script on three documents. After the last action the harness waits for the editor to go quiet and fails if it never does. A clean window must match its own stored script, and shown text is recorded only for the session the page is showing. Set `WRITERAGENT_EDITOR_ORDERS=200` to run more seeds, or `WRITERAGENT_EDITOR_SEED=17` to repeat one. Known failures leave a few seeds out of the default counts; a named seed still replays one. Planted-fault tests use that same filtered seed list.
-
-[`test_model_streams.py`](../../tests/framework/client/test_model_streams.py) uses the same runner to drive the real `LlmClient` against a local socket server, with whole replies, cuts, resets and Stop, in three wire formats. Set `WRITERAGENT_STREAM_ORDERS=5000` to run more seeds, or `WRITERAGENT_STREAM_SEED=17` to repeat one.
-
-[`test_busy_server_orders.py`](../../tests/framework/client/test_busy_server_orders.py) uses the same runner to send requests from one to four real `LlmClient`s to a local HTTP server that answers, returns 429/503/529/500, resets, cuts the reply, delays or stalls, with Stop on some clients. `WRITERAGENT_BUSY_ORDERS=100` runs more seeds and `WRITERAGENT_BUSY_SEED=17` repeats one. A repeat is close but not exact, because real sockets add timing noise. The seeded orders run in the nightly tier.
+Chat, voice, compaction, main-thread and script-editor orders: [chat and script editor fuzzing](chat-and-editor-fuzzing.md). Model-stream orders: [model stream and sidebar fuzzing](stream-and-sidebar-fuzzing.md). Busy-server, MCP, tunnel, killed-child and Harper orders: [process and network failure fuzzing](failure-fuzzing.md). Speech-engine orders: [speech engine orders](speech-engine-orders.md).
 
 ## The files
 
 | | |
 |---|---|
 | [`thread_scheduler.py`](../../tests/harness/thread_scheduler.py) | the scheduler and its pretend clock |
-| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report, and `planted` |
+| [`order_runs.py`](../../tests/harness/order_runs.py) | the seeded runner `run_orders`, its failure report (the seed is named when pytest times out with the `signal` method, the `pyproject.toml` default for a direct pytest run; `make pytest` uses `thread`, which ends the process without naming it), `planted`, `record_started_pids`, and `kill_live_pids` |
 | [`chat_sim.py`](../../tests/harness/chat_sim.py) | the pretend LibreOffice host, document and model for the chat sidebar, and the checks after each run |
+| [`acp_sim.py`](../../tests/harness/acp_sim.py) | the pretend ACP agent CLI and its pipes, and the checks after each ACP order run |
 | [`voice_sim.py`](../../tests/harness/voice_sim.py) | the pretend microphone, transcription, and speech for the recording order runs |
 | [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
 | [`editor_sim.py`](../../tests/harness/editor_sim.py) | the pretend LibreOffice, pipes, and window for script-editor order runs |
