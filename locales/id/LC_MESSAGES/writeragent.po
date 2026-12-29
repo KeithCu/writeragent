@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Indonesian <LL@li.org>\n"
@@ -131,6 +131,30 @@ msgstr "Dasbor Evaluasi"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Analisis Teks..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr ""
+"[{0} tidak menyediakan model '{1}' dan tetap menggunakan model saat ini.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr ""
+"[{0} tidak dapat beralih ke model '{1}' dan tetap menggunakan model saat "
+"ini.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr ""
+"[Agen berhenti pada batas tokennya. Jawabannya mungkin tidak lengkap.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[Agen berhenti pada batas permintaannya. Jawabannya mungkin tidak lengkap.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -295,12 +319,32 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "Tidak dapat mengunduh {0}; menggunakan ucapan OS"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Tidak dapat membacakan ini dengan lantang: tidak ada program ujaran yang "
+"berfungsi. Lihat Pengaturan → Ujaran."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "Kokoro menggunakan fonem bahasa Inggris untuk suara non-Inggris"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "Misaki tidak ditemukan; Kokoro menggunakan fonem bahasa Inggris"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro tidak berfungsi; menggunakan ujaran OS"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper tidak berfungsi; menggunakan ujaran OS"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Tidak ada pemutar audio yang dapat memutar suara; menggunakan ujaran OS"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -322,6 +366,14 @@ msgstr "Halo, saya WriterAgent LibreOffice Anda."
 msgid "Error"
 msgstr "Galat"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"Pengguna sedang mengetik di dalam sel. Tidak ada yang diubah; coba lagi "
+"sesaat lagi, atau minta pengguna menekan Enter."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Salin rentang"
@@ -334,7 +386,7 @@ msgstr "WriterAgent: Tulis rumus"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Atur gaya"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Gabungkan sel"
 
@@ -354,6 +406,43 @@ msgstr ""
 "Bagan ini disisipkan secara langsung dan tidak dilacak (Ctrl+Z untuk "
 "membatalkan). Beritahu pengguna."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Sunting bagan"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Perbarui komentar sel"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"Aturan tidak ditambahkan ke {range} karena sudah memiliki bilah data, skala "
+"warna, set ikon, atau kondisi tanggal. Format yang ada dibiarkan tidak "
+"berubah."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"Aturan tidak dihapus dari {range} karena LibreOffice tidak dapat menghapus "
+"aturan ini secara mandiri di sini. Urungkan penambahan, atau sunting aturan "
+"di Format ▸ Kondisional ▸ Kelola."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Tambah format kondisional"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Hapus format kondisional"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: Sunting Pilihan (Calc)"
@@ -367,13 +456,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Pilih satu atau beberapa sel yang tidak kosong."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Sel rumus dilewati."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Hanya {0} sel tidak kosong pertama yang disunting."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Sel rumus dilewati."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -406,8 +495,45 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Buku kerja ini dibuka hanya-baca. Pilih Sunting Dokumen, lalu coba lagi."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"Lembar ini dilindungi dan sel target terkunci. Gunakan sel yang tidak "
+"terkunci, atau nonaktifkan Alat > Lindungi Lembar, lalu coba lagi."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Hapus baris atau kolom"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "Tidak dapat membaca %s dalam isi rentang bernama."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Tersedia: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Gunakan %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"Rentang bernama '%s' memiliki galat sintaksis (%s). Rumus yang "
+"menggunakannya akan menampilkan galat tersebut."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -449,9 +575,9 @@ msgstr "Kesalahan: {0}"
 msgid "Unknown error"
 msgstr "Kesalahan tidak dikenal"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Siap"
 
@@ -517,6 +643,15 @@ msgstr "WriterAgent: Simpan sel Python"
 msgid "Saved without =PY()."
 msgstr "Disimpan tanpa =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "Dokumen telah ditutup."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Sel ini telah dipindahkan atau diubah sejak Anda membukanya"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Penyunting sel Python"
@@ -572,38 +707,25 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Sisipkan plot"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Edit Skrip Inisialisasi"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Buka lembar kerja Calc terlebih dahulu."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Jendela editor Python dinonaktifkan oleh "
-"\"scripting.force_internal_script_editor\" di writeragent.json."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Konfigurasikan jalur venv Python di Pengaturan → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"Pemeriksaan editor Python masih berjalan. Buka ini lagi sebentar lagi."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "Tidak dapat mengimpor webview (pywebview) di venv yang dikonfigurasi."
+msgid "Could not open the built-in initialization script editor."
+msgstr "Tidak dapat membuka penyunting skrip inisialisasi bawaan."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr "Lembar kerja tidak lagi terbuka. Buka kembali dan coba lagi."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Tidak dapat menyimpan skrip inisialisasi."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Buka lembar kerja Calc terlebih dahulu."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -617,6 +739,18 @@ msgstr "Simpan skrip inisialisasi"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Sisipkan HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: Ganti sel"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: Salin lembar"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: Pindahkan lembar"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1001,6 +1135,14 @@ msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr ""
 "Riwayat obrolan tidak dapat dibuka. Percakapan ini tidak akan disimpan."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"Riwayat obrolan tidak dapat disimpan. Perubahan pada obrolan ini, termasuk "
+"Bersihkan, mungkin tidak tersimpan."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Obrolan"
@@ -1185,20 +1327,6 @@ msgid "Audio Library Download"
 msgstr "Unduh Pustaka Audio"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Agen meminta persetujuan"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Lanjutkan tindakan ini?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Alat: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "editor ini"
 
@@ -1346,12 +1474,12 @@ msgid "Accept"
 msgstr "Terima"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Ubah"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Tolak"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Ubah"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1406,7 +1534,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Ucapkan respons dengan lantang (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Kesalahan transkripsi: {0}]"
@@ -1750,6 +1878,14 @@ msgid "[Using external agent backend.]"
 msgstr "[Menggunakan backend agen eksternal.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[Server MCP nonaktif, sehingga agen ini tidak dapat menyunting dokumen. "
+"Aktifkan di Pengaturan → MCP → Aktifkan Server MCP.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Memulai agen..."
 
@@ -1766,12 +1902,18 @@ msgstr ""
 "[Backend agen '{0}' tidak tersedia. Periksa Pengaturan (jalur, instalasi).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"Server MCP mati: Penyuntingan LibreOffice dari agen ini memerlukan server "
-"MCP. Aktifkan di Pengaturan → MCP → Aktifkan Server MCP."
+msgid "Proceed with this action?"
+msgstr "Lanjutkan tindakan ini?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Alat: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Agen meminta persetujuan:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2174,6 +2316,10 @@ msgstr "Pembuatan rumus gagal."
 msgid "Tool: %s..."
 msgstr "Alat: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "Agen berhenti tanpa jawaban."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model tidak mendukung audio. Beralih ke STT...]"
@@ -2450,9 +2596,29 @@ msgstr ""
 "Gambar '{name}' tidak ditemukan. Gunakan image_list atau biarkan image_name "
 "kosong dan pilih grafisnya."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Pindahkan salindia"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Sisipkan salindia"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Komentar halaman"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Tetapkan master desain"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Ganti nama master desain"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Terapkan desain"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2481,6 +2647,54 @@ msgstr ""
 "Tidak dapat mendaftarkan urungkan untuk suntingan ini. Perubahan tidak "
 "diterapkan."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Isi bidang"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Tajuk dan kaki master"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Tajuk dan kaki"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Tetapkan master salindia"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Sisipkan rumus"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Catatan pembicara"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Gandakan salindia"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"LibreOffice tidak dapat merekam langkah pembatalan untuk pemindahan halaman "
+"ini, sehingga Ctrl+Z tidak dapat membatalkannya. Beritahu pengguna."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Ubah nama salindia"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Sunting teks penampung"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Sunting bentuk"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2496,6 +2710,14 @@ msgid ""
 msgstr ""
 "Bentuk ini diubah secara langsung dan tidak dilacak (Ctrl+Z membatalkannya)."
 " Beri tahu pengguna."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Properti lain bingkai teks ini diubah secara langsung dan tidak terlacak "
+"(Ctrl+Z membatalkannya). Beritahu pengguna."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2524,6 +2746,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: Bentuk"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "Memperbarui kotak teks menghapus objek di dalamnya: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "Teks di dalam tabel di dalam kotak tidak diubah."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Kelompokkan bentuk"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Susun bentuk"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: Diagram"
 
@@ -2540,8 +2779,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Hapus bentuk"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Sunting sel tabel"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Sisipkan baris"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Sisipkan kolom"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Sisipkan tabel"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Transisi salindia"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2662,6 +2917,11 @@ msgstr "Pembangunan ulang tembolok berhasil diselesaikan."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Pembangunan ulang gagal: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr "Permintaan lain sedang berjalan. Tunggu hingga selesai dan coba lagi."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2857,6 +3117,10 @@ msgstr "Penyedia AI melaporkan kesalahan. Coba lagi."
 msgid "Waiting for another document's reply..."
 msgstr "Menunggu balasan dokumen lain..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Kesalahan Pengiriman"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Masukkan Kunci API untuk memuat model)"
@@ -2973,10 +3237,6 @@ msgstr "{0}: {1} berhasil, {2} gagal."
 msgid "Tests failed to run: {0}"
 msgstr "Pengujian gagal dijalankan: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Kesalahan Pengiriman"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3028,14 +3288,19 @@ msgid "Could not bind {0} — {1}"
 msgstr "Tidak dapat mengikat {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Periksa writeragent_debug.log di folder konfigurasi pengguna LibreOffice "
-"Anda"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "Server MCP nonaktif: port {0} sedang digunakan"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "Server MCP gagal dijalankan"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Periksa writeragent_debug.log di folder konfigurasi pengguna LibreOffice "
+"Anda"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3302,6 +3567,14 @@ msgstr ""
 "Dokumen ini tidak memiliki notebook yang diimpor. Buka Berkas → Buka "
 "notebook Jupyter (.ipynb) terlebih dahulu."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Tingkatkan presentasi"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Terapkan isian templat"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3421,10 +3694,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "Skrip '%s' telah dihapus."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "Dokumen telah ditutup."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3862,17 +4131,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "Skrip '%s' disimpan ke Skrip Saya."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Apakah Anda yakin ingin menghapus skrip '%s'?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Hapus Skrip"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Skrip Baru"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Hapus skrip {0}?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4692,6 +4953,10 @@ msgid "Review agent changes"
 msgstr "Tinjau perubahan agen"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Memulai Harper…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "Tata Bahasa AI"
 
@@ -4726,6 +4991,54 @@ msgstr ""
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Pilih penggantian di bawah."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"tidak dapat memulai pemeriksa tata bahasa. Akan mencoba lagi saat Anda "
+"menulis."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"tidak dapat mengunduh pemeriksa tata bahasa (proksi). Akan mencoba lagi saat"
+" Anda menulis."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"tidak dapat mengunduh pemeriksa tata bahasa (batas permintaan GitHub). Akan "
+"mencoba lagi saat Anda menulis."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"tidak dapat mengunduh pemeriksa tata bahasa. Akan mencoba lagi saat Anda "
+"menulis."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"tidak dapat mengunduh pemeriksa tata bahasa (tidak ada koneksi). Akan "
+"mencoba lagi saat Anda menulis."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper siap"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "Memulai harper-ls…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Menginisialisasi Harper LSP…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4820,20 +5133,20 @@ msgstr "Kesalahan Konversi LaTeX"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Terjadi kesalahan yang tidak terduga saat penyisipan LaTeX."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Sisipkan rumus"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Mengaktifkan header atau footer atau tinggi otomatisnya menghapus riwayat "
-"urungkan dokumen (LibreOffice melakukan itu pada setiap perubahan gaya "
-"halaman), jadi Ctrl+Z tidak dapat membatalkan perubahan ini atau pengeditan "
+"Mengubah gaya halaman telah menghapus riwayat pembatalan dokumen "
+"(LibreOffice melakukan hal tersebut pada setiap perubahan gaya halaman), "
+"sehingga Ctrl+Z tidak dapat membatalkan perubahan ini atau suntingan "
 "sebelumnya. Beri tahu pengguna."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Sisipkan pemisah halaman"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4909,6 +5222,14 @@ msgstr ""
 "perubahan yang dilacak, sehingga tanda diubah secara langsung dan menolak "
 "perubahan tidak akan memulihkannya (Ctrl+Z untuk membatalkan). Beritahu "
 "pengguna."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Perbarui pengaturan catatan kaki"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Perbarui pengaturan catatan akhir"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5191,8 +5512,90 @@ msgstr ""
 "Perubahan agar kloning direkam."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Perbarui gaya"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Perbarui induk gaya"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Buat gaya"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Klon gaya"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Batal tidak mengembalikan gaya yang diimpor, dan mengimpor gaya halaman "
+"menghapus riwayat batal sebelumnya."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Batal tidak mengembalikan gaya yang diimpor."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr "Menimpa gaya halaman menghapus isi tajuk/kaki: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Perbarui rumus tabel"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Pulihkan sel tabel"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Total pada sel %s di tabel '%s' sekarang 0; sebelumnya '%s' dengan rumus "
+"'%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"Total pada sel %s di tabel '%s' kini galat karena sel yang digunakan "
+"rumusnya '%s' telah dihapus bersama %s tersebut."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s, dan %d lainnya"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "baris baru %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "kolom baru (sel pertama %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Rumus dalam tabel '%s' yang tidak menyertakan %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"LibreOffice mengosongkan riwayat pembatalan saat menghapus tanda air, "
+"sehingga Batalkan tidak akan mengembalikannya. Beritahu pengguna."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5299,6 +5702,10 @@ msgid "Edit search query"
 msgstr "Edit kueri pencarian"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Sunting skrip inisialisasi buku kerja:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "URL Titik Akhir (/v1 ditambahkan):"
 
@@ -5314,10 +5721,10 @@ msgstr ""
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Masukkan kode Python untuk dijalankan di lingkungan virtual pengguna.\n"
+"Masukkan kode Python untuk dieksekusi dalam lingkungan virtual pengguna. "
 "Tetapkan hasilnya ke variabel 'result'."
 
 #: plugin/xdl_strings.py
@@ -6158,11 +6565,11 @@ msgid "Enable MCP Server"
 msgstr "Aktifkan Server MCP"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Hanya localhost, tanpa autentikasi. Klien menggunakan "
-"http://localhost:<port>/mcp (HTTP yang dapat dialirkan)."
+"Hanya localhost, tanpa autentikasi; mengizinkan asal peramban jaringan lokal"
+" secara baku. Titik akhir: http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "Port MCP"

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Korean <LL@li.org>\n"
@@ -131,6 +131,25 @@ msgstr "평가 대시보드"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "텍스트 분석..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0}에서 '{1}' 모델을 제공하지 않아 현재 모델을 유지합니다.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0}에서 '{1}' 모델로 전환할 수 없어 현재 모델을 유지합니다.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr "[에이전트가 토큰 한도에 도달하여 중단되었습니다. 답변이 불완전할 수 있습니다.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr "[에이전트가 요청 한도에 도달하여 중단되었습니다. 답변이 불완전할 수 있습니다.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -286,12 +305,29 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "{0}을(를) 다운로드할 수 없습니다; OS 음성을 사용합니다"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr "소리 내어 읽을 수 없습니다: 작동하는 음성 프로그램이 없습니다. 설정 → 음성을 확인하세요."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "비영어 음성에 대해 Kokoro가 영어 음소를 사용함"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "Misaki를 찾을 수 없음; Kokoro가 영어 음소를 사용함"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro가 작동하지 않아 OS 음성을 사용합니다"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper가 작동하지 않아 OS 음성을 사용합니다"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr "음성을 재생할 수 있는 오디오 플레이어가 없어 OS 음성을 사용합니다"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -313,6 +349,13 @@ msgstr "안녕하세요, LibreOffice WriterAgent입니다."
 msgid "Error"
 msgstr "오류"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"사용자가 셀에 입력하는 중입니다. 변경된 내용이 없습니다. 잠시 후 다시 시도하거나 사용자에게 Enter 키를 누르도록 요청하세요."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: 범위 복사"
@@ -325,7 +368,7 @@ msgstr "WriterAgent: 수식 작성"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: 스타일 설정"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: 셀 병합"
 
@@ -343,6 +386,41 @@ msgid ""
 " the user."
 msgstr "이 차트는 직접 삽입되었으며 추적되지 않습니다(Ctrl+Z로 실행 취소 가능). 사용자에게 알립니다."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: 차트 편집"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: 셀 주석 업데이트"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"{range}에 이미 데이터 막대, 색상 눈금, 아이콘 집합 또는 날짜 조건이 있으므로 규칙이 추가되지 않았습니다. 기존 서식은 변경되지"
+" 않고 유지되었습니다."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"LibreOffice에서 이 위치의 규칙을 직접 제거할 수 없으므로 {range}에서 규칙이 제거되지 않았습니다. 추가를 실행 취소하거나"
+" 서식 ▸ 조건부 ▸ 관리에서 규칙을 편집하십시오."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: 조건부 서식 추가"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: 조건부 서식 제거"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: 선택 영역 편집 (Calc)"
@@ -356,13 +434,13 @@ msgid "Select one or more non-empty cells."
 msgstr "비어 있지 않은 셀을 하나 이상 선택하십시오."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "수식 셀은 건너뜁니다."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "비어 있지 않은 처음 {0}개의 셀만 편집됩니다."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "수식 셀은 건너뜁니다."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -393,8 +471,41 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr "이 통합 문서는 읽기 전용으로 열려 있습니다. 문서 편집을 선택한 다음 다시 시도하십시오."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"시트가 보호되어 있으며 대상 셀이 잠겨 있습니다. 잠금 해제된 셀을 사용하거나 도구 > 시트 보호를 해제한 다음 다시 시도하십시오."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: 행 또는 열 삭제"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "이름이 지정된 범위 내용에서 %s을(를) 읽을 수 없습니다."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "사용 가능: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "%s을(를) 사용하십시오."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr "명명된 범위 '%s'에 구문 오류(%s)가 있습니다. 이를 사용하는 수식에 해당 오류가 표시됩니다."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -432,9 +543,9 @@ msgstr "오류: {0}"
 msgid "Unknown error"
 msgstr "알 수 없는 오류"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "준비"
 
@@ -499,6 +610,15 @@ msgstr "WriterAgent: Python 셀 저장"
 msgid "Saved without =PY()."
 msgstr "=PY() 없이 저장됨."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "문서가 닫혔습니다."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "이 셀을 연 이후 이동되었거나 변경되었습니다."
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python 셀 편집기"
@@ -553,37 +673,25 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: 플롯 삽입"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "초기화 스크립트 편집"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "먼저 Calc 스프레드시트를 여십시오."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"writeragent.json의 \"scripting.force_internal_script_editor\" 설정으로 인해 Python "
-"편집기 창이 비활성화되었습니다."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "설정 → Python에서 Python 가상 환경(venv) 경로를 구성하십시오."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr "Python 편집기 확인이 아직 실행 중입니다. 잠시 후 다시 여십시오."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "구성된 가상 환경에서 webview(pywebview)를 가져올 수 없습니다."
+msgid "Could not open the built-in initialization script editor."
+msgstr "내장 초기화 스크립트 편집기를 열 수 없습니다."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr "스프레드시트가 더 이상 열려 있지 않습니다. 다시 열고 시도하십시오."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "초기화 스크립트를 저장할 수 없습니다."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "먼저 Calc 스프레드시트를 여십시오."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -597,6 +705,18 @@ msgstr "초기화 스크립트 저장"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML 삽입"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: 셀 바꾸기"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: 시트 복사"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: 시트 이동"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -960,6 +1080,12 @@ msgstr "시각화 도우미가 이미지 페이로드를 반환하지 않았습�
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "채팅 기록을 열 수 없습니다. 이 대화는 저장되지 않습니다."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr "대화 기록을 저장할 수 없습니다. 지우기를 포함하여 이 대화의 변경 사항이 저장되지 않을 수 있습니다."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "채팅"
@@ -1132,20 +1258,6 @@ msgid "Audio Library Download"
 msgstr "오디오 라이브러리 다운로드"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "에이전트 승인 요청"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "이 작업을 진행하시겠습니까?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "도구: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "이 편집기"
 
@@ -1291,12 +1403,12 @@ msgid "Accept"
 msgstr "수락"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "변경"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "거부"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "변경"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1349,7 +1461,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "응답을 소리 내어 읽기(TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[받아쓰기 오류: {0}]"
@@ -1691,6 +1803,12 @@ msgid "[Using external agent backend.]"
 msgstr "[외부 에이전트 백엔드 사용 중.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr "[MCP 서버가 꺼져 있어 이 에이전트가 문서를 편집할 수 없습니다. 설정 → MCP → MCP 서버 활성화에서 켜십시오.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "에이전트 시작 중..."
 
@@ -1706,12 +1824,18 @@ msgid ""
 msgstr "[에이전트 백엔드 '{0}'을(를) 사용할 수 없습니다. 설정(경로, 설치)을 확인하십시오.]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP 서버가 꺼져 있습니다: 이 에이전트를 통한 LibreOffice 편집에는 MCP 서버가 필요합니다. 설정 → MCP → MCP "
-"서버 활성화에서 활성화하십시오."
+msgid "Proceed with this action?"
+msgstr "이 작업을 진행하시겠습니까?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "도구: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "에이전트가 승인을 요청합니다:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2103,6 +2227,10 @@ msgstr "수식 생성에 실패했습니다."
 msgid "Tool: %s..."
 msgstr "도구: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "에이전트가 답변 없이 중단되었습니다."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[모델이 오디오를 지원하지 않습니다. STT로 전환합니다...]"
@@ -2368,9 +2496,29 @@ msgid ""
 msgstr ""
 "이미지 '{name}'을(를) 찾을 수 없습니다. image_list를 사용하거나 image_name을 비워두고 그래픽을 선택하십시오."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "슬라이드 이동"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "슬라이드 삽입"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: 페이지 주석"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "디자인 마스터 할당"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "디자인 마스터 이름 바꾸기"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "디자인 적용"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2397,6 +2545,54 @@ msgstr "비어 있지 않은 처음 {0}개의 도형만 편집됩니다."
 msgid "Could not register undo for this edit. The change was not applied."
 msgstr "이 편집에 대한 실행 취소를 등록할 수 없습니다. 변경 사항이 적용되지 않았습니다."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: 필드 채우기"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "마스터 머리글 및 바닥글"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "머리글 및 바닥글"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "슬라이드 마스터 할당"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: 수식 삽입"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "발표자 메모"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: 슬라이드 복제"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"LibreOffice가 이 페이지 이동에 대한 실행 취소 단계를 기록하지 못했으므로 Ctrl+Z로 되돌릴 수 없습니다. 사용자에게 "
+"알리십시오."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "슬라이드 이름 바꾸기"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "자리 표시자 텍스트 편집"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "도형 편집"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2408,6 +2604,12 @@ msgid ""
 "This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
 "the user."
 msgstr "이 도형은 직접 변경되었으며 추적되지 않습니다(Ctrl+Z로 실행 취소 가능). 사용자에게 알리십시오."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr "이 텍스트 프레임의 다른 속성이 직접 변경되었으며 추적되지 않습니다(Ctrl+Z로 실행 취소 가능). 사용자에게 알리십시오."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2433,6 +2635,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: 도형"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "텍스트 상자를 업데이트하면서 내부 개체가 제거되었습니다: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "상자 내부 표의 텍스트는 변경되지 않았습니다."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: 도형 그룹화"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: 도형 정렬"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: 다이어그램"
 
@@ -2449,8 +2668,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: 도형 삭제"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "표 셀 편집"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: 행 삽입"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: 열 삽입"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: 표 삽입"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "슬라이드 전환"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2567,6 +2802,11 @@ msgstr "캐시 재구축이 성공적으로 완료되었습니다."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "재구축 실패: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr "다른 요청이 이미 실행 중입니다. 완료될 때까지 기다린 후 다시 시도하십시오."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2737,6 +2977,10 @@ msgstr "AI 공급자가 오류를 보고했습니다. 다시 시도하세요."
 msgid "Waiting for another document's reply..."
 msgstr "다른 문서의 응답을 기다리는 중..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "디스패치 오류"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(API 키를 입력하여 모델 불러오기)"
@@ -2846,10 +3090,6 @@ msgstr "{0}: {1}개 통과, {2}개 실패."
 msgid "Tests failed to run: {0}"
 msgstr "테스트 실행 실패: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "디스패치 오류"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -2896,12 +3136,17 @@ msgid "Could not bind {0} — {1}"
 msgstr "{0}에 바인딩할 수 없음 — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr "LibreOffice 사용자 구성 폴더의 writeragent_debug.log를 확인하십시오"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP 서버가 꺼져 있습니다: {0} 포트가 사용 중입니다"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "MCP 서버 시작 실패"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr "LibreOffice 사용자 구성 폴더의 writeragent_debug.log를 확인하십시오"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3162,6 +3407,14 @@ msgid ""
 "(.ipynb) first."
 msgstr "이 문서에는 가져온 노트북이 없습니다. 먼저 파일 → Jupyter 노트북(.ipynb) 열기를 수행하십시오."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "프레젠테이션 개선"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "서식 파일 채우기 적용"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr "저장된 문서 스크립트를 읽을 수 없어 변경되지 않은 상태로 두었습니다."
@@ -3269,10 +3522,6 @@ msgstr "스크립트 '{0}'이(가) '내 스크립트' 또는 이 문서에 없�
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "스크립트 '%s'이(가) 삭제되었습니다."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "문서가 닫혔습니다."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3694,17 +3943,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "스크립트 '%s'(이)가 내 스크립트에 저장되었습니다."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "스크립트 '%s'을(를) 삭제하시겠습니까?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "스크립트 삭제"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "새 스크립트"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "{0} 스크립트를 삭제하시겠습니까?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4483,6 +4724,10 @@ msgid "Review agent changes"
 msgstr "에이전트 변경 사항 검토"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Harper 시작 중…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI 문법"
 
@@ -4515,6 +4760,44 @@ msgstr "제안된 수정: 공백 하나로 대체(아래의 빈 대체 항목)."
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "아래에서 대체 항목을 선택하십시오."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr "문법 검사기를 시작할 수 없습니다. 작성하는 동안 다시 시도합니다."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr "문법 검사기를 다운로드할 수 없습니다(프록시). 작성하는 동안 다시 시도합니다."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr "문법 검사기를 다운로드할 수 없습니다(GitHub 요청 제한). 작성하는 동안 다시 시도합니다."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr "문법 검사기를 다운로드할 수 없습니다. 작성하는 동안 다시 시도합니다."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr "문법 검사기를 다운로드할 수 없습니다(연결 없음). 작성하는 동안 다시 시도합니다."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper 준비 완료"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "harper-ls 시작 중…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Harper LSP 초기화 중…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4607,18 +4890,18 @@ msgstr "LaTeX 변환 오류"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "LaTeX 삽입 중 예기치 않은 오류가 발생했습니다."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: 수식 삽입"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"머리글/바닥글 또는 자동 높이를 켜면 문서의 실행 취소 기록이 삭제됩니다(LibreOffice는 페이지 스타일이 변경될 때마다 이 작업을"
-" 수행합니다). 따라서 Ctrl+Z로 이 변경 사항이나 이전 편집 내용을 되돌릴 수 없습니다. 사용자에게 알립니다."
+"페이지 스타일을 변경하여 문서의 실행 취소 기록이 지워졌으므로(LibreOffice는 페이지 스타일을 변경할 때마다 이 작업을 "
+"수행합니다), Ctrl+Z로 이 변경 사항이나 이전 편집 내용을 실행 취소할 수 없습니다. 사용자에게 알리십시오."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: 페이지 나누기 삽입"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4686,6 +4969,14 @@ msgid ""
 msgstr ""
 "LibreOffice는 메모의 사용자 지정 표시 변경을 변경 내용 추적으로 기록할 수 없으므로, 표시가 직접 변경되었으며 변경 내용 "
 "거부로는 복원되지 않습니다(Ctrl+Z로 실행 취소 가능). 사용자에게 알림."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: 각주 설정 업데이트"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: 미주 설정 업데이트"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -4934,8 +5225,84 @@ msgstr ""
 "켜도록 요청하십시오."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: 스타일 업데이트"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: 상위 스타일 업데이트"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: 스타일 만들기"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: 스타일 복제"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr "실행 취소는 가져온 스타일을 되돌리지 않으며, 페이지 스타일을 가져오면 이전 실행 취소 기록이 지워집니다."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "실행 취소는 가져온 스타일을 되돌리지 않습니다."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr "페이지 스타일을 덮어써서 머리글/바닥글 내용이 제거되었습니다: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: 표 수식 업데이트"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: 표 셀 복원"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr "'%s' 표의 %s 셀 합계가 현재 0입니다. 이전에는 수식 '%s'의 '%s'였습니다."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"'%s' 표의 %s 셀 합계에서 오류가 발생했습니다. 수식 '%s'에서 참조하던 셀이 해당 %s와(과) 함께 삭제되었기 때문입니다."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s 외 %d개"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "새 행 %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "새 열(첫 번째 셀 %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "'%s' 표에서 %s을(를) 포함하지 않는 수식: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"LibreOffice는 워터마크를 제거할 때 실행 취소 기록을 지우므로 실행 취소로 복원할 수 없습니다. 사용자에게 알리십시오."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5042,6 +5409,10 @@ msgid "Edit search query"
 msgstr "검색 쿼리 편집"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "통합 문서 초기화 스크립트 편집:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "엔드포인트 URL (/v1 추가됨):"
 
@@ -5055,11 +5426,9 @@ msgstr "변환하여 수식으로 삽입할 LaTeX 수식 코드를 입력하세�
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
-msgstr ""
-"사용자 가상 환경에서 실행할 Python 코드를 입력하세요.\n"
-"결과를 'result' 변수에 할당하세요."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
+msgstr "사용자 가상 환경에서 실행할 Python 코드를 입력하십시오. 결과를 'result' 변수에 할당하십시오."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -5847,10 +6216,11 @@ msgid "Enable MCP Server"
 msgstr "MCP 서버 활성화"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"로컬호스트 전용, 인증 없음. 클라이언트는 http://localhost:<port>/mcp (스트리밍 가능한 HTTP)를 사용합니다."
+"로컬호스트 전용, 인증 없음; 기본적으로 로컬 네트워크 브라우저 출처를 허용합니다. 엔드포인트: "
+"http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP 포트"

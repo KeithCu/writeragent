@@ -20,7 +20,6 @@ import time
 from typing import Any
 import urllib.parse
 
-from tests.compute_service.multipart_encode import encode_multipart_vision
 
 ROUGH_KINDS: tuple[str, ...] = (
     "fragmented",
@@ -351,6 +350,8 @@ def build_route_request(
         target = f"/v1/session/reset?session_id={urllib.parse.quote(session_id, safe='')}"
         content_type = "application/json"
     elif route == "/v1/vision":
+        from tests.compute_service.multipart_encode import encode_multipart_vision
+
         content_type, body = encode_multipart_vision({"id": encoded_id, "helper": "extract_text"})
         target = "/v1/vision"
     else:

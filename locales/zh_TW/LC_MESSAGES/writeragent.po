@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Chinese (Traditional) <LL@li.org>\n"
@@ -131,6 +131,25 @@ msgstr "評估儀表板"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "文字分析..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} 未提供模型 '{1}'，將保留目前使用的模型。]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0} 無法切換至模型 '{1}'，將保留目前使用的模型。]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr "[代理已達到權杖上限並停止。回答可能不完整。]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr "[代理已達到請求上限並停止。回答可能不完整。]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -284,12 +303,29 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "無法下載 {0}；改用作業系統語音"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr "無法朗讀此內容：沒有可運作的語音程式。請參閱「設定」→「語音」。"
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "對於非英語語音，Kokoro 已改用英語音素"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "找不到 Misaki；已改用 Kokoro 的英語音素"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro 無法運作；改用作業系統語音"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper 無法運作；改用作業系統語音"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr "沒有音訊播放器可播放該語音；改用作業系統語音"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -311,6 +347,12 @@ msgstr "您好，我是您的 LibreOffice WriterAgent。"
 msgid "Error"
 msgstr "錯誤"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr "使用者正在儲存格中輸入。未進行任何變更；請稍後再試，或請使用者按 Enter。"
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent：複製範圍"
@@ -323,7 +365,7 @@ msgstr "WriterAgent：撰寫公式"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent：設定樣式"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent：合併儲存格"
 
@@ -341,6 +383,38 @@ msgid ""
 " the user."
 msgstr "此圖表為直接插入，未被追蹤（Ctrl+Z 可復原）。請告知使用者。"
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: 編輯圖表"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: 更新儲存格註解"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr "未將規則新增至 {range}，因為該範圍已有資料列、色階、圖示集或日期條件。現有格式已維持不變。"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"未從 {range} 移除規則，因為 LibreOffice 無法在此單獨移除此規則。請復原新增，或在「格式」▸「條件式」▸「管理」中編輯規則。"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: 新增條件式格式"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: 移除條件式格式"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent：編輯選取 (Calc)"
@@ -354,13 +428,13 @@ msgid "Select one or more non-empty cells."
 msgstr "請選擇一個或多個非空白的儲存格。"
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "公式儲存格將被略過。"
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "僅編輯前 {0} 個非空白儲存格。"
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "公式儲存格將被略過。"
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -391,8 +465,40 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr "此活頁簿以唯讀模式開啟。請選擇「編輯文件」，然後再試一次。"
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr "工作表已受保護，且目標儲存格已鎖定。請使用未鎖定的儲存格，或關閉「工具」>「保護工作表」，然後再試一次。"
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent：刪除列或欄"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "無法讀取具名範圍內容中的 %s。"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "可用：%s。"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "使用 %s。"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr "具名範圍 '%s' 存在語法錯誤 (%s)。使用該範圍的公式將會顯示該錯誤。"
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -430,9 +536,9 @@ msgstr "錯誤：{0}"
 msgid "Unknown error"
 msgstr "未知錯誤"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "準備就緒"
 
@@ -497,6 +603,15 @@ msgstr "WriterAgent：儲存 Python 儲存格"
 msgid "Saved without =PY()."
 msgstr "已儲存，不含 =PY()。"
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "文件已關閉。"
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "此儲存格自您開啟後已被移動或變更"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python 儲存格編輯器"
@@ -551,37 +666,25 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent：插入繪圖"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "編輯初始化指令碼"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "請先開啟一個 Calc 試算表。"
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Python 編輯器視窗已由 writeragent.json 中的 "
-"\"scripting.force_internal_script_editor\" 停用。"
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "請在「設定」→「Python」中設定 Python venv 路徑。"
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr "Python 編輯器檢查仍在執行中。請稍後再開啟。"
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "無法在設定的 venv 中匯入 webview (pywebview)。"
+msgid "Could not open the built-in initialization script editor."
+msgstr "無法開啟內建的初始化指令碼編輯器。"
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr "試算表已關閉。請重新開啟後再試一次。"
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "無法儲存初始化指令碼。"
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "請先開啟一個 Calc 試算表。"
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -595,6 +698,18 @@ msgstr "儲存初始化指令碼"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent：插入 HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: 取代儲存格"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: 複製工作表"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: 移動工作表"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -957,6 +1072,12 @@ msgstr "視覺化輔助工具未回傳影像內容。"
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "無法開啟對話記錄。此對話將不會被儲存。"
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr "無法儲存對話紀錄。對此對話所做的變更 (包括清除) 可能不會儲存。"
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "聊天"
@@ -1124,20 +1245,6 @@ msgid "Audio Library Download"
 msgstr "音訊庫下載"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "代理請求核准"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "是否繼續此動作？"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "工具：%s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "此編輯器"
 
@@ -1277,12 +1384,12 @@ msgid "Accept"
 msgstr "接受"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "更改"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "拒絕"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "更改"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1332,7 +1439,7 @@ msgstr "停止回覆或語音（同時結束免持模式）。錄音時：第一
 msgid "Speak responses aloud (TTS)"
 msgstr "朗讀回應 (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[轉錄錯誤：{0}]"
@@ -1674,6 +1781,12 @@ msgid "[Using external agent backend.]"
 msgstr "[正在使用外部代理後端。]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr "[MCP 伺服器已關閉，因此此代理程式無法編輯文件。請在「設定 → MCP → 啟用 MCP 伺服器」中開啟。]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "正在啟動代理..."
 
@@ -1689,12 +1802,18 @@ msgid ""
 msgstr "[代理後端 '{0}' 不可用。請檢查設定（路徑、安裝）。]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP 伺服器已關閉：來自此代理程式的 LibreOffice 編輯作業需要 MCP 伺服器。請在「設定」→「MCP」→「啟用 MCP "
-"伺服器」中將其開啟。"
+msgid "Proceed with this action?"
+msgstr "是否繼續此動作？"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "工具：%s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "代理程式請求核准："
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2086,6 +2205,10 @@ msgstr "公式產生失敗。"
 msgid "Tool: %s..."
 msgstr "工具：%s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "代理程式已停止，未提供答案。"
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[模型不支援音訊。正在切換回語音轉文字 (STT)...]"
@@ -2346,9 +2469,29 @@ msgid ""
 "select the graphic."
 msgstr "找不到影像 '{name}'。請使用 image_list，或將 image_name 留空並選取該圖形。"
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "移動投影片"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "插入投影片"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent：頁面註解"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "指定設計母片"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "重新命名設計母片"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "套用設計"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2375,6 +2518,52 @@ msgstr "僅編輯前 {0} 個非空圖案。"
 msgid "Could not register undo for this edit. The change was not applied."
 msgstr "無法為此編輯註冊復原動作。變更未套用。"
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: 填寫欄位"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "母片頁首與頁尾"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "頁首與頁尾"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "指定投影片母片"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent：插入公式"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "演講者備忘稿"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: 重製投影片"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr "LibreOffice 無法記錄此頁面移動的復原步驟，因此無法使用 Ctrl+Z 復原。請告知使用者。"
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "重新命名投影片"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "編輯預留位置文字"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "編輯圖形"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2386,6 +2575,12 @@ msgid ""
 "This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
 "the user."
 msgstr "此圖案為直接變更，未被追蹤（Ctrl+Z 可復原）。請告知使用者。"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr "此文字框的其他屬性已直接變更且未被追蹤 (Ctrl+Z 可將其復原)。請告知使用者。"
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2410,6 +2605,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent：圖案"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "更新文字方塊時移除了其中的物件：%s。"
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "方塊內表格中的文字未變更。"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: 群組圖形"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: 排列圖形"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent：圖表"
 
@@ -2426,8 +2638,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent：刪除圖案"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "編輯表格儲存格"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: 插入列"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: 插入欄"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent：插入表格"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "投影片轉場"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2544,6 +2772,11 @@ msgstr "快取重建已成功完成。"
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "重建失敗： "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr "另一個請求正在執行中。請等候其完成後再試一次。"
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2711,6 +2944,10 @@ msgstr "AI 提供者報告錯誤。請再試一次。"
 msgid "Waiting for another document's reply..."
 msgstr "正在等待其他文件的回覆..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "調度錯誤"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "（輸入 API 金鑰以載入模型）"
@@ -2820,10 +3057,6 @@ msgstr "{0}：{1} 通過，{2} 失敗。"
 msgid "Tests failed to run: {0}"
 msgstr "測試無法執行：{0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "調度錯誤"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -2869,12 +3102,17 @@ msgid "Could not bind {0} — {1}"
 msgstr "無法繫結 {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr "請檢查 LibreOffice 使用者設定資料夾中的 writeragent_debug.log"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP 伺服器已關閉：連接埠 {0} 正在使用中"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "MCP 伺服器啟動失敗"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr "請檢查 LibreOffice 使用者設定資料夾中的 writeragent_debug.log"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3135,6 +3373,14 @@ msgid ""
 "(.ipynb) first."
 msgstr "本文件未匯入任何筆記本。請先執行「檔案」→「開啟 Jupyter 筆記本 (.ipynb)」。"
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "增強簡報"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "套用範本填滿"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr "儲存的文件指令碼無法讀取，因此保持不變。"
@@ -3242,10 +3488,6 @@ msgstr "指令稿「{0}」不在「我的指令稿」或本文件中，因此未
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "指令碼「%s」已刪除。"
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "文件已關閉。"
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3660,17 +3902,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "指令碼 '%s' 已儲存至「我的指令碼」。"
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "您確定要刪除指令碼「%s」嗎？"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "刪除指令碼"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "新增指令碼"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "要刪除指令碼 {0} 嗎？"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4434,6 +4668,10 @@ msgid "Review agent changes"
 msgstr "檢閱代理程式變更"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "正在啟動 Harper…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI 文法"
 
@@ -4466,6 +4704,44 @@ msgstr "建議修正：以一個空格取代（下方空白處）。"
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "請在下方選擇一個替代項目。"
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr "無法啟動文法檢查程式。會在您輸入時再次嘗試。"
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr "無法下載文法檢查程式 (代理伺服器)。會在您輸入時再次嘗試。"
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr "無法下載文法檢查程式 (GitHub 請求限制)。會在您輸入時再次嘗試。"
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr "無法下載文法檢查程式。會在您輸入時再次嘗試。"
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr "無法下載文法檢查程式 (無連線)。會在您輸入時再次嘗試。"
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper 就緒"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "正在啟動 harper-ls…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "正在初始化 Harper LSP…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4558,18 +4834,18 @@ msgstr "LaTeX 轉換錯誤"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "插入 LaTeX 時發生未預期的錯誤。"
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent：插入公式"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"開啟頁首或頁尾或其自動高度功能會清除文件的復原歷程記錄（LibreOffice 在每次變更頁面樣式時都會這樣做），因此 Ctrl+Z "
-"無法復原此變更或更早的編輯。請告知使用者。"
+"變更頁面樣式已清除文件的復原歷程記錄 (LibreOffice 在每次變更頁面樣式時都會這麼做)，因此 Ctrl+Z "
+"無法復原此變更或先前的編輯。請告知使用者。"
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: 插入分頁符"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4628,6 +4904,14 @@ msgid ""
 "(Ctrl+Z undoes it). Tell the user."
 msgstr ""
 "LibreOffice 無法將註解自訂標記的變更記錄為修訂追蹤，因此該標記已直接變更，且拒絕修訂無法將其還原（Ctrl+Z 可復原）。請告知使用者。"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: 更新註腳設定"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: 更新尾註設定"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -4863,8 +5147,82 @@ msgstr ""
 "待處理的追蹤插入內容。由於沒有記錄到複製動作，因此該副本將這些內容視為普通文字，即使拒絕了這些插入內容，文字仍會保留；刪除線文字則被排除。請告知使用者。若要取得追蹤審閱變更的副本，請先要求使用者接受或拒絕待處理的變更，或開啟「追蹤修訂」功能，以便記錄該複製動作。"
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: 更新樣式"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: 更新父樣式"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: 建立樣式"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent：複製樣式"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr "復原無法還原匯入的樣式，且匯入頁面樣式已清除先前的復原記錄。"
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "復原無法還原匯入的樣式。"
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr "覆寫頁面樣式移除了頁首/頁尾內容：%s。"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: 更新表格公式"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: 還原表格儲存格"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr "儲存格 %s (表格 '%s') 的總計現在為 0；原本為 '%s'，公式為 '%s'。"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr "儲存格 %s (表格 '%s') 的總計現在為錯誤，因為其公式 '%s' 所使用的儲存格已隨該 %s 一併刪除。"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s，以及其他 %d 個"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "新列 %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "新欄 (第一個儲存格 %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "表格 '%s' 中未包含 %s 的公式：%s。"
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr "LibreOffice 在移除浮水印時會清除復原歷程記錄，因此「復原」無法將其回復。請告知使用者。"
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -4971,6 +5329,10 @@ msgid "Edit search query"
 msgstr "編輯搜尋查詢"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "編輯活頁簿初始化指令碼："
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "端點 URL (/v1 已新增)："
 
@@ -4984,11 +5346,9 @@ msgstr "輸入要轉換並插入為公式的 LaTeX 數學代碼："
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
-msgstr ""
-"輸入要在使用者虛擬環境中執行的 Python 程式碼。\n"
-"將結果指派給 'result' 變數。"
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
+msgstr "輸入要在使用者虛擬環境中執行的 Python 程式碼。請將結果指派給 'result' 變數。"
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -5762,9 +6122,9 @@ msgid "Enable MCP Server"
 msgstr "啟用 MCP 伺服器"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
-msgstr "僅限本機，無需驗證。用戶端使用 http://localhost:<port>/mcp (可串流 HTTP)。"
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
+msgstr "僅限本機，無身分驗證；預設允許區域網路瀏覽器來源。端點：http://localhost:<port>/mcp。"
 
 msgid "MCP Port"
 msgstr "MCP 連接埠"

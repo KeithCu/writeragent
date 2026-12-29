@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Croatian <LL@li.org>\n"
@@ -131,6 +131,28 @@ msgstr "Nadzorna ploča procjene"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Analiza teksta..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} ne nudi model '{1}' i zadržava trenutačni.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0} se nije mogao prebaciti na model '{1}' i zadržava trenutačni.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr ""
+"[Agent se zaustavio na ograničenju tokena. Odgovor bi mogao biti nepotpun.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[Agent se zaustavio na ograničenju zahtjeva. Odgovor bi mogao biti "
+"nepotpun.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -294,12 +316,33 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "Nije moguće preuzeti {0}; koristi se OS govor"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Nije uspjelo čitanje naglas: nema funkcionalnog programa za govor. "
+"Pogledajte Postavke → Govor."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "Kokoro koristi engleske foneme za glas koji nije engleski"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "Misaki nije pronađen; Kokoro koristi engleske foneme"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro nije radio; koristi se govor sustava"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper nije radio; koristi se govor sustava"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Nijedan reproduktor zvuka nije mogao reproducirati glas; koristi se govor "
+"sustava"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -321,6 +364,14 @@ msgstr "Pozdrav, ja sam vaš LibreOffice WriterAgent."
 msgid "Error"
 msgstr "Pogreška"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"Korisnik unosi podatke u ćeliju. Ništa nije promijenjeno; pokušajte ponovno "
+"za trenutak ili zatražite od korisnika da pritisne Enter."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Kopiraj raspon"
@@ -333,7 +384,7 @@ msgstr "WriterAgent: Piši formule"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Postavi stil"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Spoji ćelije"
 
@@ -353,6 +404,43 @@ msgstr ""
 "Ovaj je dijagram umetnut izravno i nije praćen (Ctrl+Z ga poništava). "
 "Obavijesti korisnika."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Uredi grafikon"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Ažuriraj komentar ćelije"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"Pravilo nije dodano u {range} jer već sadrži podatkovnu traku, ljestvicu "
+"boja, skup ikona ili uvjet datuma. Postojeće oblikovanje ostalo je "
+"nepromijenjeno."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"Pravilo nije uklonjeno iz {range} jer ga LibreOffice ovdje ne može "
+"samostalno ukloniti. Poništite dodavanje ili uredite pravila u Oblikovanje ▸"
+" Uvjetno ▸ Upravljaj."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Dodaj uvjetno oblikovanje"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Ukloni uvjetno oblikovanje"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: Uredi odabir (Calc)"
@@ -366,13 +454,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Odaberite jednu ili više ćelija koje nisu prazne."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Ćelije s formulama su preskočene."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Uređuje se samo prvih {0} ćelija koje nisu prazne."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Ćelije s formulama su preskočene."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -405,8 +493,46 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Ova je radna knjiga otvorena samo za čitanje. Odaberite Uredi dokument, a "
+"zatim pokušajte ponovno."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"List je zaštićen i ciljne su ćelije zaključane. Upotrijebite otključane "
+"ćelije ili isključite Alati > Zaštiti list, a zatim pokušajte ponovno."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Izbriši retke ili stupce"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "Nije moguće pročitati %s u sadržaju imenovanog raspona."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Dostupno: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Upotrijebite %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"Imenovani raspon '%s' sadrži sintaksnu pogrešku (%s). Formule koje ga "
+"koriste prikazivat će tu pogrešku."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -448,9 +574,9 @@ msgstr "Pogreška: {0}"
 msgid "Unknown error"
 msgstr "Nepoznata pogreška"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Spremno"
 
@@ -517,6 +643,15 @@ msgstr "WriterAgent: Spremi Python ćeliju"
 msgid "Saved without =PY()."
 msgstr "Spremljeno bez =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "Dokument je zatvoren."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Ova je ćelija premještena ili promijenjena otkako ste je otvorili"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python uređivač ćelija"
@@ -573,41 +708,27 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Umetni graf"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Uredi skriptu za inicijalizaciju"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Prvo otvorite Calc proračunsku tablicu."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Prozor Python uređivača je onemogućen pomoću "
-"\"scripting.force_internal_script_editor\" u writeragent.json datoteci."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Konfigurirajte putanju Python venv-a u Postavke → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"Provjera Python uređivača još uvijek traje. Otvorite ovo ponovno za "
-"trenutak."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "Nije moguće uvesti webview (pywebview) u konfiguriranom venv-u."
+msgid "Could not open the built-in initialization script editor."
+msgstr "Nije moguće otvoriti ugrađeni uređivač inicijalizacijske skripte."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr ""
 "Proračunska tablica više nije otvorena. Ponovno je otvorite i pokušajte "
 "ponovo."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Nije moguće spremiti inicijalizacijsku skriptu."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Prvo otvorite Calc proračunsku tablicu."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -621,6 +742,18 @@ msgstr "Spremi skriptu za inicijalizaciju"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Umetni HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: Zamijeni ćelije"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: Kopiraj list"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: Premjesti list"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1002,6 +1135,14 @@ msgstr ""
 "Povijest razgovora nije se mogla otvoriti. Ovaj razgovor neće biti "
 "spremljen."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"Povijest razgovora nije se mogla spremiti. Promjene u ovom razgovoru, "
+"uključujući Očisti, možda se neće spremiti."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Razgovor"
@@ -1184,20 +1325,6 @@ msgid "Audio Library Download"
 msgstr "Preuzimanje zvučne biblioteke"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Agent traži odobrenje"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Nastaviti s ovom radnjom?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Alat: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "ovaj uređivač"
 
@@ -1346,12 +1473,12 @@ msgid "Accept"
 msgstr "Prihvati"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Promijeni"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Odbij"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Promijeni"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1407,7 +1534,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Izgovori odgovore naglas (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Pogreška transkripcije: {0}]"
@@ -1755,6 +1882,14 @@ msgid "[Using external agent backend.]"
 msgstr "[Korištenje vanjske pozadinske službe agenta.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[MCP poslužitelj je isključen pa ovaj agent ne može uređivati dokument. "
+"Uključite ga u Postavke → MCP → Omogući MCP poslužitelj.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Pokretanje agenta..."
 
@@ -1772,13 +1907,18 @@ msgstr ""
 "instalacija).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP poslužitelj je isključen: uređivanja u LibreOfficeu putem ovog agenta "
-"zahtijevaju MCP poslužitelj. Omogućite ga u Postavke → MCP → Omogući MCP "
-"poslužitelj."
+msgid "Proceed with this action?"
+msgstr "Nastaviti s ovom radnjom?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Alat: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Agent traži odobrenje:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2178,6 +2318,10 @@ msgstr "Generiranje formule nije uspjelo."
 msgid "Tool: %s..."
 msgstr "Alat: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "Agent se zaustavio bez odgovora."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model ne podržava zvuk. Prelazak na STT...]"
@@ -2453,9 +2597,29 @@ msgstr ""
 "Slika '{name}' nije pronađena. Koristite image_list ili ostavite image_name "
 "praznim i odaberite grafiku."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Premjesti slajd"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Umetni slajd"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Komentar stranice"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Dodijeli glavni dizajn"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Preimenuj glavni dizajn"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Primijeni dizajn"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2484,6 +2648,54 @@ msgstr ""
 "Nije bilo moguće registrirati poništavanje za ovu izmjenu. Promjena nije "
 "primijenjena."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Popuni polja"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Glavno zaglavlje i podnožje"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Zaglavlje i podnožje"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Dodijeli glavni slajd"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Umetni formulu"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Zabilješke govornika"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Dupliciraj slajd"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"LibreOffice nije mogao zabilježiti korak poništavanja za ovo premještanje "
+"stranice, pa ga Ctrl+Z ne može vratiti. Obavijestite korisnika."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Preimenuj slajd"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Uredi tekst rezerviranog mjesta"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Uredi oblik"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2499,6 +2711,14 @@ msgid ""
 msgstr ""
 "Ovaj je oblik izravno promijenjen i nije praćen (Ctrl+Z ga poništava). "
 "Obavijestite korisnika."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Ostala svojstva ovog tekstnog okvira promijenjena su izravno i ne prate se "
+"(Ctrl+Z ih poništava). Obavijestite korisnika."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2527,6 +2747,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: Oblik"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "Ažuriranjem tekstnog okvira uklonjeni su objekti unutar njega: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "Tekst u tablici unutar okvira nije promijenjen."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Grupiraj oblike"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Rasporedi oblike"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: Dijagram"
 
@@ -2543,8 +2780,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Izbriši oblike"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Uredi ćeliju tablice"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Umetni redak"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Umetni stupac"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Umetni tablicu"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Prijelaz slajda"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2664,6 +2917,12 @@ msgstr "Ponovna izgradnja predmemorije uspješno dovršena."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Ponovna izgradnja nije uspjela: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr ""
+"Drugi zahtjev je već u tijeku. Pričekajte da završi pa pokušajte ponovno."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2859,6 +3118,10 @@ msgstr "AI pružatelj usluge prijavio je pogrešku. Pokušajte ponovno."
 msgid "Waiting for another document's reply..."
 msgstr "Čekanje na odgovor drugog dokumenta..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Pogreška slanja"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Unesite API ključ za učitavanje modela)"
@@ -2976,10 +3239,6 @@ msgstr "{0}: {1} prošlo, {2} nije uspjelo."
 msgid "Tests failed to run: {0}"
 msgstr "Testovi nisu pokrenuti: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Pogreška slanja"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3032,14 +3291,19 @@ msgid "Could not bind {0} — {1}"
 msgstr "Nije moguće povezati {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Provjerite writeragent_debug.log u mapi korisničkih konfiguracija "
-"LibreOfficea"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP poslužitelj je isključen: port {0} je u upotrebi"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "Pokretanje MCP poslužitelja nije uspjelo"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Provjerite writeragent_debug.log u mapi korisničkih konfiguracija "
+"LibreOfficea"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3307,6 +3571,14 @@ msgstr ""
 "Ovaj dokument nema uvezenu bilježnicu. Prvo odaberite Datoteka → Otvori "
 "Jupyter bilježnicu (.ipynb)."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Poboljšaj prezentaciju"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Primijeni ispunu predloška"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3426,10 +3698,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "Skripta '%s' je izbrisana."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "Dokument je zatvoren."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3870,17 +4138,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "Skripta '%s' spremljena u Moje skripte."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Jeste li sigurni da želite izbrisati skriptu '%s'?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Izbriši skriptu"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Nova skripta"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Izbrisati skriptu {0}?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4707,6 +4967,10 @@ msgid "Review agent changes"
 msgstr "Pregledaj izmjene agenta"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Pokretanje Harpera…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI gramatika"
 
@@ -4741,6 +5005,53 @@ msgstr ""
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Odaberite zamjenu u nastavku."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"nije bilo moguće pokrenuti provjeru gramatike. Pokušat će ponovno dok "
+"pišete."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"nije bilo moguće preuzeti provjeru gramatike (proxy). Pokušat će ponovno dok"
+" pišete."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"nije bilo moguće preuzeti provjeru gramatike (ograničenje GitHub zahtjeva). "
+"Pokušat će ponovno dok pišete."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"nije bilo moguće preuzeti provjeru gramatike. Pokušat će ponovno dok pišete."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"nije bilo moguće preuzeti provjeru gramatike (nema internetske veze). "
+"Pokušat će ponovno dok pišete."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper je spreman"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "Pokretanje harper-ls…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Inicijalizacija Harper LSP-a…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4835,20 +5146,19 @@ msgstr "Pogreška LaTeX pretvorbe"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Došlo je do neočekivane pogreške tijekom umetanja LaTeX-a."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Umetni formulu"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Uključivanje zaglavlja ili podnožja ili njihove automatske visine očistilo "
-"je povijest poništavanja dokumenta (LibreOffice to čini pri svakoj promjeni "
-"stila stranice), stoga Ctrl+Z ne može poništiti ovu promjenu ili ranije "
-"izmjene. Obavijestite korisnika."
+"Promjena stila stranice izbrisala je povijest poništavanja dokumenta "
+"(LibreOffice to čini pri svakoj promjeni stila stranice), stoga Ctrl+Z ne "
+"može poništiti ovu promjenu niti ranija uređivanja. Obavijestite korisnika."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Umetni prijelom stranice"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4921,6 +5231,14 @@ msgstr ""
 "LibreOffice ne može zabilježiti promjenu prilagođene oznake bilješke kao "
 "praćenu promjenu, stoga je oznaka promijenjena izravno i odbijanje promjena "
 "je ne vraća (Ctrl+Z poništava radnju). Obavijesti korisnika."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Ažuriraj postavke fusnota"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Ažuriraj postavke završnih bilježaka"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5193,8 +5511,90 @@ msgstr ""
 "uključi praćenje promjena (Track Changes) kako bi se klon zabilježio."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Ažuriraj stil"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Ažuriraj nadređeni stil"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Stvori stil"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Kloniraj stil"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Poništavanje ne vraća uvezene stilove, a uvoz stilova stranice očistio je "
+"prethodnu povijest poništavanja."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Poništavanje ne vraća uvezene stilove."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr ""
+"Prepisivanje stilova stranice uklonilo je sadržaj zaglavlja/podnožja: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Ažuriraj formule tablice"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Vrati ćeliju tablice"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Zbroj u ćeliji %s tablice '%s' sada je 0; bio je '%s' s formulom '%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"Zbroj u ćeliji %s tablice '%s' sada je pogreška jer je ćelija koju je "
+"koristila formula '%s' izbrisana s tim %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s i još %d"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "novi redak %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "novi stupac (prva ćelija %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Formule u tablici '%s' koje ne uključuju %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"LibreOffice briše povijest poništavanja pri uklanjanju vodenog žiga, stoga "
+"ga naredba Poništi neće vratiti. Obavijestite korisnika."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5301,6 +5701,10 @@ msgid "Edit search query"
 msgstr "Uredi upit za pretraživanje"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Uredite skriptu za inicijalizaciju radne knjige:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "URL krajnje točke (dodano /v1):"
 
@@ -5314,10 +5718,10 @@ msgstr "Unesite LaTeX matematički kod za pretvorbu i umetanje kao formulu:"
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Unesite Python kod za izvršavanje u korisničkom virtualnom okruženju.\n"
+"Unesite Python kod za izvršavanje u korisničkom virtualnom okruženju. "
 "Dodijelite rezultat varijabli 'result'."
 
 #: plugin/xdl_strings.py
@@ -6162,11 +6566,12 @@ msgid "Enable MCP Server"
 msgstr "Omogući MCP poslužitelj"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Samo localhost, bez provjere autentičnosti. Klijenti koriste "
-"http://localhost:<port>/mcp (streamable HTTP)."
+"Samo localhost, bez provjere autentičnosti; prema zadanim postavkama dopušta"
+" izvore preglednika iz lokalne mreže. Krajnja točka: "
+"http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP priključak"

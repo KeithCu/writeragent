@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Lithuanian <LL@li.org>\n"
@@ -131,6 +131,27 @@ msgstr "Vertinimo skydelis"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Teksto analizė..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} nesiūlo modelio „{1}“ ir išlaiko dabartinį.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0} nepavyko perjungti į modelį „{1}“ ir išlaikomas dabartinis.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr ""
+"[Agentas sustojo pasiekęs žetonų limitą. Atsakymas gali būti neišsamus.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[Agentas sustojo pasiekęs užklausų limitą. Atsakymas gali būti neišsamus.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -298,12 +319,32 @@ msgstr ""
 "Nepavyko atsisiųsti {0}; naudojama operacinės sistemos kalbos funkcija"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Nepavyko perskaityti balsu: nėra veikiančios kalbos programos. Žr. Nuostatos"
+" → Kalba."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "„Kokoro“ naudoja angliškas fonemas ne angliškam balsui"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "„Misaki“ nerasta; „Kokoro“ naudoja angliškas fonemas"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "„Kokoro“ neveikė; naudojama OS kalbos sintezė"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "„Piper“ neveikė; naudojama OS kalbos sintezė"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Joks garso grotuvas negalėjo atkurti balso; naudojama OS kalbos sintezė"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -325,6 +366,14 @@ msgstr "Sveiki, aš esu jūsų „LibreOffice WriterAgent“."
 msgid "Error"
 msgstr "Klaida"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"Naudotojas rašo langelyje. Nieko nepakeista; pabandykite vėl po akimirkos "
+"arba paprašykite naudotojo paspausti „Enter“."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Kopijuoti sritį"
@@ -337,7 +386,7 @@ msgstr "WriterAgent: Rašyti formules"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Nustatyti stilių"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Sujungti langelius"
 
@@ -357,6 +406,43 @@ msgstr ""
 "Ši diagrama įterpta tiesiogiai ir nėra sekama (Ctrl+Z atšaukia veiksmą). "
 "Pranešti naudotojui."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: taisyti diagramą"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: atnaujinti langelio komentarą"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"Taisyklė nepridėta prie rėžio {range}, nes jame jau yra duomenų juosta, "
+"spalvų skalė, piktogramų rinkinys arba datos sąlyga. Esamas formatas "
+"paliktas nepakeistas."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"Taisyklė nepašalinta iš rėžio {range}, nes „LibreOffice“ negali pati čia "
+"pašalinti šios taisyklės. Atšaukite pridėjimą arba taisykite taisykles meniu"
+" Formatas ▸ Sąlyginis ▸ Tvarkyti."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: pridėti sąlyginį formatą"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: šalinti sąlyginį formatą"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: redaguoti pažymėtą sritį (Calc)"
@@ -370,13 +456,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Pasirinkite vieną ar daugiau netuščių langelių."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Formulių langeliai praleidžiami."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Redaguojami tik pirmieji {0} netuščių langelių."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Formulių langeliai praleidžiami."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -409,8 +495,47 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Ši skaičiuoklė atverta tik skaitymui. Pasirinkite „Taisyti dokumentą“ ir "
+"bandykite dar kartą."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"Lakštas yra apsaugotas, o tiksliniai langeliai užrakinti. Naudokite "
+"neužrakintus langelius arba išjunkite Priemonės > Apsaugoti lakštą ir "
+"bandykite dar kartą."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: šalinti eilutes arba stulpelius"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "Nepavyko perskaityti %s įvardytojo rėžio turinyje."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Prieinama: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Naudokite %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"Įvardytojoje srityje „%s“ yra sintaksės klaida (%s). Ją naudojančiose "
+"formulėse bus rodoma ši klaida."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -452,9 +577,9 @@ msgstr "Klaida: {0}"
 msgid "Unknown error"
 msgstr "Nežinoma klaida"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Parengta"
 
@@ -521,6 +646,15 @@ msgstr "WriterAgent: įrašyti „Python“ langelį"
 msgid "Saved without =PY()."
 msgstr "Įrašyta be =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "Dokumentas buvo uždarytas."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Šis langelis buvo perkeltas arba pakeistas nuo tada, kai jį atvėrėte"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python langelių redaktorius"
@@ -577,40 +711,26 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Įterpti brėžinį"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Redaguoti inicijavimo scenarijų"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Pirmiausia atidarykite „Calc“ skaičiuoklę."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Python redaktoriaus langas išjungtas naudojant "
-"„scripting.force_internal_script_editor“ faile writeragent.json."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Konfigūruokite „Python“ venv kelią nuostatose: Nustatymai → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"Python redaktoriaus patikra vis dar vykdoma. Atidarykite dar kartą po "
-"akimirkos."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "Nepavyko importuoti „webview“ (pywebview) sukonfigūruotame venv."
+msgid "Could not open the built-in initialization script editor."
+msgstr "Nepavyko atverti integruotosios inicijavimo scenarijų rengyklės."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr ""
 "Skaičiuoklė nebėra atverta. Atverkite ją iš naujo ir bandykite dar kartą."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Nepavyko įrašyti inicijavimo scenarijaus."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Pirmiausia atidarykite „Calc“ skaičiuoklę."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -624,6 +744,18 @@ msgstr "Įrašyti inicijavimo scenarijų"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: įterpti HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: pakeisti langelius"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: kopijuoti lakštą"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: perkelti lakštą"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1009,6 +1141,14 @@ msgstr "Vizualizacijos pagalbininkas nepateikė vaizdo duomenų."
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "Nepavyko atidaryti pokalbių istorijos. Šis pokalbis nebus įrašytas."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"Nepavyko įrašyti pokalbio istorijos. Šio pokalbio pakeitimai, įskaitant "
+"išvalymą, gali būti neįrašyti."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Pokalbis"
@@ -1192,20 +1332,6 @@ msgid "Audio Library Download"
 msgstr "Garso bibliotekos atsisiuntimas"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Agentas prašo patvirtinimo"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Tęsti šį veiksmą?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Įrankis: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "šis redaktorius"
 
@@ -1354,12 +1480,12 @@ msgid "Accept"
 msgstr "Priimti"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Keisti"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Atmesti"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Keisti"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1415,7 +1541,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Skaityti atsakymus garsiai (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Transkribavimo klaida: {0}]"
@@ -1760,6 +1886,14 @@ msgid "[Using external agent backend.]"
 msgstr "[Naudojama išorinė agento posistemė.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[MCP serveris yra išjungtas, todėl šis agentas negali taisyti dokumento. "
+"Įjunkite jį: Nuostatos → MCP → Įgalinti MCP serverį.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Paleidžiamas agentas..."
 
@@ -1777,13 +1911,18 @@ msgstr ""
 "diegimą).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP serveris išjungtas: „LibreOffice“ redagavimui naudojant šį agentą "
-"reikalingas MCP serveris. Įjunkite jį nuostatose: Nustatymai → MCP → Įjungti"
-" MCP serverį."
+msgid "Proceed with this action?"
+msgstr "Tęsti šį veiksmą?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Įrankis: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Agentas prašo patvirtinimo:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2186,6 +2325,10 @@ msgstr "Formulės generavimas nepavyko."
 msgid "Tool: %s..."
 msgstr "Įrankis: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "Agentas sustojo nepateikęs atsakymo."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Modelis nepalaiko garso. Perjungiama į kalbos atpažinimą (STT)...]"
@@ -2461,9 +2604,29 @@ msgstr ""
 "Paveikslėlis „{name}“ nerastas. Naudokite image_list arba palikite "
 "image_name tuščią ir pasirinkite grafiką."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Perkelti skaidrę"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Įterpti skaidrę"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Puslapio komentaras"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Priskirti apipavidalinimo šabloną"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Pervadinti apipavidalinimo šabloną"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Pritaikyti apipavidalinimą"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2492,6 +2655,54 @@ msgstr ""
 "Nepavyko užregistruoti šio redagavimo anuliavimo. Pakeitimas nebuvo "
 "pritaikytas."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: užpildyti laukus"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Šablono antraštė ir poraštė"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Antraštė ir poraštė"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Priskirti pagrindinę skaidrę"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Įterpti formulę"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Pranešėjo pastabos"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Dubliuoti skaidrę"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"„LibreOffice“ negalėjo įrašyti atšaukimo veiksmo šiam puslapio perkėlimui, "
+"todėl „Ctrl+Z“ negali jo atšaukti. Praneškite naudotojui."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Pervadinti skaidrę"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Redaguoti vietos ženklo tekstą"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Redaguoti figūrą"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2507,6 +2718,14 @@ msgid ""
 msgstr ""
 "Ši figūra buvo pakeista tiesiogiai ir nėra sekama (Ctrl+Z ją atšaukia). "
 "Praneškite naudotojui."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Kitos šio teksto rėmelio savybės buvo pakeistos tiesiogiai ir nėra sekamos "
+"(„Ctrl+Z“ jas atšaukia). Praneškite naudotojui."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2535,6 +2754,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: figūra"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "Atnaujinant teksto laukelį, pašalinti jame buvę objektai: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "Tekstas lentelėje laukelio viduje nebuvo pakeistas."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Grupuoti figūras"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: išdėstyti figūras"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: diagrama"
 
@@ -2551,8 +2787,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Šalinti figūras"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Redaguoti lentelės langelį"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: įterpti eilutę"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: įterpti stulpelį"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Įterpti lentelę"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Skaidrių perėjimas"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2671,6 +2923,12 @@ msgstr "Podėlio talpykla sėkmingai atnaujinta."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Atnaujinti nepavyko: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr ""
+"Jau vykdoma kita užklausa. Palaukite, kol ji bus baigta, ir bandykite vėl."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2864,6 +3122,10 @@ msgstr "DI teikėjas pranešė apie klaidą. Bandykite dar kartą."
 msgid "Waiting for another document's reply..."
 msgstr "Laukiama kito dokumento atsakymo..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Siuntimo klaida"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Įveskite API raktą modeliams įkelti)"
@@ -2981,10 +3243,6 @@ msgstr "{0}: {1} sėkmingai, {2} nepavyko."
 msgid "Tests failed to run: {0}"
 msgstr "Nepavyko paleisti testų: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Siuntimo klaida"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3037,14 +3295,19 @@ msgid "Could not bind {0} — {1}"
 msgstr "Nepavyko susieti {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Patikrinkite „writeragent_debug.log“ failą savo „LibreOffice“ naudotojo "
-"konfigūracijos aplanke"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP serveris išjungtas: prievadas {0} jau naudojamas"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "Nepavyko paleisti MCP serverio"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Patikrinkite „writeragent_debug.log“ failą savo „LibreOffice“ naudotojo "
+"konfigūracijos aplanke"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3310,6 +3573,14 @@ msgstr ""
 "Šiame dokumente nėra importuoto užrašų knygelės failo. Pirmiausia "
 "pasirinkite Failas → Atverti „Jupyter“ užrašų knygelę (.ipynb)."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Patobulinti pateiktį"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Taikyti šablono užpildą"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr "Saugomi dokumento scenarijai neįskaitomi, todėl jie liko nepakeisti."
@@ -3427,10 +3698,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "Scenarijus „%s“ pašalintas."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "Dokumentas buvo uždarytas."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3871,17 +4138,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "Scenarijus „%s“ įrašytas į „My Scripts“."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Ar tikrai norite pašalinti scenarijų „%s“?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Pašalinti scenarijų"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Naujas scenarijus"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Pašalinti scenarijų {0}?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4711,6 +4970,10 @@ msgid "Review agent changes"
 msgstr "Peržiūrėti agento pakeitimus"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Paleidžiamas „Harper“…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI gramatika"
 
@@ -4744,6 +5007,53 @@ msgstr "Siūlomas taisymas: pakeisti vienu tarpu (tuščias pakeitimas žemiau).
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Pasirinkite pakeitimą žemiau."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"nepavyko paleisti gramatikos tikrintuvo. Bus bandoma dar kartą jums rašant."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"nepavyko atsisiųsti gramatikos tikrintuvo (įgaliotasis serveris). Bus "
+"bandoma dar kartą jums rašant."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"nepavyko atsisiųsti gramatikos tikrintuvo („GitHub“ užklausų limitas). Bus "
+"bandoma dar kartą jums rašant."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"nepavyko atsisiųsti gramatikos tikrintuvo. Bus bandoma dar kartą jums "
+"rašant."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"nepavyko atsisiųsti gramatikos tikrintuvo (nėra ryšio). Bus bandoma dar "
+"kartą jums rašant."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "„Harper“ paruoštas"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "Paleidžiamas „harper-ls“…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Inicijuojamas „Harper LSP“…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4839,20 +5149,20 @@ msgstr "LaTeX konvertavimo klaida"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Įterpiant LaTeX įvyko nenumatyta klaida."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Įterpti formulę"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Įjungus antraštę ar poraštę arba jų automatinį aukštį, buvo išvalyta "
-"dokumento anuliavimo istorija („LibreOffice“ tai atlieka keičiant bet kokį "
-"puslapio stilių), todėl „Ctrl+Z“ negali anuliuoti šio ar ankstesnių "
-"pakeitimų. Pranešti vartotojui."
+"Pakeitus puslapio stilių buvo išvalyta dokumento atšaukimo retrospektyva "
+"(„LibreOffice“ taip daro kaskart pakeitus puslapio stilių), todėl klavišais "
+"„Ctrl+Z“ negalima atšaukti šio pakeitimo ar ankstesnių taisymų. Informuokite"
+" naudotoją."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: įterpti puslapio lūžį"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4925,6 +5235,14 @@ msgstr ""
 "„LibreOffice“ negali įrašyti pastabos pasirinktinio žymeklio keitimo kaip "
 "sekamo pakeitimo, todėl žymeklis buvo pakeistas tiesiogiai ir pakeitimų "
 "atmetimas jo neatkuria (Ctrl+Z atšaukia veiksmą). Informuoti naudotoją."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: atnaujinti išnašų nuostatas"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: atnaujinti galinių išnašų nuostatas"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5198,8 +5516,91 @@ msgstr ""
 "įrašytas."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: atnaujinti stilių"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: atnaujinti pirminį stilių"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: sukurti stilių"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Klonuoti stilių"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Atšaukiant importuoti stiliai negrąžinami, o importavus puslapių stilius "
+"buvo išvalyta ankstesnė atšaukimo istorija."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Atšaukiant importuoti stiliai negrąžinami."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr ""
+"Perrašius puslapių stilius pašalintas antraščių ir poraščių turinys: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: atnaujinti lentelės formules"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: atkurti lentelės langelį"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Suma lentelės '%s' langelyje %s dabar yra 0; anksčiau buvo '%s' su formule "
+"'%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"Suma lentelės '%s' langelyje %s dabar yra klaida, nes langelis, kurį naudojo"
+" jos formulė '%s', buvo pašalintas kartu su %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s ir dar %d"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "nauja eilutė %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "naujas stulpelis (pirmas langelis %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Formulės lentelėje '%s', į kurias neįtrauktas %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"Šalindama vandenženklį „LibreOffice“ išvalo atšaukimo retrospektyvą, todėl "
+"veiksmas „Atšaukti“ jo negrąžins. Praneškite naudotojui."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5306,6 +5707,10 @@ msgid "Edit search query"
 msgstr "Redaguoti paieškos užklausą"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Taisyti darbaknygės inicijavimo scenarijų:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "Galutinio taško URL (pridedama /v1):"
 
@@ -5319,11 +5724,11 @@ msgstr "Įveskite LaTeX formulės kodą, kurį norite konvertuoti ir įterpti:"
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Įveskite „Python“ kodą, kurį norite vykdyti naudotojo virtualiojoje aplinkoje.\n"
-"Rezultatą priskirkite kintamajam „result“."
+"Įveskite „Python“ kodą, vykdomą naudotojo virtualiojoje aplinkoje. Rezultatą"
+" priskirkite kintamajam 'result'."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -6174,11 +6579,12 @@ msgid "Enable MCP Server"
 msgstr "Įgalinti MCP serverį"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Tik vietinis kompiuteris, be autentifikacijos. Klientai naudoja "
-"http://localhost:<port>/mcp (srautinis HTTP)."
+"Tik „localhost“, be autentifikavimo; pagal numatytąsias nuostatas leidžia "
+"vietinio tinklo naršyklės šaltinius. Galutinis taškas: "
+"http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP prievadas"

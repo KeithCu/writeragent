@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Hungarian <LL@li.org>\n"
@@ -131,6 +131,26 @@ msgstr "Értékelési irányítópult"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Szövegelemzés..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} nem kínálja a(z) '{1}' modellt, és megtartja a jelenlegit.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr ""
+"[{0} nem tudott átváltani a(z) '{1}' modellre, és megtartja a jelenlegit.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr "[Az ügynök leállt a tokenkorlát miatt. A válasz hiányos lehet.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr "[Az ügynök leállt a kéréskorlát miatt. A válasz hiányos lehet.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -299,12 +319,37 @@ msgstr ""
 "használatra"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Nem sikerült felolvasni: nincs működő felolvasóprogram. Lásd: Beállítások → "
+"Beszéd."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "A Kokoro angol fonémákat használt a nem angol nyelvű hanghoz"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "A Misaki nem található; a Kokoro angol fonémákat használt"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr ""
+"A Kokoro nem működött; az operációs rendszer beszédszolgáltatásának "
+"használata"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr ""
+"A Piper nem működött; az operációs rendszer beszédszolgáltatásának "
+"használata"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Egyetlen médialejátszó sem tudta lejátszani a hangot; az operációs rendszer "
+"beszédszolgáltatásának használata"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -326,6 +371,14 @@ msgstr "Üdvözlöm, én vagyok a LibreOffice WriterAgent."
 msgid "Error"
 msgstr "Hiba"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"A felhasználó éppen egy cellába gépel. Semmi sem változott; próbálja újra "
+"egy pillanat múlva, vagy kérje meg a felhasználót az Enter lenyomására."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Tartomány másolása"
@@ -338,7 +391,7 @@ msgstr "WriterAgent: Képletek írása"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Stílus beállítása"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Cellák egyesítése"
 
@@ -358,6 +411,44 @@ msgstr ""
 "Ez a diagram közvetlenül lett beszúrva, és nincs nyomon követve (a Ctrl+Z "
 "visszavonja). Tájékoztassa a felhasználót."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Diagram szerkesztése"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Cellamegjegyzés frissítése"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"A szabály nem lett hozzáadva a(z) {range} tartományhoz, mert már tartalmaz "
+"egy adatsávot, színskálát, ikonkészletet vagy dátumfeltételt. A meglévő "
+"formátum változatlan maradt."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"A szabály nem lett eltávolítva a(z) {range} tartományból, mert a LibreOffice"
+" itt önmagában nem tudja eltávolítani ezt a szabályt. Vonja vissza a "
+"hozzáadást, vagy szerkessze a szabályokat a Formátum ▸ Feltételes ▸ Kezelés "
+"menüpontban."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Feltételes formázás hozzáadása"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Feltételes formázás eltávolítása"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: Kijelölés szerkesztése (Calc)"
@@ -371,13 +462,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Jelöljön ki egy vagy több nem üres cellát."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "A képletcellák ki lesznek hagyva."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Csak az első {0} nem üres cella kerül szerkesztésre."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "A képletcellák ki lesznek hagyva."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -410,8 +501,48 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Ez a munkafüzet csak olvashatóként van megnyitva. Válassza a Dokumentum "
+"szerkesztése lehetőséget, majd próbálja újra."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"A munkalap védett, és a célcellák zároltak. Használjon zárolatlan cellákat, "
+"vagy kapcsolja ki az Eszközök > Munkalap védelme funkciót, majd próbálja "
+"újra."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Sorok vagy oszlopok törlése"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr ""
+"Nem sikerült beolvasni a következőt a megnevezett tartomány tartalmában: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Elérhető: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Használja a következőt: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"A(z) '%s' elnevezett tartomány szintaktikai hibát tartalmaz (%s). Az ezt "
+"használó képletek ezt a hibát fogják jelezni."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -453,9 +584,9 @@ msgstr "Hiba: {0}"
 msgid "Unknown error"
 msgstr "Ismeretlen hiba"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Kész"
 
@@ -523,6 +654,15 @@ msgstr "WriterAgent: Python-cella mentése"
 msgid "Saved without =PY()."
 msgstr "Mentve =PY() nélkül."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "A dokumentum be lett zárva."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Ez a cella át lett helyezve vagy módosult, mióta megnyitotta"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python cella-szerkesztő"
@@ -579,40 +719,27 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Diagram beszúrása"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Inicializációs szkript szerkesztése"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Először nyisson meg egy Calc-táblázatot."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
+msgid "Could not open the built-in initialization script editor."
 msgstr ""
-"A Python szerkesztőablak le van tiltva a writeragent.json fájlban található "
-"„scripting.force_internal_script_editor” beállítás miatt."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr ""
-"Konfiguráljon egy Python venv útvonalat a Beállítások → Python menüpontban."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"A Python-szerkesztő ellenőrzése még fut. Nyissa meg újra egy pillanat múlva."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "A webview (pywebview) nem importálható a konfigurált venv-ben."
+"Nem sikerült megnyitni a beépített inicializáló parancsfájl-szerkesztőt."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr ""
 "A táblázat már nincs megnyitva. Nyissa meg újra, és próbálja meg ismét."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Nem sikerült menteni az inicializáló parancsfájlt."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Először nyisson meg egy Calc-táblázatot."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -626,6 +753,18 @@ msgstr "Inicializációs szkript mentése"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML beszúrása"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: Cellák cseréje"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: Munkalap másolása"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: Munkalap áthelyezése"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1022,6 +1161,14 @@ msgstr ""
 "A csevegési előzményeket nem sikerült megnyitni. Ez a beszélgetés nem lesz "
 "elmentve."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"A csevegési előzményeket nem sikerült menteni. Előfordulhat, hogy a csevegés"
+" módosításai – beleértve a törlést is – nem lesznek mentve."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Csevegés"
@@ -1204,20 +1351,6 @@ msgid "Audio Library Download"
 msgstr "Hangtár letöltése"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Az ügynök jóváhagyást kér"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Folytatja ezt a műveletet?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Eszköz: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "ez a szerkesztő"
 
@@ -1366,12 +1499,12 @@ msgid "Accept"
 msgstr "Elfogadás"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Módosítás"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Elutasítás"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Módosítás"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1427,7 +1560,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Válaszok felolvasása (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Átírási hiba: {0}]"
@@ -1773,6 +1906,15 @@ msgid "[Using external agent backend.]"
 msgstr "[Külső ügynök-háttérrendszer használata.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[Az MCP-kiszolgáló ki van kapcsolva, így ez az ügynök nem tudja szerkeszteni"
+" a dokumentumot. Kapcsolja be a következő helyen: Beállítások → MCP → MCP-"
+"kiszolgáló engedélyezése.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Ügynök indítása..."
 
@@ -1790,13 +1932,18 @@ msgstr ""
 "(elérési út, telepítés).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"Az MCP-kiszolgáló ki van kapcsolva: a LibreOffice-szerkesztésekhez ezzel az "
-"ügynökkel szükség van az MCP-kiszolgálóra. Engedélyezze a Beállítások → MCP "
-"→ MCP-kiszolgáló engedélyezése menüpontban."
+msgid "Proceed with this action?"
+msgstr "Folytatja ezt a műveletet?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Eszköz: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Az ügynök jóváhagyást kér:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2199,6 +2346,10 @@ msgstr "A képletgenerálás sikertelen."
 msgid "Tool: %s..."
 msgstr "Eszköz: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "Az ügynök válasz nélkül leállt."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr ""
@@ -2479,9 +2630,29 @@ msgstr ""
 "A(z) '{name}' kép nem található. Használja az image_list-et, vagy hagyja "
 "üresen az image_name mezőt, és válassza ki a grafikát."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Dia áthelyezése"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Dia beszúrása"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Oldalmegjegyzés"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Diaterv-minta hozzárendelése"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Diaterv-minta átnevezése"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Diaterv alkalmazása"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2510,6 +2681,55 @@ msgstr ""
 "Nem sikerült visszavonási pontot regisztrálni ehhez a szerkesztéshez. A "
 "módosítás nem lett alkalmazva."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Mezők kitöltése"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Minta élőfej és élőláb"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Élőfej és élőláb"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Diaminta hozzárendelése"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Képlet beszúrása"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Előadói jegyzetek"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Dia megkettőzése"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"A LibreOffice nem tudott visszavonási lépést rögzíteni az oldal "
+"áthelyezéséhez, így a Ctrl+Z nem tudja visszavonni. Tájékoztassa a "
+"felhasználót."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Dia átnevezése"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Helyőrző szövegének szerkesztése"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Alakzat szerkesztése"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2525,6 +2745,15 @@ msgid ""
 msgstr ""
 "Ez az alakzat közvetlenül lett módosítva, és nincs követve (a Ctrl+Z "
 "visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Ennek a szövegkeretnek az egyéb tulajdonságai közvetlenül módosultak, és "
+"nincsenek nyomon követve (a Ctrl+Z visszavonja őket). Tájékoztassa a "
+"felhasználót."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2553,6 +2782,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: Alakzat"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "A szövegdoboz frissítése eltávolította a benne lévő objektumokat: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "A dobozban lévő táblázat szövege nem módosult."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Alakzatok csoportosítása"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Alakzatok elrendezése"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: Diagram"
 
@@ -2569,8 +2815,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Alakzatok törlése"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Táblázatcella szerkesztése"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Sor beszúrása"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Oszlop beszúrása"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Táblázat beszúrása"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Diaátmenet"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2691,6 +2953,13 @@ msgstr "A gyorsítótár újraépítése sikeresen befejeződött."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Az újraépítés sikertelen: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr ""
+"Egy másik kérés már folyamatban van. Várja meg, amíg befejeződik, majd "
+"próbálja újra."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2891,6 +3160,10 @@ msgstr "Az MI-szolgáltató hibát jelzett. Próbálja újra."
 msgid "Waiting for another document's reply..."
 msgstr "Várakozás egy másik dokumentum válaszára…"
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Küldési hiba"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Adja meg az API-kulcsot a modellek betöltéséhez)"
@@ -3008,10 +3281,6 @@ msgstr "{0}: {1} sikeres, {2} sikertelen."
 msgid "Tests failed to run: {0}"
 msgstr "A tesztek futtatása sikertelen: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Küldési hiba"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3064,14 +3333,20 @@ msgid "Could not bind {0} — {1}"
 msgstr "Nem sikerült a kötés: {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
 msgstr ""
-"Ellenőrizze a writeragent_debug.log fájlt a LibreOffice felhasználói "
-"konfigurációs mappájában"
+"Az MCP-kiszolgáló ki van kapcsolva: a(z) {0} port már használatban van"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "Az MCP-kiszolgáló indítása sikertelen"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Ellenőrizze a writeragent_debug.log fájlt a LibreOffice felhasználói "
+"konfigurációs mappájában"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3338,6 +3613,14 @@ msgstr ""
 "Ebben a dokumentumban nincs importált jegyzetfüzet. Először válassza a Fájl "
 "→ Jupyter-jegyzetfüzet (.ipynb) megnyitása lehetőséget."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Bemutató javítása"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Sablonkitöltés alkalmazása"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3460,10 +3743,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "A(z) „%s” parancsfájl törölve."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "A dokumentum be lett zárva."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3909,17 +4188,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "A(z) „%s” szkript mentve a Saját szkriptek közé."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Biztosan törölni szeretné a(z) „%s” parancsfájlt?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Parancsfájl törlése"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Új szkript"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Törli a(z) {0} parancsfájlt?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4753,6 +5024,10 @@ msgid "Review agent changes"
 msgstr "Ügynök-módosítások áttekintése"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "A Harper indítása…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI nyelvhelyesség"
 
@@ -4785,6 +5060,54 @@ msgstr "Javasolt javítás: csere egy szóközzel (az alábbi üres csere)."
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Válasszon egy cserét az alábbiak közül."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"nem sikerült elindítani a nyelvhelyesség-ellenőrzőt. Írás közben újra "
+"megpróbálja."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"nem sikerült letölteni a nyelvhelyesség-ellenőrzőt (proxy). Írás közben újra"
+" megpróbálja."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"nem sikerült letölteni a nyelvhelyesség-ellenőrzőt (GitHub kéréskorlát). "
+"Írás közben újra megpróbálja."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"nem sikerült letölteni a nyelvhelyesség-ellenőrzőt. Írás közben újra "
+"megpróbálja."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"nem sikerült letölteni a nyelvhelyesség-ellenőrzőt (nincs kapcsolat). Írás "
+"közben újra megpróbálja."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "A Harper kész"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "A harper-ls indítása…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "A Harper LSP inicializálása…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4881,20 +5204,20 @@ msgstr "LaTeX-konverziós hiba"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Váratlan hiba történt a LaTeX beszúrása közben."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Képlet beszúrása"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Az élőfej vagy élőláb, illetve annak automatikus magasságának bekapcsolása "
-"törölte a dokumentum visszavonási előzményeit (a LibreOffice ezt minden "
-"oldalsílus-módosításnál megteszi), így a Ctrl+Z nem tudja visszavonni ezt a "
-"módosítást vagy a korábbi szerkesztéseket. Tájékoztassa a felhasználót."
+"Az oldalstílus módosítása törölte a dokumentum visszavonási előzményeit (a "
+"LibreOffice ezt minden oldalstílus-változtatáskor megteszi), így a Ctrl+Z "
+"nem tudja visszavonni ezt a módosítást vagy a korábbi szerkesztéseket. "
+"Értesítse a felhasználót."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Oldaltörés beszúrása"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4969,6 +5292,14 @@ msgstr ""
 "jelölésének megváltoztatását, ezért a jelölés közvetlenül módosult, és a "
 "módosítások elvetése nem állítja vissza (a Ctrl+Z visszavonja). Tájékoztassa"
 " a felhasználót."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Lábjegyzet-beállítások frissítése"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Végjegyzet-beállítások frissítése"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5251,8 +5582,92 @@ msgstr ""
 "klón rögzítésre kerüljön."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Stílus frissítése"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Szülőstílus frissítése"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Stílus létrehozása"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Stílus klónozása"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"A visszavonás nem állítja vissza az importált stílusokat, és az "
+"oldalstílusok importálása törölte a korábbi visszavonási előzményeket."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "A visszavonás nem állítja vissza az importált stílusokat."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr ""
+"Az oldalstílusok felülírása eltávolította a fejléc/lábléc tartalmát: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Táblázatképletek frissítése"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Táblázatcella visszaállítása"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"A(z) '%s' táblázat %s cellájában az összeg most 0; korábban '%s' volt a(z) "
+"'%s' képlettel."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"A(z) '%s' táblázat %s cellájában az összeg most hiba, mert a(z) '%s' képlete"
+" által használt cella törölve lett az adott %s elemmel."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s, és még %d"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "az új %s sor"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "az új oszlop (első cella: %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr ""
+"A(z) '%s' táblázat képletei, amelyek nem tartalmazzák a következőt: %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"A LibreOffice törli a visszavonási előzményeket a vízjel eltávolításakor, "
+"így a Visszavonás nem állítja azt vissza. Értesítse a felhasználót."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5359,6 +5774,10 @@ msgid "Edit search query"
 msgstr "Keresési lekérdezés szerkesztése"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "A munkafüzet inicializálási parancsfájljának szerkesztése:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "Végpont URL (/v1 hozzáadva):"
 
@@ -5372,11 +5791,11 @@ msgstr "Adja meg a konvertálandó és képletként beszúrandó LaTeX-kódot:"
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Adja meg a végrehajtandó Python-kódot a felhasználói virtuális környezetben.\n"
-"A végeredményt rendelje a „result” változóhoz."
+"Adja meg a felhasználói virtuális környezetben futtatandó Python-kódot. "
+"Rendelje hozzá az eredményt a 'result' változóhoz."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -6223,11 +6642,11 @@ msgid "Enable MCP Server"
 msgstr "MCP-kiszolgáló engedélyezése"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Csak localhost, nincs hitelesítés. A kliensek a http://localhost:<port>/mcp "
-"címet használják (streamelhető HTTP)."
+"Csak localhost, nincs hitelesítés; alapértelmezés szerint engedélyezi a "
+"helyi hálózati böngészőeredeteket. Végpont: http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP-port"

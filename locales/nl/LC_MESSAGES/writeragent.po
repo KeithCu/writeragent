@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Dutch <LL@li.org>\n"
@@ -131,6 +131,30 @@ msgstr "Evaluatiedashboard"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Tekstanalyse..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} biedt het model '{1}' niet aan en behoudt het huidige.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr ""
+"[{0} kon niet overschakelen naar het model '{1}' en behoudt het huidige.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr ""
+"[De agent is gestopt bij zijn tokenlimiet. Het antwoord is mogelijk "
+"onvolledig.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[De agent is gestopt bij zijn aanvraaglimiet. Het antwoord is mogelijk "
+"onvolledig.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -297,12 +321,33 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "Kon {0} niet downloaden; besturingssysteem-spraak wordt gebruikt"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Kon dit niet voorlezen: geen werkend spraakprogramma. Zie Instellingen → "
+"Spraak."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "Kokoro gebruikt Engelse fonemen voor niet-Engelse stem"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "Misaki niet gevonden; Kokoro gebruikt Engelse fonemen"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro werkte niet; spraak van het besturingssysteem wordt gebruikt"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper werkte niet; spraak van het besturingssysteem wordt gebruikt"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Geen enkele audiospeler kon de stem afspelen; spraak van het "
+"besturingssysteem wordt gebruikt"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -324,6 +369,14 @@ msgstr "Hallo, ik ben je LibreOffice WriterAgent."
 msgid "Error"
 msgstr "Fout"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"De gebruiker typt in een cel. Er is niets gewijzigd; probeer het zo meteen "
+"opnieuw of vraag de gebruiker om op Enter te drukken."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Bereik kopiëren"
@@ -336,7 +389,7 @@ msgstr "WriterAgent: Formules schrijven"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Stijl instellen"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Cellen samenvoegen"
 
@@ -356,6 +409,43 @@ msgstr ""
 "Deze grafiek is direct ingevoegd en wordt niet bijgehouden (Ctrl+Z maakt dit"
 " ongedaan). Informeer de gebruiker."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Diagram bewerken"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Celopmerking bijwerken"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"De regel is niet toegevoegd aan {range} omdat deze al een gegevensbalk, "
+"kleurenschaal, pictogrammenset of datumvoorwaarde heeft. De bestaande opmaak"
+" is ongewijzigd gelaten."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"De regel is niet verwijderd uit {range} omdat LibreOffice deze regel hier "
+"niet zelfstandig kan verwijderen. Maak het toevoegen ongedaan of bewerk de "
+"regels via Opmaak ▸ Voorwaardelijk ▸ Beheren."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Voorwaardelijke opmaak toevoegen"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Voorwaardelijke opmaak verwijderen"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: Selectie bewerken (Calc)"
@@ -369,13 +459,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Selecteer een of meer niet-lege cellen."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Formulecellen worden overgeslagen."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Alleen de eerste {0} niet-lege cellen worden bewerkt."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Formulecellen worden overgeslagen."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -408,8 +498,47 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Deze werkmap is geopend als alleen-lezen. Kies Document bewerken en probeer "
+"het opnieuw."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"Het blad is beveiligd en de doelcellen zijn vergrendeld. Gebruik "
+"ontgrendelde cellen of schakel Extra > Blad beveiligen uit en probeer het "
+"opnieuw."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Rijen of kolommen verwijderen"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "Kon %s niet lezen in de inhoud van het benoemde bereik."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Beschikbaar: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Gebruik %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"Benoemd bereik '%s' bevat een syntaxisfout (%s). Formules die dit gebruiken,"
+" geven die fout weer."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -451,9 +580,9 @@ msgstr "Fout: {0}"
 msgid "Unknown error"
 msgstr "Onbekende fout"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Gereed"
 
@@ -523,6 +652,15 @@ msgstr "WriterAgent: Python-cel opslaan"
 msgid "Saved without =PY()."
 msgstr "Opgeslagen zonder =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "Het document is gesloten."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Deze cel is verplaatst of gewijzigd sinds u deze hebt geopend"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python-celleditor"
@@ -579,41 +717,27 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Plot invoegen"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Initialisatiescript bewerken"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Open eerst een Calc-werkblad."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Het Python-editorvenster is uitgeschakeld door "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Configureer een Python venv-pad in Instellingen → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"De controle van de Python-editor loopt nog. Open dit over een moment "
-"opnieuw."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "Kan webview (pywebview) niet importeren in de geconfigureerde venv."
+msgid "Could not open the built-in initialization script editor."
+msgstr "Kon de ingebouwde editor voor initialisatiescripts niet openen."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr ""
 "Het rekenblad is niet langer geopend. Open het opnieuw en probeer het "
 "nogmaals."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Kon het initialisatiescript niet opslaan."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Open eerst een Calc-werkblad."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -627,6 +751,18 @@ msgstr "Initialisatiescript opslaan"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML invoegen"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: Cellen vervangen"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: Blad kopiëren"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: Blad verplaatsen"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1016,6 +1152,14 @@ msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr ""
 "Chatgeschiedenis kon niet worden geopend. Dit gesprek wordt niet opgeslagen."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"Chatgeschiedenis kon niet worden opgeslagen. Wijzigingen in deze chat, "
+"inclusief Wissen, worden mogelijk niet opgeslagen."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Chat"
@@ -1200,20 +1344,6 @@ msgid "Audio Library Download"
 msgstr "Audiobibliotheek downloaden"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Agent vraagt om goedkeuring"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Doorgaan met deze actie?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Hulpmiddel: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "deze editor"
 
@@ -1362,12 +1492,12 @@ msgid "Accept"
 msgstr "Accepteren"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Wijzigen"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Afwijzen"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Wijzigen"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1422,7 +1552,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Antwoorden hardop uitspreken (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Transcriptiefout: {0}]"
@@ -1768,6 +1898,14 @@ msgid "[Using external agent backend.]"
 msgstr "[Externe agent-backend gebruiken.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[De MCP-server is uitgeschakeld, waardoor deze agent het document niet kan "
+"bewerken. Schakel deze in via Instellingen → MCP → MCP-server inschakelen.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Agent starten..."
 
@@ -1785,13 +1923,18 @@ msgstr ""
 "installatie).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP-server is uitgeschakeld: LibreOffice-bewerkingen vanuit deze agent "
-"vereisen de MCP-server. Schakel deze in via Instellingen → MCP → MCP-server "
-"inschakelen."
+msgid "Proceed with this action?"
+msgstr "Doorgaan met deze actie?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Hulpmiddel: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Agent vraagt om goedkeuring:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2195,6 +2338,10 @@ msgstr "Formulegeneratie mislukt."
 msgid "Tool: %s..."
 msgstr "Hulpmiddel: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "De agent is gestopt zonder antwoord."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Model ondersteunt geen audio. Terugvallen op STT...]"
@@ -2473,9 +2620,29 @@ msgstr ""
 "Afbeelding '{name}' niet gevonden. Gebruik image_list of laat image_name "
 "leeg en selecteer de afbeelding."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Dia verplaatsen"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Dia invoegen"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Pagina-opmerking"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Ontwerpmaster toewijzen"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Ontwerpmaster hernoemen"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Ontwerp toepassen"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2504,6 +2671,55 @@ msgstr ""
 "Kon ongedaan maken niet registreren voor deze bewerking. De wijziging is "
 "niet toegepast."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Velden invullen"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Koptekst en voettekst diamodel"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Koptekst en voettekst"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Diamodel toewijzen"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Formule invoegen"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Sprekersnotities"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Dia dupliceren"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"LibreOffice kon geen stap voor Ongedaan maken vastleggen voor deze "
+"paginawijziging, waardoor Ctrl+Z dit niet kan terugdraaien. Informeer de "
+"gebruiker."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Dia hernoemen"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Plaatshoudertekst bewerken"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Vorm bewerken"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2519,6 +2735,14 @@ msgid ""
 msgstr ""
 "Deze vorm is direct gewijzigd en wordt niet bijgehouden (Ctrl+Z maakt dit "
 "ongedaan). Informeer de gebruiker."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"De overige eigenschappen van dit tekstkader zijn direct gewijzigd en worden "
+"niet bijgehouden (Ctrl+Z maakt ze ongedaan). Informeer de gebruiker."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2547,6 +2771,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: Vorm"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "Bij het bijwerken van het tekstvak zijn objecten erin verwijderd: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "Tekst in de tabel in het vak is niet gewijzigd."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Vormen groeperen"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Vormen schikken"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: Diagram"
 
@@ -2563,8 +2804,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Vormen verwijderen"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Tabelcel bewerken"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Rij invoegen"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Kolom invoegen"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Tabel invoegen"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Diaovergang"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2685,6 +2942,13 @@ msgstr "Cache opnieuw opbouwen succesvol voltooid."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Opnieuw opbouwen mislukt: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr ""
+"Er wordt al een ander verzoek uitgevoerd. Wacht tot dit is voltooid en "
+"probeer het opnieuw."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2878,6 +3142,10 @@ msgstr "De AI-provider meldde een fout. Probeer het opnieuw."
 msgid "Waiting for another document's reply..."
 msgstr "Wachten op antwoord van een ander document..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Verzendfout"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Voer API-sleutel in om modellen te laden)"
@@ -2995,10 +3263,6 @@ msgstr "{0}: {1} geslaagd, {2} mislukt."
 msgid "Tests failed to run: {0}"
 msgstr "Tests konden niet worden uitgevoerd: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Verzendfout"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3050,13 +3314,18 @@ msgid "Could not bind {0} — {1}"
 msgstr "Kon {0} niet binden — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Controleer writeragent_debug.log in uw LibreOffice-gebruikersconfiguratiemap"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP-server staat uit: poort {0} is in gebruik"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "MCP-server kon niet worden gestart"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Controleer writeragent_debug.log in uw LibreOffice-gebruikersconfiguratiemap"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3322,6 +3591,14 @@ msgstr ""
 "Dit document heeft geen geïmporteerd notebook. Bestand → Open eerst een "
 "Jupyter-notebook (.ipynb)."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Presentatie verbeteren"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Sjabloonopvulling toepassen"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3442,10 +3719,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "Script '%s' verwijderd."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "Het document is gesloten."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3887,17 +4160,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "Script '%s' opgeslagen in Mijn scripts."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Weet u zeker dat u script '%s' wilt verwijderen?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Script verwijderen"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Nieuw script"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Het script {0} verwijderen?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4722,6 +4987,10 @@ msgid "Review agent changes"
 msgstr "Agent-wijzigingen controleren"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Harper starten…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI-grammatica"
 
@@ -4758,6 +5027,54 @@ msgstr ""
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Kies hieronder een vervanging."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"kon de grammaticacontrole niet starten. Er wordt opnieuw geprobeerd terwijl "
+"u schrijft."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"kon de grammaticacontrole niet downloaden (proxy). Er wordt opnieuw "
+"geprobeerd terwijl u schrijft."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"kon de grammaticacontrole niet downloaden (GitHub-aanvraaglimiet). Er wordt "
+"opnieuw geprobeerd terwijl u schrijft."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"kon de grammaticacontrole niet downloaden. Er wordt opnieuw geprobeerd "
+"terwijl u schrijft."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"kon de grammaticacontrole niet downloaden (geen verbinding). Er wordt "
+"opnieuw geprobeerd terwijl u schrijft."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper gereed"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "harper-ls starten…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Harper LSP initialiseren…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4855,21 +5172,20 @@ msgstr "LaTeX-conversiefout"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Er is een onverwachte fout opgetreden tijdens het invoegen van LaTeX."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Formule invoegen"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Het inschakelen van de koptekst of voettekst of de automatische hoogte ervan"
-" heeft de ongedaan-maken-geschiedenis van het document gewist (LibreOffice "
-"doet dit bij elke wijziging van de paginastijl), dus Ctrl+Z kan deze "
-"wijziging of eerdere bewerkingen niet ongedaan maken. Informeer de "
-"gebruiker."
+"Het wijzigen van het pagina-opmaakprofiel heeft de geschiedenis voor "
+"Ongedaan maken van het document gewist (LibreOffice doet dat bij elke "
+"wijziging van een pagina-opmaakprofiel), waardoor Ctrl+Z deze wijziging of "
+"eerdere bewerkingen niet ongedaan kan maken. Meld dit aan de gebruiker."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Pagina-einde invoegen"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4945,6 +5261,14 @@ msgstr ""
 "niet als een bijgehouden wijziging registreren, dus het merkteken is direct "
 "gewijzigd en het weigeren van wijzigingen herstelt dit niet (Ctrl+Z maakt "
 "het ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Voetnootinstellingen bijwerken"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Eindnootinstellingen bijwerken"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5226,8 +5550,93 @@ msgstr ""
 "kloon wordt vastgelegd."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Opmaakprofiel bijwerken"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Bovenliggend opmaakprofiel bijwerken"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Opmaakprofiel maken"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Stijl klonen"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Ongedaan maken herstelt geïmporteerde opmaakprofielen niet, en het "
+"importeren van pagina-opmaakprofielen heeft eerdere geschiedenis van "
+"ongedaan maken gewist."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Ongedaan maken herstelt geïmporteerde opmaakprofielen niet."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr ""
+"Het overschrijven van pagina-opmaakprofielen heeft inhoud van "
+"koptekst/voettekst verwijderd: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Tabelformules bijwerken"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Tabelcel herstellen"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Het totaal in cel %s van tabel '%s' is nu 0; het was '%s' met formule '%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"Het totaal in cel %s van tabel '%s' is nu een fout omdat een cel die door de"
+" formule '%s' werd gebruikt, is verwijderd met die %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s, en nog %d meer"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "de nieuwe rij %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "de nieuwe kolom (eerste cel %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Formules in tabel '%s' die %s niet bevatten: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"LibreOffice wist de geschiedenis van Ongedaan maken bij het verwijderen van "
+"een watermerk, dus Ongedaan maken zal het niet terughalen. Vertel dit aan de"
+" gebruiker."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5334,6 +5743,10 @@ msgid "Edit search query"
 msgstr "Zoekopdracht bewerken"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Bewerk het initialisatiescript van de werkmap:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "Endpoint-URL (/v1 toegevoegd):"
 
@@ -5348,11 +5761,11 @@ msgstr ""
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Voer Python-code in om uit te voeren in de virtuele gebruikersomgeving.\n"
-"Wijs het resultaat toe aan de variabele 'result'."
+"Voer Python-code in die moet worden uitgevoerd in de virtuele omgeving van "
+"de gebruiker. Wijs het resultaat toe aan de variabele 'result'."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -6195,11 +6608,11 @@ msgid "Enable MCP Server"
 msgstr "MCP-server inschakelen"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Alleen localhost, geen authenticatie. Clients gebruiken "
-"http://localhost:<port>/mcp (streamable HTTP)."
+"Alleen localhost, geen authenticatie; staat standaard browser-origins van "
+"het lokale netwerk toe. Eindpunt: http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP-poort"

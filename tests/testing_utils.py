@@ -958,7 +958,7 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
 _WRITER_STYLE_FAMILIES = ("ParagraphStyles", "CharacterStyles")
 _WRITER_STYLE_SENTINELS: dict[str, tuple[str, ...]] = {
     "ParagraphStyles": tuple("Heading %d" % level for level in range(1, 11))
-    + ("Title", "Subtitle", "Text Body", "Quotations", "Table Heading", "Table Contents"),
+    + ("Title", "Subtitle", "Text body", "Quotations", "Table Heading", "Table Contents"),
     "CharacterStyles": ("Emphasis", "Strong Emphasis", "Internet Link"),
 }
 _WRITER_STYLE_FINGERPRINT_PROPS = (

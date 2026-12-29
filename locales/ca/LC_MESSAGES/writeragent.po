@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Catalan <LL@li.org>\n"
@@ -131,6 +131,29 @@ msgstr "Tauler d'avaluació"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Anàlisi de text..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} no ofereix el model '{1}' i manté l'actual.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0} no ha pogut canviar al model '{1}' i manté l'actual.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr ""
+"[L'agent s'ha aturat en el seu límit de tòquens. La resposta pot estar "
+"incompleta.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[L'agent s'ha aturat en el seu límit de sol·licituds. La resposta pot estar "
+"incompleta.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -299,6 +322,13 @@ msgid "Couldn't download {0}; using OS speech"
 msgstr "No s'ha pogut baixar {0}; s'utilitzarà la veu del sistema operatiu"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"No s'ha pogut llegir en veu alta: no hi ha cap programa de veu funcional. "
+"Vegeu Configuració → Veu."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "La Kokoro ha utilitzat fonemes anglesos per a una veu no anglesa"
 
@@ -306,6 +336,19 @@ msgstr "La Kokoro ha utilitzat fonemes anglesos per a una veu no anglesa"
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr ""
 "No s'ha trobat la Misaki; s'han utilitzat els fonemes anglesos de la Kokoro"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro no ha funcionat; s'utilitza la veu del SO"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper no ha funcionat; s'utilitza la veu del SO"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Cap reproductor d'àudio ha pogut reproduir la veu; s'utilitza la veu del SO"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -327,6 +370,14 @@ msgstr "Hola, sóc el teu WriterAgent de LibreOffice."
 msgid "Error"
 msgstr "Error"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"L'usuari està escrivint en una cel·la. No s'ha canviat res; torneu-ho a "
+"provar d'aquí a un moment o demaneu a l'usuari que premi Retorn."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Copia el rang"
@@ -339,7 +390,7 @@ msgstr "WriterAgent: Escriu fórmules"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Defineix l'estil"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Fusiona les cel·les"
 
@@ -359,6 +410,43 @@ msgstr ""
 "Aquest diagrama s'ha inserit directament i no es fa seguiment (Ctrl+Z el "
 "desfà). Informa l'usuari."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Edita el diagrama"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Actualitza el comentari de la cel·la"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"No s'ha afegit la regla a {range} perquè ja té una barra de dades, una "
+"escala de colors, un conjunt d'icones o una condició de data. El format "
+"existent s'ha mantingut sense canvis."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"No s'ha suprimit la regla de {range} perquè el LibreOffice no pot suprimir "
+"aquesta regla per si mateix aquí. Desfeu l'addició o editeu les regles a "
+"Format ▸ Condicional ▸ Gestiona."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Afegeix un format condicional"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Suprimeix el format condicional"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: Edita la selecció (Calc)"
@@ -372,13 +460,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Seleccioneu una o més cel·les que no estiguin buides."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Les cel·les amb fórmules s'ometen."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Només s'editen les primeres {0} cel·les que no estan buides."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Les cel·les amb fórmules s'ometen."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -386,8 +474,8 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"La reescriptura s'ha quedat sense tokens abans de produir text. Torneu-"
-"ho a provar o escurceu la selecció."
+"La reescriptura s'ha quedat sense tokens abans de produir text. Torneu-ho a "
+"provar o escurceu la selecció."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 msgid "The model returned no text. Try again."
@@ -411,8 +499,47 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"Aquest llibre de treball està obert en mode de només lectura. Trieu Edita el"
+" document i torneu-ho a provar."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"El full està protegit i les cel·les de destinació estan bloquejades. "
+"Utilitzeu cel·les no bloquejades o desactiveu Eines > Protegeix el full i "
+"torneu-ho a provar."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Suprimeix files o columnes"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "No s'ha pogut llegir %s en el contingut de l'interval amb nom."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Disponible: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Utilitzeu %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"L'interval amb nom '%s' té un error de sintaxi (%s). Les fórmules que "
+"l'utilitzin mostraran aquest error."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -455,9 +582,9 @@ msgstr "Error: {0}"
 msgid "Unknown error"
 msgstr "Error desconegut"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Preparat"
 
@@ -526,6 +653,15 @@ msgstr "WriterAgent: Desa la cel·la de Python"
 msgid "Saved without =PY()."
 msgstr "Desat sense =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "El document s'ha tancat."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Aquesta cel·la s'ha mogut o modificat des que la vau obrir"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Editor de cel·les Python"
@@ -582,40 +718,26 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Insereix un gràfic"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Edita l'script d'inicialització"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Obriu primer un full de càlcul del Calc."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"La finestra de l'editor de Python està desactivada per "
-"«scripting.force_internal_script_editor» a writeragent.json."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Configureu un camí de venv de Python a Configuració → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"La comprovació de l'editor de Python encara s'està executant. Torneu-ho a "
-"obrir d'aquí a un moment."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr "No es pot importar webview (pywebview) al venv configurat."
+msgid "Could not open the built-in initialization script editor."
+msgstr "No s'ha pogut obrir l'editor integrat d'scripts d'inicialització."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr ""
 "El full de càlcul ja no està obert. Torneu-lo a obrir i proveu-ho de nou."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "No s'ha pogut desar l'script d'inicialització."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Obriu primer un full de càlcul del Calc."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -629,6 +751,18 @@ msgstr "Desa l'script d'inicialització"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Insereix HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: Reemplaça cel·les"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: Copia el full"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: Mou el full"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1023,6 +1157,14 @@ msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr ""
 "No s'ha pogut obrir l'historial del xat. Aquesta conversa no es desarà."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"No s'ha pogut desar l'historial del xat. És possible que els canvis en "
+"aquest xat, inclòs Neteja, no es desin."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Xat"
@@ -1206,20 +1348,6 @@ msgid "Audio Library Download"
 msgstr "Baixa de la biblioteca d'àudio"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "L'agent sol·licita aprovació"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Voleu continuar amb aquesta acció?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Eina: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "aquest editor"
 
@@ -1369,12 +1497,12 @@ msgid "Accept"
 msgstr "Accepta"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Canvia"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Rebutja"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Canvia"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1430,7 +1558,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Llegeix les respostes en veu alta (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Error de transcripció: {0}]"
@@ -1779,6 +1907,14 @@ msgid "[Using external agent backend.]"
 msgstr "[S'està utilitzant el motor d'agent extern.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[El servidor MCP està desactivat, de manera que aquest agent no pot editar "
+"el document. Activeu-lo a Paràmetres → MCP → Activa el servidor MCP.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "S'està iniciant l'agent..."
 
@@ -1796,13 +1932,18 @@ msgstr ""
 "(camí, instal·lació).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"El servidor MCP està desactivat: les edicions del LibreOffice des d'aquest "
-"agent requereixen el servidor MCP. Activeu-lo a Configuració → MCP → Activa "
-"el servidor MCP."
+msgid "Proceed with this action?"
+msgstr "Voleu continuar amb aquesta acció?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Eina: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "L'agent sol·licita aprovació:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2208,6 +2349,10 @@ msgstr "Ha fallat la generació de la fórmula."
 msgid "Tool: %s..."
 msgstr "Eina: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "L'agent s'ha aturat sense resposta."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[El model no admet àudio. S'està utilitzant STT...]"
@@ -2483,9 +2628,29 @@ msgstr ""
 "No s'ha trobat la imatge '{name}'. Utilitzeu image_list o deixeu image_name "
 "buit i seleccioneu el gràfic."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Mou la diapositiva"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Insereix una diapositiva"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Comentari de pàgina"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Assigna el patró de disseny"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Canvia el nom del patró de disseny"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Aplica el disseny"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2514,6 +2679,54 @@ msgstr ""
 "No s'ha pogut registrar l'acció de desfer per a aquesta edició. El canvi no "
 "s'ha aplicat."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Emplena els camps"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Capçalera i peu de pàgina del patró"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Capçalera i peu de pàgina"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Assigna el patró de diapositiva"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Insereix una fórmula"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Notes del ponent"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Duplica la diapositiva"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"El LibreOffice no ha pogut registrar un pas de desfer per a aquest moviment "
+"de pàgina, de manera que Ctrl+Z no el pot desfer. Informeu l'usuari."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Reanomena la diapositiva"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Edita el text del marcador de posició"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Edita la forma"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2529,6 +2742,14 @@ msgid ""
 msgstr ""
 "Aquesta forma s'ha modificat directament i no es fa el seguiment (Ctrl+Z ho "
 "desfà). Informeu l'usuari."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Les altres propietats d'aquest marc de text s'han canviat directament i no "
+"se'n fa el seguiment (Ctrl+Z les desfà). Informeu l'usuari."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2557,6 +2778,24 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: Forma"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr ""
+"En actualitzar el quadre de text s'han suprimit objectes de l'interior: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "El text de la taula dins del quadre no s'ha canviat."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Agrupa les formes"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Organitza les formes"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: Diagrama"
 
@@ -2573,8 +2812,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: Suprimeix les formes"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Edita la cel·la de la taula"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Insereix una fila"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Insereix una columna"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Insereix una taula"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Transició de diapositives"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2695,6 +2950,13 @@ msgstr "La reconstrucció de la memòria cau s'ha completat correctament."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Ha fallat la reconstrucció: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr ""
+"Ja hi ha una altra sol·licitud en curs. Espereu que finalitzi i torneu-ho a "
+"provar."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2898,6 +3160,10 @@ msgstr "El proveïdor d'IA ha informat d'un error. Torneu-ho a provar."
 msgid "Waiting for another document's reply..."
 msgstr "S'està esperant la resposta d'un altre document..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Error de tramesa"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Introduïu la clau de l'API per carregar els models)"
@@ -3015,10 +3281,6 @@ msgstr "{0}: {1} correctes, {2} errònies."
 msgid "Tests failed to run: {0}"
 msgstr "No s'han pogut executar les proves: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Error de tramesa"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3031,9 +3293,8 @@ msgid ""
 "The token is in the keyring but could not be read. Unlock the keyring to see"
 " it, or clear the Token field to remove it."
 msgstr ""
-"El token és al magatzem de claus però no s'ha pogut llegir. Desbloquegeu"
-" el magatzem de claus per veure'l, o netegeu el camp Token per "
-"eliminar-lo."
+"El token és al magatzem de claus però no s'ha pogut llegir. Desbloquegeu el "
+"magatzem de claus per veure'l, o netegeu el camp Token per eliminar-lo."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
@@ -3072,14 +3333,19 @@ msgid "Could not bind {0} — {1}"
 msgstr "No s'ha pogut enllaçar {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Comproveu el fitxer writeragent_debug.log a la carpeta de configuració "
-"d'usuari del LibreOffice"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "El servidor MCP està desactivat: el port {0} està en ús"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "El servidor MCP no s'ha pogut iniciar"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Comproveu el fitxer writeragent_debug.log a la carpeta de configuració "
+"d'usuari del LibreOffice"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3346,6 +3612,14 @@ msgstr ""
 "Aquest document no té cap quadern importat. Primer aneu a Fitxer → Obre un "
 "quadern Jupyter (.ipynb)."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Millora la presentació"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Aplica el farciment de la plantilla"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3469,10 +3743,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "S'ha suprimit l'script «%s»."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "El document s'ha tancat."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3919,17 +4189,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "El script «%s» s'ha desat a Els meus scripts."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Esteu segur que voleu suprimir l'script «%s»?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Suprimeix l'script"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Script nou"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Voleu suprimir l'script {0}?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4760,6 +5022,10 @@ msgid "Review agent changes"
 msgstr "Revisa els canvis de l'agent"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "S'està iniciant Harper…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "Gramàtica d'IA"
 
@@ -4796,6 +5062,54 @@ msgstr ""
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Trieu una substitució a sota."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"no s'ha pogut iniciar el corrector gramatical. Es tornarà a intentar mentre "
+"escriviu."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"no s'ha pogut baixar el corrector gramatical (servidor intermediari). Es "
+"tornarà a intentar mentre escriviu."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"no s'ha pogut baixar el corrector gramatical (límit de sol·licituds de "
+"GitHub). Es tornarà a intentar mentre escriviu."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"no s'ha pogut baixar el corrector gramatical. Es tornarà a intentar mentre "
+"escriviu."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"no s'ha pogut baixar el corrector gramatical (sense connexió). Es tornarà a "
+"intentar mentre escriviu."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper a punt"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "S'està iniciant harper-ls…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "S'està inicialitzant Harper LSP…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4893,20 +5207,20 @@ msgstr "Error de conversió LaTeX"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "S'ha produït un error inesperat durant la inserció de LaTeX."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Insereix una fórmula"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"L'activació de la capçalera o el peu de pàgina o la seva alçada automàtica "
-"ha esborrat l'historial de desfer del document (el LibreOffice ho fa en cada"
-" canvi d'estil de pàgina), per la qual cosa Ctrl+Z no pot desfer aquest "
-"canvi ni edicions anteriors. Informa l'usuari."
+"En canviar l'estil de pàgina s'ha esborrat l'historial de desfer del "
+"document (el LibreOffice ho fa en cada canvi d'estil de pàgina), de manera "
+"que Ctrl+Z no pot desfer aquest canvi ni les edicions anteriors. Informeu-ne"
+" l'usuari."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Insereix un salt de pàgina"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4979,6 +5293,14 @@ msgstr ""
 "El LibreOffice no pot enregistrar el canvi de la marca personalitzada d'una "
 "nota com a canvi seguit, per la qual cosa la marca s'ha canviat directament "
 "i rebutjar els canvis no la restaurarà (Ctrl+Z ho desfà). Informeu l'usuari."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Actualitza la configuració de les notes al peu"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Actualitza la configuració de les notes al final"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5256,8 +5578,92 @@ msgstr ""
 "pendents, o que activi el Seguiment de canvis perquè es registri el clon."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Actualitza l'estil"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Actualitza l'estil pare"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Crea un estil"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Clona l'estil"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Desfer no reverteix els estils importats, i la importació d'estils de pàgina"
+" ha suprimit l'historial anterior de desfer."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Desfer no reverteix els estils importats."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr ""
+"En sobreescriure els estils de pàgina s'ha eliminat el contingut de la "
+"capçalera/peu de pàgina: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Actualitza les fórmules de la taula"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Restaura la cel·la de la taula"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"El total a la cel·la %s de la taula '%s' ara és 0; era '%s' amb la fórmula "
+"'%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"El total a la cel·la %s de la taula '%s' ara és un error perquè una cel·la "
+"que utilitzava la seva fórmula '%s' s'ha suprimit amb aquest %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s i %d més"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "la nova fila %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "la nova columna (primera cel·la %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Fórmules a la taula '%s' que no inclouen %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"El LibreOffice buida l'historial de desfer en suprimir una marca d'aigua, de"
+" manera que Desfés no la recuperarà. Informeu l'usuari."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5364,6 +5770,10 @@ msgid "Edit search query"
 msgstr "Edita la consulta de cerca"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Editeu l'script d'inicialització del llibre de treball:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "URL del punt final (s'afegeix /v1):"
 
@@ -5379,11 +5789,11 @@ msgstr ""
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Introduïu el codi Python a executar a l'entorn virtual de l'usuari.\n"
-"Assigneu el resultat a la variable 'result'."
+"Introduïu el codi Python que s'ha d'executar a l'entorn virtual de l'usuari."
+" Assigneu el resultat a la variable 'result'."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -5396,8 +5806,8 @@ msgstr "Amplia els tokens màxims:"
 #: plugin/xdl_strings.py
 msgid "Extra tokens beyond original text length. 0 = same length as original."
 msgstr ""
-"Tokens addicionals més enllà de la longitud del text original. 0 = "
-"mateixa longitud que l'original."
+"Tokens addicionals més enllà de la longitud del text original. 0 = mateixa "
+"longitud que l'original."
 
 #: plugin/xdl_strings.py
 msgid "Filter:"
@@ -6221,8 +6631,8 @@ msgid ""
 "Bearer token. Settings OK stores it in the system keyring when one is "
 "available, otherwise in writeragent.json."
 msgstr ""
-"Token de portador (Bearer token). En prémer D'acord, es desa a l'anell "
-"de claus del sistema si n'hi ha un de disponible; altrament, es desa a "
+"Token de portador (Bearer token). En prémer D'acord, es desa a l'anell de "
+"claus del sistema si n'hi ha un de disponible; altrament, es desa a "
 "writeragent.json."
 
 msgid "Status"
@@ -6235,11 +6645,11 @@ msgid "Enable MCP Server"
 msgstr "Activa el servidor MCP"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Només localhost, sense autenticació. Els clients utilitzen "
-"http://localhost:<port>/mcp (HTTP transmissible)."
+"Només localhost, sense autenticació; permet orígens de navegador de la xarxa"
+" local per defecte. Punt final: http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "Port MCP"

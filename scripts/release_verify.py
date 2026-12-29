@@ -41,10 +41,15 @@ IGNORED_TESTS = (
     "tests/writer/locale/test_grammar_obs.py",
     "tests/writer/locale/test_libreharper_oxt.py",
     "tests/chatbot/test_sidebar_test_hooks.py",
+    "tests/chatbot/test_sidebar_clicks.py",
+    "tests/edit_checks/test_chains.py",
+    "tests/edit_checks/test_run.py",
+    "tests/harness/test_compute_sim.py",
 )
 
 # The stripped tree has no debug logs.
 DESELECTED_TESTS = (
+    "tests/edit_checks/test_shrink.py::test_interrupted_shrink_keeps_the_run_on_screen_and_the_finished_results_in_the_file",
     "tests/framework/client/test_llm_client.py::test_stream_debug_log_redacts_split_tool_call_arguments",
 )
 
@@ -182,14 +187,14 @@ def main(argv: list[str]) -> int:
         if proc.returncode != 0:
             return proc.returncode
 
-        # The UNO runner imports scripts.lo_paths when it starts soffice. The file
-        # is staged outside the bundle tree, because a scripts/ directory in the
+        # The UNO runner imports scripts.lo_paths when it starts soffice. Helpers
+        # are staged outside the bundle tree, because a scripts/ directory in the
         # tree makes plugin/testing_runner.py run_all_tests discover tests/scripts
-        # UNO suites whose scripts.* dependencies the bundle omits. The module is
-        # stdlib-only, so one file is enough.
+        # UNO suites whose scripts.* dependencies the bundle omits.
         helper_root = seed_dir / "pyhelpers"
         (helper_root / "scripts").mkdir(parents=True)
-        shutil.copy2(PROJECT_ROOT / "scripts" / "lo_paths.py", helper_root / "scripts" / "lo_paths.py")
+        for helper in ("lo_paths.py", "lo_kill.py", "uno_parallel.py"):
+            shutil.copy2(PROJECT_ROOT / "scripts" / helper, helper_root / "scripts" / helper)
 
         uno_cmd = [lo_python, "-u", "-m", "plugin.testing_runner"]
         uno_env = _make_uno_env(lo_python, root, home=home, profile=profile)

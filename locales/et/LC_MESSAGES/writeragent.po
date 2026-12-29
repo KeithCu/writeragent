@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-24 19:54-0500\n"
+"POT-Creation-Date: 2026-12-29 14:32-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Estonian <LL@li.org>\n"
@@ -131,6 +131,26 @@ msgstr "Hindamise töölaud"
 #: plugin/_manifest.py
 msgid "Text Analytics..."
 msgstr "Tekstianalüüs..."
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} does not offer the model '{1}' and keeps its current one.]"
+msgstr "[{0} ei paku mudelit '{1}' ja jätkab praegusega.]"
+
+#: plugin/acp/acp_backend.py
+#, python-brace-format
+msgid "[{0} could not switch to the model '{1}' and keeps its current one.]"
+msgstr "[{0} ei saanud lülituda mudelile '{1}' ja jätkab praegusega.]"
+
+#: plugin/acp/acp_backend.py
+msgid "[The agent stopped at its token limit. The answer may be incomplete.]"
+msgstr "[Agent peatus tokenite limiidi tõttu. Vastus võib olla mittetäielik.]"
+
+#: plugin/acp/acp_backend.py
+msgid ""
+"[The agent stopped at its request limit. The answer may be incomplete.]"
+msgstr ""
+"[Agent peatus päringute limiidi tõttu. Vastus võib olla mittetäielik.]"
 
 #: plugin/audio/kokoro_g2p.py
 msgid "Installing Kokoro phonemizer…"
@@ -298,12 +318,33 @@ msgstr ""
 "Faili {0} allalaadimine ebaõnnestus; kasutan operatsioonisüsteemi kõnet"
 
 #: plugin/audio/tts_service.py
+msgid ""
+"Couldn't read this aloud: no working speech program. See Settings → Speech."
+msgstr ""
+"Seda ei saanud ette lugeda: puudub töötav kõneprogramm. Vaadake Sätted → "
+"Kõne."
+
+#: plugin/audio/tts_service.py
 msgid "Kokoro used English phonemes for non-English voice"
 msgstr "Kokoro kasutas mitte-ingliskeelse hääle jaoks inglise foneeme"
 
 #: plugin/audio/tts_service.py
 msgid "Misaki not found; Kokoro used English phonemes"
 msgstr "Misakit ei leitud; kasutati Kokoro inglise foneeme"
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro didn't work; using OS speech"
+msgstr "Kokoro ei töötanud; kasutatakse operatsioonisüsteemi kõnet"
+
+#: plugin/audio/tts_service.py
+msgid "Piper didn't work; using OS speech"
+msgstr "Piper ei töötanud; kasutatakse operatsioonisüsteemi kõnet"
+
+#: plugin/audio/tts_service.py
+msgid "No audio player could play the voice; using OS speech"
+msgstr ""
+"Ükski helimängija ei saanud häält esitada; kasutatakse operatsioonisüsteemi "
+"kõnet"
 
 #: plugin/audio/tts_service.py
 msgid "Could not save speech audio."
@@ -325,6 +366,14 @@ msgstr "Tere, olen sinu LibreOffice'i WriterAgent."
 msgid "Error"
 msgstr "Viga"
 
+#: plugin/calc/calc_utils.py
+msgid ""
+"The user is typing in a cell. Nothing was changed; try again in a moment, or"
+" ask the user to press Enter."
+msgstr ""
+"Kasutaja kirjutab lahtrisse. Midagi ei muudetud; proovige hetke pärast "
+"uuesti või paluge kasutajal vajutada klahvi Enter."
+
 #: plugin/calc/cells.py
 msgid "WriterAgent: Copy range"
 msgstr "WriterAgent: Kopeeri vahemik"
@@ -337,7 +386,7 @@ msgstr "WriterAgent: Kirjuta valemid"
 msgid "WriterAgent: Set style"
 msgstr "WriterAgent: Määra laad"
 
-#: plugin/calc/cells.py
+#: plugin/calc/cells.py plugin/writer/specialized/tables.py
 msgid "WriterAgent: Merge cells"
 msgstr "WriterAgent: Ühenda lahtrid"
 
@@ -357,6 +406,43 @@ msgstr ""
 "See diagramm lisati otse ja seda ei jälgita (Ctrl+Z tühistab selle). Teavita"
 " kasutajat."
 
+#: plugin/calc/charts.py
+msgid "WriterAgent: Edit chart"
+msgstr "WriterAgent: Redigeeri diagrammi"
+
+#: plugin/calc/comments.py
+msgid "WriterAgent: Update cell comment"
+msgstr "WriterAgent: Uuenda lahtri kommentaari"
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not added to {range} because it already has a data bar, color "
+"scale, icon set, or date condition. The existing format was left unchanged."
+msgstr ""
+"Reeglit ei lisatud vahemikku {range}, sest see sisaldab juba andmeriba, "
+"värviskaalat, ikoonikomplekti või kuupäevatingimust. Olemasolev vormindus "
+"jäeti muutmata."
+
+#: plugin/calc/conditional.py
+#, python-brace-format
+msgid ""
+"The rule was not removed from {range} because LibreOffice can't remove this "
+"rule on its own here. Undo the add, or edit the rules in Format ▸ "
+"Conditional ▸ Manage."
+msgstr ""
+"Reeglit ei eemaldatud vahemikust {range}, sest LibreOffice ei saa seda "
+"reeglit siin ise eemaldada. Võta lisamine tagasi või muuda reegleid menüüs "
+"Vormindus ▸ Tingimuslik ▸ Halda."
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Add conditional format"
+msgstr "WriterAgent: Lisa tingimuslik vormindus"
+
+#: plugin/calc/conditional.py
+msgid "WriterAgent: Remove conditional format"
+msgstr "WriterAgent: Eemalda tingimuslik vormindus"
+
 #: plugin/calc/editselection.py
 msgid "WriterAgent: Edit Selection (Calc)"
 msgstr "WriterAgent: valiku redigeerimine (Calc)"
@@ -370,13 +456,13 @@ msgid "Select one or more non-empty cells."
 msgstr "Vali üks või mitu mittetühja lahtrit."
 
 #: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr "Valemilahtreid eiratakse."
+
+#: plugin/calc/editselection.py
 #, python-brace-format
 msgid "Only the first {0} non-empty cells are edited."
 msgstr "Muudetakse ainult esimesed {0} mittetühja lahtrit."
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr "Valemilahtreid eiratakse."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 #: plugin/writer/editselection.py
@@ -384,8 +470,8 @@ msgid ""
 "The rewrite ran out of tokens before producing text. Try again or shorten "
 "the selection."
 msgstr ""
-"Ümberkirjutamisel said tokenid enne teksti loomist otsa. Proovige uuesti või "
-"lühendage valikut."
+"Ümberkirjutamisel said tokenid enne teksti loomist otsa. Proovige uuesti või"
+" lühendage valikut."
 
 #: plugin/calc/editselection.py plugin/draw/editselection.py
 msgid "The model returned no text. Try again."
@@ -409,8 +495,46 @@ msgstr ""
 "{1}"
 
 #: plugin/calc/manipulator.py
+msgid "This workbook is open read-only. Choose Edit Document, then try again."
+msgstr ""
+"See töövihik on avatud kirjutuskaitstuna. Vali „Redigeeri dokumenti“ ja "
+"proovi uuesti."
+
+#: plugin/calc/manipulator.py
+msgid ""
+"The sheet is protected and the target cells are locked. Use unlocked cells, "
+"or turn off Tools > Protect Sheet, then try again."
+msgstr ""
+"Leht on kaitstud ja sihtlahtrid on lukustatud. Kasuta lukustamata lahtreid "
+"või lülita Tööriistad > Kaitse lehte välja ning proovi uuesti."
+
+#: plugin/calc/manipulator.py
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Kustuta read või veerud"
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Could not read %s in the named range content."
+msgstr "Nimega vahemiku sisust ei õnnestunud lugeda üksust %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Available: %s."
+msgstr "Saadaval: %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid "Use %s."
+msgstr "Kasuta %s."
+
+#: plugin/calc/named_ranges.py
+#, python-format
+msgid ""
+"Named range '%s' has a syntax error (%s). Formulas that use it will show "
+"that error."
+msgstr ""
+"Nimega vahemikus '%s' on süntaksiviga (%s). Seda kasutavad valemid kuvavad "
+"seda viga."
 
 #: plugin/calc/named_ranges.py
 msgid "WriterAgent: Edit named range"
@@ -452,9 +576,9 @@ msgstr "Tõrge: {0}"
 msgid "Unknown error"
 msgstr "Tundmatu viga"
 
-#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
-#: plugin/chatbot/tool_loop_state.py plugin/scripting/editor_ui_strings.py
-#: plugin/xdl_strings.py
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_events.py
+#: plugin/chatbot/panel_wiring.py plugin/chatbot/tool_loop_state.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
 msgid "Ready"
 msgstr "Valmis"
 
@@ -520,6 +644,15 @@ msgstr "WriterAgent: Salvesta Pythoni lahter"
 msgid "Saved without =PY()."
 msgstr "Salvestatud ilma =PY()."
 
+#: plugin/calc/python/editor.py plugin/scripting/document_scripts.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr "Dokument suleti."
+
+#: plugin/calc/python/editor.py
+msgid "This cell was moved or changed since you opened it"
+msgstr "Seda lahtrit on pärast avamist teisaldatud või muudetud"
+
 #: plugin/calc/python/editor.py plugin/xdl_strings.py
 msgid "Python cell editor"
 msgstr "Python-lahtriredaktor"
@@ -575,39 +708,25 @@ msgstr ""
 msgid "WriterAgent: Insert plot"
 msgstr "WriterAgent: Lisa graafik"
 
-#: plugin/calc/python/init_script_editor.py
+#: plugin/calc/python/init_script_editor.py plugin/xdl_strings.py
 msgid "Edit Initialization Script"
 msgstr "Muuda lähtestusskripti"
 
 #: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr "Ava esmalt Calc-i arvutustabel."
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-"Python-redaktori aken on keelatud failis writeragent.json sättega "
-"\"scripting.force_internal_script_editor\"."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr "Konfigureeri Pythoni venv-i tee menüüs Sätted → Python."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-"Pythoni redaktori kontrollimine veel kestab. Avage see hetke pärast uuesti."
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr ""
-"Konfigureeritud venv-is ei saa importida moodulit webview (pywebview)."
+msgid "Could not open the built-in initialization script editor."
+msgstr "Sisseehitatud lähtestamisskripti redaktorit ei õnnestunud avada."
 
 #: plugin/calc/python/init_script_editor.py
 msgid "The spreadsheet is no longer open. Reopen it and try again."
 msgstr "Arvutustabel pole enam avatud. Ava see uuesti ja proovi uuesti."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Could not save the initialization script."
+msgstr "Lähtestamisskripti ei õnnestunud salvestada."
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr "Ava esmalt Calc-i arvutustabel."
 
 #: plugin/calc/python/init_script_editor.py
 #: plugin/scripting/editor_ui_strings.py
@@ -621,6 +740,18 @@ msgstr "Salvesta lähtestusskript"
 #: plugin/calc/rich_html.py
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Lisa HTML"
+
+#: plugin/calc/search.py
+msgid "WriterAgent: Replace cells"
+msgstr "WriterAgent: asenda lahtrid"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Copy sheet"
+msgstr "WriterAgent: kopeeri leht"
+
+#: plugin/calc/sheets.py
+msgid "WriterAgent: Move sheet"
+msgstr "WriterAgent: teisalda leht"
 
 #: plugin/calc/spreadsheet_import/import_dialog.py
 msgid "a link to another file, #REF! or something else that cannot be read"
@@ -1001,6 +1132,14 @@ msgstr "Visualiseerimise abivahend ei tagastanud pildiandmeid."
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "Vestluste ajalugu ei saanud avada. Seda vestlust ei salvestata."
 
+#: plugin/chatbot/chat_session.py
+msgid ""
+"Chat history could not be saved. Changes to this chat, including Clear, may "
+"not be saved."
+msgstr ""
+"Vestluse ajalugu ei õnnestunud salvestada. Selle vestluse muudatusi, "
+"sealhulgas tühjendamist, ei pruugita salvestada."
+
 #: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
 msgid "Chat"
 msgstr "Vestlus"
@@ -1182,20 +1321,6 @@ msgid "Audio Library Download"
 msgstr "Audioteegi allalaadimine"
 
 #: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr "Agent taotleb kinnitust"
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr "Kas jätkata selle toiminguga?"
-
-#: plugin/chatbot/dialogs.py plugin/chatbot/web_research.py
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Tool: %s"
-msgstr "Tööriist: %s"
-
-#: plugin/chatbot/dialogs.py
 msgid "this editor"
 msgstr "see redaktor"
 
@@ -1343,12 +1468,12 @@ msgid "Accept"
 msgstr "Nõustu"
 
 #: plugin/chatbot/panel_events.py
-msgid "Change"
-msgstr "Muuda"
-
-#: plugin/chatbot/panel_events.py
 msgid "Reject"
 msgstr "Keeldu"
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr "Muuda"
 
 #: plugin/chatbot/panel_events.py
 msgid "Waiting for approval…"
@@ -1404,7 +1529,7 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr "Loe vastused ette (TTS)"
 
-#: plugin/chatbot/panel_voice.py plugin/chatbot/tool_loop.py
+#: plugin/chatbot/panel_voice.py
 #, python-brace-format
 msgid "[Transcription error: {0}]"
 msgstr "[Transkriptsiooniviga: {0}]"
@@ -1747,6 +1872,14 @@ msgid "[Using external agent backend.]"
 msgstr "[Kasutan välist agendi taustaprogrammi.]"
 
 #: plugin/chatbot/send_handlers.py
+msgid ""
+"[The MCP server is off, so this agent can't edit the document. Turn it on in"
+" Settings → MCP → Enable MCP Server.]"
+msgstr ""
+"[MCP-server on välja lülitatud, mistõttu see agent ei saa dokumenti muuta. "
+"Lülita see sisse: Sätted → MCP → Luba MCP-server.]"
+
+#: plugin/chatbot/send_handlers.py
 msgid "Starting agent..."
 msgstr "Agendi käivitamine..."
 
@@ -1764,12 +1897,18 @@ msgstr ""
 "install).]"
 
 #: plugin/chatbot/send_handlers.py
-msgid ""
-"MCP server is off: LibreOffice edits from this agent require the MCP server."
-" Enable it in Settings → MCP → Enable MCP Server."
-msgstr ""
-"MCP-server on väljas: LibreOffice'i redigeerimine selle agendi kaudu nõuab "
-"MCP-serverit. Lubage see jaotises Seaded → MCP → Luba MCP-server."
+msgid "Proceed with this action?"
+msgstr "Kas jätkata selle toiminguga?"
+
+#: plugin/chatbot/send_handlers.py plugin/chatbot/web_research.py
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Tool: %s"
+msgstr "Tööriist: %s"
+
+#: plugin/chatbot/send_handlers.py
+msgid "Agent requests approval:"
+msgstr "Agent taotleb heakskiitu:"
 
 #: plugin/chatbot/send_handlers.py
 msgid "Starting research..."
@@ -2171,6 +2310,10 @@ msgstr "Valemi genereerimine ebaõnnestus."
 msgid "Tool: %s..."
 msgstr "Tööriist: %s..."
 
+#: plugin/chatbot/smol_agent.py
+msgid "The agent stopped without an answer."
+msgstr "Agent peatus ilma vastuseta."
+
 #: plugin/chatbot/tool_loop.py
 msgid "[Model does not support audio. Falling back to STT...]"
 msgstr "[Mudel ei toeta heli. Kasutan varuvarianti STT...]"
@@ -2445,9 +2588,29 @@ msgstr ""
 "Pilti '{name}' ei leitud. Kasuta image_listi või jäta image_name tühjaks ja "
 "vali graafika."
 
+#: plugin/draw/bridge.py
+msgid "Move slide"
+msgstr "Teisalda slaid"
+
+#: plugin/draw/bridge.py
+msgid "Insert slide"
+msgstr "Lisa slaid"
+
 #: plugin/draw/comments.py
 msgid "WriterAgent: Page comment"
 msgstr "WriterAgent: Lehekülje kommentaar"
+
+#: plugin/draw/designs.py
+msgid "Assign design master"
+msgstr "Määra juhtkujundus"
+
+#: plugin/draw/designs.py
+msgid "Rename design master"
+msgstr "Nimeta juhtkujundus ümber"
+
+#: plugin/draw/designs.py
+msgid "Apply design"
+msgstr "Rakenda kujundus"
 
 #: plugin/draw/editselection.py
 msgid "Select a text shape. Tables are not rewritten."
@@ -2476,6 +2639,55 @@ msgstr ""
 "Selle muudatuse jaoks ei saanud tagasivõtmist registreerida. Muudatust ei "
 "rakendatud."
 
+#: plugin/draw/field_fill.py
+msgid "WriterAgent: Fill fields"
+msgstr "WriterAgent: Täida väljad"
+
+#: plugin/draw/headers_footers.py
+msgid "Master header and footer"
+msgstr "Juhtslaidi päis ja jalus"
+
+#: plugin/draw/headers_footers.py
+msgid "Header and footer"
+msgstr "Päis ja jalus"
+
+#: plugin/draw/masters.py
+msgid "Assign slide master"
+msgstr "Määra juhtslaid"
+
+#: plugin/draw/math_insert.py plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Sisesta valem"
+
+#: plugin/draw/notes.py
+msgid "Speaker notes"
+msgstr "Esineja märkmed"
+
+#: plugin/draw/pages.py
+msgid "WriterAgent: Duplicate slide"
+msgstr "WriterAgent: Dubleeri slaid"
+
+#: plugin/draw/pages.py
+msgid ""
+"LibreOffice could not record an undo step for this page move, so Ctrl+Z "
+"cannot take it back. Tell the user."
+msgstr ""
+"LibreOffice ei saanud selle lehekülje teisaldamise tagasivõtusammu "
+"salvestada, mistõttu ei saa seda klahvikombinatsiooniga Ctrl+Z tagasi võtta."
+" Teavita kasutajat."
+
+#: plugin/draw/pages.py
+msgid "Rename slide"
+msgstr "Nimeta slaid ümber"
+
+#: plugin/draw/placeholders.py
+msgid "Edit placeholder text"
+msgstr "Muuda kohatäiteteksti"
+
+#: plugin/draw/shapes.py plugin/writer/image_placeholders.py
+msgid "Edit shape"
+msgstr "Muuda kujundit"
+
 #: plugin/draw/shapes.py
 msgid ""
 "This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
@@ -2491,6 +2703,14 @@ msgid ""
 msgstr ""
 "Seda kujundit muudeti otse ja seda ei jälgita (Ctrl+Z tühistab selle). "
 "Teavitage kasutajat."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This text frame's other properties were changed directly and are not tracked"
+" (Ctrl+Z undoes them). Tell the user."
+msgstr ""
+"Selle tekstiraami muid omadusi muudeti otse ja neid ei jälitata (Ctrl+Z "
+"võtab need tagasi). Teavita kasutajat."
 
 #: plugin/draw/shapes.py
 msgid ""
@@ -2519,6 +2739,23 @@ msgid "WriterAgent: Shape"
 msgstr "WriterAgent: kujund"
 
 #: plugin/draw/shapes.py
+#, python-format
+msgid "Updating the text box removed objects inside it: %s."
+msgstr "Tekstivälja värskendamine eemaldas selles asuvad objektid: %s."
+
+#: plugin/draw/shapes.py
+msgid "Text in the table inside the box was not changed."
+msgstr "Kastis asuva tabeli teksti ei muudetud."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Group shapes"
+msgstr "WriterAgent: Rühmita kujundid"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Arrange shapes"
+msgstr "WriterAgent: Paiguta kujundid"
+
+#: plugin/draw/shapes.py
 msgid "WriterAgent: Diagram"
 msgstr "WriterAgent: diagramm"
 
@@ -2535,8 +2772,24 @@ msgid "WriterAgent: Delete shapes"
 msgstr "WriterAgent: kustuta kujundid"
 
 #: plugin/draw/tables.py
+msgid "Edit table cell"
+msgstr "Muuda tabeli lahtrit"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert row"
+msgstr "WriterAgent: Lisa rida"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert column"
+msgstr "WriterAgent: Lisa veerg"
+
+#: plugin/draw/tables.py
 msgid "WriterAgent: Insert table"
 msgstr "WriterAgent: Lisa tabel"
+
+#: plugin/draw/transitions.py
+msgid "Slide transition"
+msgstr "Slaidisiire"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -2655,6 +2908,11 @@ msgstr "Puhvri taastamine õnnestus."
 #: plugin/embeddings/search_ui.py
 msgid "Rebuild failed: "
 msgstr "Taastamine ebaõnnestus: "
+
+#: plugin/framework/async_stream.py
+msgid ""
+"Another request is already running. Wait for it to finish and try again."
+msgstr "Teine päring juba käib. Oodake selle lõppemist ja proovige uuesti."
 
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
@@ -2844,6 +3102,10 @@ msgstr "AI-teenuse pakkuja teatas tõrkest. Proovige uuesti."
 msgid "Waiting for another document's reply..."
 msgstr "Ootan teise dokumendi vastust..."
 
+#: plugin/framework/main_shared.py
+msgid "Dispatch Error"
+msgstr "Käsuviga"
+
 #: plugin/framework/model_lru.py
 msgid "(Enter API Key to load models)"
 msgstr "(Sisestage API-võti mudelite laadimiseks)"
@@ -2961,10 +3223,6 @@ msgstr "{0}: {1} õnnestus, {2} ebaõnnestus."
 msgid "Tests failed to run: {0}"
 msgstr "Testide käivitamine ebaõnnestus: {0}"
 
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr "Käsuviga"
-
 #: plugin/mcp_client/settings_ui.py
 msgid ""
 "Unlock the keyring or clear the Token field before renaming this server."
@@ -3016,14 +3274,19 @@ msgid "Could not bind {0} — {1}"
 msgstr "Ei saanud siduda {0} — {1}"
 
 #: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
-msgstr ""
-"Kontrolli writeragent_debug.log faili oma LibreOffice'i kasutaja seadistuste"
-" kaustas"
+#, python-brace-format
+msgid "MCP server is off: port {0} is in use"
+msgstr "MCP-server on väljas: port {0} on kasutusel"
 
 #: plugin/mcp_server/__init__.py
 msgid "MCP server failed to start"
 msgstr "MCP-serveri käivitamine ebaõnnestus"
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+"Kontrolli writeragent_debug.log faili oma LibreOffice'i kasutaja seadistuste"
+" kaustas"
 
 #: plugin/mcp_server/__init__.py
 msgid "Stop MCP Server"
@@ -3113,8 +3376,8 @@ msgid ""
 "the tunnel token could not be read (keyring locked?). Unlock it, then stop "
 "and start the MCP server."
 msgstr ""
-"tunneli tokeni lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage "
-"see, seejärel peatage ja käivitage MCP-server uuesti."
+"tunneli tokeni lugemine ebaõnnestus (kas võtmehoidja on lukus?). Avage see, "
+"seejärel peatage ja käivitage MCP-server uuesti."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3289,6 +3552,14 @@ msgstr ""
 "Selles dokumendis pole imporditud märkmikku. Ava esmalt Jupyteri märkmik "
 "(failitüüp .ipynb) menüüst Fail → Ava."
 
+#: plugin/ppt_master/adapter/uno_enhance.py
+msgid "Enhance presentation"
+msgstr "Täiusta esitlust"
+
+#: plugin/ppt_master/adapter/uno_template_fill.py
+msgid "Apply template fill"
+msgstr "Rakenda malli täide"
+
 #: plugin/scripting/document_scripts.py
 msgid "Stored document scripts are unreadable, so they were left unchanged."
 msgstr ""
@@ -3407,10 +3678,6 @@ msgstr ""
 #, python-format
 msgid "Script '%s' deleted."
 msgstr "Skript '%s' on kustutatud."
-
-#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
-msgid "The document was closed."
-msgstr "Dokument suleti."
 
 #: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
@@ -3849,17 +4116,9 @@ msgid "Script '%s' saved to My Scripts."
 msgstr "Skript '%s' on salvestatud minu skriptide hulka."
 
 #: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr "Kas oled kindel, et soovid skripti '%s' kustutada?"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr "Kustuta skript"
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr "Uus skript"
+#, python-brace-format
+msgid "Delete the script {0}?"
+msgstr "Kas kustutada skript {0}?"
 
 #: plugin/scripting/python_runner_ui.py
 #, python-format
@@ -4677,6 +4936,10 @@ msgid "Review agent changes"
 msgstr "Vaata agendi muudatused üle"
 
 #: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "Starting Harper…"
+msgstr "Harperi käivitamine…"
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI-grammatika"
 
@@ -4712,6 +4975,54 @@ msgstr ""
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "Choose a replacement below."
 msgstr "Valige allpool asendus."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't start the grammar checker. It tries again while you write."
+msgstr ""
+"grammatikakontrollijat ei õnnestunud käivitada. Kirjutamise ajal proovitakse"
+" uuesti."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (proxy). It tries again while you "
+"write."
+msgstr ""
+"grammatikakontrollijat ei õnnestunud alla laadida (puhverserver). "
+"Kirjutamise ajal proovitakse uuesti."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (GitHub request limit). It tries again"
+" while you write."
+msgstr ""
+"grammatikakontrollijat ei õnnestunud alla laadida (GitHubi päringupiirang). "
+"Kirjutamise ajal proovitakse uuesti."
+
+#: plugin/writer/locale/harper.py
+msgid "couldn't download the grammar checker. It tries again while you write."
+msgstr ""
+"grammatikakontrollijat ei õnnestunud alla laadida. Kirjutamise ajal "
+"proovitakse uuesti."
+
+#: plugin/writer/locale/harper.py
+msgid ""
+"couldn't download the grammar checker (no connection). It tries again while "
+"you write."
+msgstr ""
+"grammatikakontrollijat ei õnnestunud alla laadida (ühendus puudub). "
+"Kirjutamise ajal proovitakse uuesti."
+
+#: plugin/writer/locale/harper.py
+msgid "Harper ready"
+msgstr "Harper on valmis"
+
+#: plugin/writer/locale/harper.py
+msgid "Starting harper-ls…"
+msgstr "harper-ls käivitamine…"
+
+#: plugin/writer/locale/harper.py
+msgid "Initializing Harper LSP…"
+msgstr "Harper LSP lähtestamine…"
 
 #: plugin/writer/locale/harper_binary.py
 msgid "Checking Harper release…"
@@ -4806,20 +5117,20 @@ msgstr "LaTeX-i teisendusviga"
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "LaTeX-i lisamisel ilmnes ootamatu viga."
 
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr "WriterAgent: Sisesta valem"
-
 #: plugin/writer/page.py
 msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
+"Changing the page style cleared the document's undo history (LibreOffice "
+"does that on every page style change), so Ctrl+Z cannot undo this change or "
+"earlier edits. Tell the user."
 msgstr ""
-"Päise või jaluse või selle automaatse kõrguse sisselülitamine tühjendas "
-"dokumendi tagasivõtmise ajaloo (LibreOffice teeb seda iga leheküljestiili "
-"muutmisel), seega ei saa Ctrl+Z selle muudatuse või varasemate "
-"redigeerimiste tagasivõtmiseks kasutada. Teavita kasutajat."
+"Leheküljestiili muutmine tühjendas dokumendi tagasivõtmisajaloo (LibreOffice"
+" teeb seda iga leheküljestiili muutmise korral), mistõttu ei saa "
+"klahvikombinatsiooniga Ctrl+Z seda muudatust ega varasemaid muudatusi tagasi"
+" võtta. Teavita kasutajat."
+
+#: plugin/writer/page.py
+msgid "WriterAgent: Insert page break"
+msgstr "WriterAgent: Lisa leheküljepiir"
 
 #: plugin/writer/record_changes.py
 msgid "WriterAgent: Insert object"
@@ -4893,6 +5204,14 @@ msgstr ""
 "LibreOffice ei saa märkuse kohandatud tähise muutmist jälgitava muudatusena "
 "salvestada, seega tähis muudeti otse ja muudatuste tagasilükkamine ei taasta"
 " seda (Ctrl+Z tühistab selle). Teavita kasutajat."
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update footnote settings"
+msgstr "WriterAgent: Värskenda allmärkuste sätteid"
+
+#: plugin/writer/specialized/footnotes.py
+msgid "WriterAgent: Update endnote settings"
+msgstr "WriterAgent: Värskenda lõpumärkuste sätteid"
 
 #: plugin/writer/specialized/forms.py
 msgid "WriterAgent: Form Control"
@@ -5170,8 +5489,89 @@ msgstr ""
 "lülitada sisse muudatuste jälgimine, et kloon salvestataks."
 
 #: plugin/writer/styles.py
+msgid "WriterAgent: Update style"
+msgstr "WriterAgent: Värskenda stiili"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Update style parent"
+msgstr "WriterAgent: Värskenda stiili eellast"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Create style"
+msgstr "WriterAgent: Loo stiil"
+
+#: plugin/writer/styles.py
 msgid "WriterAgent: Clone style"
 msgstr "WriterAgent: Klooni stiil"
+
+#: plugin/writer/styles.py
+msgid ""
+"Undo does not revert imported styles, and importing page styles cleared "
+"earlier undo history."
+msgstr ""
+"Tagasivõtmine ei ennista imporditud stiile ja leheküljestiilide importimine "
+"tühjendas varasema tagasivõtmisajaloo."
+
+#: plugin/writer/styles.py
+msgid "Undo does not revert imported styles."
+msgstr "Tagasivõtmine ei ennista imporditud stiile."
+
+#: plugin/writer/styles.py
+#, python-format
+msgid "Overwriting page styles removed header/footer content: %s."
+msgstr "Leheküljestiilide ülekirjutamine eemaldas päise/jaluse sisu: %s."
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Update table formulas"
+msgstr "WriterAgent: Värskenda tabeli valemeid"
+
+#: plugin/writer/table_grid.py
+msgid "WriterAgent: Restore table cell"
+msgstr "WriterAgent: Taasta tabelilahter"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Summa tabeli '%s' lahtris %s on nüüd 0; varem oli see '%s' valemiga '%s'."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now an error because a cell its "
+"formula '%s' used was deleted with that %s."
+msgstr ""
+"Summa tabeli '%s' lahtris %s on nüüd viga, kuna lahter, mida selle valem "
+"'%s' kasutas, kustutati koos sellega: %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "%s, and %d more"
+msgstr "%s ja veel %d"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new row %s"
+msgstr "uus rida %s"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "the new column (first cell %s)"
+msgstr "uus veerg (esimene lahter %s)"
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid "Formulas in table '%s' that don't include %s: %s."
+msgstr "Tabeli '%s' valemid, mis ei sisalda elementi %s: %s."
+
+#: plugin/writer/watermark.py
+msgid ""
+"LibreOffice clears the undo history when removing a watermark, so Undo will "
+"not bring it back. Tell the user."
+msgstr ""
+"LibreOffice tühjendab vesimärgi eemaldamisel tagasivõtmise ajaloo, mistõttu "
+"funktsioon Võta tagasi ei too seda tagasi. Teavita kasutajat."
 
 #: plugin/xdl_strings.py
 msgid "-1"
@@ -5278,6 +5678,10 @@ msgid "Edit search query"
 msgstr "Muuda otsingupäringut"
 
 #: plugin/xdl_strings.py
+msgid "Edit the workbook initialization script:"
+msgstr "Muuda töövihiku lähtestamisskripti:"
+
+#: plugin/xdl_strings.py
 msgid "Endpoint URL (/v1 added):"
 msgstr "Lõpp-punkti URL (/v1 lisatud):"
 
@@ -5291,11 +5695,11 @@ msgstr "Sisestage LaTeX-i valemi kood teisendamiseks ja lisamiseks:"
 
 #: plugin/xdl_strings.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"Enter Python code to execute in the user virtual environment. Assign the "
+"result to the 'result' variable."
 msgstr ""
-"Sisesta Pythoni kood, mida kasutaja virtuaalkeskkonnas käivitada.\n"
-"Omista tulemus muutujale 'result'."
+"Sisesta Pythoni kood kasutaja virtuaalkeskkonnas käivitamiseks. Omista "
+"tulemus muutujale 'result'."
 
 #: plugin/xdl_strings.py
 msgid "Entities"
@@ -6134,11 +6538,11 @@ msgid "Enable MCP Server"
 msgstr "Luba MCP-server"
 
 msgid ""
-"Localhost only, no auth. Clients use http://localhost:<port>/mcp (streamable"
-" HTTP)."
+"Localhost only, no auth; allows local network browser origins by default. "
+"Endpoint: http://localhost:<port>/mcp."
 msgstr ""
-"Ainult localhost, autentimine puudub. Kliendid kasutavad aadressi "
-"http://localhost:<port>/mcp (voogedastatav HTTP)."
+"Ainult localhost, ilma autentimiseta; lubab vaikimisi kohaliku võrgu "
+"brauseri päritolusid. Lõpp-punkt: http://localhost:<port>/mcp."
 
 msgid "MCP Port"
 msgstr "MCP-port"

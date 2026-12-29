@@ -18,7 +18,6 @@ from typing import Any, IO
 
 from plugin.framework import config as config_mod
 from plugin.framework import config_schema
-from scripts.generate_manifest import load_sorted_modules
 from plugin.tests.testing_utils import pid_is_alive
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -44,6 +43,8 @@ def isolate_config(run: str) -> None:
     # Subprocess orders skip pytest's session fixture that fills MODULES when
     # plugin/_manifest.py has not been generated.
     if not config_schema.MODULES:
+        from scripts.generate_manifest import load_sorted_modules
+
         config_schema.set_manifest_modules(load_sorted_modules())
     os.environ["WRITERAGENT_KEYSTORE"] = "0"
     config_mod.reset_config_for_tests()

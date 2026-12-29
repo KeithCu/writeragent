@@ -52,7 +52,10 @@ from plugin.doc.document_file_tools import AbortPrompts  # noqa: E402
 from plugin.framework.errors import is_disposal  # noqa: E402
 from plugin.framework.uno_context import create_property_value, get_desktop  # noqa: E402
 from plugin.tests.testing_utils import TestingFactory  # noqa: E402
-from scripts import lo_paths, uno_parallel  # noqa: E402
+# Stripped release bundles omit scripts/; the UNO release check stages the
+# helpers outside the bundle on PYTHONPATH.
+if (REPO_ROOT / "scripts").is_dir() or importlib.util.find_spec("scripts") is not None:
+    from scripts import lo_paths, uno_parallel
 from tests.edit_checks.calc import calc_snapshot  # noqa: E402
 from tests.edit_checks.calc_actions import CALC_TARGET  # noqa: E402
 from tests.edit_checks.calc_random import CALC_RANDOM_TARGET, set_active_workbook  # noqa: E402
@@ -2761,6 +2764,12 @@ def _execute_worker_plans(
 
     uno_parallel.reap_stale_worker_dirs()
     base_env = lo_paths.build_child_env(resolved_py)
+    if not (REPO_ROOT / "scripts").is_dir():
+        # build_child_env drops PYTHONPATH; forward the release check's staged helpers.
+        helper_root = str(Path(lo_paths.__file__).resolve().parents[1])
+        base_env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, (base_env.get("PYTHONPATH"), helper_root))
+        )
     # LibreOffice's own Python often lacks these two, so the "does it open" check of a saved
     # file is handed to this interpreter (tests/edit_checks/saved_files.py).
     missing = [name for name in ("docx", "openpyxl") if importlib.util.find_spec(name) is None]

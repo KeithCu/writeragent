@@ -75,4 +75,4 @@ def test_planted_blank_tool_call_keeps_empty_name() -> None:
         "            safe_name = name if isinstance(name, str) else \"\"",
     ):
         with pytest.raises(OrderFailure, match="request ends with the assistant's own answer"):
-            _run_scenario("fail_one", (35,))
+            _run_scenario("fail_one", (35, 153))

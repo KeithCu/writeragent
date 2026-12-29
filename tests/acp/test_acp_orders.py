@@ -87,7 +87,7 @@ def test_planted_cancel_wire_skips_session_cancel() -> None:
 def test_planted_submit_approval_always_allows() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=_permission_result(options, True)"):
         with pytest.raises(OrderFailure, match="allowed without a Yes"):
-            _run_scenario("calm", (9, 11))
+            _run_scenario("calm", (9, 11, 16))
 
 
 def test_planted_cancel_pending_permissions_sends_nothing() -> None:
@@ -99,7 +99,7 @@ def test_planted_cancel_pending_permissions_sends_nothing() -> None:
 def test_planted_cancel_grace_skips_kill() -> None:
     with planted(ACPBackend, "_arm_cancel_grace", "self._kill_turn_if_still_inflight(token, conn)", "pass"):
         with pytest.raises(OrderFailure, match="got a prompt while another one ran"):
-            _run_scenario("faults", (40, 53))
+            _run_scenario("faults", (40, 53, 16))
 
 
 def test_planted_ensure_connection_keeps_dead_agent() -> None:
