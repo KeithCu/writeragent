@@ -39,10 +39,13 @@ from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
 from plugin.calc.calc_utils import (
+    REF_SHEET_DELETED,
+    REF_SHEET_RELATIVE,
     has_explicit_self_ref,
     retarget_copied_tokens,
     restore_copied_formulas,
     restore_copied_named_ranges,
+    source_ref_sheet,
 )
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
@@ -386,10 +389,80 @@ def _retarget_formula_str(
     return str(parser.printFormula(fixed if fixed is not None else toks, dst_pos)), True
 
 
+def _follow_copied_self_ref(sref: Any, dref: Any, src_idx: int, dst_idx: int, *, keep_self_on_src: bool) -> bool:
+    """Point an absolute-looking self-ref in *sref* at *dst_idx* when *dref* moved there.
+
+    Excel A1 and R1C1 omit the relative-sheet flag, so ``FormulaParser`` parses ``Costs!A1``
+    as absolute even when ``CopyTab`` treated it as relative and shifted the copy to *dst_idx*.
+    """
+    sflags = int(sref.Flags)
+    if keep_self_on_src or (sflags & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) or int(sref.Sheet) != src_idx:
+        return False
+    if (int(dref.Flags) & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) or int(dref.Sheet) != dst_idx:
+        return False
+    sref.Sheet = dst_idx
+    return True
+
+
+def _retarget_native_formula_str(
+    parser: Any,
+    src_formula: str,
+    dst_formula: str,
+    src_pos: Any,
+    dst_pos: Any,
+    src_idx: int,
+    dst_idx: int,
+) -> str:
+    """Retarget *src_formula* in the document's native grammar for a copied conditional format.
+
+    Starting from *src_formula* avoids keeping ``#REF!`` tokens from *dst_formula* (which Excel
+    A1 and R1C1 tokenize as raw strings), while matching tokens in *dst_formula* that moved to
+    *dst_idx* distinguish copied relative self-references from absolute ones.
+    """
+    src_toks = parser.parseFormula(src_formula, src_pos)
+    fixed = retarget_copied_tokens(src_toks, src_toks, src_idx, dst_idx)
+    base = fixed if fixed is not None else src_toks
+    dst_toks = parser.parseFormula(dst_formula, dst_pos)
+    if len(base) == len(dst_toks):
+        out: list[Any] = []
+        changed = False
+        for st, dt in zip(base, dst_toks):
+            sdata, ddata = st.Data, dt.Data
+            if sdata is not None and ddata is not None:
+                tname = type(sdata).__name__
+                if tname == type(ddata).__name__:
+                    if tname.endswith("SingleReference"):
+                        if _follow_copied_self_ref(sdata, ddata, src_idx, dst_idx, keep_self_on_src=False):
+                            st = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=st.OpCode, Data=sdata)
+                            changed = True
+                    elif tname.endswith("ComplexReference"):
+                        s1 = source_ref_sheet(sdata.Reference1, src_idx)
+                        s2 = source_ref_sheet(sdata.Reference2, src_idx)
+                        spans_sheets = s1 is not None and s2 is not None and s1 != s2
+                        r1, r2 = sdata.Reference1, sdata.Reference2
+                        m1 = _follow_copied_self_ref(r1, ddata.Reference1, src_idx, dst_idx, keep_self_on_src=spans_sheets)
+                        m2 = _follow_copied_self_ref(r2, ddata.Reference2, src_idx, dst_idx, keep_self_on_src=spans_sheets)
+                        if m1 or m2:
+                            sdata.Reference1 = r1
+                            sdata.Reference2 = r2
+                            st = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=st.OpCode, Data=sdata)
+                            changed = True
+            out.append(st)
+        if changed:
+            base = tuple(out)
+    return str(parser.printFormula(base, dst_pos))
+
+
 def _make_formula_parser(doc: Any, *, english: bool) -> Any:
-    """Create a CONV_OOO FormulaParser using English API grammar (*english=True*) or native UI grammar."""
+    """Create a FormulaParser for English API grammar (*english=True*) or the document's native grammar.
+
+    ``ScConditionEntryObj`` compiles and returns formulas in ``GetDocument().GetGrammar()``
+    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``), so leaving ``FormulaConvention``
+    unset on the native parser follows Calc A1, Excel A1, or Excel R1C1.
+    """
     parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
-    parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+    if english:
+        parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
     parser.CompileEnglish = english
     return parser
 
@@ -525,8 +598,8 @@ def _restore_copied_conditional_formats(
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
                 if sf and sf != df:
-                    new_f, ch = _retarget_formula_str(native_parser, sf, spos, dpos, src_idx, dst_idx)
-                    if ch and new_f != df:
+                    new_f = _retarget_native_formula_str(native_parser, sf, df, spos, dpos, src_idx, dst_idx)
+                    if new_f != df:
                         de.setPropertyValue(prop, new_f)
     return unfixed, unchecked
 
