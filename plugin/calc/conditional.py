@@ -500,6 +500,11 @@ def _write_with_snapshot(
     undo_fn: Callable[[], None],
     redo_fn: Callable[[], Any],
 ) -> Any:
+    """Record a range snapshot, register *undo_fn* / *redo_fn*, and run *redo_fn* as the first write.
+
+    The snapshot is recorded first so Undo runs *undo_fn* before the native restore;
+    the other way round, *undo_fn* could remove a restored format.
+    """
     with UndoStepOrRollback(doc, title):
         _record_range_snapshot(snapshot_range)
         add_undo_action(doc.getUndoManager(), title, undo_fn, redo_fn)

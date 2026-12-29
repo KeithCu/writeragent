@@ -517,7 +517,7 @@ def _restore_copied_conditional_formats(
                 continue
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
-                if sf and sf != df:
+                if sf != df:
                     new_f, ch = _retarget_formula_str(native_parser, sf, spos, dpos, src_idx, dst_idx)
                     if ch and new_f != df:
                         de.setPropertyValue(prop, new_f)
