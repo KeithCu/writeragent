@@ -930,7 +930,7 @@ def test_web_research_anthropic_cache_prefix_survives_step_budget():
     assert len(round1_marks) == 1
     mark_idx = round1_marks[0]
     assert mark_idx == len(round1) - 2
-    assert round1[-1][1]["text"].startswith("Step budget:")
+    assert round1[-1][1]["text"].startswith("\n\nStep budget:")
     assert not round1[-1][2]
     assert [(r, b) for r, b, _m in round1[: mark_idx + 1]] == [(r, b) for r, b, _m in round2[: mark_idx + 1]]
 

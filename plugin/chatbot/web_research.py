@@ -148,7 +148,8 @@ class WebResearchToolCallingAgent(ToolCallingAgent):
             elif last_msg.content is None:
                 last_msg.content = []
 
-            last_msg.content.append({"type": "text", "text": budget_msg})
+            # Many chat templates join text parts with no separator; the blank line keeps the previous text off the step budget header.
+            last_msg.content.append({"type": "text", "text": f"\n\n{budget_msg}"})
         else:
             # Use list-of-dicts format to satisfy smolagents' merge-assertion
             messages.append(ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": budget_msg}]))

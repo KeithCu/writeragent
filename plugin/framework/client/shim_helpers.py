@@ -237,7 +237,9 @@ def annotate_anthropic_cache(
     cacheable block in that message receives an ephemeral marker instead. For an
     OpenRouter Claude tool round ending in a tool message with a snapshot, the
     snapshot is stripped into a trailing user message and the tool result is
-    marked. The live tail itself is never marked.
+    marked. A tail in its own block is never marked; when the step budget has
+    been joined to a tool error, the joined block is marked because a request
+    with no message marker would read nothing from the message cache.
     """
     if not messages:
         return messages
