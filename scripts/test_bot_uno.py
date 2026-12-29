@@ -8,8 +8,7 @@
 Used by ``make test-bot`` after incremental pytest. Collects files changed
 relative to the merge-base with ``origin/master`` (committed, staged, unstaged,
 and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
-``select_uno_files`` (direct UNO test edits, stem-matched UNO tests, and
-UNO tests using changed helpers under ``tests/``),
+``select_uno_files`` (direct UNO test edits and stem-matched UNO tests),
 excluding user-profile and demo-only suites. Defaults to the ``pr`` tier
 (override with ``--tier`` or ``WRITERAGENT_UNO_TIER``), skipping files outside
 that tier before launching LibreOffice and passing ``WRITERAGENT_UNO_TIER`` to

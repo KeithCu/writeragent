@@ -24,9 +24,6 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 - Changed non-Python files (fixtures, prompts, YAML) select the test files whose
   text contains the file's name, unless the name is one many files share
   (``module.yaml``, ``README.md``...).
-- Changed ``conftest.py`` selects only the non-UNO ``test_*.py`` files directly
-  in that conftest's own folder, not subfolders. ``--uno`` selection ignores
-  ``conftest.py`` because ``plugin/testing_runner.py`` does not load it.
 - Non-test production module selection is limited to changed tests and
   name-matched tests; production importers are left to CI's full run.
 - Exits with ``EXIT_FALLBACK_FULL`` (10) when uncommitted changes touch
@@ -275,7 +272,9 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
         paths.update(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "--diff-filter=ACMR", base]))
         # A stacked parent that was squash-merged is not an ancestor of master, so the
         # merge-base diff still lists its files. Drop files whose content already
-        # matches origin/master; they are not this branch's changes.
+        # matches origin/master; they are not this branch's changes. The filter
+        # works until master changes the same file again; merging or rebasing
+        # onto master clears it.
         if paths and _git_stdout(repo_root, ["rev-parse", "--verify", "origin/master"]) is not None:
             paths &= set(_git_z_paths(repo_root, ["diff", "-z", "--name-only", "origin/master"]))
         paths.update(_git_z_paths(repo_root, ["ls-files", "-z", "--others", "--exclude-standard"]))
@@ -428,7 +427,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         return 0
 
     # Check only uncommitted changes for full-suite triggers so a committed
-    # conftest change does not force full runs on later commits.
+    # `pyproject.toml` change does not force full runs on later commits.
     fallback = find_full_fallback_trigger(uncommitted)
     if fallback is not None:
         reason, rel = fallback
