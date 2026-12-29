@@ -2389,6 +2389,59 @@ def test_speak_system_espeak_fails_falls_through_to_spd_say() -> None:
     assert statuses == []
 
 
+def test_speak_system_unwritable_text_file_falls_through_on_linux() -> None:
+    """A temp-file write failure must not skip spd-say or the final line."""
+    calls: list[list[str]] = []
+
+    def _fake_popen(cmd: list[str], *_args: Any, **_kwargs: Any) -> MagicMock:
+        calls.append(list(cmd))
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        proc.returncode = 0
+        return proc
+
+    utt = tts.Utterance(SendCancellation())
+    with patch("sys.platform", "linux"), \
+         patch("plugin.audio.tts_service.shutil.which", side_effect=lambda exe: f"/usr/bin/{exe}" if exe in ("espeak", "spd-say") else None), \
+         patch.object(tts, "_new_speech_temp", side_effect=OSError("No space left on device")), \
+         patch("plugin.audio.tts_service._popen_for_speech", side_effect=_fake_popen):
+        tts._speak_system("Hello", speed=1.0, utt=utt)
+
+    assert [os.path.basename(cmd[0]) for cmd in calls] == ["spd-say"]
+    assert calls[0][-1] == "Hello"
+
+    statuses: list[str] = []
+    utt_espeak_only = tts.Utterance(SendCancellation(), on_status=statuses.append)
+    with patch("sys.platform", "linux"), \
+         patch("plugin.audio.tts_service.shutil.which", side_effect=lambda exe: "/usr/bin/espeak" if exe == "espeak" else None), \
+         patch.object(tts, "_new_speech_temp", side_effect=OSError("No space left on device")), \
+         patch("plugin.audio.tts_service._popen_for_speech") as mock_popen:
+        tts._speak_system("Hello", speed=1.0, utt=utt_espeak_only)
+
+    mock_popen.assert_not_called()
+    assert statuses == ["Couldn't read this aloud: no working speech program. See Settings → Speech."]
+
+
+def test_speak_system_espeak_replaces_unpaired_surrogate() -> None:
+    captured_stdin: list[bytes] = []
+
+    def _fake_popen(_cmd: list[str], *_args: Any, stdin: Any = None, **_kwargs: Any) -> MagicMock:
+        if stdin is not None:
+            captured_stdin.append(stdin.read())
+        proc = MagicMock()
+        proc.wait.return_value = 0
+        proc.returncode = 0
+        return proc
+
+    utt = tts.Utterance(SendCancellation())
+    with patch("sys.platform", "linux"), \
+         patch("plugin.audio.tts_service.shutil.which", side_effect=lambda exe: "/usr/bin/espeak" if exe == "espeak" else None), \
+         patch("plugin.audio.tts_service._popen_for_speech", side_effect=_fake_popen):
+        tts._speak_system("Hello \ud83d there.", speed=1.0, utt=utt)
+
+    assert captured_stdin == [b"Hello ? there."]
+
+
 def _working_espeak_popen(spoken: list[str]) -> Any:
     def _fake(cmd: list[str], *_args: Any, stdin: Any = None, **_kwargs: Any) -> MagicMock:
         del cmd

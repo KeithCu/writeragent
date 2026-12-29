@@ -866,55 +866,64 @@ def _speak_spd_say(text: str, speed: float, utt: Utterance) -> bool:
     return True
 
 
+def _speech_text_file(text: str, cancel: SendCancellation) -> str | None:
+    """Write *text* to a tracked temp file. None after Stop or when the file can't be written."""
+    path: str | None = None
+    try:
+        path = _new_speech_temp(".txt", cancel)
+        if path is not None:
+            with open(path, "w", encoding="utf-8", errors="replace") as handle:
+                handle.write(text)
+        return path
+    except OSError as exc:
+        log.warning("Could not write the speech text file: %s", exc)
+        _release_temp(path)
+        return None
+
+
 def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
     """Speak text using built-in OS speech synthesis utilities."""
     cancel = utt.scope
     temp_txt: str | None = None
-    spoken = False
     try:
         had_utility = False
+        spoken = False
 
         if sys.platform in ("darwin", "win32"):
-            temp_txt = _new_speech_temp(".txt", cancel)
-            if temp_txt is None:
-                return
-            with open(temp_txt, "w", encoding="utf-8") as handle:
-                handle.write(text)
             had_utility = True
-            if sys.platform == "darwin":
-                rate = int(175 * speed)
-                cmd = ["/usr/bin/say", "-r", str(rate), "-f", temp_txt]
-                spoken = _run_system_cmd(cmd, utt)
-            else:
-                rate_int = max(-10, min(10, int((speed - 1.0) * 5)))
-                ps_script = (
-                    "Add-Type -AssemblyName System.Speech; "
-                    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                    f"$synth.Rate = {rate_int}; "
-                    "$txt = [System.IO.File]::ReadAllText($env:WA_SAPI_FILE, [System.Text.Encoding]::UTF8); "
-                    "$synth.Speak($txt)"
-                )
-                cmd = ["powershell", "-NoProfile", "-Command", ps_script]
-                env = {**os.environ, "WA_SAPI_FILE": temp_txt}
-                spoken = _run_system_cmd(cmd, utt, env=env)
+            temp_txt = _speech_text_file(text, cancel)
+            if temp_txt is not None:
+                if sys.platform == "darwin":
+                    rate = int(175 * speed)
+                    cmd = ["/usr/bin/say", "-r", str(rate), "-f", temp_txt]
+                    spoken = _run_system_cmd(cmd, utt)
+                else:
+                    rate_int = max(-10, min(10, int((speed - 1.0) * 5)))
+                    ps_script = (
+                        "Add-Type -AssemblyName System.Speech; "
+                        "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                        f"$synth.Rate = {rate_int}; "
+                        "$txt = [System.IO.File]::ReadAllText($env:WA_SAPI_FILE, [System.Text.Encoding]::UTF8); "
+                        "$synth.Speak($txt)"
+                    )
+                    cmd = ["powershell", "-NoProfile", "-Command", ps_script]
+                    env = {**os.environ, "WA_SAPI_FILE": temp_txt}
+                    spoken = _run_system_cmd(cmd, utt, env=env)
         else:
             # Linux native: try espeak/espeak-ng first, then fall through to spd-say on error.
             espeak_cmd = next((exe for exe in ("espeak", "espeak-ng") if shutil.which(exe)), None)
             if espeak_cmd:
                 had_utility = True
-                temp_txt = _new_speech_temp(".txt", cancel)
-                if temp_txt is None:
-                    return
-                with open(temp_txt, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                speed_wpm = int(160 * speed)
-                # File stdin lets Stop close the child without a blocking pipe write.
-                with open(temp_txt, "rb") as stdin_handle:
-                    spoken = _run_system_cmd(
-                        [espeak_cmd, "-s", str(speed_wpm), "--stdin"],
-                        utt,
-                        stdin=stdin_handle,
-                    )
+                temp_txt = _speech_text_file(text, cancel)
+                if temp_txt is not None:
+                    speed_wpm = int(160 * speed)
+                    # File stdin lets Stop close the child without a blocking pipe write.
+                    with open(temp_txt, "rb") as stdin_handle:
+                        spoken = _run_system_cmd(
+                            [espeak_cmd, "-s", str(speed_wpm), "--stdin"],
+                            utt,
+                            stdin=stdin_handle,
+                        )
             if not spoken and not is_cancelled(cancel) and shutil.which("spd-say"):
                 had_utility = True
                 spoken = _speak_spd_say(text, speed, utt)
@@ -1256,8 +1265,8 @@ def _note_engine_failed(utt: Utterance, provider: str) -> None:
     utt.note_os_fallback(msg)
 
 
-def _tell_no_player(utt: Utterance) -> None:
-    """Remember that no audio player could play a synthesized clip until OS speech works."""
+def _note_no_player(utt: Utterance) -> None:
+    """Remember that no audio player could play a synthesized clip until OS speech is running."""
     utt.note_os_fallback(_("No audio player could play the voice; using OS speech"))
 
 
@@ -1272,7 +1281,7 @@ def _wav_played_or_blocked(wav_path: str | None, utt: Utterance) -> bool:
         _release_temp(wav_path)
     if is_cancelled(cancel) or played:
         return True
-    _tell_no_player(utt)
+    _note_no_player(utt)
     return False
 
 
@@ -1423,7 +1432,7 @@ def _play_ready_queue(
                 played = bool(clip.path and _play_audio_file(clip.path, cancel=cancel, rate=clip.rate))
                 if not played and not is_cancelled(cancel):
                     if clip.path:
-                        _tell_no_player(utt)
+                        _note_no_player(utt)
                     _speak_system(clip.text, speed=speed, utt=utt)
             finally:
                 _release_temp(clip.path)
