@@ -1597,7 +1597,7 @@ def _apply_missing_char_props(
                         portion.setPropertyValue(name, names[name])
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.debug("apply surviving neighbor char props failed: %s", exc)
+        log.exception("apply surviving neighbor char props failed")
 
 
 @final

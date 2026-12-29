@@ -12,7 +12,7 @@ import weakref
 
 from plugin.framework.errors import best_effort
 from plugin.framework.queue_executor import main
-from plugin.framework.stream_batch import DeadlineThread
+from plugin.framework.deadline_thread import DeadlineThread
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
 from plugin.framework.uno_context import get_runtime_uid
 from plugin.scripting.session_manager import calc_workbook_base_session_id

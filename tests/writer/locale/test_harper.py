@@ -2869,3 +2869,31 @@ def test_ready_without_missed_lint_does_not_delay_broadcast(monkeypatch: pytest.
         time.sleep(0.12)
         assert broadcasts == ["PROOFREAD_AGAIN"]
         assert harper_module.runtime.last_none_at is None
+
+
+def test_harper_status_and_progress_strings_are_translated() -> None:
+    status = MagicMock()
+    client = _bare_harper_client()
+    progress: list[str] = []
+    with (
+        patch.object(harper_module, "_", side_effect=lambda s: f"TR:{s}"),
+        patch.object(harper_module, "get_harper_binary", return_value="/bin/harper-ls"),
+        patch.object(harper_module, "HarperLSClient", return_value=client),
+        patch.object(harper_module, "get_grammar_status", return_value=status),
+        patch.object(harper_module, "_schedule_proofread_again"),
+    ):
+        harper_module.runtime.ensure_body("/tmp", "en-US")
+    assert status.ready.call_args.kwargs["result"] == "TR:Harper ready"
+
+    managed = MagicMock()
+    managed.popen = MagicMock(stdout=BytesIO(b""))
+    with (
+        patch.object(harper_module, "_", side_effect=lambda s: f"TR:{s}"),
+        patch.object(harper_module, "ManagedSubprocess", return_value=managed),
+        patch.object(harper_module, "emit_progress", side_effect=lambda _cb, msg: progress.append(msg)),
+        patch.object(harper_module.HarperLSClient, "_send_request", return_value={}),
+        patch.object(harper_module.HarperLSClient, "_write"),
+        patch.object(harper_module.HarperLSClient, "_read_loop"),
+    ):
+        HarperLSClient("/bin/harper-ls", bcp47="en-US")
+    assert progress == ["TR:Starting harper-ls…", "TR:Initializing Harper LSP…"]

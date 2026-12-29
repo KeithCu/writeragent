@@ -21,6 +21,7 @@
 #
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REGISTRY="${HOME}/.config/libreoffice/4/user/registrymodifications.xcu"
 SHOW_ITEM='<item oor:path="/org.openoffice.Office.Common/View/Menu"><prop oor:name="ShowIconsInMenues" oor:op="fuse"><value>true</value></prop></item>'
 SYSTEM_ITEM='<item oor:path="/org.openoffice.Office.Common/View/Menu"><prop oor:name="IsSystemIconsInMenus" oor:op="fuse"><value>false</value></prop></item>'
@@ -30,7 +31,7 @@ info() { echo ":: $*"; }
 
 # ── Check LibreOffice is not running ──────────────────────────────────
 check_lo_not_running() {
-    if pgrep -x soffice.bin >/dev/null 2>&1; then
+    if python3 "$SCRIPT_DIR/lo_kill.py" --running; then
         die "LibreOffice is running. Close it first, then re-run this script."
     fi
 }

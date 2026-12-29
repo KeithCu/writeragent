@@ -593,7 +593,7 @@ def run_mix(
             http = RecordedHttpClient(base_url, writer)
 
             # Initialize workbook clients and warm up the lazy HTTP listener pool + mirror runners
-            # before taking the steady-state /proc baseline (http_server.py:_RequestThreads grows
+            # before taking the steady-state /proc baseline (http_server.py:RequestThreads grows
             # lazily up to peak concurrent requests and retains threads until shutdown).
             clients: dict[str, SheetClient] = {}
             wb_rngs: dict[str, random.Random] = {}
@@ -637,7 +637,7 @@ def run_mix(
             warmup_threads: list[threading.Thread] = [
                 threading.Thread(target=_warmup_wb, args=(wb,), name=f"warmup-{wb}") for wb in wb_ids
             ]
-            # _RequestThreads retains its daemon threads up to server.py:listener_threads.
+            # RequestThreads retains its daemon threads up to server.py:listener_threads.
             # With --rough, abandoned /v1/session/results long-polls stay in cond.wait() until
             # results_poll_sec expires, so warm to that cap to avoid reporting normal pool growth.
             # Stuck connections show up in the open-file count instead.
