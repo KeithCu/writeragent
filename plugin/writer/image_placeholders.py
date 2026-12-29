@@ -25,6 +25,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
+from plugin.doc.compound_undo import add_undo_action
 from plugin.doc.text_helpers import (
     KeepViewSelection,
     TrackedDeletions,
@@ -34,6 +35,7 @@ from plugin.doc.text_helpers import (
     paragraph_cursor,
 )
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
 from .html_import_prep import strip_export_list_labels
@@ -173,6 +175,61 @@ class _KeptFrame(NamedTuple):
     anchor: Any
     transferable: Any
     in_replaced_range: bool = False
+    position: dict[str, int] | None = None
+
+
+def _read_shape_position(obj: Any, kind: FrameKind) -> dict[str, int] | None:
+    """Capture manual axis offsets (``HoriOrientPosition`` / ``VertOrientPosition``) for a drawing shape.
+
+    ``insertTransferable`` of the view's own transferable takes ``SwTransferable::Paste`` ->
+    ``EXCHG_OUT_ACTION_INSERT_PRIVATE`` -> ``PrivatePaste``
+    (``sw/source/uibase/dochdl/swdtflvr.cxx:1499-1501``, ``:1845-1848``), copying the frame format
+    via ``DocumentLayoutManager::CopyLayoutFormat``
+    (``sw/source/core/doc/DocumentLayoutManager.cxx:434-454``) and marking its orientation
+    attributes set in ``lcl_InitSelectFlyOrDrawFormat``
+    (``sw/source/core/frmedt/fecopy.cxx:805-839``). When the source shape was positioned via
+    ``setPosition`` and has not yet run first layout
+    (``SwAnchoredDrawObject::SetPositioningAttr``, ``sw/source/core/layout/anchoreddrawobject.cxx:850``),
+    those orientation-position attributes are still 0 so the paste lands at 0 along any manual
+    (``NONE`` / 0) axis. Recording each manual axis separately preserves one-axis alignment without
+    resetting the aligned axis to ``NONE``.
+    """
+    if kind != "shape":
+        return None
+    pos = obj.getPosition()
+    manual = {
+        prop: coord
+        for prop, orient, coord in (
+            ("HoriOrientPosition", "HoriOrient", pos.X),
+            ("VertOrientPosition", "VertOrient", pos.Y),
+        )
+        if obj.getPropertyValue(orient) == 0
+    }
+    return manual or None
+
+
+def _draw_page_shapes(model: Any) -> list[Any]:
+    """Return non-``FrameShape`` shapes currently on *model*'s draw page."""
+    def _collect() -> list[Any]:
+        page = model.getDrawPage()
+        if page is None:
+            return []
+        return [
+            shape
+            for idx in range(page.getCount())
+            if (shape := page.getByIndex(idx)).getShapeType() != "FrameShape"
+        ]
+
+    return uno_read(_collect, [])
+
+
+def _restore_shape_position(model: Any, before: Sequence[Any], position: dict[str, int]) -> None:
+    """Apply saved manual axis offsets to the draw-page shape added by the paste; no-op if none was added."""
+    for shape in reversed(_draw_page_shapes(model)):
+        if not any(uno_same(shape, old) is True for old in before):
+            for prop, coord in position.items():
+                shape.setPropertyValue(prop, coord)
+            return
 
 
 KeptPlaceholder = _KeptImage | _KeptFrame
@@ -897,7 +954,7 @@ def _frame_transferables(
 
 
 class _UnshownFrames(NamedTuple):
-    """Text frames a selection write's content does not carry, captured before the clear."""
+    """Text frames and drawing shapes a write's content does not carry, captured before the clear."""
 
     text: Any  # XText holding the replaced range
     first: int  # index of the range's first paragraph among text's top-level elements
@@ -906,64 +963,81 @@ class _UnshownFrames(NamedTuple):
     frames: list[tuple[int, _KeptFrame]]  # (slot among covered elements, kept frame whose marker is filled later)
 
 
-def _uncarried_frame_names(
+def _uncarried_frame_targets(
     model: Any,
     kept: Sequence[KeptPlaceholder],
     content: str,
-) -> set[str]:
-    """Return names of real ``TextFrame``s in *model* that *kept* and *content* do not carry.
+) -> tuple[set[str], frozenset[str], bool]:
+    """Return ``(frame_names, carried_ids, has_shapes)`` for uncarried ``TextFrame``s and drawing shapes.
 
     ``SwXFrameEnumeration`` (``sw/source/core/unocore/unocoll.cxx:1081``, called by
     ``getElementNames``) excludes shape text-box frames via ``SwTextBoxHelper::isTextBox``,
     whereas ``SwXFrames::hasByName`` calls ``SwDoc::FindFlyByName``
-    (``sw/source/core/doc/doclay.cxx:1407``) without that check. Reading the real frame names once
-    also skips cursor enumeration when the document has no uncarried frames.
+    (``sw/source/core/doc/doclay.cxx:1407``) without that check. Checking both real frame names
+    and the draw page once skips cursor enumeration when the document has no uncarried frames or
+    drawing shapes.
     """
-    carried = {k.name for k in kept if isinstance(k, _KeptFrame)}
+    carried = {k.name for k in kept if isinstance(k, _KeptFrame) and k.kind == "frame"}
     carried_ids = carried_frame_ids(content)
-    return {
+    frame_names = {
         name
         for name in model.getTextFrames().getElementNames()
         if name and name not in carried and not carries_frame_object(carried_ids, name)
     }
+    return frame_names, carried_ids, bool(_draw_page_shapes(model))
 
 
 def _capture_slot_frames(
     model: Any,
     frame_names: set[str],
     slot_paras: Sequence[tuple[int, Any]],
+    *,
+    carried_ids: frozenset[str],
+    kept: Sequence[KeptPlaceholder],
+    has_shapes: bool,
 ) -> list[tuple[int, _KeptFrame]]:
-    """Capture ``AT_PARAGRAPH`` text frames in *frame_names* anchored on each ``(slot, paragraph)``."""
+    """Capture ``AT_PARAGRAPH`` text frames and drawing shapes anchored on each ``(slot, paragraph)``."""
     # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
     # (CollectFrameAtNode, sw/source/core/unocore/unoobj2.cxx); its no-layout branch does not
     # filter shape text-box frames, so frame_names excludes them here so restore never mistakes
-    # one for a deleted text frame.
-    candidates: list[tuple[int, str, Any]] = []
+    # one for a deleted text frame. SwXTextGraphicObject and SwXTextEmbeddedObject do not
+    # support com.sun.star.drawing.Shape (SwXFrame::getSupportedServiceNames, unoframe.cxx:1124).
+    kept_shapes = [k.original for k in kept if isinstance(k, _KeptFrame) and k.kind == "shape"]
+    candidates: list[tuple[int, str, FrameKind, Any]] = []
     for slot, para in slot_paras:
         for obj in iter_elements(para.createContentEnumeration("com.sun.star.text.TextContent")):
-            if not supports_service(obj, "com.sun.star.text.TextFrame"):
-                continue
-            name = obj.getName()
-            if name not in frame_names:
-                continue
-            candidates.append((slot, name, obj))
+            if frame_names and supports_service(obj, "com.sun.star.text.TextFrame"):
+                name = obj.getName()
+                if name not in frame_names:
+                    continue
+                candidates.append((slot, name, "frame", obj))
+            elif has_shapes and supports_service(obj, "com.sun.star.drawing.Shape"):
+                name = obj.getName()
+                if carries_frame_object(carried_ids, name) or any(
+                    uno_same(obj, orig) is True for orig in kept_shapes
+                ):
+                    continue
+                candidates.append((slot, name, "shape", obj))
     if not candidates:
         return []
-    transferables = _frame_transferables(model, [(obj, name, "frame") for _slot, name, obj in candidates])
+    transferables = _frame_transferables(
+        model, [(obj, name, kind) for _slot, name, kind, obj in candidates]
+    )
     return [
         (
             slot,
             _KeptFrame(
                 "",
                 name,
-                "frame",
+                kind,
                 obj,
                 obj.getPropertyValue("AnchorType"),
                 xfer,
                 in_replaced_range=True,
+                position=_read_shape_position(obj, kind),
             ),
         )
-        for (slot, name, obj), xfer in zip(candidates, transferables)
+        for (slot, name, kind, obj), xfer in zip(candidates, transferables)
         if xfer is not None
     ]
 
@@ -974,19 +1048,19 @@ def _capture_unshown_frames(
     kept: Sequence[KeptPlaceholder],
     content: str,
 ) -> _UnshownFrames | None:
-    """Capture AT_PARAGRAPH text frames in *target_range* that the written content does not carry.
+    """Capture AT_PARAGRAPH text frames and drawing shapes in *target_range* that *content* does not carry.
 
-    Selection reads clone pictures into the scratch document (``range_copy.clone_graphics``) but
-    never text frames, so a selection write's content cannot carry them. Clearing a multi-paragraph
-    selection deletes any ``FLY_AT_PARA`` frame on an interior paragraph, on a first paragraph
-    covered from offset 0, or on a fully covered last paragraph, and moves a partly covered last
-    paragraph's frame onto the first paragraph when the paragraphs join
+    Selection and range reads clone pictures into the scratch document (``range_copy.clone_graphics``)
+    but never text frames or drawing shapes, and even full reads omit plain drawing shapes. Clearing
+    a multi-paragraph range deletes any ``FLY_AT_PARA`` object on an interior paragraph, on a first
+    paragraph covered from offset 0, or on a fully covered last paragraph, and moves a partly
+    covered last paragraph's object onto the first paragraph when the paragraphs join
     (``IsSelectFrameAnchoredAtPara`` in ``sw/source/core/undo/undobj.cxx``). Capturing those
-    frames before the clear lets ``_restore_image_placeholders`` paste back deleted frames and
-    re-anchor drifted ones.
+    frames and shapes before the clear lets ``_restore_image_placeholders`` paste back deleted ones
+    and re-anchor drifted ones.
     """
-    frame_names = _uncarried_frame_names(model, kept, content)
-    if not frame_names:
+    frame_names, carried_ids, has_shapes = _uncarried_frame_targets(model, kept, content)
+    if not frame_names and not has_shapes:
         return None
     text = target_range.getText()
     covered = list(iter_elements(enumerable_range(target_range).createEnumeration()))
@@ -997,7 +1071,14 @@ def _capture_unshown_frames(
         for slot, el in enumerate(covered)
         if supports_service(el, "com.sun.star.text.Paragraph")
     ]
-    frames = _capture_slot_frames(model, frame_names, slot_paras)
+    frames = _capture_slot_frames(
+        model,
+        frame_names,
+        slot_paras,
+        carried_ids=carried_ids,
+        kept=kept,
+        has_shapes=has_shapes,
+    )
     if not frames:
         return None
     elements = list(iter_elements(text.createEnumeration()))
@@ -1053,8 +1134,8 @@ def _capture_recorded_unshown_frames(
     """
     if not swapped.strip():
         return swapped, []
-    frame_names = _uncarried_frame_names(model, kept, content)
-    if not frame_names:
+    frame_names, carried_ids, has_shapes = _uncarried_frame_targets(model, kept, content)
+    if not frame_names and not has_shapes:
         return swapped, []
     text = target_range.getText()
     covered = list(iter_elements(enumerable_range(target_range).createEnumeration()))
@@ -1076,7 +1157,14 @@ def _capture_recorded_unshown_frames(
         if (idx > 0 or at_start) and (idx < last_idx or at_end):
             slot_paras.append((para_slot, el))
         para_slot += 1
-    frames = _capture_slot_frames(model, frame_names, slot_paras)
+    frames = _capture_slot_frames(
+        model,
+        frame_names,
+        slot_paras,
+        carried_ids=carried_ids,
+        kept=kept,
+        has_shapes=has_shapes,
+    )
     if not frames:
         return swapped, []
     from .html_import_styles import block_slot_insert_offsets  # cycle: html_import_styles -> html_export -> image_placeholders
@@ -1319,7 +1407,16 @@ def _capture_frame_wrappers(
     )
 
     kept_frames = [
-        _KeptFrame(marker, name, kind, obj, anchor, xfer, in_replaced_range=in_range)
+        _KeptFrame(
+            marker,
+            name,
+            kind,
+            obj,
+            anchor,
+            xfer,
+            in_replaced_range=in_range,
+            position=_read_shape_position(obj, kind),
+        )
         for (marker, name, kind, obj, anchor, in_range), xfer in zip(pending, transferables)
     ]
     return swapped, kept_frames
@@ -1515,10 +1612,9 @@ _CONTAINER_GETTERS: dict[Literal["image", "frame", "embedded"], Callable[[Any], 
 }
 
 
-def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
+def _exists_in_model(model: Any, original: Any, name: str, kind: KeptKind) -> bool:
     if kind == "shape":
-        shapes = _draw_shapes_by_id(model).get(name, ())
-        return any(real_name == name for real_name, _obj in shapes)
+        return any(uno_same(shape, original) is True for shape in _draw_page_shapes(model))
     return bool(_CONTAINER_GETTERS[kind](model).hasByName(name))
 
 
@@ -1533,7 +1629,7 @@ def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind
     # Existence is tested before getAnchor() because a deleted fly can remain in its container
     # with a null anchor that crashes SwXFrame::getSwAnchor.
     try:
-        if not _exists_in_model(model, name, kind):
+        if not _exists_in_model(model, original, name, kind):
             return True
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -1585,21 +1681,23 @@ def _same_paragraph(range_a: Any, range_b: Any) -> bool:
 
 
 def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
-    """Snap a surviving AT_CHARACTER or AT_PARAGRAPH fly back to its marker after a leftover-paragraph join.
+    """Snap a surviving AT_CHARACTER or AT_PARAGRAPH fly or AT_PARAGRAPH shape back to its marker.
 
-    Skipped while Track Changes is recording because Writer's SetFlyFrameAttr anchor move is
-    untracked, so Reject All would not return the fly to its prior offset (FRAMES-02 therefore
-    remains open while recording). SwXFrame::attach accepts AT_PARAGRAPH and AT_CHARACTER and
-    rejects AS_CHARACTER (sw/source/core/unocore/unoframe.cxx:3111-3116). Restricted to objects
-    that started in the replaced range (which can drift to the last imported paragraph on a
-    multi-paragraph rewrite) or AT_CHARACTER anchors still in *found*'s paragraph, so writing
-    a block elsewhere never steals an object from its original paragraph.
+    Skipped while Track Changes is recording because Writer's anchor move is untracked, so
+    Reject All would not return the object to its prior offset (FRAMES-02 therefore remains
+    open while recording). Text frames and pictures use ``SwXFrame::attach`` (accepts
+    ``AT_PARAGRAPH`` and ``AT_CHARACTER``, rejects ``AS_CHARACTER``;
+    ``sw/source/core/unocore/unoframe.cxx:3111-3116``). Drawing shapes move through
+    ``TextRange`` because ``SwXShape::attach`` re-adds to the DrawPage (``unodraw.cxx:2080``).
+    Restricted to objects that started in the replaced range (which can drift after a
+    leftover-paragraph join) or ``AT_CHARACTER`` anchors still in *found*'s paragraph, so
+    writing a block elsewhere never steals an object from its original paragraph.
     """
     anchor_val = item.anchor.value
     if anchor_val not in ("AT_CHARACTER", "AT_PARAGRAPH") or is_recording_changes(model):
         return
-    # SwXShape::attach re-adds to the DrawPage rather than re-anchoring an existing shape.
-    if isinstance(item, _KeptFrame) and item.kind == "shape":
+    is_shape = isinstance(item, _KeptFrame) and item.kind == "shape"
+    if is_shape and anchor_val != "AT_PARAGRAPH":
         return
     cur_anchor = uno_read(lambda: item.original.getAnchor(), None)
     if cur_anchor is None:
@@ -1616,6 +1714,20 @@ def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
             return
         if uno_read(lambda: found_text.compareRegionStarts(cur_anchor.getStart(), found.getStart()), 0) == 0:
             return
+    if is_shape:
+        # SwXShape::setPropertyValue (FN_TEXT_RANGE, sw/source/core/unocore/unodraw.cxx:1126)
+        # moves the anchor on the existing shape in place (keeping glued connectors and z-order)
+        # without recording its own undo step; LibreOffice's Undo restores the original anchor,
+        # while Redo needs this callback.
+        shape = item.original
+        cursor = found.getText().createTextCursorByRange(found.getStart())
+
+        def _move_shape_anchor() -> None:
+            shape.setPropertyValue("TextRange", cursor.getStart())
+
+        _move_shape_anchor()
+        add_undo_action(model.getUndoManager(), _("Edit shape"), on_redo=_move_shape_anchor)
+        return
     try:
         item.original.attach(found.getStart())
     except Exception as exc:
@@ -1670,7 +1782,9 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
             raise ToolExecutionError(f"Kept {kind} {item.name!r} could not be captured for restore")
         plans.append((item, found, insert))
 
-    needs_controller = any(insert and isinstance(item, _KeptFrame) for item, _found, insert in plans)
+    needs_controller = any(
+        insert and isinstance(item, _KeptFrame) for item, _found, insert in plans
+    )
     controller = uno_read(lambda: model.getCurrentController(), None) if needs_controller else None
     if needs_controller and controller is None:
         raise ToolExecutionError("Document view controller unavailable to restore kept frame")
@@ -1689,13 +1803,13 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
                 continue
             if isinstance(item, _KeptFrame):
                 assert controller is not None
+                before_shapes = _draw_page_shapes(model) if item.position is not None else ()
                 controller.select(found)
-                if is_recording_changes(model):
-                    # Keep the pasted frame's untouched internal text out of Track Changes.
-                    with record_changes(model, False):
-                        controller.insertTransferable(item.transferable)
-                else:
+                # Keep the pasted frame's untouched internal text out of Track Changes.
+                with record_changes(model, False):
                     controller.insertTransferable(item.transferable)
+                    if item.position is not None:
+                        _restore_shape_position(model, before_shapes, item.position)
                 if found.getString() == item.marker:
                     found.setString("")
                 continue
@@ -1731,12 +1845,12 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures and frames are read before anything is deleted.
     When *unshown_frames_range* (the range the write will clear) is given and Track Changes is off,
-    any ``AT_PARAGRAPH`` text frames anchored in it that *content* does not carry are captured
-    before the clear when it spans several paragraphs, and restored or re-anchored afterwards.
-    While Track Changes is recording and *unshown_frames_range* or *target_range* is given,
-    uncarried ``AT_PARAGRAPH`` text frames on paragraphs covered whole by that range get temporary
-    write-side markers so ``_restore_image_placeholders`` pastes a copy when the edit strikes their
-    host paragraph.
+    any ``AT_PARAGRAPH`` text frames and drawing shapes anchored in it that *content* does not carry
+    are captured before the clear when it spans several paragraphs, and restored or re-anchored
+    afterwards. While Track Changes is recording and *unshown_frames_range* or *target_range* is
+    given, uncarried ``AT_PARAGRAPH`` text frames and drawing shapes on paragraphs covered whole by
+    that range get temporary write-side markers so ``_restore_image_placeholders`` pastes a copy
+    when the edit strikes their host paragraph.
 
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see

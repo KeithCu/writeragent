@@ -41,7 +41,6 @@ from plugin.doc.text_helpers import (
     guard_whole_text,
     iter_elements,
     normalize_linebreaks as _normalize,
-    range_covers_whole_text,
 )
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
@@ -1245,11 +1244,9 @@ def _replace_untracked_multi_para(
         if deleted_notes is not None:
             deleted_notes.extend(_note_labels(_note_portions(parsed_paras)))
         guarded, guard = guard_whole_text(text, target_range)
+        clear_range_keeping_para_objects(text, text.createTextCursorByRange(guarded))
         if guard is not None:
-            clear_range_keeping_para_objects(text, text.createTextCursorByRange(guarded))
             drop_guard_paragraph(text, guard)
-        else:
-            text.createTextCursorByRange(target_range).setString("")
         return []
 
     pairing = _pair_paragraphs([p.text for p in parsed_paras], new_text)
@@ -1283,7 +1280,6 @@ def _replace_untracked_multi_para(
     if deleted_notes is not None:
         deleted_notes.extend(_note_labels(gone))
 
-    whole_text = bool(pairing.deletes) and range_covers_whole_text(text, target_range)
     clipped = _ClippedParas(target_range, [p.para for p in parsed_paras])
 
     # 1. Insert new paragraphs first (reverse boundary order) while existing clipped ends are intact.
@@ -1295,10 +1291,7 @@ def _replace_untracked_multi_para(
 
     # 3. Delete removed paragraphs in contiguous runs (reverse order).
     for span in _removed_paragraph_spans(text, clipped, pairing.deletes):
-        if whole_text:
-            clear_range_keeping_para_objects(text, span)
-        else:
-            span.setString("")
+        clear_range_keeping_para_objects(text, span)
     return []
 
 
