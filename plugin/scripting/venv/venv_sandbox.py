@@ -1038,8 +1038,8 @@ def _snapshot_pandas_options(pd_mod: Any) -> dict[str, Any]:
                 continue
             child = getattr(node, name)
             key = f"{prefix}.{name}" if prefix else name
-            # Nested option groups are DictWrapper; leaves are the option values.
-            if type(child).__name__ == "DictWrapper":
+            # Nested option groups share the type of pd.options; leaves are the option values.
+            if isinstance(child, type(pd_mod.options)):
                 walk(child, key)
             else:
                 found[key] = child
@@ -1060,17 +1060,17 @@ def _begin_isolated_library_guard() -> None:
     mpl_params = None
     mpl_mod = sys.modules.get("matplotlib")
     if mpl_mod is not None:
-        mpl_params = mpl_mod.rcParams.copy()
+        mpl_params = {k: list(v) if isinstance(v, list) else v for k, v in mpl_mod.rcParams.copy().items()}
     _ISOLATED_LIBRARY_SNAPSHOT = (pandas_options, mpl_params)
 
 
 def _restore_isolated_library_settings() -> None:
     """Put pandas options and matplotlib rcParams back after an isolated cell.
 
-    A library that was not imported when the cell started is reset to its
-    defaults if the cell imported it. Nothing is imported just to reset.
+    A library that was not imported when the cell started is reset if the cell
+    imported it: pandas options to their defaults, matplotlib rcParams to the
+    settings loaded at import. Nothing is imported just to reset.
     """
-    global _MPL_AGG_SET
     snapshot = _ISOLATED_LIBRARY_SNAPSHOT
     if snapshot is None:
         return
@@ -1080,23 +1080,22 @@ def _restore_isolated_library_settings() -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             if pandas_options is None:
-                pd_mod.reset_option("all")
+                # reset_option("all") imports matplotlib through the plotting.matplotlib callback.
+                pd_mod.reset_option("all" if "matplotlib" in sys.modules else r"^(?!plotting\.matplotlib\.)")
             else:
                 for key, value in pandas_options.items():
-                    if pd_mod.get_option(key) != value:
+                    if pd_mod.get_option(key) is not value:
                         pd_mod.set_option(key, value)
     mpl_mod = sys.modules.get("matplotlib")
     if mpl_mod is not None:
         if mpl_params is None:
-            mpl_mod.rcdefaults()
-            # rcdefaults can drop the Agg backend the worker needs for figures.
-            _MPL_AGG_SET = False
-            _ensure_mpl_agg()
-        else:
-            current = mpl_mod.rcParams
-            for key, value in mpl_params.items():
-                if current[key] != value:
-                    current[key] = value
+            # rcParamsOrig holds the settings matplotlib loaded at import, before MPLBACKEND
+            # selected Agg, so its backend is not restored.
+            mpl_params = {k: v for k, v in mpl_mod.rcParamsOrig.items() if k != "backend"}
+        current = mpl_mod.rcParams
+        for key, value in mpl_params.items():
+            if current[key] is not value:
+                current[key] = value
 
 
 def _clear_isolated_library_guard() -> None:

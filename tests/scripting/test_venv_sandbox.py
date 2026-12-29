@@ -7,7 +7,10 @@
 from __future__ import annotations
 
 import io
+import json
+import os
 import pathlib
+import subprocess
 import sys
 import threading
 from datetime import date, datetime, time, timedelta
@@ -2799,13 +2802,108 @@ def test_isolated_init_pandas_options_survive_the_next_cell(fresh_sandbox_sessio
     assert second["result"] == 5
 
 
-def test_isolated_restore_does_not_import_pandas_or_matplotlib(fresh_sandbox_sessions) -> None:
-    pandas_loaded = "pandas" in sys.modules
-    matplotlib_loaded = "matplotlib" in sys.modules
-    out = sandbox_run("result = 1")
-    assert out["status"] == "ok", out
-    assert out["result"] == 1
-    if not pandas_loaded:
-        assert "pandas" not in sys.modules
-    if not matplotlib_loaded:
-        assert "matplotlib" not in sys.modules
+_FRESH_SANDBOX_PRELUDE = """
+import json
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.script_runner import RUNNER
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
+
+def run(code):
+    reply = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=10))
+    assert not RUNNER.drain()
+    return reply
+"""
+
+
+def _run_fresh_sandbox_script(script: str, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Run isolated cells in a new interpreter so first-import restore is visible."""
+    root = str(pathlib.Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.run(
+        [sys.executable, "-c", _FRESH_SANDBOX_PRELUDE + script],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_isolated_first_pandas_import_without_matplotlib_restores_options() -> None:
+    """The first isolated cell that imports pandas must succeed when matplotlib is missing."""
+    pytest.importorskip("pandas")
+    out = _run_fresh_sandbox_script(
+        """
+import sys
+
+class _BlockMatplotlib:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "matplotlib" or fullname.startswith("matplotlib."):
+            raise ModuleNotFoundError("No module named 'matplotlib'")
+        return None
+
+sys.meta_path.insert(0, _BlockMatplotlib())
+first = run("import pandas as pd\\ndefault = pd.get_option('display.max_rows')\\npd.set_option('display.max_rows', 7)\\nresult = (default, pd.get_option('display.max_rows'))")
+second = run("import pandas as pd\\nresult = pd.get_option('display.max_rows')")
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["first"]["result"][1] == 7
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == out["first"]["result"][0]
+
+
+def test_isolated_first_pyplot_import_keeps_matplotlibrc_and_restores_timezone(tmp_path: pathlib.Path) -> None:
+    """A first pyplot import must keep matplotlibrc and undo a timezone change."""
+    pytest.importorskip("matplotlib")
+    rc_path = tmp_path / "matplotlibrc"
+    rc_path.write_text("font.size: 17\n", encoding="utf-8")
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import matplotlib.pyplot as plt\\norig = plt.rcParams['timezone']\\nplt.rcParams['timezone'] = 'Asia/Tokyo'\\nresult = orig")
+second = run("import matplotlib.pyplot as plt\\nresult = (float(plt.rcParams['font.size']), plt.rcParams['timezone'])")
+print(json.dumps({"first": first, "second": second}))
+""",
+        extra_env={"MATPLOTLIBRC": str(rc_path)},
+    )
+    assert out["first"]["status"] == "ok", out["first"]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"] == [17.0, out["first"]["result"]]
+
+
+def test_isolated_raising_ne_option_does_not_break_later_cells(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("pandas")
+    changed = sandbox_run(
+        "class G:\n"
+        "    def __call__(self, x): return 'x'\n"
+        "    def __ne__(self, o): raise ValueError('ne')\n"
+        "pd.set_option('display.float_format', G())\n"
+        "result = 1"
+    )
+    assert changed["status"] == "ok", changed
+    nxt = sandbox_run("result = 2")
+    assert nxt["status"] == "ok", nxt
+    assert nxt["result"] == 2
+    restored = sandbox_run("result = pd.get_option('display.float_format')")
+    assert restored["status"] == "ok", restored
+    assert restored["result"] is None
+
+
+def test_isolated_inplace_font_sans_serif_does_not_leak(fresh_sandbox_sessions) -> None:
+    pytest.importorskip("matplotlib")
+    loaded = sandbox_run("result = len(plt.rcParams)")
+    assert loaded["status"] == "ok", loaded
+    default = sandbox_run("result = list(plt.rcParams['font.sans-serif'][:2])")
+    assert default["status"] == "ok", default
+    changed = sandbox_run("plt.rcParams['font.sans-serif'].insert(0, 'Leaky')\nresult = 1")
+    assert changed["status"] == "ok", changed
+    nxt = sandbox_run("result = list(plt.rcParams['font.sans-serif'][:2])")
+    assert nxt["status"] == "ok", nxt
+    assert nxt["result"] == default["result"]
+    assert "Leaky" not in nxt["result"]
