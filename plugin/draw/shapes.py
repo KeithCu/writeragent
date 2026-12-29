@@ -112,19 +112,6 @@ class _AnyDocumentShapeTool(ToolDrawShapeBase):
         | (ToolWriterShapeBase.required_core_tools or frozenset())
     )
 
-    def _require_one_of(
-        self,
-        arguments: dict[str, Any],
-        doc_type: str | None,
-        caller: str | None,
-        present: bool,
-        message: str,
-    ) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
-        if not ok:
-            return False, err or "Invalid arguments"
-        return (True, None) if present else (False, message)
-
 
 def _name_taken_error(name: str) -> dict[str, Any]:
     return make_tool_error(
@@ -218,23 +205,19 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
 
     See ``com.sun.star.text.Shape`` — ``AnchorPageNo`` is only valid for ``AT_PAGE``.
     """
-    anchor_no = page_idx + 1
-
-    def _apply() -> None:
+    try:
+        anchor_no = page_idx + 1
         # IDL: com.sun.star.text.HoriOrientation/VertOrientation NONE = 0 (absolute position)
-        for prop, val in (
-            ("AnchorPageNo", anchor_no),
-            ("HoriOrient", 0),
-            ("VertOrient", 0),
-            ("HoriOrientRelation", relation),
-            ("VertOrientRelation", relation),
-        ):
-            shape.setPropertyValue(prop, val)
-
-    if uno_write(_apply):
+        shape.setPropertyValue("AnchorPageNo", anchor_no)
+        shape.setPropertyValue("HoriOrient", 0)
+        shape.setPropertyValue("VertOrient", 0)
+        shape.setPropertyValue("HoriOrientRelation", relation)
+        shape.setPropertyValue("VertOrientRelation", relation)
         log.debug("shape_upsert writer_at_page_finalize: AnchorPageNo=%s draw_page_index=%s HoriOrient=0 VertOrient=0", anchor_no, page_idx)
-    else:
-        log.warning("shape_upsert writer_at_page_finalize: failed")
+    except Exception as ex:
+        if is_disposal(ex):
+            raise
+        log.warning("shape_upsert writer_at_page_finalize: failed %s: %s", type(ex).__name__, ex)
 
 
 def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: Any) -> None:
@@ -2523,11 +2506,12 @@ class GroupShapes(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        return self._require_one_of(
-            arguments, doc_type, caller,
-            "indices" in arguments or "match" in arguments,
-            "Pass indices or match to select shapes to group.",
-        )
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "indices" not in arguments and "match" not in arguments:
+            return False, "Pass indices or match to select shapes to group."
+        return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -3008,11 +2992,12 @@ class DeleteShape(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        return self._require_one_of(
-            arguments, doc_type, caller,
-            "index" in arguments or bool(_wanted_name(arguments)),
-            "Pass index or name to address the shape.",
-        )
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "index" not in arguments and not _wanted_name(arguments):
+            return False, "Pass index or name to address the shape."
+        return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -3445,11 +3430,12 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        return self._require_one_of(
-            arguments, doc_type, caller,
-            "indices" in arguments or "match" in arguments,
-            "Pass indices or match to select shapes to delete.",
-        )
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "indices" not in arguments and "match" not in arguments:
+            return False, "Pass indices or match to select shapes to delete."
+        return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -3512,11 +3498,12 @@ class UngroupShape(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def validate(self, arguments: dict[str, Any], *, doc_type: str | None = None, caller: str | None = None) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        return self._require_one_of(
-            arguments, doc_type, caller,
-            "index" in arguments or bool(_wanted_name(arguments)),
-            "Pass index or name to address the group.",
-        )
+        ok, err = super().validate(arguments, doc_type=doc_type, caller=caller)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "index" not in arguments and not _wanted_name(arguments):
+            return False, "Pass index or name to address the group."
+        return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)

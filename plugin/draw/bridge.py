@@ -1558,14 +1558,17 @@ class DrawBridge:
         best_effort_unless_disposed(partial(pages.remove, page), "move_slide rollback remove failed")
 
     def rename_slide(self, index: int, name: str) -> bool:
-        def _apply() -> bool:
+        try:
             pages = self.get_pages()
             if index < 0 or index >= pages.getCount():
                 return False
             pages.getByIndex(index).Name = name
             return True
-
-        return uno_read(_apply, False)
+        except Exception as exc:
+            if is_disposal(exc):
+                raise
+            log.debug("rename_slide failed: %s", exc)
+        return False
 
     def set_current_page_index(self, index: int) -> bool:
         pages = self.get_pages()

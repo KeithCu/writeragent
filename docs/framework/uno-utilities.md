@@ -69,6 +69,7 @@ Still [`uno_context.py`](../../plugin/framework/uno_context.py), plus the resear
 | `normalize_doc_url` | `uno_context` | Strip + drop a trailing `/` so URL identity compares. |
 | `get_runtime_uid` | `uno_context` | Per-session id (`RuntimeUID` attribute / property); works for untitled docs. |
 | `uno_same` | `uno_context` | UNO object identity: `is` → `==` (`PyUNO_cmp` compares wrapped UNO `Any`s, and the debug thread-guard proxy unwraps `_target` in `__eq__`). PyUNO wrappers, not a thread-proxy requirement. Calc shapes canvas uses it to match the active sheet to `getByIndex` (distinct wrappers). |
+| `uno_index_of` | `uno_context` | Return the index of the first item matching *target* via `uno_same`, or `-1`. |
 | `resolve_document_by_url` | `uno_context` | Walk desktop components; match normalized URL **or** RuntimeUID; return `(model, doc_type)` (registered scratch documents excluded). A failed `nextElement` ends the walk (the enumeration may not advance). A fetched element that then raises is skipped. LibreOffice's desktop enumeration is a finite snapshot (`OComponentAccess::createEnumeration`, `OComponentEnumeration::nextElement`), so the walk needs no limit. |
 | `get_open_documents` | `document_research` | List open OfficeDocuments with name/url/uid/path/type/active/modified (untitled kept; registered scratch documents, including hidden research reads, excluded). |
 | `open_document_for_read` | `document_research` | Hidden+read-only `load_scratch_document` (`_blank`, HTML files forced to `HTML (StarWriter)`, URL dropped with `attachResource("", ())` so every read loads its own copy and File > Open / `document_open` cannot adopt it), or reuse an already-open component (returning an error if already open as `"unknown"`). A load that is not returned (unsupported type, or an exception after load) is closed. |
@@ -255,6 +256,7 @@ Module: [`plugin/framework/errors.py`](../../plugin/framework/errors.py) — UNO
 | `uno_read` | Return `fn()`, or *default* when it raises an ordinary `Exception`; re-raise only real disposal. |
 | `uno_call` | Call a zero-argument UNO method; wrap failures in `UnoObjectError` / `DocumentDisposedError`. |
 | `best_effort` | Return `fn()`, or *default* after a DEBUG log; swallows every `Exception`, disposal included. |
+| `best_effort_unless_disposed` | Run `fn()`, re-raising disposal unchanged and logging any other `Exception` at DEBUG with the traceback. |
 | `reraise_if_disposed` | Re-raise `DisposedException` or `DocumentDisposedError` (existing `DocumentDisposedError` unchanged). |
 
 `dialogs.format_exception_detail` is the **printable nested** formatter; `errors.format_error_payload` is the **JSON tool-error** formatter. Different jobs.
