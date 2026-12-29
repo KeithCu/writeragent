@@ -20,8 +20,19 @@ from plugin.tests.testing_utils import TestingFactory, png_bytes, with_native_do
 from tests.draw.draw_tool_helpers import settle_urp, settled_shapes
 
 
+def _origin_for_code(doc: Any, code: str) -> Any:
+    from plugin.calc.python.formula_locator_cache import locate_formula_origins
+
+    found = locate_formula_origins(doc, code)
+    assert len(found) == 1, found
+    return found[0]
+
+
 def _place_plot(*args: Any, **kwargs: Any) -> None:
     """Insert a plot, then wait until its URP shape proxies are released: see ``settled_shape``."""
+    code = kwargs.pop("code", None)
+    if code is not None and kwargs.get("origin") is None:
+        kwargs["origin"] = _origin_for_code(kwargs["doc"], code)
     _insert_image_result_on_sheet_impl(*args, **kwargs)
     settle_urp()
 
@@ -471,7 +482,8 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
 @with_native_doc("calc")
 def test_image_note_joins_formula_undo_step_uno(ctx, doc):
     """WriterAgent image notes add no undo entry, preserve redo, and go away with the formula's undo."""
-    from plugin.calc.python.image_egress import _clear_image_cell_annotation, _set_image_cell_annotation
+    from plugin.calc.python.formula_locator_cache import FormulaOrigin
+    from plugin.calc.python.image_egress import _remove_image_note, set_image_cell_annotation
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
     sheet = doc.getSheets().getByIndex(0)
@@ -491,7 +503,8 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
             undo_titles = list(um.getAllUndoActionTitles())
             assert len(undo_titles) == 1
 
-            _set_image_cell_annotation(doc, code, "boom")
+            origin = FormulaOrigin(sheet, b3, sheet.getName(), 2, 1)
+            set_image_cell_annotation(doc, origin, "boom")
             assert b3.getAnnotation().getString() == "WriterAgent image: boom"
             assert list(um.getAllUndoActionTitles()) == undo_titles
 
@@ -508,9 +521,10 @@ def test_image_note_joins_formula_undo_step_uno(ctx, doc):
             redo_before = list(um.getAllRedoActionTitles())
             assert len(redo_before) > 0
 
-            _set_image_cell_annotation(doc, code, "again")
+            origin = FormulaOrigin(sheet, b3, sheet.getName(), 2, 1)
+            set_image_cell_annotation(doc, origin, "again")
             assert b3.getAnnotation().getString() == "WriterAgent image: again"
-            _clear_image_cell_annotation(doc, code)
+            _remove_image_note(doc, sheet, b3)
             assert b3.getAnnotation().getString() == ""
             assert list(um.getAllUndoActionTitles()) == undo_before
             assert list(um.getAllRedoActionTitles()) == redo_before
@@ -685,7 +699,10 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
     um = doc.getUndoManager()
-    code = "result = [f1, f2, f3]"
+    # A cached number is reset clean on xlsx import (sc/source/filter/oox/formulabuffer.cxx
+    # applyCellFormulaValues, XML_n), so reload does not run the formula and delete the plots.
+    # An error result stays dirty, recalcs, and that non-image result removes formula plots.
+    code = "result = 1"
     payloads = [
         {"__wa_payload__": "image", "format": "png", "data": png_bytes(20 + i, 10 + i)}
         for i in range(3)

@@ -130,8 +130,7 @@ class PythonDiagnosticsStore:
         """Return the newest entry for exactly *code* (both sides clipped to 240 chars).
 
         Two different cells whose first 240 characters are identical are
-        indistinguishable here (the cell list's locate_formula_cell_in_doc has
-        the same limitation for duplicate code).
+        indistinguishable here, so those cells share an entry.
         """
         needle = (code or "")[:_CODE_SNIPPET_MAX]
         if not needle:
