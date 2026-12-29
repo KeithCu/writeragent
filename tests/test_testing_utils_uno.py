@@ -169,3 +169,29 @@ def test_pooled_calc_wipe_shows_filtered_and_hidden_cells(ctx):
         controller = reused.getCurrentController()
         controller.select(sheet.getCellRangeByName("A1:C3"))
         assert controller.getSelection().getRangeAddress().EndRow == 2
+
+
+@native_test
+def test_pooled_calc_wipe_clears_conditional_format_outside_used_area(ctx):
+    """A rule on an empty cell sits outside the used area and must not survive reuse."""
+    with TestingFactory.native_doc(ctx, doc_type="calc") as doc:
+        sheet = doc.getSheets().getByIndex(0)
+        sheet.getCellByPosition(0, 0).setValue(1)
+        added = execute_calc_tool(
+            doc,
+            ctx,
+            "conditional_formatting_add",
+            {"range": ["Sheet1.Z20"], "operator": "GREATER", "formula1": "0", "style": "Result"},
+        )
+        assert added.get("status") == "ok", added
+
+    with TestingFactory.native_doc(ctx, doc_type="calc") as reused:
+        assert reused is doc
+        sheet = reused.getSheets().getByIndex(0)
+        leftover = [
+            (int(addr.StartColumn), int(addr.StartRow), int(addr.EndColumn), int(addr.EndRow))
+            for fmt in sheet.ConditionalFormats.getConditionalFormats()
+            for addr in fmt.getPropertyValue("Range").getRangeAddresses()
+        ]
+        assert leftover == [], leftover
+        assert sheet.getCellRangeByName("Z20").getPropertyState("ConditionalFormat").value == "DEFAULT_VALUE"

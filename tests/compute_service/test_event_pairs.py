@@ -607,6 +607,18 @@ def test_chain_goes_quiet_before_repeated_session_loss(name: str, monkeypatch: p
     run_orders(scenario, 10, respect_env=False)
 
 
+@pytest.mark.parametrize("name", ["other_crash", "reset_session", "worker_recycle"])
+def test_chain_goes_quiet_before_pool_execute_after_session_loss(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pool.execute on the main session consumes namespace_created, so a chain must go quiet after a loss."""
+
+    def scenario(run: OrderRun) -> None:
+        picks = iter(("edit_code", "poll", name, "pool_execute"))
+        monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: EVENTS_BY_NAME[next(picks)])
+        run_event_chain(run, 4)
+
+    run_orders(scenario, 10, respect_env=False)
+
+
 def test_planted_no_restart_on_lost_namespace_pair() -> None:
     with planted(
         GeometricSessionManager,
