@@ -460,6 +460,10 @@ class CellEditorSave:
         )[0]
         self._refused = None
 
+    def loaded_cell_in_place(self) -> bool:
+        """False when the loaded cell's row, column or sheet is gone and the object now names another cell."""
+        return _cell_in_place(self.cell) and str(self.cell.getSpreadsheet().getName() or "") == self._loaded.sheet_name
+
     def __call__(self, code: str, save_as_plain: bool, data_binding: str | None = None, _action: str = "cell_save") -> dict[str, Any]:
         try:
             return self._save(code, save_as_plain, data_binding)
@@ -597,6 +601,9 @@ def _launch_editor_with_code(ctx: Any, doc: Any, cell: Any, *, initial_code: str
 
     def _refresh_cell_load(load: dict[str, Any]) -> dict[str, Any]:
         # The load was built before the unsaved-changes question; re-read after Save.
+        if not on_save.loaded_cell_in_place():
+            # The cell object now names another cell. Keep the opened text and its snapshot so the first Save refuses.
+            return load
         code, parts, refreshed_code_cell, refreshed_code_ref = load_python_cell_editor(doc, cell)
         on_save.reset_loaded(parsed_parts=parts, code_cell=refreshed_code_cell, code_ref=refreshed_code_ref)
         fields = _cell_editor_load_fields(
