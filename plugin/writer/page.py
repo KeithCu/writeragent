@@ -1090,10 +1090,9 @@ class PageSetStyleProperties(ToolWriterPageBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
         style_name = page_style_name_for_tool(doc, kwargs.get("style"))
-        resolved = _resolve_page_style_target(doc, style_name)
-        if isinstance(resolved, dict):
-            return resolved
-        style = resolved
+        style = _resolve_page_style_target(doc, style_name)
+        if isinstance(style, dict):
+            return style
 
         # Turning a header/footer off deletes its content. Refuse while
         # content remains (same idea as LO's delete-header prompt); clear
