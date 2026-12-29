@@ -644,6 +644,14 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         if _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref):
             return
         log.info("python_editor: web editor failed to start; opening native cell editor")
+        # Closed Calc documents keep answering cell reads with empty values; getURL raises.
+        try:
+            doc.getURL()
+        except Exception as exc:
+            if not is_disposal(exc):
+                raise
+            msgbox(ctx, product_display_name(ctx), _("The document was closed."))
+            return
         # The wait and the error box can last a while, and the sheet stays editable.
         loaded = _load_for_editor()
         if loaded is None:

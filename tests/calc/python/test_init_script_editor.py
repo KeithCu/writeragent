@@ -263,8 +263,12 @@ def test_native_init_script_editor_save_writes_changed_code():
 
 @pytest.mark.parametrize(
     "store",
-    [MagicMock(return_value="This document is read-only."), MagicMock(side_effect=RuntimeError("write failed"))],
-    ids=["returned_error", "exception"],
+    [
+        MagicMock(return_value="This document is read-only."),
+        MagicMock(side_effect=RuntimeError("write failed")),
+        MagicMock(side_effect=DisposedException("gone")),
+    ],
+    ids=["returned_error", "exception", "disposed"],
 )
 def test_native_init_script_editor_failed_save_keeps_dialog_open(store):
     ctx = MagicMock()
@@ -279,4 +283,9 @@ def test_native_init_script_editor_failed_save_keeps_dialog_open(store):
     mock_box.assert_called()
     dlg.endDialog.assert_not_called()
     assert code_edit.getText() == "typed init"
-    assert mock_box.call_args[0][2] != "Could not open the built-in initialization script editor."
+    shown = mock_box.call_args[0][2]
+    assert shown != "Could not open the built-in initialization script editor."
+    assert mock_box.call_args.kwargs["parent_window"] is dlg.getPeer.return_value
+    if store.side_effect is not None and not isinstance(store.side_effect, DisposedException):
+        assert "Could not save the initialization script." in shown
+        assert "write failed" in shown

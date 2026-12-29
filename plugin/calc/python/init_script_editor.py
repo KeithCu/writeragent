@@ -10,7 +10,7 @@ import logging
 from typing import Any
 
 from plugin.chatbot.dialogs import get_control_text, load_writeragent_dialog, msgbox
-from plugin.framework.errors import best_effort, is_disposal
+from plugin.framework.errors import best_effort, is_disposal, resolve_exception_message
 from plugin.framework.i18n import _
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import get_runtime_uid
@@ -21,6 +21,7 @@ from plugin.scripting.document_scripts import (
     get_calc_init_script,
     set_calc_init_script,
 )
+from plugin.scripting.editor_errors import failure_message
 from plugin.scripting.editor_host import launch_monaco_editor, monaco_editor_available
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,11 @@ def show_native_init_script_editor(ctx: Any, *, doc: Any, initial: str) -> None:
     try:
         dlg.getControl("CodeEdit").setText(initial)
 
+        def _save_error(message: str) -> None:
+            # Save runs while execute() is modal. A box on the document frame
+            # can open behind that dialog; the dialog peer keeps it in front.
+            msgbox(ctx, title, message, box_type=3, parent_window=dlg.getPeer())
+
         class _SaveListener(BaseActionListener):
             def on_action_performed(self, rEvent: Any) -> None:
                 # BaseActionListener only logs an ordinary exception, so a failed
@@ -59,13 +65,18 @@ def show_native_init_script_editor(ctx: Any, *, doc: Any, initial: str) -> None:
                     err = set_calc_init_script(doc, code)
                 except Exception as exc:
                     if is_disposal(exc):
-                        msgbox(ctx, title, _("The spreadsheet is no longer open. Reopen it and try again."), box_type=3)
+                        _save_error(_("The spreadsheet is no longer open. Reopen it and try again."))
                         return
                     log.exception("show_native_init_script_editor save failed")
-                    msgbox(ctx, title, str(exc) or _("Could not save the initialization script."), box_type=3)
+                    _save_error(
+                        failure_message(
+                            _("Could not save the initialization script."),
+                            detail=resolve_exception_message(exc),
+                        )
+                    )
                     return
                 if err is not None:
-                    msgbox(ctx, title, err, box_type=3)
+                    _save_error(err)
                     return
                 dlg.endDialog(1)
 
