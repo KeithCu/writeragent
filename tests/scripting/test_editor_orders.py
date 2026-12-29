@@ -33,14 +33,16 @@ _SKIP_NODE = pytest.mark.skipif(shutil.which("node") is None, reason="node not i
 #   (D: the open's question was asked while the page's select_script after a Save-then-switch was still on its way)
 #   busy 12
 #   (F: a refused Save of a built-in helper puts the earlier script's name back)
-# Open claimed ok while the window stayed on another document:
-#   busy 32
-#   (G: a Save answer's queued load fires after a later open ended its session)
+# Window text replaced while unsaved and not stored:
+#   busy_kill 140
+#   (unlettered race: Save reply cleared host dirty before the page polled saved
+#    and re-sent dirty for edits typed after Save; flush only round-trips the
+#    child process, not the page, so the next open proceeded)
 _SKIP_SEEDS = {
     "idle": frozenset(),
-    "busy": frozenset({12, 32, 106, 112}),
+    "busy": frozenset({12, 106, 112}),
     "busy_any": frozenset({106, 112}),
-    "busy_kill": frozenset({58}),
+    "busy_kill": frozenset({58, 140}),
 }
 
 

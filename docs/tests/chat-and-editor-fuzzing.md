@@ -109,6 +109,7 @@ Many failures were false alarms: the check was too strict, or the pretend person
 These take a lot of bad luck, so they were left alone:
 
 - Text typed in the split second in which LibreOffice opens another script is lost.
+- Edits typed after Save can be replaced without asking when LibreOffice opens another script before the page polls that Save's reply (`dirty` is already cleared on the host, and `flush` only round-trips the child process).
 - Save right after Delete, while LibreOffice is busy, brings the script back, and the window shows another one.
 - Close, while a save and the next opening are both waiting, can leave a window that no longer belongs to LibreOffice.
 - When a cell is saved twice while LibreOffice is busy and only the second save fails, the window says there are no unsaved edits until the next one.
