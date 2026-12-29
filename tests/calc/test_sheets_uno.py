@@ -8,13 +8,22 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from pathlib import Path
+import os
+import tempfile
+
 import uno
 from com.sun.star.awt import Rectangle
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.framework.uno_context import create_property_value
+from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    calc_formula_grammar_access,
+    execute_calc_tool as _execute_calc_tool,
+    with_native_doc,
+)
 
 
 @native_test
@@ -679,3 +688,143 @@ def test_sheet_copy_preserves_overlapping_conditional_formats_uno(ctx, doc):
         copied_formulas = [str(cf.getByIndex(0).getPropertyValue("Formula1")) for cf in copied_cfs]
         expected = [f.replace("Costs.", f"{name}.") for f in src_formulas]
         assert copied_formulas == expected, (name, copied_formulas, expected)
+
+
+def _add_overlapping_formula_cf(doc, sheet, row: int, api_formula: str) -> str:
+    """Create a rule on A<row+1>:A<row+3> and overlap it so sheet_copy takes ScConditionEntryObj."""
+    rng_addr = sheet.getCellRangeByPosition(0, row, 0, row + 2)
+    cf = rng_addr.getPropertyValue("ConditionalFormat")
+    cf.addNew(
+        (
+            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+            create_property_value("Formula1", api_formula),
+            create_property_value("StyleName", "Accent"),
+            create_property_value(
+                "SourcePosition",
+                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=row),
+            ),
+        )
+    )
+    rng_addr.setPropertyValue("ConditionalFormat", cf)
+    overlap = doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+    overlap.addRangeAddress(sheet.getCellRangeByPosition(1, row, 1, row + 1).getRangeAddress(), False)
+    overlap.addRangeAddress(sheet.getCellRangeByPosition(0, row + 1, 0, row + 2).getRangeAddress(), False)
+    sheet.ConditionalFormats.createByRange(overlap)
+    return f"A{row + 1}:A{row + 3}"
+
+
+def _cf_formulas_by_row(sheet) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for cf in sheet.ConditionalFormats.getConditionalFormats():
+        if int(cf.getCount()) == 0:
+            continue
+        addr = cf.Range.getRangeAddresses()[0]
+        if int(addr.StartColumn) == 0:
+            out[int(addr.StartRow)] = str(cf.getByIndex(0).getPropertyValue("Formula1"))
+    return out
+
+
+@native_test
+def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx):
+    """Overlapping conditional formats preserve document syntax across Calc A1, Excel A1, and R1C1."""
+    grammar_raw = calc_formula_grammar_access(ctx, False).getPropertyValue("Grammar")
+    grammar_before = 0 if grammar_raw is None else int(grammar_raw)
+    desktop = get_desktop(ctx)
+    fd, ext_path = tempfile.mkstemp(suffix=".ods")
+    os.close(fd)
+    ext_uri = Path(ext_path).as_uri()
+    ext_doc = desktop.loadComponentFromURL("private:factory/scalc", "_blank", 0, (create_property_value("Hidden", True),))
+    try:
+        ext_doc.getSheets().getByIndex(0).getCellRangeByName("A1").setValue(7)
+        ext_doc.storeToURL(ext_uri, ())
+        TestingFactory.close_doc(ext_doc)
+        ext_doc = None
+
+        def _set_grammar(code: int) -> None:
+            upd = calc_formula_grammar_access(ctx, True)
+            upd.setPropertyValue("Grammar", code)
+            upd.commitChanges()
+
+        def _new_book():
+            d = desktop.loadComponentFromURL("private:factory/scalc", "_blank", 0, (create_property_value("Hidden", True),))
+            shs = d.getSheets()
+            shs.getByIndex(0).setName("Sales")
+            shs.insertNewByName("Costs", 1)
+            shs.insertNewByName("Third", 2)
+            return d, shs, shs.getByName("Costs")
+
+        # Calc A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; $Costs.A1+Sales.A1>1 & LocalN+Costs.A1>1 at src idx.
+        _set_grammar(0)
+        doc, sheets, costs = _new_book()
+        try:
+            costs.NamedRanges.addNewByName(
+                "LocalN", "$Costs.$A$1", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0), 0
+            )
+            _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
+            _add_overlapping_formula_cf(doc, costs, 10, api_formula="$Costs.A1+Sales.A1>1")
+            _add_overlapping_formula_cf(doc, costs, 20, api_formula="LocalN+Costs.A1>1")
+
+            for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
+                res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
+                assert res.get("status") == "ok", res
+                assert "Could not adjust" not in res.get("message", ""), res
+                got = _cf_formulas_by_row(sheets.getByName(name))
+                assert got[0] == f"SUM(Sales.A1:B2)+{name}.A1>1", (name, got[0])
+
+            res_self = _execute_calc_tool(
+                doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopySelf", "position": int(costs.getRangeAddress().Sheet)}
+            )
+            assert res_self.get("status") == "ok", res_self
+            assert "Could not adjust" not in res_self.get("message", ""), res_self
+            got_self = _cf_formulas_by_row(sheets.getByName("CopySelf"))
+            assert got_self[0] == "SUM(Sales.A1:B2)+CopySelf.A1>1", got_self[0]
+            assert got_self[10] == "$Costs.A1+Sales.A1>1", got_self[10]
+            assert got_self[20] == "LocalN+CopySelf.A1>1", got_self[20]
+        finally:
+            TestingFactory.close_doc(doc)
+
+        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; external-file rule must not rewrite Costs!A1.
+        _set_grammar(1)
+        doc, sheets, costs = _new_book()
+        try:
+            _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
+            ext_rng = _add_overlapping_formula_cf(
+                doc, costs, 10, api_formula=f"'{ext_uri}'#$Sheet1.A1+Costs.A1>0"
+            )
+            for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
+                res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
+                assert res.get("status") == "ok", res
+                assert ext_rng in res.get("message", ""), (name, res)
+                got = _cf_formulas_by_row(sheets.getByName(name))
+                assert got[0] == f"SUM(Sales!A1:B2)+{name}!A1>1", (name, got[0])
+                assert "Costs!A1" not in got[10], (name, got[10])
+        finally:
+            TestingFactory.close_doc(doc)
+
+        # Excel R1C1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; R1C1 position 0 and Sales:Costs span named.
+        _set_grammar(2)
+        doc, sheets, costs = _new_book()
+        try:
+            r0 = _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
+            r_span = _add_overlapping_formula_cf(doc, costs, 10, api_formula="SUM(Sales.A11:Costs.A11)>1")
+            res_end = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyEnd"})
+            assert res_end.get("status") == "ok", res_end
+            assert r_span in res_end.get("message", ""), res_end
+            assert r0 not in res_end.get("message", ""), res_end
+            got_end = _cf_formulas_by_row(sheets.getByName("CopyEnd"))
+            assert got_end[0] == "SUM(Sales!RC:R[1]C[1])+CopyEnd!RC>1", got_end[0]
+
+            res_zero = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyZero", "position": 0})
+            assert res_zero.get("status") == "ok", res_zero
+            assert r0 in res_zero.get("message", ""), res_zero
+            assert r_span in res_zero.get("message", ""), res_zero
+        finally:
+            TestingFactory.close_doc(doc)
+    finally:
+        if ext_doc is not None:
+            TestingFactory.close_doc(ext_doc)
+        restore = calc_formula_grammar_access(ctx, True)
+        restore.setPropertyValue("Grammar", grammar_before)
+        restore.commitChanges()
+        if os.path.exists(ext_path):
+            os.unlink(ext_path)

@@ -605,22 +605,6 @@ def test_sheet_copy_names_unfixed_and_unchecked_references_separately():
     assert "Could not check formula thresholds in: color scale conditional format on Copy.D1:D2" in res["message"]
 
 
-class SingleReference(SimpleNamespace):
-    pass
-
-
-class ComplexReference(SimpleNamespace):
-    pass
-
-
-def _single_ref(sheet: int, flags: int = 64) -> SingleReference:
-    return SingleReference(Sheet=sheet, RelativeSheet=0, Column=0, Row=0, Flags=flags)
-
-
-def _token(opcode: int, data) -> SimpleNamespace:
-    return SimpleNamespace(OpCode=opcode, Data=data)
-
-
 def test_make_formula_parser_leaves_convention_unset_for_native_grammar():
     from plugin.calc.sheets import _make_formula_parser
 
@@ -634,45 +618,3 @@ def test_make_formula_parser_leaves_convention_unset_for_native_grammar():
     native_parser = _make_formula_parser(doc, english=False)
     assert native_parser.FormulaConvention == -1
     assert native_parser.CompileEnglish is False
-
-
-def test_retarget_native_formula_str_preserves_excel_refs():
-    from plugin.calc.sheets import _retarget_native_formula_str
-
-    sheets_by_idx = {0: "CopyZero", 1: "Sales", 2: "Costs", 3: "Third", 4: "CopyEnd"}
-
-    def _make_parse_map():
-        return {
-            # Sales(1) + relative Costs(2) on src
-            "src_mixed": (_token(0, _single_ref(1)), _token(0, _single_ref(2))),
-            # Third(3) + CopyEnd(4) on CopyEnd
-            "dst_end": (_token(0, _single_ref(3)), _token(0, _single_ref(4))),
-            # #REF! string + CopyZero(0) on CopyZero
-            "dst_zero": (_token(14, "#ref!!#ref!"), _token(0, _single_ref(0))),
-            # Third(3) + absolute Costs(2) on CopyEnd
-            "dst_abs_self": (_token(0, _single_ref(3)), _token(0, _single_ref(2))),
-            # Cross-sheet only
-            "src_cross": (_token(0, _single_ref(1)),),
-            "dst_cross_end": (_token(0, _single_ref(3)),),
-            # 3-D range spanning Sales(1) and Costs(2)
-            "src_3d": (_token(0, ComplexReference(Reference1=_single_ref(1), Reference2=_single_ref(2))),),
-            "dst_3d_end": (_token(0, ComplexReference(Reference1=_single_ref(3), Reference2=_single_ref(4))),),
-        }
-
-    def _tok_str(tok):
-        d = tok.Data
-        if isinstance(d, ComplexReference):
-            return f"{sheets_by_idx[d.Reference1.Sheet]}!A1:{sheets_by_idx[d.Reference2.Sheet]}!A1"
-        return f"{sheets_by_idx[d.Sheet]}!A1"
-
-    parser = SimpleNamespace(
-        parseFormula=lambda formula, _pos: _make_parse_map()[formula],
-        printFormula=lambda toks, _pos: ",".join(_tok_str(t) for t in toks),
-    )
-
-    with patch("plugin.calc.sheets.uno.createUnoStruct", side_effect=lambda _name, **kw: SimpleNamespace(**kw)):
-        assert _retarget_native_formula_str(parser, "src_mixed", "dst_end", None, None, 2, 4) == "Sales!A1,CopyEnd!A1"
-        assert _retarget_native_formula_str(parser, "src_mixed", "dst_zero", None, None, 2, 0) == "Sales!A1,CopyZero!A1"
-        assert _retarget_native_formula_str(parser, "src_mixed", "dst_abs_self", None, None, 2, 4) == "Sales!A1,Costs!A1"
-        assert _retarget_native_formula_str(parser, "src_cross", "dst_cross_end", None, None, 2, 4) == "Sales!A1"
-        assert _retarget_native_formula_str(parser, "src_3d", "dst_3d_end", None, None, 2, 4) == "Sales!A1:Costs!A1"

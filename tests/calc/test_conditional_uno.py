@@ -17,7 +17,12 @@ import zipfile
 from plugin.doc.compound_undo import undo_titles
 from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, execute_calc_tool as _execute_calc_tool, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    calc_formula_grammar_access,
+    execute_calc_tool as _execute_calc_tool,
+    with_native_doc,
+)
 from tests.writer.doc_builders import reloaded_as
 from com.sun.star.awt import FontWeight
 from tests.calc.test_cells_uno import _write_theme_color_xlsx
@@ -823,13 +828,6 @@ def _cell_styles(sheet, col: int, row: int) -> list[str]:
     return [str(cf.getByIndex(i).getStyleName()) for i in range(cf.getCount())]
 
 
-def _calc_formula_grammar_access(ctx, update: bool):
-    provider = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
-    node = create_property_value("nodepath", "/org.openoffice.Office.Calc/Formula/Syntax")
-    service = "com.sun.star.configuration.ConfigurationUpdateAccess" if update else "com.sun.star.configuration.ConfigurationAccess"
-    return provider.createInstanceWithArguments(service, (node,))
-
-
 def _load_special_fods(ctx):
     fd, path = tempfile.mkstemp(suffix=".fods")
     os.write(fd, _SPECIAL_FODS.encode("utf-8"))
@@ -1070,11 +1068,11 @@ def test_conditional_formatting_keep_special_undo_neighbors_uno(ctx, doc):
         sheets = loaded.getSheets()
         sheets.insertNewByName("S", sheets.getCount())
         sheets.getByName("S").getCellRangeByName("F1").setValue(4)
-        grammar_access = _calc_formula_grammar_access(ctx, False)
+        grammar_access = calc_formula_grammar_access(ctx, False)
         grammar_raw = grammar_access.getPropertyValue("Grammar")
         # Unset Grammar is nillable and means Calc A1 (0).
         grammar_before = 0 if grammar_raw is None else int(grammar_raw)
-        grammar_update = _calc_formula_grammar_access(ctx, True)
+        grammar_update = calc_formula_grammar_access(ctx, True)
         grammar_update.setPropertyValue("Grammar", 1)
         grammar_update.commitChanges()
         excel_add = _execute_calc_tool(
@@ -1088,7 +1086,7 @@ def test_conditional_formatting_keep_special_undo_neighbors_uno(ctx, doc):
         assert "S.$F$1" in excel_xml or "$S.$F$1" in excel_xml, excel_xml
         assert "formula-is" in excel_xml
 
-        restore = _calc_formula_grammar_access(ctx, True)
+        restore = calc_formula_grammar_access(ctx, True)
         restore.setPropertyValue("Grammar", grammar_before)
         restore.commitChanges()
         grammar_before = None
@@ -1105,7 +1103,7 @@ def test_conditional_formatting_keep_special_undo_neighbors_uno(ctx, doc):
         assert 'max-length="80"' in _saved_fods(loaded)
     finally:
         if grammar_before is not None:
-            restore = _calc_formula_grammar_access(ctx, True)
+            restore = calc_formula_grammar_access(ctx, True)
             restore.setPropertyValue("Grammar", grammar_before)
             restore.commitChanges()
         TestingFactory.close_doc(loaded)

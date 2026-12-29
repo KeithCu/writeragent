@@ -1730,6 +1730,16 @@ def execute_calc_tool(doc, ctx, name, args):
     return TestingFactory.execute_tool(doc, ctx, name, args, doc_type="calc")
 
 
+def calc_formula_grammar_access(ctx, update: bool):
+    """Configuration access to ``/org.openoffice.Office.Calc/Formula/Syntax``."""
+    from plugin.framework.uno_context import create_property_value
+
+    provider = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
+    node = create_property_value("nodepath", "/org.openoffice.Office.Calc/Formula/Syntax")
+    service = "com.sun.star.configuration.ConfigurationUpdateAccess" if update else "com.sun.star.configuration.ConfigurationAccess"
+    return provider.createInstanceWithArguments(service, (node,))
+
+
 def native_writer_tool_context(doc, ctx):
     """Native Writer ToolContext via ``TestingFactory.create_context``.
 
