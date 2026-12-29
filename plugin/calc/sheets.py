@@ -40,10 +40,14 @@ from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
 from plugin.calc.calc_utils import (
+    REF_SHEET_3D,
+    REF_SHEET_DELETED,
+    REF_SHEET_RELATIVE,
     has_explicit_self_ref,
     retarget_copied_tokens,
     restore_copied_formulas,
     restore_copied_named_ranges,
+    source_ref_sheet,
 )
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
@@ -389,10 +393,124 @@ def _retarget_formula_str(
     return str(parser.printFormula(fixed if fixed is not None else toks, dst_pos)), True
 
 
+def _has_ambiguous_self_ref(tokens: Any, src_idx: int) -> bool:
+    """True when *tokens* has a non-relative self-reference outside a multi-sheet span."""
+    for tok in tokens:
+        data = tok.Data
+        if data is None:
+            continue
+        tname = type(data).__name__
+        if tname.endswith("SingleReference"):
+            if not (int(data.Flags) & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) and int(data.Sheet) == src_idx:
+                return True
+        elif tname.endswith("ComplexReference"):
+            s1 = source_ref_sheet(data.Reference1, src_idx)
+            s2 = source_ref_sheet(data.Reference2, src_idx)
+            if s1 is not None and s2 is not None and s1 != s2:
+                continue
+            for ref in (data.Reference1, data.Reference2):
+                if not (int(ref.Flags) & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) and int(ref.Sheet) == src_idx:
+                    return True
+    return False
+
+
+def _mark_moved_self_rel(sref: Any, dref: Any, src_idx: int, dst_idx: int) -> bool:
+    """Mark an Excel-parsed self-reference relative when *dref* moved to *dst_idx*."""
+    if (int(sref.Flags) & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) or int(sref.Sheet) != src_idx:
+        return False
+    if (int(dref.Flags) & (REF_SHEET_RELATIVE | REF_SHEET_DELETED)) or int(dref.Sheet) != dst_idx:
+        return False
+    sref.Flags = int(sref.Flags) | REF_SHEET_RELATIVE
+    sref.Sheet = 0
+    sref.RelativeSheet = 0
+    return True
+
+
+def _retarget_native_formula_str(
+    parser: Any,
+    src_formula: str,
+    dst_formula: str,
+    src_pos: Any,
+    dst_pos: Any,
+    src_idx: int,
+    dst_idx: int,
+    *,
+    keeps_rel_sheet: bool,
+) -> str | None:
+    """Retarget *src_formula* in the document's native grammar for a copied conditional format.
+
+    Returns ``None`` when *src_formula* does not round-trip through the native parser or when
+    a deleted sheet changed the token count in Excel syntax while *src_formula* holds a
+    non-relative self-reference outside a multi-sheet span. Starting from *src_formula* avoids
+    keeping ``#REF!`` tokens from *dst_formula* (which Excel A1 and R1C1 may tokenize as raw
+    strings or with a different token count on R1C1 ranges and Excel A1 multi-sheet spans).
+    In Excel syntax, moved self-references are marked relative before calling
+    ``retarget_copied_tokens``; at the source's own index, absolute and relative self-references
+    are indistinguishable in Excel syntax and both look like the copy.
+    """
+    src_toks = parser.parseFormula(src_formula, src_pos)
+    if str(parser.printFormula(src_toks, src_pos)) != src_formula:
+        return None
+    dst_toks = parser.parseFormula(dst_formula, dst_pos)
+    counts_match = len(src_toks) == len(dst_toks)
+    if not keeps_rel_sheet and not counts_match and _has_ambiguous_self_ref(src_toks, src_idx):
+        return None
+
+    # Rebuild only modified reference tokens so whitespace and inline-array tokens pass through intact.
+    src_for_retarget: Any = src_toks
+    if not keeps_rel_sheet and counts_match:
+        marked: list[Any] = []
+        changed = False
+        for st, dt in zip(src_toks, dst_toks):
+            sdata, ddata = st.Data, dt.Data
+            if sdata is not None and ddata is not None:
+                tname = type(sdata).__name__
+                if tname == type(ddata).__name__:
+                    if tname.endswith("SingleReference"):
+                        if _mark_moved_self_rel(sdata, ddata, src_idx, dst_idx):
+                            st = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=st.OpCode, Data=sdata)
+                            changed = True
+                    elif tname.endswith("ComplexReference"):
+                        r1, r2 = sdata.Reference1, sdata.Reference2
+                        m1 = _mark_moved_self_rel(r1, ddata.Reference1, src_idx, dst_idx)
+                        m2 = _mark_moved_self_rel(r2, ddata.Reference2, src_idx, dst_idx)
+                        if m1 or m2:
+                            sdata.Reference1 = r1
+                            sdata.Reference2 = r2
+                            st = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=st.OpCode, Data=sdata)
+                            changed = True
+            marked.append(st)
+        if changed:
+            src_for_retarget = tuple(marked)
+
+    fixed = retarget_copied_tokens(src_for_retarget, src_for_retarget, src_idx, dst_idx)
+    out = list(fixed if fixed is not None else src_for_retarget)
+    # CopyTab leaves a NameToken's sheet and index stale; re-resolve source-local names by text on dst_pos.
+    for idx, st in enumerate(out):
+        if st.Data is not None and type(st.Data).__name__.endswith("NameToken") and int(st.Data.Sheet) == src_idx:
+            own = parser.parseFormula(str(parser.printFormula((st,), src_pos)), dst_pos)
+            if len(own) == 1 and type(own[0].Data).__name__.endswith("NameToken") and int(own[0].Data.Sheet) == dst_idx:
+                out[idx] = own[0]
+    return str(parser.printFormula(tuple(out), dst_pos))
+
+
 def _make_formula_parser(doc: Any, *, english: bool) -> Any:
-    """Create a CONV_OOO FormulaParser using English API grammar (*english=True*) or native UI grammar."""
+    """Create a FormulaParser for English API grammar (*english=True*) or the document's native grammar.
+
+    ``ScConditionEntryObj`` compiles and returns formulas in ``GetDocument().GetGrammar()``
+    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``). Setting ``FormulaConvention``
+    explicitly to the document's own convention makes ``ScCompiler::GetSetupTabNames``
+    (``sc/source/core/tool/compiler.cxx:486``) quote sheet names with apostrophes properly
+    in Calc A1, Excel A1, and Excel R1C1.
+    """
     parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
-    parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+    if english:
+        parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+    else:
+        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Flags=REF_SHEET_3D)
+        tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
+        text = str(parser.printFormula((tok,), uno.createUnoStruct("com.sun.star.table.CellAddress")))
+        parser.FormulaConvention = 0 if text.endswith(".$A$1") else 1 if text.endswith("!$A$1") else 2
     parser.CompileEnglish = english
     return parser
 
@@ -401,6 +519,24 @@ def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
     """True when any rectangle in *addrs_a* intersects any rectangle in *addrs_b*."""
     rects_b = [CellRect.from_address(b) for b in addrs_b]
     return any(CellRect.from_address(a).overlaps(b) for a in addrs_a for b in rects_b)
+
+
+def _entry_types(cf: Any) -> list[int]:
+    return [int(cf.getByIndex(i).getType()) for i in range(int(cf.getCount()))]
+
+
+def _condition_key(cf: Any, parser: Any, src_idx: int) -> list[Any] | None:
+    """Position-independent content of *cf*, or None when an entry is not a plain condition."""
+    col, row = min((int(a.StartColumn), int(a.StartRow)) for a in cf.Range.getRangeAddresses())
+    at = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=src_idx, Column=col, Row=row)
+    key: list[Any] = []
+    for i in range(int(cf.getCount())):
+        entry = cf.getByIndex(i)
+        if int(entry.getType()) != _CF_TYPE_CONDITION:
+            return None
+        formulas = [parser.parseFormula(str(entry.getPropertyValue(p)), at) for p in ("Formula1", "Formula2")]
+        key.append((entry.getPropertyValue("StyleName"), entry.getPropertyValue("Operator"), formulas))
+    return key
 
 
 def _restore_copied_conditional_formats(
@@ -424,10 +560,30 @@ def _restore_copied_conditional_formats(
     dst_cfs = dst_sheet.ConditionalFormats.getConditionalFormats()
     dst_rngs = [cf.Range for cf in dst_cfs]
     dst_addrs_list = [rng.getRangeAddresses() for rng in dst_rngs]
-    unfixed: list[str] = []
+    # LibreOffice merges equal formats during copy (ScTable::CopyConditionalFormat,
+    # sc/source/core/data/table2.cxx:693-717), so the copy's list can be shorter; pairing
+    # the wrong formats writes one rule's formula onto another or raises on mismatched entries.
+    kept: list[Any] = []
+    kept_keys: list[Any] = []
+    for cf in src_cfs:
+        if len(kept) == len(dst_cfs):
+            break
+        a = cf.Range.getRangeAddresses()[0]
+        holds = [
+            any(d.StartColumn <= a.StartColumn <= d.EndColumn and d.StartRow <= a.StartRow <= d.EndRow for d in addrs)
+            for addrs in dst_addrs_list[: len(kept) + 1]
+        ]
+        key = _condition_key(cf, native_parser, src_idx) if len(src_cfs) > len(dst_cfs) else None
+        if key is not None and any(h and key == k for h, k in zip(holds, kept_keys)):
+            continue
+        if holds[-1] and _entry_types(cf) == _entry_types(dst_cfs[len(kept)]):
+            kept.append(cf)
+            kept_keys.append(key)
+    keeps_rel_sheet = int(native_parser.FormulaConvention) == 0
+    unfixed: list[str] = [f"conditional format on {rng.getRangeAddressesAsString()}" for rng in dst_rngs[len(kept) :]]
     unchecked: list[str] = []
 
-    for cf_idx, (src_cf, dst_cf) in enumerate(zip(src_cfs, dst_cfs)):
+    for cf_idx, (src_cf, dst_cf) in enumerate(zip(kept, dst_cfs)):
         # Hold dst_rng before any write: ConditionalFormat setter deletes the old rule and
         # inserts one with a new key (cellsuno.cxx:2231-2248), invalidating dst_cf.Range.
         dst_rng = dst_rngs[cf_idx]
@@ -511,16 +667,23 @@ def _restore_copied_conditional_formats(
         dpos = uno.createUnoStruct(
             "com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(first_addr.StartColumn), Row=int(first_addr.StartRow)
         )
+        cf_unfixed = False
         for i in range(count):
             se, de = src_cf.getByIndex(i), dst_cf.getByIndex(i)
             if int(se.getType()) != _CF_TYPE_CONDITION:
                 continue
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
-                if sf != df:
-                    new_f, ch = _retarget_formula_str(native_parser, sf, spos, dpos, src_idx, dst_idx)
-                    if ch and new_f != df:
-                        de.setPropertyValue(prop, new_f)
+                if sf and sf != df:
+                    native_f = _retarget_native_formula_str(
+                        native_parser, sf, df, spos, dpos, src_idx, dst_idx, keeps_rel_sheet=keeps_rel_sheet
+                    )
+                    if native_f is None:
+                        cf_unfixed = True
+                    elif native_f != df:
+                        de.setPropertyValue(prop, native_f)
+        if cf_unfixed:
+            unfixed.append(f"conditional format on {rng_label}")
     return unfixed, unchecked
 
 
