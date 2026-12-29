@@ -117,18 +117,22 @@ def _array_block_origin(sheet: Any, col: int, row: int) -> tuple[int, int] | Non
 
 
 def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> Iterator[tuple[Any, int, int]]:
-    """The matching formula origins on *sheet* as (cell, row, column), one per queryContentCells range or more.
+    """The matching formula origins on *sheet* as (cell, row, column), each origin once per sheet.
 
     Duplicate ``=PY("same")`` cells are indistinguishable (XAddIn has no calling cell), so a caller that
     needs a unique origin stops at the second one: first-match would spill into the wrong formula.
     Formulas are read a block of rows at a time, so in a filled-down column that stop comes early.
-    Matrix/array formulas are one origin (top-left).
+    Matrix/array formulas are one origin (top-left), including when queryContentCells splits the
+    block into several ranges.
     """
     formula_cells = sheet.queryContentCells(CELL_FLAG_FORMULA)
+    # first/found span the sheet: queryContentCells splits columns whose formula rows differ
+    # (ScCellRangesBase::queryContentCells, sc/source/ui/unoobj/cellsuno.cxx:3463-3465;
+    # ScMarkData::FillRangeListWithMarks, sc/source/core/data/markdata.cxx:397-411).
+    first: tuple[int, int] | None = None
+    found: set[tuple[int, int]] = set()
     for i in range(formula_cells.getCount()):
         addr = formula_cells.getByIndex(i).getRangeAddress()
-        first: tuple[int, int] | None = None
-        found: set[tuple[int, int]] = set()
         for start in range(addr.StartRow, addr.EndRow + 1, _LOCATE_ROWS):
             rows = sheet.getCellRangeByPosition(addr.StartColumn, start, addr.EndColumn, min(start + _LOCATE_ROWS - 1, addr.EndRow))
             for r, c, formula_str in iter_range_formula_texts(sheet, rows):
@@ -142,8 +146,8 @@ def iter_matching_formula_origins(sheet: Any, code_str: str, doc: Any) -> Iterat
                     if origin not in found:
                         found.add(origin)
                         yield sheet.getCellByPosition(origin[1], origin[0]), *origin
-        if first is not None and not found:
-            yield sheet.getCellByPosition(first[1], first[0]), *first
+    if first is not None and not found:
+        yield sheet.getCellByPosition(first[1], first[0]), *first
 
 
 def locate_formula_origins(doc: Any, code_str: str, limit: int | None = None) -> list[FormulaOrigin]:
