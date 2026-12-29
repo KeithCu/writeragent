@@ -18,7 +18,7 @@ from plugin.writer.specialized.tables import (
     TableMergeCells,
     TableSplitCell,
 )
-from plugin.writer.table_grid import _column_band_cells, _table_parent, nesting_for, not_nested
+from plugin.writer.table_grid import _table_parent, band_cell_names, nesting_for, not_nested
 from tests.harness.vcl_main import run_on_vcl_main
 from tests.writer.doc_builders import insert_named_table, load_word_docx, word_field, word_run
 
@@ -30,7 +30,7 @@ def test_column_band_cells_matches_libreoffice_delete_uno(ctx, doc):
     t_name = TableInsert().execute(tool_ctx, rows=2, columns=3, data=[["a1", "b1", "c1"], ["a2", "b2", "c2"]])["table_name"]
     TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="A1:B1")
     table = doc.getTextTables().getByName(t_name)
-    predicted_texts = {normalize_linebreaks(table.getCellByName(n).getString()) for n in _column_band_cells(table, 0)}
+    predicted_texts = {normalize_linebreaks(table.getCellByName(n).getString()) for n in band_cell_names(table, "column", 0)}
     assert predicted_texts == {"a1\nb1", "a2", "b2"}
 
     before_texts = {normalize_linebreaks(table.getCellByName(n).getString()) for n in table.getCellNames()}

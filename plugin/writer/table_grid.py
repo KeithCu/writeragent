@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 from com.sun.star.util import NotNumericException
 
-from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
+from plugin.doc.compound_undo import UndoLock, add_undo_action, unlocked_undo_manager
 from plugin.doc.text_helpers import FAILED, iter_elements
 from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.framework.errors import uno_read
@@ -219,27 +219,20 @@ def _column_band(grid: list[list[_Box]], idx: int) -> list[tuple[int, int]]:
     return sorted(picked)
 
 
-def _column_band_cells(table: Any, idx: int) -> list[str]:
-    """Cell names in column *idx*."""
-    grid = column_grid(table)
-    return [
-        name
-        for row, col in _column_band(grid, idx)
-        if (name := grid[row][col][0]) is not None
-    ]
-
-
 def band_cell_names(table: Any, axis: str, idx: int) -> list[str]:
     """Cell names in row or column *idx* of *table*."""
     if axis == "column":
-        return _column_band_cells(table, idx)
-    positions = {
-        name: pos
+        grid = column_grid(table)
+        return [
+            name
+            for row, col in _column_band(grid, idx)
+            if (name := grid[row][col][0]) is not None
+        ]
+    in_row = sorted(
+        (pos[0], name)
         for name in writer_named_cells(table)
-        if (pos := writer_cell_position(name)) is not None
-    }
-    in_row = [(pos[0], name) for name, pos in positions.items() if pos[1] == idx]
-    in_row.sort()
+        if (pos := writer_cell_position(name)) is not None and pos[1] == idx
+    )
     return [name for _col, name in in_row]
 
 
@@ -396,8 +389,7 @@ class TableFormulaRefresh:
         if is_recording_changes(self._doc) or not has_refreshable_table_formula(self._doc):
             return
         self._has_formula = True
-        um = uno_read(lambda: self._doc.getUndoManager(), None)
-        if um is not None and not is_undo_locked(um):
+        if (um := unlocked_undo_manager(self._doc)) is not None:
             self._um = um
             add_undo_action(
                 um,
@@ -458,41 +450,7 @@ def parse_cell_number(doc: Any, uno_ctx: Any, fmt_key: int, text: str) -> float 
     return value
 
 
-def _apply_cell_state(
-    doc: Any,
-    table_name: str,
-    cell_name: str,
-    *,
-    cell_type: str,
-    fmt_key: int,
-    value: float,
-    formula: str,
-    text: str,
-    cell: Any = None,
-) -> None:
-    """Apply a cell's type, content, and (for VALUE/FORMULA) NumberFormat.
-
-    Pass *cell* for the forward write so a live cell proxy is updated directly; omit it on
-    Undo/Redo to look the cell up by table and cell name. Setting ``NumberFormat`` after the
-    value or formula avoids ``SwTableBoxFormat::BoxAttributeChanged``
-    (``sw/source/core/table/swtable.cxx``, tdf#131025) dropping a built-in format when the
-    cell still holds non-numeric text.
-    """
-    if cell is None:
-        cell = _cell_by_name(doc, table_name, cell_name)
-        if cell is None:
-            return
-    with record_changes(doc, False):
-        if cell_type == "FORMULA":
-            cell.setFormula(formula)
-        elif cell_type == "VALUE":
-            cell.setValue(value)
-        else:
-            cell.setString(text)
-        if cell_type in ("FORMULA", "VALUE") and fmt_key >= 0:
-            cell.setPropertyValue("NumberFormat", fmt_key)
-
-
+@dataclass
 class CellValueBackup:
     """Keep a VALUE cell's NumberFormat when numeric, and restore VALUE/FORMULA state on Undo/Redo.
 
@@ -521,39 +479,11 @@ class CellValueBackup:
     _formula: str
     before_text: str
     _exact_restore: bool
-    _applied: bool
-    _undo_recorded: bool
-    _new_type: str
-    _new_value: float
-    _new_text: str
-
-    def __init__(
-        self,
-        doc: Any,
-        table_name: str,
-        cell_name: str,
-        *,
-        cell_type: str,
-        fmt_key: int,
-        value: float,
-        formula: str,
-        before_text: str,
-        exact_restore: bool,
-    ) -> None:
-        self._doc = doc
-        self._table_name = table_name
-        self._cell_name = cell_name
-        self.cell_type = cell_type
-        self.fmt_key = fmt_key
-        self._value = value
-        self._formula = formula
-        self.before_text = before_text
-        self._exact_restore = exact_restore
-        self._applied = False
-        self._undo_recorded = False
-        self._new_type = "TEXT"
-        self._new_value = 0.0
-        self._new_text = before_text
+    _applied: bool = False
+    _undo_recorded: bool = False
+    _new_type: str = "TEXT"
+    _new_value: float = 0.0
+    _new_text: str = ""
 
     @classmethod
     def capture(
@@ -581,23 +511,52 @@ class CellValueBackup:
             cell_name,
             cell_type=cell_type,
             fmt_key=fmt_key,
-            value=value,
-            formula=formula,
+            _value=value,
+            _formula=formula,
             before_text=before_text,
-            exact_restore=exact_restore,
+            _exact_restore=exact_restore,
         )
 
     def text_changed(self, cell: Any) -> bool:
         """True when *cell*'s visible text now differs from the snapshot."""
         return str(cell.getString()) != self.before_text
 
+    def _apply(
+        self,
+        cell_type: str,
+        value: float,
+        text: str,
+        formula: str = "",
+        cell: Any = None,
+    ) -> None:
+        """Apply a cell's type, content, and (for VALUE/FORMULA) NumberFormat.
+
+        Pass *cell* for the forward write so a live cell proxy is updated directly; omit it on
+        Undo/Redo to look the cell up by table and cell name. Setting ``NumberFormat`` after the
+        value or formula avoids ``SwTableBoxFormat::BoxAttributeChanged``
+        (``sw/source/core/table/swtable.cxx``, tdf#131025) dropping a built-in format when the
+        cell still holds non-numeric text.
+        """
+        if cell is None:
+            cell = _cell_by_name(self._doc, self._table_name, self._cell_name)
+            if cell is None:
+                return
+        with record_changes(self._doc, False):
+            if cell_type == "FORMULA":
+                cell.setFormula(formula)
+            elif cell_type == "VALUE":
+                cell.setValue(value)
+            else:
+                cell.setString(text)
+            if cell_type in ("FORMULA", "VALUE") and self.fmt_key >= 0:
+                cell.setPropertyValue("NumberFormat", self.fmt_key)
+
     def record_undo(self) -> None:
         """Register an undo-only restore action before the cell write mutates the cell."""
         if self._undo_recorded:
             return
         self._undo_recorded = True
-        um = uno_read(lambda: self._doc.getUndoManager(), None)
-        if um is not None and not is_undo_locked(um):
+        if (um := unlocked_undo_manager(self._doc)) is not None:
             add_undo_action(
                 um,
                 _("WriterAgent: Restore table cell"),
@@ -605,30 +564,11 @@ class CellValueBackup:
             )
 
     def _restore(self) -> None:
-        if not self._applied:
-            return
-        _apply_cell_state(
-            self._doc,
-            self._table_name,
-            self._cell_name,
-            cell_type=self.cell_type,
-            fmt_key=self.fmt_key,
-            value=self._value,
-            formula=self._formula,
-            text=self.before_text,
-        )
+        if self._applied:
+            self._apply(self.cell_type, self._value, self.before_text, self._formula)
 
     def _reapply(self) -> None:
-        _apply_cell_state(
-            self._doc,
-            self._table_name,
-            self._cell_name,
-            cell_type=self._new_type,
-            fmt_key=self.fmt_key,
-            value=self._new_value,
-            formula="",
-            text=self._new_text,
-        )
+        self._apply(self._new_type, self._new_value, self._new_text)
 
     def write(self, uno_ctx: Any, cell: Any, text: str) -> bool:
         """Write *text* as a formatted value when exact and safe, else as plain text.
@@ -650,31 +590,14 @@ class CellValueBackup:
             if self.cell_type == "VALUE"
             else None
         )
-        if parsed is not None:
-            self._new_type = "VALUE"
-            self._new_value = parsed
-            self._new_text = text
-            kept = True
-        else:
-            self._new_type = "TEXT"
-            self._new_value = 0.0
-            self._new_text = text
-            kept = False
+        kept = parsed is not None
+        self._new_type = "VALUE" if kept else "TEXT"
+        self._new_value = 0.0 if parsed is None else parsed
+        self._new_text = text
         with UndoLock(self._doc):
-            _apply_cell_state(
-                self._doc,
-                self._table_name,
-                self._cell_name,
-                cell_type=self._new_type,
-                fmt_key=self.fmt_key,
-                value=self._new_value,
-                formula="",
-                text=self._new_text,
-                cell=cell,
-            )
+            self._apply(self._new_type, self._new_value, self._new_text, cell=cell)
         self._applied = True
-        um = uno_read(lambda: self._doc.getUndoManager(), None)
-        if um is not None and not is_undo_locked(um):
+        if (um := unlocked_undo_manager(self._doc)) is not None:
             add_undo_action(
                 um,
                 _("WriterAgent: Restore table cell"),
@@ -1128,15 +1051,11 @@ def restore_table_formulas(
     ``sw/source/core/table/swtable.cxx``), so the tool refreshes afterwards to warn
     about zeroed Word totals when ``FieldAutoUpdate`` is on.
     """
-    tables = text_tables(doc)
     with record_changes(doc, False):
         flush_writer_layout(doc)
         for table_name, cell_name, formula in native_originals:
-            table = uno_read(lambda: tables.getByName(table_name), FAILED)
-            if table is FAILED:
-                continue
-            cell = uno_read(lambda: table.getCellByName(cell_name), FAILED)
-            if cell is FAILED:
+            cell = _cell_by_name(doc, table_name, cell_name)
+            if cell is None:
                 continue
             if uno_read(lambda: cell.getType().value, None) == "FORMULA" and str(cell.getFormula()) != formula:
                 cell.setFormula(formula)
@@ -1217,14 +1136,12 @@ def prepare_formulas_for_band_delete(
         has_referring=found,
         native_rewrote=bool(native_rewrites),
     )
-    if found:
-        um = uno_read(lambda: doc.getUndoManager(), None)
-        if um is not None and not is_undo_locked(um):
-            add_undo_action(
-                um,
-                _("WriterAgent: Update table formulas"),
-                on_undo=partial(restore_table_formulas, doc, native_originals, state),
-            )
+    if found and (um := unlocked_undo_manager(doc)) is not None:
+        add_undo_action(
+            um,
+            _("WriterAgent: Update table formulas"),
+            on_undo=partial(restore_table_formulas, doc, native_originals, state),
+        )
     _write_native_formulas(doc, native_rewrites)
     for field, new_text in word_rewrites:
         field.Content = new_text
@@ -1244,10 +1161,7 @@ def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | 
         return
     state.deleted = True
     _recalculate_after_band_change(doc)
-    if not state.has_referring:
-        return
-    um = uno_read(lambda: doc.getUndoManager(), None)
-    if um is not None and not is_undo_locked(um):
+    if state.has_referring and (um := unlocked_undo_manager(doc)) is not None:
         add_undo_action(
             um,
             _("WriterAgent: Update table formulas"),
@@ -1255,13 +1169,22 @@ def finish_formulas_after_band_delete(doc: Any, state: BandDeleteFormulaState | 
         )
 
 
+def _word_field_location(field: Any) -> tuple[str, str]:
+    loc = _word_field_host(field)
+    return (loc[0], loc[1]) if loc is not None else ("", "")
+
+
+def _deleted_cell_warning(cell_name: str, table_name: str, formula: str, axis_word: str) -> str:
+    return _(
+        "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
+    ) % (cell_name, table_name, formula, axis_word)
+
+
 def _word_total_zero_warning(field: Any, old_display: str) -> str | None:
     """Warning when a Word ``TableFormula`` field changed from non-zero to ``0``."""
     if str(field.getPresentation(False)).strip() != "0" or old_display.strip() == "0":
         return None
-    loc = _word_field_host(field)
-    cell_name = loc[1] if loc is not None else ""
-    table_name = loc[0] if loc is not None else ""
+    table_name, cell_name = _word_field_location(field)
     return _(
         "The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
     ) % (cell_name, table_name, old_display, str(field.Content))
@@ -1271,27 +1194,16 @@ def warnings_after_band_delete(state: BandDeleteFormulaState | None, axis: str) 
     """Warnings for totals that lost their only cell, or Word totals that became 0."""
     if state is None:
         return []
-    warnings: list[str] = []
     axis_word = "row" if axis == "row" else "column"
-    for cell, table_name in state.native_broken:
-        warnings.append(
-            _(
-                "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
-            )
-            % (str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
-        )
+    warnings = [
+        _deleted_cell_warning(str(cell.CellName), table_name, str(cell.getFormula()), axis_word)
+        for cell, table_name in state.native_broken
+    ]
     for field, old_display in state.word_broken:
         # A Word SUM whose only cell was deleted shows 0; zero_guard reports that below.
         if _word_total_zero_warning(field, old_display) is None:
-            loc = _word_field_host(field)
-            cell_name = loc[1] if loc is not None else ""
-            table_name = loc[0] if loc is not None else ""
-            warnings.append(
-                _(
-                    "The total in cell %s of table '%s' is now an error because a cell its formula '%s' used was deleted with that %s."
-                )
-                % (cell_name, table_name, str(field.Content), axis_word)
-            )
+            table_name, cell_name = _word_field_location(field)
+            warnings.append(_deleted_cell_warning(cell_name, table_name, str(field.Content), axis_word))
     warnings.extend(state.zero_guard.warnings(refresh=False))
     return warnings
 
