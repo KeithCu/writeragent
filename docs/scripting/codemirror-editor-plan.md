@@ -13,9 +13,9 @@
   - Run Script: `plugin/scripting/python_runner.py` (Monaco), or the native `python_runner_ui.py` (`PythonScriptDialog.xdl`; `scripting.native_run_script_modeless`).
   - Init script: `plugin/calc/python/init_script_editor.py` `open_init_script_editor`.
   - LaTeX: `plugin/writer/math/latex_dialog.py`.
-- **Load and save.** `_load_cell_editor_code` / `_parse_cell_python_formula` strip `=PY("…")` to source, and follow `=PY($A$1;…)` refs through `formula_locator_cache.resolve_code_ref_cell`. Save goes through `apply_cell_save`, which calls one of:
-  - `_apply_formula_save`: `setFormula` wraps `=PY("…")` and keeps the data args, via `formula_edit.py`.
-  - `_apply_plain_text_save`: "Save without =PY()", which is `setString(code)`.
+- **Load and save.** `_load_cell_editor_code` strips `=PY("…")` to source, and follows `=PY($A$1;…)` refs through `formula_locator_cache.resolve_code_ref_cell`. Save goes through `apply_cell_save`, which does one of:
+  - `cell.setFormula(build_editor_formula_save(...))` wraps `=PY("…")` and keeps the data args, via `formula_edit.py`.
+  - "Save without =PY()" is `cell.setString(code)`.
   - `_apply_followed_ref_save`: writes the referenced text cell.
 
   One save is one undo step. Monaco and CM6 only produce *text*, so all of this is backend-independent and stays as-is. The web editor and the built-in dialog save through `CellEditorSave`, which keeps current formula ranges when Data was left alone, refuses the first Save when the loaded cell was moved, deleted, or changed, and reports a closed document. A confirmed overwrite keeps that cell's current ranges when the cell is still in place, or when only the sheet name changed. Follow-mode Save names the code cell that was written. After **Save without =PY()**, a later formula Save keeps the original prefix and empty arguments. The built-in dialog reloads the cell after answering Save on the unsaved prompt, and updates the cell address label after a successful Save.

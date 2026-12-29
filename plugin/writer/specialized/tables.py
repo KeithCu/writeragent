@@ -27,7 +27,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.draw import tables as draw_tables
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
-from plugin.framework.errors import ToolExecutionError, append_warnings, format_error_payload, is_disposal, make_tool_error, uno_read
+from plugin.framework.errors import ToolExecutionError, append_warnings, format_error_payload, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import resolve_uno_context
@@ -194,15 +194,6 @@ def _draw_ok(entry: dict[str, Any], name: str, **extra: Any) -> dict[str, Any]:
         "index": entry.get("index"),
         **extra,
     }
-
-
-def _draw_result_or_error(result: dict[str, Any], default_message: str) -> dict[str, Any]:
-    if result.get("status") != "ok":
-        return make_tool_error(
-            str(result.get("message") or default_message),
-            code=str(result.get("code") or "TOOL_EXECUTION_ERROR"),
-        )
-    return result
 
 
 def _resolve_cell_name(raw: str, names: list[str]) -> str | None:
@@ -470,18 +461,14 @@ class TableGetCells(ToolWriterTableBase):
                 else:
                     payload["matrix"] = draw_tables.get_draw_cells(entry)
                 return payload
-            table = _require_table(ctx.doc, name)
-            rows, cols = table_dims(table)
-            all_cell_names = writer_named_cells(table)
-            resolved = ""
             if cell_raw:
-                match = _resolve_cell_name(cell_raw, all_cell_names)
-                if match is None:
-                    return self._tool_error(_unknown_cell_message(cell_raw, name, all_cell_names))
-                resolved = match
+                table, (resolved,) = _resolve_writer_cells(ctx.doc, name, [cell_raw])
                 cell_names = [resolved]
             else:
-                cell_names = all_cell_names
+                table = _require_table(ctx.doc, name)
+                resolved = ""
+                cell_names = writer_named_cells(table)
+            rows, cols = table_dims(table)
 
             deletions = TrackedDeletions(ctx.doc)
             cells: dict[str, str] = {}
@@ -771,13 +758,7 @@ class TableSetCell(ToolWriterTableBase):
                     old_text=old,
                     new_text=new,
                 )
-            table = _require_table(ctx.doc, name)
-            names = writer_named_cells(table)
-            cell_name = _resolve_cell_name(cell_raw, names)
-            if cell_name is None:
-                return self._tool_error(
-                    _unknown_cell_message(cell_raw, name, names)
-                )
+            table, (cell_name,) = _resolve_writer_cells(ctx.doc, name, [cell_raw])
             cell = table.getCellByName(cell_name)
             nested = cell_hosted_table_names(cell)
             deletions = TrackedDeletions(ctx.doc)
@@ -1414,11 +1395,7 @@ class TableInsert(ToolWriterTableBase):
             host_cell_name = ""
             cursor: Any = None
             if parent:
-                parent_table = get_table(doc, parent)
-                names = writer_named_cells(parent_table)
-                host_cell_name = _resolve_cell_name(cell_raw, names) or ""
-                if not host_cell_name:
-                    raise ValueError(_unknown_cell_message(cell_raw, parent, names))
+                parent_table, (host_cell_name,) = _resolve_writer_cells(doc, parent, [cell_raw])
                 host = parent_table.getCellByName(host_cell_name)
                 if (lock := edit_lock(doc, host, cells=(host_cell_name,), table=parent_table)) is not None:
                     return lock.error()
@@ -1505,10 +1482,9 @@ class TableDelete(ToolWriterTableBase):
         name = str(kwargs.get("name") or "").strip()
         try:
             if is_draw(ctx.doc):
-                result = draw_tables.delete_draw_table(
+                return draw_tables.delete_draw_table(
                     ctx.doc, name=name, page=kwargs.get("page"), index=kwargs.get("index")
                 )
-                return _draw_result_or_error(result, "Delete failed")
             table = _require_table(ctx.doc, name)
             nesting = nesting_for(ctx.doc, table, name)
             uno_ctx = resolve_uno_context(ctx)
