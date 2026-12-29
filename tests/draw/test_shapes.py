@@ -1836,10 +1836,15 @@ def test_shape_connect_prepare_keeps_arrowhead_params():
     assert not prep.ignored
 
 
+_NO_NODE_DIST = {"EdgeNode1HorzDist": 0, "EdgeNode1VertDist": 0, "EdgeNode2HorzDist": 0, "EdgeNode2VertDist": 0}
+
+
 @pytest.mark.parametrize(
     ("extra", "expected"),
     [
-        ({"start_side": "bottom", "end_side": "top"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 0}),
+        ({"start_side": "bottom", "end_side": "top"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 0, **_NO_NODE_DIST}),
+        ({"start_side": "right", "end_side": "left"}, {"StartGluePointIndex": 1, "EndGluePointIndex": 3, **_NO_NODE_DIST}),
+        ({"start_side": "bottom", "end_side": "bottom"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 2}),
         ({"start_side": "right"}, {"StartGluePointIndex": 1}),
         ({"end_side": "left"}, {"EndGluePointIndex": 3}),
         ({"LineStyle": "DASH"}, {"LineStyle": "DASH", "LineDash": 200}),

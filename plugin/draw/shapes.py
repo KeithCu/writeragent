@@ -2327,6 +2327,13 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
             side = kwargs.get(side_param)
             if side is not None:
                 shape.setPropertyValue(glue_prop, _GLUE_SIDES[side])
+        start_side, end_side = kwargs.get("start_side"), kwargs.get("end_side")
+        if start_side is not None and end_side is not None and abs(_GLUE_SIDES[start_side] - _GLUE_SIDES[end_side]) == 2:
+            # SdrEdgeObj::ImpCalcEdgeTrack (svx/source/svdraw/svdoedge.cxx) grows each box by its
+            # node distance (5 mm in Draw). Across a narrow gap the grown boxes overlap and the
+            # connector loops around a box. Same-side routes keep the distance to clear the boxes.
+            for prop in ("EdgeNode1HorzDist", "EdgeNode1VertDist", "EdgeNode2HorzDist", "EdgeNode2VertDist"):
+                shape.setPropertyValue(prop, 0)
 
         failed_props = _apply_shape_properties(shape, kwargs)
         line_style = kwargs.get("LineStyle")
