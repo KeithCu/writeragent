@@ -1,5 +1,6 @@
 """safe_json_loads fallback stages log a name, never the payload."""
 
+import json
 from unittest.mock import MagicMock
 
 from plugin.framework.json_utils import safe_json_loads, safe_python_literal_eval
@@ -70,6 +71,31 @@ def test_safe_json_loads_keeps_json_escapes_that_look_like_latex() -> None:
     assert safe_json_loads('{"x": "see\\ni.e. more"}') == {"x": "see\ni.e. more"}
     assert safe_json_loads('{"x": "the\\nu.s. flag"}') == {"x": "the\nu.s. flag"}
     assert safe_json_loads('{"x": "line' + "\n" + 'e.g. more"}') == {"x": "line\ne.g. more"}
+
+
+def test_safe_json_loads_keeps_line_breaks_before_one_letter_words() -> None:
+    """A newline or tab plus a letter or short word is ordinary text, not LaTeX.
+
+    ``\\ni``, ``\\nu``, and ``\\ne`` in valid JSON are a line break and the
+    next token. The same clash appears when the newline is already in the
+    payload, which the control-character pass must also leave alone.
+    """
+    code = "total = 0\ni = 0\nwhile i < 5:\n    total += i\n    i += 1\nresult = total"
+    assert safe_json_loads(json.dumps({"code": code})) == {"code": code}
+    svd = "import numpy as np\ndata = np.eye(3)\nu, s, vt = np.linalg.svd(data)"
+    assert safe_json_loads(json.dumps({"code": svd})) == {"code": svd}
+    verse = "Sempre caro mi fu quest'ermo colle,\ne questa siepe"
+    assert safe_json_loads(json.dumps({"text": verse})) == {"text": verse}
+    assert safe_json_loads('{"code": "total = 0\ni = 0"}') == {"code": "total = 0\ni = 0"}
+    tabbed = "cols\nan\top"
+    assert safe_json_loads(json.dumps({"text": tabbed})) == {"text": tabbed}
+
+
+def test_safe_json_loads_repairs_ambiguous_latex_when_string_looks_like_math() -> None:
+    """Short clash commands still become LaTeX when the string shows math."""
+    assert safe_json_loads(r'{"a": "$a \ne b$"}') == {"a": "$a \\ne b$"}
+    assert safe_json_loads(r'{"a": "x \to y"}') == {"a": "x \\to y"}
+    assert safe_json_loads(r'{"a": "\nu = 3 \times 10^4"}') == {"a": "\\nu = 3 \\times 10^4"}
 
 
 def test_safe_json_loads_repairs_bfnrt_latex_clash_commands() -> None:

@@ -155,8 +155,97 @@ _LATEX_CLASH_WORDS = [
 # `\alpha_1` and `\times2`. json.loads (or literal_eval for `\a`) then
 # keeps the control character and drops the backslash.
 # A letter lookahead still rejects `\alphax`.
+# After the JSON-escape letter, a lone letter or a short ordinary word is
+# also a line of prose or code (`\ni`, `\ne`, `\nu`, `\to`, `\tan`, `\top`).
+# Those stay JSON escapes unless the same string looks like math.
 _escape_map = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
 _LATEX_CLASH_RE = re.compile(r"(?<!\\)\\(" + "|".join(_LATEX_CLASH_WORDS) + r")(?![A-Za-z])")
+_ORDINARY_CLASH_RESTS = frozenset({"an", "op"})
+_MATH_BEFORE_CLASH = frozenset(" {}+-*/=<>^")
+_JSON_ESCAPE_LETTERS = frozenset("ntrbf")
+_AMBIGUOUS_CLASH_WORDS = frozenset(
+    word
+    for word in _LATEX_CLASH_WORDS
+    if word[0] in _escape_map and ((len(word) == 2 and word[1].isalpha()) or word[1:] in _ORDINARY_CLASH_RESTS)
+)
+
+
+def _enclosing_json_string(text: str, index: int) -> str:
+    """Return the JSON string that contains *index*, or *text* when none does."""
+    # crosshair: off
+    in_string = False
+    start = 0
+    i = 0
+    length = len(text)
+    while i < length:
+        char = text[i]
+        if not in_string:
+            if char == '"':
+                in_string = True
+                start = i + 1
+            i += 1
+            continue
+        if char == "\\":
+            i += 2
+            continue
+        if char == '"':
+            if start <= index < i:
+                return text[start:i]
+            in_string = False
+        i += 1
+    if in_string and start <= index:
+        return text[start:]
+    return text
+
+
+def _json_string_shows_math(chunk: str) -> bool:
+    """True when *chunk* has a math delimiter or an unambiguous LaTeX command."""
+    # crosshair: off
+    if "$" in chunk or "\\(" in chunk or "\\[" in chunk:
+        return True
+    i = 0
+    length = len(chunk)
+    while i < length:
+        if chunk[i] != "\\":
+            i += 1
+            continue
+        if i + 1 < length and chunk[i + 1] == "\\":
+            j = i + 2
+            if j < length and chunk[j].isalpha():
+                return True
+            i += 2
+            continue
+        j = i + 1
+        if j >= length or not chunk[j].isalpha():
+            i += 1
+            continue
+        k = j
+        while k < length and chunk[k].isalpha():
+            k += 1
+        word = chunk[j:k]
+        if word in _JSON_ESCAPE_LETTERS:
+            i = k
+            continue
+        if word[0] in _JSON_ESCAPE_LETTERS:
+            # `\nwhile` is a newline plus a word. Only a clash command such as
+            # `\nabla` or `\times` counts as math; `\ni` stays ambiguous.
+            if word in _LATEX_CLASH_WORDS and word not in _AMBIGUOUS_CLASH_WORDS:
+                return True
+            i = k
+            continue
+        if word == "u" and k + 4 <= length and all(c in "0123456789abcdefABCDEF" for c in chunk[k : k + 4]):
+            i = k + 4
+            continue
+        return True
+    return False
+
+
+def _ambiguous_clash_is_math(text: str, index: int) -> bool:
+    """True when a short clash at *index* is math, not a line break or tab."""
+    # crosshair: off
+    if index > 0 and text[index - 1] in _MATH_BEFORE_CLASH:
+        return True
+    return _json_string_shows_math(_enclosing_json_string(text, index))
 
 
 def _double_latex_clash(match: re.Match[str]) -> str:
@@ -167,40 +256,42 @@ def _double_latex_clash(match: re.Match[str]) -> str:
     tail = match.string[match.end() : match.end() + 2]
     if len(word) == 2 and word[:1] in _escape_map and tail[:1] == "." and tail[1:2].isalpha():
         return match.group(0)
+    if word in _AMBIGUOUS_CLASH_WORDS and not _ambiguous_clash_is_math(match.string, match.start()):
+        return match.group(0)
     return "\\\\" + word
 
 
-_SILENT_CORRUPTIONS = {
-    _escape_map[word[0]] + word[1:]: "\\\\" + word
+_SILENT_CORRUPTIONS = tuple(
+    (word, _escape_map[word[0]] + word[1:], "\\\\" + word)
     for word in _LATEX_CLASH_WORDS
     if word[0] in _escape_map
-}
+)
 
 
 def _repair_latex_clashes(text: str) -> str:
     """Escape backslashes for LaTeX commands that conflict with JSON escapes."""
     # crosshair: off
     # 1. Double a single backslash on a LaTeX clash word (`\nabla` -> `\\nabla`)
-    # so json.loads keeps the command. `\ne.g.` stays a newline.
+    # so json.loads keeps the command. `\ne.g.` stays a newline. A short
+    # clash such as `\ni` stays a newline unless the string looks like math.
     text = _LATEX_CLASH_RE.sub(_double_latex_clash, text)
 
     # 2. Handle cases where the LLM sent a single backslash in the network JSON,
     # which the outer json.loads already silently evaluated as a control character
-    # (e.g. \nabla -> \n + abla).
-    # Step 2 must not replace a control-character prefix anywhere. A real
-    # newline followed by "e" (pretty-printed "example", or a string that
-    # continues "end") would become the LaTeX command \ne.
-    for corrupted, repaired in _SILENT_CORRUPTIONS.items():
-        text = _replace_control_token(text, corrupted, repaired)
+    # (e.g. \nabla -> \n + abla). A newline plus a lone "i" is the same clash
+    # as `\ni` and stays a newline unless the string looks like math.
+    for word, corrupted, repaired in _SILENT_CORRUPTIONS:
+        text = _replace_control_token(text, corrupted, repaired, word)
 
     return text
 
 
-def _replace_control_token(text: str, corrupted: str, repaired: str) -> str:
+def _replace_control_token(text: str, corrupted: str, repaired: str, word: str) -> str:
     """Replace *corrupted* only when it is not the prefix of a longer word."""
     # crosshair: off
     pieces: list[str] = []
     start = 0
+    ambiguous = word in _AMBIGUOUS_CLASH_WORDS
     while True:
         found = text.find(corrupted, start)
         if found < 0:
@@ -216,6 +307,10 @@ def _replace_control_token(text: str, corrupted: str, repaired: str) -> str:
         # (newline + "e.g."), not LaTeX. A longer command (`\nabla.`) still
         # matches: its corrupted form is longer than the control char + one letter.
         if len(corrupted) == 2 and nxt == "." and text[end + 1 : end + 2].isalpha():
+            pieces.append(text[start:end])
+            start = end
+            continue
+        if ambiguous and not _ambiguous_clash_is_math(text, found):
             pieces.append(text[start:end])
             start = end
             continue
