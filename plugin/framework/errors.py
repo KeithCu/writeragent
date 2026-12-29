@@ -145,6 +145,16 @@ def best_effort(fn: Callable[[], _T], what: str, default: _T | None = None) -> _
         return default
 
 
+def best_effort_unless_disposed(fn: Callable[[], Any], what: str) -> None:
+    """Run ``fn()``, re-raising disposal and logging any other failure at DEBUG with the traceback."""
+    try:
+        fn()
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        log.debug("%s", what, exc_info=True)
+
+
 class suppress_disposed(contextlib.ContextDecorator):
     """Context manager and decorator to safely execute UI / UNO lifecycle actions.
 

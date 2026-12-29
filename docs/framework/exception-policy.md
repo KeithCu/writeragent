@@ -2,7 +2,7 @@
 
 Do **not** catch `com.sun.star.uno.Exception` in order to “avoid” `DisposedException`. In UNO, `DisposedException` subclasses `RuntimeException`, which subclasses `uno.Exception`, so that catch still swallows disposal.
 
-Use the helpers in `plugin/framework/errors.py`: `is_disposal`, `suppress_disposed`, `DocumentDisposedError`, `uno_read`, `uno_call`, `best_effort`, `reraise_if_disposed`.
+Use the helpers in `plugin/framework/errors.py`: `is_disposal`, `suppress_disposed`, `DocumentDisposedError`, `uno_read`, `uno_call`, `best_effort`, `best_effort_unless_disposed`, `reraise_if_disposed`.
 
 | Layer | On disposal / bridge teardown | On expected UNO/Python errors | Silent `except Exception: pass` |
 |--------|-------------------------------|-------------------------------|----------------------------------|

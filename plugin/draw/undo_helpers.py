@@ -22,11 +22,11 @@ import uno
 
 from plugin.doc.compound_undo import MISSING_PROP, add_undo_action, unlocked_undo_manager, write_object_value
 from plugin.doc.visual_helpers import clear_complex_color
-from plugin.draw.bridge import DrawBridge, find_notes_shape, shape_has_text
+from plugin.draw.bridge import DrawBridge, notes_shape, shape_has_text, shape_type_name
 from plugin.draw.shape_clone import FILL_STYLE_PROPS, SHAPE_CLONE_PROPS, fill_style_kind, read_prop, write_prop
 from plugin.draw.tree import find_shape_on_page, iter_shape_addresses
 from plugin.framework.errors import uno_read, uno_write
-from plugin.framework.uno_context import enum_has_more, uno_any, uno_same
+from plugin.framework.uno_context import enum_has_more, uno_any, uno_index_of, uno_same
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -76,32 +76,32 @@ def capture_page_ref(page: Any, index: int) -> PageRef:
     return PageRef(index=index, name=name, custom_name=bool(name) and name != f"page{index + 1}")
 
 
+def _find_by_name_or_index(container: Any, name: str | None, index: int) -> Any | None:
+    if container is None:
+        return None
+    count = int(container.getCount())
+    if name is not None:
+        for i in range(count):
+            item = container.getByIndex(i)
+            if str(uno_read(lambda: item.Name, "") or "").strip() == name:
+                return item
+        return None
+    return container.getByIndex(index) if 0 <= index < count else None
+
+
 def resolve_live_page(doc: Any, ref: PageRef) -> Any | None:
     # A Writer document has one page and no getDrawPages(), so ask the bridge.
     pages = uno_read(lambda: DrawBridge(doc).get_pages(), None)
-    if pages is None:
-        return None
-    count = int(pages.getCount())
-    if ref.custom_name:
-        for i in range(count):
-            p = pages.getByIndex(i)
-            if str(uno_read(lambda: p.Name, "") or "").strip() == ref.name:
-                return p
-        return None
-    return pages.getByIndex(ref.index) if 0 <= ref.index < count else None
+    return _find_by_name_or_index(pages, ref.name if ref.custom_name else None, ref.index)
 
 
 def _exact_shape_name(shape: Any) -> str:
     return str(uno_read(lambda: shape.Name, "") or "").strip()
 
 
-def _shape_type_str(shape: Any) -> str:
-    return str(uno_read(lambda: shape.getShapeType(), "") or "")
-
-
 def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -> ShapeRef:
     name = _exact_shape_name(shape)
-    stype = _shape_type_str(shape)
+    stype = shape_type_name(shape)
     name_ordinal: int | None = None
     name_count = 0
     type_ordinal: int | None = None
@@ -116,7 +116,7 @@ def capture_shape_ref(page: Any, page_index: int, shape: Any, addr: int | str) -
             if uno_same(candidate, shape):
                 type_ordinal = seen
                 break
-            if _shape_type_str(candidate) == stype:
+            if shape_type_name(candidate) == stype:
                 seen += 1
     return ShapeRef(
         page=capture_page_ref(page, page_index),
@@ -156,14 +156,14 @@ def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
         if len(matches) != ref.name_count or ref.name_ordinal is None or ref.name_ordinal >= len(matches):
             return None
         candidate = matches[ref.name_ordinal]
-        if ref.shape_type and _shape_type_str(candidate) != ref.shape_type:
+        if ref.shape_type and shape_type_name(candidate) != ref.shape_type:
             return None
         return candidate
 
     if ref.type_ordinal is not None and ref.shape_type:
         seen = 0
         for _addr, candidate, _parent in iter_shape_addresses(page):
-            if _shape_type_str(candidate) == ref.shape_type:
+            if shape_type_name(candidate) == ref.shape_type:
                 if seen == ref.type_ordinal:
                     return candidate
                 seen += 1
@@ -173,40 +173,25 @@ def resolve_live_shape(doc: Any, ref: ShapeRef) -> Any | None:
         return None
 
     _idx, shape, _parent, err = find_shape_on_page(page, index=ref.addr)
-    if err or shape is None or (ref.shape_type and _shape_type_str(shape) != ref.shape_type):
+    if err or shape is None or (ref.shape_type and shape_type_name(shape) != ref.shape_type):
         return None
     return shape
 
 
 def resolve_live_notes_shape(doc: Any, ref: PageRef) -> Any | None:
-    page = resolve_live_page(doc, ref)
-    return find_notes_shape(uno_read(lambda: page.getNotesPage(), None)) if page is not None else None
+    return notes_shape(resolve_live_page(doc, ref))
 
 
 def capture_master_ref(doc: Any, master: Any) -> MasterRef:
     name = str(uno_read(lambda: master.Name, "") or "").strip()
     masters = uno_read(lambda: doc.getMasterPages(), None)
-    idx = -1
-    if masters is not None:
-        for i in range(int(masters.getCount())):
-            if uno_same(masters.getByIndex(i), master):
-                idx = i
-                break
+    idx = uno_index_of((masters.getByIndex(i) for i in range(int(masters.getCount()))), master) if masters is not None else -1
     return MasterRef(name=name, index=idx)
 
 
 def resolve_live_master(doc: Any, ref: MasterRef) -> Any | None:
     masters = uno_read(lambda: doc.getMasterPages(), None)
-    if masters is None:
-        return None
-    count = int(masters.getCount())
-    if ref.name:
-        for i in range(count):
-            m = masters.getByIndex(i)
-            if str(uno_read(lambda: m.Name, "") or "").strip() == ref.name:
-                return m
-        return None
-    return masters.getByIndex(ref.index) if 0 <= ref.index < count else None
+    return _find_by_name_or_index(masters, ref.name or None, ref.index)
 
 
 def write_custom_shape_geometry(shape: Any, props: Sequence[Any]) -> None:
@@ -430,16 +415,13 @@ def restore_edit_text(doc: Any, target: Any, snap: tuple[Any, ...]) -> None:
                     uno_write(partial(field.setPropertyValue, fn, fv))
                 xtext.insertTextContent(cur, field, False)
             elif text:
-                if "\n" in text:
-                    for part_idx, part in enumerate(text.split("\n")):
-                        if part_idx > 0:
-                            cur.gotoEnd(False)
-                            xtext.insertControlCharacter(cur, _LINE_BREAK, False)
-                        if part:
-                            cur.gotoEnd(False)
-                            xtext.insertString(cur, part, False)
-                else:
-                    xtext.insertString(cur, text, False)
+                for part_idx, part in enumerate(text.split("\n")):
+                    if part_idx > 0:
+                        cur.gotoEnd(False)
+                        xtext.insertControlCharacter(cur, _LINE_BREAK, False)
+                    if part:
+                        cur.gotoEnd(False)
+                        xtext.insertString(cur, part, False)
             else:
                 continue
             if char_names and c_vals:
@@ -521,7 +503,7 @@ def _fill_extra_props(obj: Any, kind: str) -> list[tuple[str, Any]]:
 
 
 def _snapshot_master_shape(shape: Any) -> dict[str, Any]:
-    stype = _shape_type_str(shape)
+    stype = shape_type_name(shape)
     props = _read_props_list(shape, SHAPE_CLONE_PROPS)
     fill_kind = fill_style_kind(read_prop(shape, "FillStyle"))
     if fill_kind not in ("none", "solid"):

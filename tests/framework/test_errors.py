@@ -323,6 +323,23 @@ def test_best_effort_logs_and_swallows_everything(caplog):
     assert len(records) == 6 and all(r.levelno == logging.DEBUG and r.exc_info for r in records)
 
 
+def test_best_effort_unless_disposed_reraises_disposal(caplog):
+    skip_if_release_build("log.debug stripped in release bundle")
+    import logging
+
+    from plugin.framework.errors import best_effort_unless_disposed
+
+    def _raise(exc: Exception) -> None:
+        raise exc
+
+    with pytest.raises(DisposedException):
+        best_effort_unless_disposed(lambda: _raise(DisposedException("closed")), "ignored")
+    with caplog.at_level(logging.DEBUG, logger="writeragent.errors"):
+        best_effort_unless_disposed(lambda: _raise(ValueError("bad")), "restore failed")
+    records = [r for r in caplog.records if r.getMessage() == "restore failed"]
+    assert len(records) == 1 and records[0].levelno == logging.DEBUG and records[0].exc_info
+
+
 class TestSuppressDisposed:
 
     def test_is_disposal_bare_runtime_not_disposal(self):
