@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+import itertools
 import logging
 import math
 import os
@@ -42,6 +43,8 @@ log = logging.getLogger("compute_service.formula")
 # session on it, when the reply is late.
 _RESET_ACTION_TIMEOUT_SEC = 5.0
 _SESSION_GATE_BUSY = "Sticky session is busy and request timed out waiting for the session gate."
+# Monotonic across resets, respawns, and pool recreates so a restarted namespace never reuses an earlier generation.
+_NAMESPACE_GEN = itertools.count(1)
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _WORKER_SCRIPT = os.path.join(_SCRIPT_DIR, "formula_worker.py")
@@ -59,6 +62,7 @@ class _Session:
     worker: BaseProcessWorker
     child: Child | None
     stale_since: float | None = None
+    namespace_gen: int = 0
 
 
 @dataclass
@@ -383,6 +387,8 @@ class FormulaProcessPool(BaseProcessPool):
                     # A brand-new id whose first call timed out with no reply (spawn spent the clock, or the
                     # host killed it) owns no namespace yet, so it gets no row and the next call is a plain first call.
                     if sess is not None:
+                        if result.get("namespace_created"):
+                            sess.namespace_gen = next(_NAMESPACE_GEN)
                         sess.worker = leased
                         sess.child = leased.child
                         if leased.child is None:
@@ -390,16 +396,20 @@ class FormulaProcessPool(BaseProcessPool):
                                 sess.stale_since = now
                         else:
                             sess.stale_since = None
+                        result["namespace_gen"] = sess.namespace_gen
                     elif not (
                         leased.child is None
                         and result.get("code") == ec.EXECUTION_TIMEOUT
                         and result.get("result_json") is None
                     ):
+                        gen = next(_NAMESPACE_GEN)
                         self._sessions[session_id] = _Session(
                             worker=leased,
                             child=leased.child,
                             stale_since=now if leased.child is None else None,
+                            namespace_gen=gen,
                         )
+                        result["namespace_gen"] = gen
         finally:
             self.release_worker(leased)
 

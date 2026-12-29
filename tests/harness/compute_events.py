@@ -336,10 +336,6 @@ EVENTS_BY_NAME: dict[str, EventSpec] = {ev.name: ev for ev in EVENTS}
 def _build_excluded() -> dict[tuple[str, str], str]:
     empties = [ev.name for ev in EVENTS if ev.empties_session]
     out: dict[tuple[str, str], str] = {}
-    for ev_name in empties:
-        reason = "empties session with pool.execute on the same session: direct call consumes namespace_created"
-        out[(ev_name, "pool_execute")] = reason
-        out[("pool_execute", ev_name)] = reason
     for a in empties:
         for b in empties:
             if a != b:

@@ -73,7 +73,9 @@ class FormulaPoolLike(Protocol):
         deadline: Deadline,
         reset_to_init: bool = False,
         calc_settings: dict[str, Any] | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any]:
+        """Run one cell; a worker reply for a sticky session carries ``namespace_gen``, an int that changes whenever the session's namespace was recreated."""
+        ...
 
     def reset_session(self, session_id: str, *, deadline: Deadline) -> dict[str, Any]: ...
 
@@ -120,8 +122,8 @@ class _Pass:
     cancelled: bool = False
     needs_reset: bool = False
     kernel_restarted: bool = False
-    # True once an earlier cell of this pass executed code in the worker namespace.
-    ran_cell: bool = False
+    # Namespace generation reported by the first cell that executed in this pass.
+    namespace_gen: int | None = None
 
 
 @dataclass
@@ -887,7 +889,8 @@ class GeometricSessionManager:
             cell_status, raw_result_bytes, error_text, images, err_code = _extract_worker_result(envelope)
             # A host error with no worker reply means the worker died or was killed, so this cell
             # left no live namespace for later cells to lose.
-            cell_ran = has_worker_reply and (bool(envelope.get("namespace_created")) or (bool(code) and err_code != ec.MISSING_CODE))
+            cell_ran = has_worker_reply and bool(code) and err_code != ec.MISSING_CODE
+            namespace_gen = envelope.get("namespace_gen")
 
             with session.cond:
                 cur_pos = pass_obj.running_cell
@@ -899,20 +902,21 @@ class GeometricSessionManager:
                     self._end_pass_with_error_unlocked(session, pass_obj, _format_infra_error(envelope, default="Execution failed."))
                     return
                 pass_obj.running_cell = None
-                if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:
-                    # A later cell had to create the namespace, so the names earlier cells of this pass built are gone (a lost
-                    # worker, or an explicit reset). Re-run the pass once from cell 0 and re-arm reset_to_init so the rerun
-                    # does not see names the resetting cell left.
+                gen_changed = has_worker_reply and pass_obj.namespace_gen is not None and namespace_gen not in (None, pass_obj.namespace_gen)
+                if gen_changed and not pass_obj.kernel_restarted:
+                    # A later cell ran in a different namespace generation than an earlier cell of this pass (a lost
+                    # worker, an explicit reset, or an interleaved /v1/execute after one). Re-run the pass once from
+                    # cell 0 and re-arm reset_to_init so the rerun does not see names the resetting cell left.
                     pass_obj.kernel_restarted = True
-                    pass_obj.ran_cell = False
+                    pass_obj.namespace_gen = None
                     pass_obj.next_index = 0
                     pass_obj.done.clear()
                     need_reset_to_init = reset_namespace_per_pass
                     continue
                 assert cur_pos is not None
                 self._publish_unlocked(session, pass_obj, cur_pos, cell_status, raw_result_bytes, error_text, images)
-                if cell_ran:
-                    pass_obj.ran_cell = True
+                if cell_ran and pass_obj.namespace_gen is None:
+                    pass_obj.namespace_gen = namespace_gen
                 pass_obj.done.add(cur_pos)
                 pass_obj.next_index += 1
                 session.cond.notify_all()

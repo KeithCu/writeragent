@@ -127,7 +127,7 @@ What a storm still does:
 - **The process itself, on the scheduler.** Starting, reading from and killing a Python process are pretend there. Only the real mix has them, in whatever order they happen.
 - **OCR workers.** They use the same pool, but no run gives them work.
 - **Cells that read a cell below them.** The clients only read upward.
-- **Two known limits of the service.** Only the first caller after a loss is told that a workbook's names are gone. If a direct `/v1/execute` on the same session gets there first, the recalculation doesn't start over. And a recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
+- **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
 - **Days of uptime:** memory. The longest run of the real mix in the repository was 20 minutes.
 
@@ -140,7 +140,6 @@ What a storm still does:
 - `[eng S few]` In the real mix, compare the sheets without `run: true` after a stretch that only had resets. Now the recalculation repairs a sheet that went wrong before anyone looks.
 - `[eng M few]` Bring the scheduler run of the real worker handling into the repository.
 - `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
-- `[eng S few]` Let each reply say which set of names it ran in. Then a sheet would notice every loss itself, and the event pairs left out today could run.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
 - `[eng M few]` A run of many hours that watches memory.
 - `[eng S few]` Run the recalculation storm in the nightly workflow.
@@ -153,7 +152,7 @@ What a storm still does:
 
 ## Extending it
 
-**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event and is not in one of the `NON_EVENT_*` sets (those cover fields and methods only; a new cell operation always needs an event). Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `test_chain_goes_quiet_before_pool_execute_after_session_loss` fails if the `(empties_session, pool_execute)` exclusion is removed. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
+**A new event.** `test_event_table_covers_service_surface` fails when a request field, a cell operation or a public method of the pool or session manager has no event and is not in one of the `NON_EVENT_*` sets (those cover fields and methods only; a new cell operation always needs an event). Write an `_ev_<name>(env)` helper in [`compute_events.py`](../../tests/harness/compute_events.py) and add its `EventSpec` row, with what it covers and its weight in the chains. Common events keep nine tenths of the total weight. Set `empties_session=True` if the workbook loses its names; the pairs that can't work are then left out by themselves. `_PAIR_SETTINGS` has short limits so that things expire often, but a worker's idle time must stay above `cell_wait_sec`, as it is in the real service. If a pair looks like a bug of the service, exclude it with `"possible bug"` as the reason instead of loosening a check.
 
 **A planted mistake.** Wrap a run in `planted(owner, "method", "old line", "broken line")` and expect an `OrderFailure` that matches the check it should trip. The old text must occur exactly once in the method. Pass `respect_env=False` to `run_orders`, so that `WRITERAGENT_COMPUTE_SEED` doesn't break the test.
 

@@ -177,12 +177,12 @@ def _ok_env(value: Any, *, raw_result_bytes: bytes | None = None, images: list[d
         if images:
             payload["images"] = images
         body = dumps_response(payload)
-    return {"id": None, "status": "ok", "result_json": body, "namespace_created": False}
+    return {"id": None, "status": "ok", "result_json": body, "namespace_gen": 1}
 
 
 def _err_env(msg: str, *, code: str | None = None) -> dict[str, Any]:
     body = dumps_response({"status": "error", "error": msg, "stdout": ""})
-    env: dict[str, Any] = {"id": None, "status": "error", "result_json": body, "namespace_created": False}
+    env: dict[str, Any] = {"id": None, "status": "error", "result_json": body, "namespace_gen": 1}
     if code is not None:
         env["code"] = code
     return env
@@ -1744,16 +1744,17 @@ def test_restarted_pass_keeps_unseen_dependency_wait() -> None:
 @pytest.mark.parametrize("oversized", ["", "A", "B"])
 def test_lost_kernel_mid_pass_reruns_pass_once(oversized: str) -> None:
     b_calls = 0
+    gen = 1
 
     def _exec(**kw: Any) -> dict[str, Any]:
-        nonlocal b_calls
-        created = False
+        nonlocal b_calls, gen
         if kw["code"] == "B":
             b_calls += 1
-            created = b_calls == 1
+            if b_calls == 1:
+                gen += 1
         if kw["code"] == oversized and b_calls <= 1:
-            return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_created": created}
-        return {**_ok_env(kw["code"]), "namespace_created": created}
+            return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_gen": gen}
+        return {**_ok_env(kw["code"]), "namespace_gen": gen}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
@@ -1784,6 +1785,7 @@ def test_lost_kernel_mid_pass_reruns_pass_once(oversized: str) -> None:
 def test_explicit_reset_mid_pass_reruns_pass_once() -> None:
     ns: dict[str, int] = {}
     has_ns = False
+    gen = 0
     in_cell1 = threading.Event()
     reset_started = threading.Event()
     cell1_done = threading.Event()
@@ -1792,11 +1794,13 @@ def test_explicit_reset_mid_pass_reruns_pass_once() -> None:
     cell1_calls = 0
 
     def _exec(**kw: Any) -> dict[str, Any]:
-        nonlocal has_ns, cell1_calls
+        nonlocal has_ns, gen, cell1_calls
         code = kw["code"]
         if code == "x + y" and not reset_done.is_set():
             assert reset_done.wait(timeout=5.0)
         created = not has_ns
+        if created:
+            gen += 1
         has_ns = True
         if kw["reset_to_init"] and not created:
             ns.clear()
@@ -1817,7 +1821,7 @@ def test_explicit_reset_mid_pass_reruns_pass_once() -> None:
                 env = _err_env("name 'x' is not defined")
             else:
                 env = _ok_env(ns["x"] + ns["y"])
-        env["namespace_created"] = created
+        env["namespace_gen"] = gen
         return env
 
     def _reset(_sid: str) -> dict[str, Any]:
@@ -1878,9 +1882,13 @@ def test_explicit_reset_mid_pass_reruns_pass_once() -> None:
         mirror.shutdown()
 
 
-def test_namespace_created_mid_pass_reruns_at_most_once() -> None:
+def test_namespace_gen_change_mid_pass_reruns_at_most_once() -> None:
+    gen = 0
+
     def _exec(**kw: Any) -> dict[str, Any]:
-        return {**_ok_env(kw["code"]), "namespace_created": True}
+        nonlocal gen
+        gen += 1
+        return {**_ok_env(kw["code"]), "namespace_gen": gen}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
@@ -1912,11 +1920,8 @@ def test_empty_first_cell_session_reset_on_second_does_not_rerun() -> None:
     def _exec(**kw: Any) -> dict[str, Any]:
         if kw["code"] == "":
             body = dumps_response({"status": "error", "code": ec.MISSING_CODE, "error": "Missing or invalid 'code' parameter", "stdout": ""})
-            return {"id": None, "status": "error", "result_json": body, "namespace_created": False}
-        env = _ok_env(kw["code"])
-        if kw["code"] == "A":
-            env["namespace_created"] = True
-        return env
+            return {"id": None, "status": "error", "result_json": body, "namespace_gen": 1}
+        return {**_ok_env(kw["code"]), "namespace_gen": 2}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
@@ -1948,7 +1953,7 @@ def test_host_kill_first_cell_session_reset_on_second_does_not_rerun() -> None:
     def _exec(**kw: Any) -> dict[str, Any]:
         if kw["code"] == "hang":
             return {"status": "error", "code": ec.EXECUTION_TIMEOUT, "error": "Execution exceeded maximum timeout of 3 seconds."}
-        return {**_ok_env(99), "namespace_created": True}
+        return {**_ok_env(99), "namespace_gen": 2}
 
     pool = _FakePool(exec_fn=_exec)
     settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
@@ -2256,7 +2261,7 @@ def test_mid_pass_session_reset_rearms_reset_to_init(monkeypatch: pytest.MonkeyP
         if kw["code"] == "y = 2; y":
             cell1_calls += 1
             if cell1_calls == 1:
-                env["namespace_created"] = True
+                env["namespace_gen"] = 2
         return env
 
     pool = _FakePool(exec_fn=_exec)
@@ -2300,7 +2305,7 @@ def test_reply_less_timeout_keeps_reset_to_init_armed(monkeypatch: pytest.Monkey
         if code == "c1":
             c1_calls += 1
             if c1_calls == 1:
-                return {**_ok_env("c1"), "namespace_created": True}
+                return {**_ok_env("c1"), "namespace_gen": 2}
         if code == "c0":
             c0_calls += 1
             if c0_calls == 2:
@@ -2336,6 +2341,107 @@ def test_reply_less_timeout_keeps_reset_to_init_armed(monkeypatch: pytest.Monkey
             ("c1", False),
             ("c0", True),
             ("c1", True),
+        ]
+    finally:
+        mirror.shutdown()
+
+
+def test_reset_then_interleaved_execute_mid_pass_reruns_pass_once_real_pool(real_pool: FormulaProcessPool) -> None:
+    """An interleaved /v1/execute after /v1/session/reset consumes namespace_created, yet namespace_gen triggers rerun."""
+    settings = ComputeSettings(workers=1, cell_wait_sec=30.0, results_poll_sec=1.0, mirror_idle_sec=60.0)
+    mirror = _make_mirror(real_pool, settings)
+    app = create_wsgi_app(settings, execute_fn=real_pool.execute, reset_fn=real_pool.reset_session, mirror=mirror)
+    sid = "reset-interleave-gen-real"
+    try:
+        # Start with cell 2 and cell 3 missing so the runner pauses after cell 1 while we reset and run /v1/execute.
+        code, _, _ = _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0], [0, 3, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x = 1; x"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "y = 2; y"},
+                ],
+            },
+            session_id=sid,
+        )
+        assert code == 200
+        first2, _ = _collect_until(app, sid, after=0, count=2)
+        assert [(r["cell"], r["status"], r["result"]) for r in first2] == [
+            ([0, 0, 0], "ok", 1),
+            ([0, 1, 0], "ok", 2),
+        ]
+
+        reset_code, reset_body, _ = _post_json(app, "/v1/session/reset", {}, session_id=sid)
+        assert reset_code == 200 and reset_body["status"] == "ok"
+
+        exec_code, exec_body, _ = _post_json(app, "/v1/execute", {"code": "z = 99\nresult = z", "mode": "shared"}, session_id=sid)
+        assert exec_code == 200 and exec_body["status"] == "ok" and exec_body["result"] == 99
+
+        sync_code, _, _ = _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "partial": True,
+                "ops": [
+                    {"op": "set", "cell": [0, 2, 0], "code": "x + y"},
+                    {"op": "set", "cell": [0, 3, 0], "code": "x * 10"},
+                ],
+            },
+            session_id=sid,
+        )
+        assert sync_code == 200
+        tail, last = _collect_until(app, sid, after=2, count=4, until_idle=True)
+        assert last["running"] is False
+        assert [(r["cell"], r["status"], r["result"]) for r in tail] == [
+            ([0, 0, 0], "ok", 1),
+            ([0, 1, 0], "ok", 2),
+            ([0, 2, 0], "ok", 3),
+            ([0, 3, 0], "ok", 10),
+        ]
+    finally:
+        mirror.shutdown()
+
+
+def test_oversized_first_cell_disarms_reset_to_init_for_second_cell() -> None:
+    """An oversized first-cell reply already applied reset_to_init; cell 2 must keep the names cell 1 set."""
+    ns: dict[str, int] = {}
+
+    def _exec(**kw: Any) -> dict[str, Any]:
+        if kw["reset_to_init"]:
+            ns.clear()
+        if kw["code"] == "x = 1; 'a' * 70_000_000":
+            ns["x"] = 1
+            return {"status": "error", "code": ec.RESULT_TOO_LARGE, "error": "frame too large", "namespace_gen": 1}
+        if "x" not in ns:
+            return _err_env("name 'x' is not defined")
+        return _ok_env(ns["x"] + 1)
+
+    pool = _FakePool(exec_fn=_exec)
+    settings = ComputeSettings(workers=1, cell_wait_sec=1.0, results_poll_sec=0.5)
+    mirror = _make_mirror(pool, settings)
+    app = create_wsgi_app(settings, mirror=mirror)
+    sid = "oversized-first-cell"
+    try:
+        _post_json(
+            app,
+            "/v1/session/sync",
+            {
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": "x = 1; 'a' * 70_000_000"},
+                    {"op": "set", "cell": [0, 1, 0], "code": "x + 1"},
+                ],
+            },
+            session_id=sid,
+        )
+        res, _ = _collect_until(app, sid, after=0, count=2, until_idle=True)
+        assert res[0]["status"] == "error" and ec.RESULT_TOO_LARGE in res[0]["error"]
+        assert res[1]["status"] == "ok" and res[1]["result"] == 2
+        assert [(c["code"], c["reset_to_init"]) for c in pool.exec_calls] == [
+            ("x = 1; 'a' * 70_000_000", True),
+            ("x + 1", False),
         ]
     finally:
         mirror.shutdown()

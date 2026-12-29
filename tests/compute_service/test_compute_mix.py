@@ -597,7 +597,7 @@ def test_replay_finds_planted_no_restart_on_lost_namespace(tmp_path: Path) -> No
     with planted(
         GeometricSessionManager,
         "_run_pass",
-        'if envelope.get("namespace_created") and pass_obj.ran_cell and not pass_obj.kernel_restarted:',
+        "if gen_changed and not pass_obj.kernel_restarted:",
         "if False:",
     ):
         fail_seed, fail_err = replay_record(path, 0, max_orders=500)
