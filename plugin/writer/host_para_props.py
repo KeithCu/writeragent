@@ -12,7 +12,8 @@ turned off). ``restore_host_para_props`` gives them back to the imported
 paragraphs and clears values ``SwHTMLParser`` stamped from the import target.
 ``raise_if_direct_breaks_lost`` refuses an untracked write that dropped a
 direct break or page style on paragraph 2 or later, using the same paragraph
-pairing as restore. The direct paragraph property tables and the shared-item
+pairing as restore. ``pair_hosts_by_text`` is that text matcher, including
+when the element counts are equal. The direct paragraph property tables and the shared-item
 reset helper here are also used by the StarWriter import engine in
 ``html_import``. This module does not import ``html_import``. LibrePy ships
 it because ``html_import`` and ``html_block_replace`` import it.
@@ -423,14 +424,14 @@ def _host_pairs(
         # No paragraph style is named "", so an unmapped element only loses the stamp.
         unmapped = HostPara("", {})
         return [(el, hosts[0] if idx == 0 else unmapped) for idx, el in enumerate(elems)]
-    return _pair_hosts_when_count_differs(elems, hosts)
+    return pair_hosts_by_text(elems, hosts)
 
 
-def _pair_hosts_when_count_differs(
+def pair_hosts_by_text(
     elems: Sequence[Any],
     hosts: Sequence[HostPara | None],
 ) -> list[tuple[Any, HostPara | None]]:
-    """Pair imported elements with old hosts by paragraph text when the counts differ.
+    """Pair imported elements with old hosts by paragraph text.
 
     Only non-empty paragraphs go into ``difflib``, so a run of blanks cannot outrank
     real lines and pairing stays cheap on documents with many empty paragraphs.

@@ -519,7 +519,10 @@ def test_reset_writer_page_regions_skips_style_with_header_and_footer_off():
 
     style.setPropertyValue.assert_not_called()
     style.getPropertyValue.assert_not_called()
-    body.setPropertyValue.assert_called_with("PageDescName", "Standard")
+    assert [call.args for call in body.setPropertyValue.call_args_list] == [
+        ("PageDescName", "Standard"),
+        ("PageNumberOffset", None),
+    ]
 
 
 def test_reset_writer_doc_does_not_lock_controllers():

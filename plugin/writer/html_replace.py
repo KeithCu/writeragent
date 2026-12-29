@@ -367,7 +367,9 @@ def replace_single_range_with_content(
     Returns the WriteReport for this replacement.
     """
     text_obj = text_range.getText()
-    kept_shapes: list[tuple[Any, str, Any]] = []
+    kept_shapes: list[tuple[Any, str, _ShapeAnchor]] = []
+    old_hosts: tuple[host_para_props.HostPara | None, ...] = ()
+    restore_shapes: list[tuple[Any, str]] = []
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
@@ -384,11 +386,26 @@ def replace_single_range_with_content(
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
         if whole_text:
+            # Carried frames follow their HTML wrapper, so they are neither restored
+            # nor reported. Snapshot paragraph text before the guard paragraph is added.
+            carried_ids = image_placeholders.carried_frame_ids(content)
+            restore_shapes = [
+                (shape, name)
+                for shape, name in _uncarried_shapes(model, text_obj)
+                if not image_placeholders.carries_frame_object(carried_ids, name)
+            ]
+            if restore_shapes:
+                old_hosts = tuple(
+                    host_para_props.HostPara("", {}, el.getString())
+                    if supports_service(el, "com.sun.star.text.Paragraph")
+                    else None
+                    for el in iter_elements(text_obj.createEnumeration())
+                )
             text_range, guard = guard_whole_text(text_obj, text_range)
         if guard is not None:
             kept_shapes = [
                 (shape, name, _shape_anchor(text_obj, shape))
-                for shape, name in _uncarried_shapes(model, text_obj)
+                for shape, name in restore_shapes
             ]
             # One-paragraph HTML keeps a floating picture whose wrapper was dropped.
             # Rebuilt frames are disposed either way so an edited text box is not imported
@@ -587,12 +604,37 @@ def replace_single_range_with_content(
             entry for entry in kept_shapes if any(uno_same(entry[0], other) for other in live)
         ]
         # Whole-text HTML replace keeps the live shapes, but the import can park
-        # an AT_PARAGRAPH object on the next paragraph. Put each one back when
-        # its original paragraph still exists, matching header/footer write-back.
-        _restore_kept_shape_anchors(model, text_obj, surviving)
-        rep.moved_shapes = _moved_shapes(
-            text_obj, [(shape, name, old.para) for shape, name, old in surviving]
-        )
+        # an AT_PARAGRAPH object on the next paragraph. Carried frames follow
+        # their wrapper. Other shapes follow their paragraph's surviving text;
+        # the old position is used only when no text survives.
+        elems = list(iter_elements(text_obj.createEnumeration()))
+        pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
+        text_survived = any(host is not None for _el, host in pairs)
+        restore: list[tuple[Any, str, _ShapeAnchor]] = []
+        moved_against: list[tuple[Any, str, int]] = []
+        for shape, name, old in surviving:
+            if not text_survived:
+                restore.append((shape, name, old))
+                moved_against.append((shape, name, old.para))
+                continue
+            old_host = old_hosts[old.para] if 0 <= old.para < len(old_hosts) else None
+            new_idx = next(
+                (
+                    idx
+                    for idx, (_el, host) in enumerate(pairs)
+                    if host is not None and host is old_host
+                ),
+                None,
+            )
+            if new_idx is None:
+                # The host line was deleted or did not pair. Leave the import's
+                # placement and report the move.
+                moved_against.append((shape, name, -2))
+                continue
+            restore.append((shape, name, old._replace(para=new_idx)))
+            moved_against.append((shape, name, new_idx))
+        _restore_kept_shape_anchors(model, text_obj, restore)
+        rep.moved_shapes = _moved_shapes(text_obj, moved_against)
     return rep
 
 
@@ -684,7 +726,7 @@ def _moved_shapes(text_obj: Any, kept: Sequence[tuple[Any, str, int]]) -> list[s
 
 
 class _ShapeAnchor(NamedTuple):
-    """Where a kept header or footer shape sat before the rewrite."""
+    """Where a kept shape sat before the rewrite."""
 
     para: int
     offset: int
