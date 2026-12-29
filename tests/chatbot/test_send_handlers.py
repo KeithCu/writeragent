@@ -147,6 +147,20 @@ def test_agent_backend_prompt_omits_mcp_when_server_stopped():
         running_panel._do_send_via_agent_backend("hello", MagicMock(), "writer")
     assert not any("MCP" in text for text in running_panel.responses)
 
+    off_on_off = DummyChatbotPanel()
+    mcp_on = {"value": False}
+    with (
+        patch.object(off_on_off, "_execute_agent_backend_effect"),
+        patch("plugin.mcp_server.is_mcp_server_running", side_effect=lambda: mcp_on["value"]),
+    ):
+        off_on_off._do_send_via_agent_backend("hello", MagicMock(), "writer")
+        mcp_on["value"] = True
+        off_on_off._do_send_via_agent_backend("again", MagicMock(), "writer")
+        mcp_on["value"] = False
+        off_on_off._do_send_via_agent_backend("third", MagicMock(), "writer")
+    mcp_notices = [text for text in off_on_off.responses if "MCP" in text]
+    assert len(mcp_notices) == 2
+
 
 def test_agent_backend_lane_status_callback_queues_status() -> None:
     from contextlib import contextmanager

@@ -2257,11 +2257,14 @@ class TestClearButtonAndPeerDrain:
         backend = MagicMock()
         send_listener._acp_backend = backend
         send_listener._acp_turn_session = session
+        send_listener.session = session
+        send_listener._mcp_off_notice_shown = True
         listener = ClearButtonListener(session, MagicMock(), send_listener, "Welcome")
         with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
             listener.on_action_performed(MagicMock())
         backend.forget_session.assert_called_once_with()
         session.clear.assert_called_once_with()
+        assert send_listener._mcp_off_notice_shown is False
 
     def test_clear_on_another_session_keeps_the_agent_session(self) -> None:
         """Clear on Web Research or Librarian must not drop the Chat agent's session."""
@@ -2275,12 +2278,15 @@ class TestClearButtonAndPeerDrain:
         backend = MagicMock()
         send_listener._acp_backend = backend
         send_listener._acp_turn_session = chat
+        send_listener.session = chat
+        send_listener._mcp_off_notice_shown = True
         listener = ClearButtonListener(web, MagicMock(), send_listener, "Welcome")
         with patch("plugin.audio.tts_service.stop_speech"), patch("plugin.chatbot.panel.abort_turn"):
             listener.on_action_performed(MagicMock())
         backend.forget_session.assert_not_called()
         web.clear.assert_called_once_with()
         chat.clear.assert_not_called()
+        assert send_listener._mcp_off_notice_shown is True
 
     def test_clear_on_the_session_the_agent_answers_drops_it(self) -> None:
         """Clear of the transcript the agent answers starts the next message in a new session."""

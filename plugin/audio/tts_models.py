@@ -45,18 +45,6 @@ from plugin.framework.i18n import _
 
 log = logging.getLogger(__name__)
 
-
-def _report_os_speech_fallback(
-    text: str,
-    on_status: Callable[[str], None] | None,
-    utt: Utterance | None,
-) -> None:
-    """Hold a download fallback line until OS speech works when this reply has an utterance."""
-    if utt is not None:
-        utt.note_os_fallback(text)
-        return
-    notify_tts_status(text, on_status)
-
 _KOKORO_RELEASE_BASE = (
     "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
 )
@@ -446,6 +434,18 @@ def _download_to_inner(
             return DownloadOutcome.FAILED
 
     return DownloadOutcome.FAILED
+
+
+def _report_os_speech_fallback(
+    text: str,
+    on_status: Callable[[str], None] | None,
+    utt: Utterance | None,
+) -> None:
+    """Hold a download fallback line until OS speech is running when this reply has an utterance."""
+    if utt is not None:
+        utt.note_os_fallback(text)
+        return
+    notify_tts_status(text, on_status)
 
 
 def resolve_kokoro_model_files(

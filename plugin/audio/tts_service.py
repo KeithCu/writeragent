@@ -117,7 +117,7 @@ class Utterance:
         self._download_replaced: bool = False
         self._told: set[str] = set()
         self._final_told: bool = False
-        # Held until OS speech actually speaks, so a silent reply shows only the final line.
+        # Held until OS speech is running, so a silent reply shows only the final line.
         self._os_fallback: str | None = None
         self.closed: bool = False
 
@@ -135,7 +135,7 @@ class Utterance:
         notify_tts_status(text, on_status, final=final)
 
     def note_os_fallback(self, text: str) -> None:
-        """Remember a fallback line until OS speech succeeds for this reply."""
+        """Remember a fallback line until OS speech is running for this reply."""
         with _speech_lock:
             if self.closed or is_cancelled(self.scope) or self._final_told:
                 return
@@ -143,17 +143,12 @@ class Utterance:
                 self._os_fallback = text
 
     def tell_os_fallback(self) -> None:
-        """Show the remembered fallback line once OS speech has spoken."""
+        """Show the remembered fallback line once OS speech is running."""
         with _speech_lock:
             text = self._os_fallback
             self._os_fallback = None
         if text:
             self.tell_once(text)
-
-    def drop_os_fallback(self) -> None:
-        """Forget a fallback line when OS speech could not speak."""
-        with _speech_lock:
-            self._os_fallback = None
 
     def note_download_failed(self, key: str) -> None:
         with _speech_lock:
@@ -747,6 +742,9 @@ def _play_audio_file(file_path: str, cancel: SendCancellation, rate: float = 1.0
 
 _DEFAULT_CHUNK_CHARS = 4000
 
+# A broken speech program normally exits at once, while a working one is still talking.
+_OS_SPEECH_START_WAIT_SEC = 1.0
+
 
 def _chunk_text(text: str, max_chunk: int = _DEFAULT_CHUNK_CHARS) -> list[str]:
     """Split very long text so one speech request stays under host limits.
@@ -796,33 +794,34 @@ def _endpoint_chunks(text: str) -> list[str]:
     return [text[:cut].strip()] + _chunk_text(text[cut:].strip(), _DEFAULT_CHUNK_CHARS)
 
 
+def _wait_os_speech(proc: subprocess.Popen[Any], utt: Utterance) -> int:
+    """Wait for one OS speech process and show the held fallback line once it is talking."""
+    try:
+        ret = proc.wait(timeout=_OS_SPEECH_START_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        utt.tell_os_fallback()
+        return proc.wait()
+    if ret == 0:
+        utt.tell_os_fallback()
+    return ret
+
+
 def _run_system_cmd(
     cmd: list[str],
-    cancel: SendCancellation,
+    utt: Utterance,
     *,
     env: dict[str, str] | None = None,
-    stdin_input: str | None = None,
+    stdin: Any = None,
 ) -> bool:
     """Run one OS speech command. True only when it exits 0."""
+    cancel = utt.scope
     proc: subprocess.Popen[Any] | None = None
     try:
         log.info("Speaking via system command: %s", " ".join(cmd[:3]))
-        proc = _popen_for_speech(
-            cmd,
-            cancel,
-            stdin=subprocess.PIPE if stdin_input is not None else None,
-            env=env,
-            text=stdin_input is not None,
-            encoding="utf-8" if stdin_input is not None else None,
-            errors="replace" if stdin_input is not None else None,
-        )
+        proc = _popen_for_speech(cmd, cancel, stdin=stdin, env=env)
         if proc is None:
             return False
-        if stdin_input is not None:
-            proc.communicate(input=stdin_input)
-            ret = proc.returncode
-        else:
-            ret = proc.wait()
+        ret = _wait_os_speech(proc, utt)
         if ret == 0:
             log.info("System speech playback completed")
             return True
@@ -839,8 +838,9 @@ def _run_system_cmd(
         _clear_speech_proc(proc)
 
 
-def _speak_spd_say(text: str, speed: float, cancel: SendCancellation) -> bool:
+def _speak_spd_say(text: str, speed: float, utt: Utterance) -> bool:
     """Speak *text* via spd-say in chunks. True only when every chunk exits 0."""
+    cancel = utt.scope
     rate_pct = max(-100, min(100, int((speed - 1.0) * 100)))
     # spd-say takes text as argv; chunk if text is long
     for chunk in _chunk_text(text, _DEFAULT_CHUNK_CHARS):
@@ -852,7 +852,7 @@ def _speak_spd_say(text: str, speed: float, cancel: SendCancellation) -> bool:
             chunk_proc = _popen_for_speech(c_cmd, cancel)
             if chunk_proc is None:
                 return False
-            ret = chunk_proc.wait()
+            ret = _wait_os_speech(chunk_proc, utt)
         except OSError as exc:
             log.warning("_speak_system spd-say OSError: %s", exc)
             return False
@@ -866,8 +866,8 @@ def _speak_spd_say(text: str, speed: float, cancel: SendCancellation) -> bool:
     return True
 
 
-def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> bool:
-    """Speak text using built-in OS speech synthesis utilities. True when a command spoke."""
+def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> None:
+    """Speak text using built-in OS speech synthesis utilities."""
     cancel = utt.scope
     temp_txt: str | None = None
     spoken = False
@@ -877,14 +877,14 @@ def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> bool:
         if sys.platform in ("darwin", "win32"):
             temp_txt = _new_speech_temp(".txt", cancel)
             if temp_txt is None:
-                return False
+                return
             with open(temp_txt, "w", encoding="utf-8") as handle:
                 handle.write(text)
             had_utility = True
             if sys.platform == "darwin":
                 rate = int(175 * speed)
                 cmd = ["/usr/bin/say", "-r", str(rate), "-f", temp_txt]
-                spoken = _run_system_cmd(cmd, cancel)
+                spoken = _run_system_cmd(cmd, utt)
             else:
                 rate_int = max(-10, min(10, int((speed - 1.0) * 5)))
                 ps_script = (
@@ -896,41 +896,38 @@ def _speak_system(text: str, speed: float = 1.0, *, utt: Utterance) -> bool:
                 )
                 cmd = ["powershell", "-NoProfile", "-Command", ps_script]
                 env = {**os.environ, "WA_SAPI_FILE": temp_txt}
-                spoken = _run_system_cmd(cmd, cancel, env=env)
+                spoken = _run_system_cmd(cmd, utt, env=env)
         else:
             # Linux native: try espeak/espeak-ng first, then fall through to spd-say on error.
             espeak_cmd = next((exe for exe in ("espeak", "espeak-ng") if shutil.which(exe)), None)
             if espeak_cmd:
                 had_utility = True
+                temp_txt = _new_speech_temp(".txt", cancel)
+                if temp_txt is None:
+                    return
+                with open(temp_txt, "w", encoding="utf-8") as handle:
+                    handle.write(text)
                 speed_wpm = int(160 * speed)
-                spoken = _run_system_cmd(
-                    [espeak_cmd, "-s", str(speed_wpm), "--stdin"],
-                    cancel,
-                    stdin_input=text,
-                )
+                # File stdin lets Stop close the child without a blocking pipe write.
+                with open(temp_txt, "rb") as stdin_handle:
+                    spoken = _run_system_cmd(
+                        [espeak_cmd, "-s", str(speed_wpm), "--stdin"],
+                        utt,
+                        stdin=stdin_handle,
+                    )
             if not spoken and not is_cancelled(cancel) and shutil.which("spd-say"):
                 had_utility = True
-                spoken = _speak_spd_say(text, speed, cancel)
+                spoken = _speak_spd_say(text, speed, utt)
 
         if not spoken and not is_cancelled(cancel):
             if not had_utility:
                 log.warning("No OS native text-to-speech utility (say/espeak/espeak-ng/spd-say) found on system.")
-            utt.drop_os_fallback()
             utt.tell_once(
                 _("Couldn't read this aloud: no working speech program. See Settings → Speech."),
                 final=True,
             )
-        return spoken
     finally:
         _release_temp(temp_txt)
-
-
-def _speak_system_after_fallback(text: str, speed: float, utt: Utterance) -> None:
-    """Fall back to OS speech and show the pending fallback line only when that speech works."""
-    if _speak_system(text, speed=speed, utt=utt):
-        utt.tell_os_fallback()
-    else:
-        utt.drop_os_fallback()
 
 
 def _notify_kokoro_g2p_fallback(
@@ -1351,7 +1348,7 @@ def _speak_local(
     if not py_exe:
         _warn_no_venv(engine)
         _note_engine_failed(utt, provider)
-        _speak_system_after_fallback(text, speed, utt)
+        _speak_system(text, speed=speed, utt=utt)
         return
     if provider == "kokoro":
         lang = kokoro_g2p_lang(text, voice)
@@ -1373,7 +1370,7 @@ def _speak_local(
             )
         else:
             log.warning("Piper synthesis failed for voice %s; falling back to OS speech", voice)
-    _speak_system_after_fallback(text, speed, utt)
+    _speak_system(text, speed=speed, utt=utt)
 
 
 def _synthesize_sentence_clip(
@@ -1427,7 +1424,7 @@ def _play_ready_queue(
                 if not played and not is_cancelled(cancel):
                     if clip.path:
                         _tell_no_player(utt)
-                    _speak_system_after_fallback(clip.text, speed, utt)
+                    _speak_system(clip.text, speed=speed, utt=utt)
             finally:
                 _release_temp(clip.path)
     finally:
