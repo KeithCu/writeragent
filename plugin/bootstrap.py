@@ -30,7 +30,7 @@ def bootstrap_initialized() -> bool:
 def bootstrap_must_defer() -> bool:
     """True when bootstrap has not completed and this is not the Python main thread.
 
-    Menu dispatch and MCP subscribe use this so a Dummy thread does not enter
+    ``run_guarded_ui_command`` and MCP subscribe use this so a Dummy thread does not enter
     ``bootstrap_extension``, which raises ``BOOTSTRAP_OFF_THREAD``.
     """
     if bootstrap_initialized():

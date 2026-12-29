@@ -70,20 +70,7 @@ VOICE_SCENARIOS: dict[str, str] = {
     "voice_rec_unknown": "unknown",
 }
 
-# Stuck sidebar: AudioRecorder.wait_ready can fail in the same instant Stop Rec
-# commits the take. Stale-start cleanup then runs before the stop commit token
-# is set, so on_capture_stopped never fires and the sidebar stays busy.
-# voice_rec_refused seed 55 hits that path.
-#
-# Dropped mouse-up: a mouse-up that lands while the big button is grey is never
-# delivered, so the Record gesture stays in FIRED or DOWN and the next keyboard
-# activation is swallowed. voice_rec_one and voice_rec_native seed 12 hit that
-# path.
-VOICE_SKIP_SEEDS: dict[str, frozenset[int]] = {
-    "voice_rec_one": frozenset({12}),  # dropped mouse-up
-    "voice_rec_native": frozenset({12}),  # dropped mouse-up
-    "voice_rec_refused": frozenset({55}),  # stuck sidebar
-}
+VOICE_SKIP_SEEDS: dict[str, frozenset[int]] = {}
 
 
 def voice_seed_skipped(scenario: str, seed: int) -> bool:

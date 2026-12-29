@@ -6,14 +6,22 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
+import time
 from typing import Any
 from unittest import TestCase
 
+import uno
 from com.sun.star.container import NoSuchElementException
 from com.sun.star.lang import IllegalArgumentException
 
 from plugin.chatbot.panel_factory import ChatPanelFactory
+from plugin.doc.live_panels import open_writeragent_deck
+from plugin.doc.udprops import get_document_property
+from plugin.framework.uno_context import create_property_value, execute_dispatch, get_desktop
 from plugin.testing_runner import native_test
+from tests.testing_utils import TestingFactory
 
 
 @native_test
@@ -34,3 +42,120 @@ def test_create_ui_element_declared_exceptions_uno(ctx: Any) -> None:
     assert no_parent.exception.Message == "ParentWindow is required"
     assert no_parent.exception.Context == unknown.exception.Context
     assert no_parent.exception.ArgumentPosition == 1
+
+
+def _load_visible(ctx: Any, factory: str) -> Any:
+    return get_desktop(ctx).loadComponentFromURL(
+        factory,
+        "_blank",
+        0,
+        (create_property_value("Hidden", False),),
+    )
+
+
+def _hide_sidebar(doc: Any) -> None:
+    doc.getCurrentController().getSidebar().setVisible(False)
+
+
+def _wait_session_id(doc: Any, timeout: float = 15.0) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        sid = str(get_document_property(doc, "WriterAgentSessionID", "") or "")
+        if sid:
+            return sid
+        time.sleep(0.1)
+    return str(get_document_property(doc, "WriterAgentSessionID", "") or "")
+
+
+def _open_sidebar_and_wait(ctx: Any, doc: Any) -> str:
+    open_writeragent_deck(ctx, doc.getCurrentController())
+    sid = _wait_session_id(doc)
+    assert sid, "sidebar did not stamp WriterAgentSessionID"
+    return sid
+
+
+def _switch_to_property_deck(ctx: Any, doc: Any) -> None:
+    """Leave WriterAgentDeck so the next document of this application does not restore it.
+
+    LibreOffice saves the last active deck per application in
+    SidebarController::saveDeckState (sfx2/source/sidebar/SidebarController.cxx).
+    """
+    execute_dispatch(ctx, doc.getCurrentController(), ".uno:SidebarDeck.PropertyDeck")
+
+
+@native_test
+def test_new_writer_is_unmodified_after_sidebar_open(ctx: Any) -> None:
+    """Opening the chat sidebar must not ask to save an untouched Writer document."""
+    doc = _load_visible(ctx, "private:factory/swriter")
+    try:
+        _hide_sidebar(doc)
+        assert not str(get_document_property(doc, "WriterAgentSessionID", "") or "")
+        assert doc.isModified() is False
+        _open_sidebar_and_wait(ctx, doc)
+        assert doc.isModified() is False
+        _switch_to_property_deck(ctx, doc)
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_saved_writer_is_unmodified_after_sidebar_open(ctx: Any) -> None:
+    """Opening the sidebar on a saved Writer file must leave it unmodified."""
+    doc = _load_visible(ctx, "private:factory/swriter")
+    reloaded = None
+    try:
+        _hide_sidebar(doc)
+        with tempfile.TemporaryDirectory() as tmp:
+            url = uno.systemPathToFileUrl(os.path.join(tmp, "clean.odt"))
+            doc.storeToURL(url, ())
+            TestingFactory.close_doc(doc)
+            doc = None
+            reloaded = get_desktop(ctx).loadComponentFromURL(
+                url,
+                "_blank",
+                0,
+                (create_property_value("Hidden", False),),
+            )
+            _hide_sidebar(reloaded)
+            assert not str(get_document_property(reloaded, "WriterAgentSessionID", "") or "")
+            assert reloaded.isModified() is False
+            _open_sidebar_and_wait(ctx, reloaded)
+            assert get_document_property(reloaded, "WriterAgentSessionURL") == url
+            assert reloaded.isModified() is False
+            _switch_to_property_deck(ctx, reloaded)
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if reloaded is not None:
+            TestingFactory.close_doc(reloaded)
+
+
+@native_test
+def test_modified_writer_stays_modified_after_sidebar_open(ctx: Any) -> None:
+    """Restoring isModified after sidebar session writes must not clear a real edit."""
+    doc = _load_visible(ctx, "private:factory/swriter")
+    try:
+        _hide_sidebar(doc)
+        text = doc.getText()
+        text.insertString(text.getEnd(), "edited", False)
+        assert doc.isModified() is True
+        _open_sidebar_and_wait(ctx, doc)
+        assert doc.isModified() is True
+        _switch_to_property_deck(ctx, doc)
+    finally:
+        TestingFactory.close_doc(doc)
+
+
+@native_test
+def test_new_calc_is_unmodified_after_sidebar_open(ctx: Any) -> None:
+    """Opening the chat sidebar must not ask to save an untouched spreadsheet."""
+    doc = _load_visible(ctx, "private:factory/scalc")
+    try:
+        _hide_sidebar(doc)
+        assert not str(get_document_property(doc, "WriterAgentSessionID", "") or "")
+        assert doc.isModified() is False
+        _open_sidebar_and_wait(ctx, doc)
+        assert doc.isModified() is False
+        _switch_to_property_deck(ctx, doc)
+    finally:
+        TestingFactory.close_doc(doc)

@@ -22,7 +22,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 
-from plugin.contrib.smolagents.agents import ToolCallingAgent
+from plugin.contrib.smolagents.agents import FAILED_FINAL_REQUEST_PREFIX, ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
 from plugin.contrib.smolagents.models import ChatMessage, Model, TokenUsage, remove_content_after_stop_sequences
 from plugin.contrib.smolagents.monitoring import AgentLogger, LogLevel
@@ -316,6 +316,18 @@ class WriterAgentSmolModel(Model):
         return ChatMessage.from_dict({"role": "assistant", "content": content, "tool_calls": result.get("tool_calls") or None, "finish_reason": result.get("finish_reason")}, raw=result, token_usage=token_usage)
 
 
+def unwrap_failed_final_request(res: Any) -> Any:
+    """Return the wrap-up failure text when *res* is that error, else *res* unchanged.
+
+    Document delegations, the Python-domain loop, and ``research_delegate_read``
+    grade a plain-text return as an unfinished run, so landed edits, tool errors,
+    and peer notes stay on the payload. Other callers keep the error dict.
+    """
+    if isinstance(res, dict) and res.get("code") == "FINAL_REQUEST_FAILED":
+        return res["message"]
+    return res
+
+
 class SmolAgentExecutor:
     """Executes a smolagent and streams its progress to the document chat UI."""
 
@@ -392,6 +404,12 @@ class SmolAgentExecutor:
 
                 self._abort_if_stopped(agent)
 
+            # At the step limit, provide_final_answer turns a failed last request
+            # into answer text. Returning that text would show a provider error as
+            # the reply, and web research would cache it as a successful result.
+            # final_ans is a dict after an accepted finish call, so keep the str check.
+            if isinstance(final_ans, str) and final_ans.startswith(FAILED_FINAL_REQUEST_PREFIX):
+                raise ToolExecutionError(final_ans, code="FINAL_REQUEST_FAILED")
             return final_ans
         finally:
             close_fn = getattr(stream_iter, "close", None)

@@ -24,6 +24,7 @@ from compute_service.json_forward import dumps_response
 from compute_service.server import create_wsgi_app
 from compute_service.wsgi_server import results_poll_permits
 from plugin.framework.child_runtime import Deadline
+from tests.compute_service.conftest import wait_until
 
 
 def _wsgi_call(
@@ -112,15 +113,6 @@ def _make_mirror(
     max_result_bytes: int | None = None,
 ) -> GeometricSessionManager:
     return GeometricSessionManager(lambda: pool, settings, max_results=max_results, max_result_bytes=max_result_bytes)
-
-
-def _wait_until(predicate: Callable[[], bool], *, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.01)
-    assert predicate()
 
 
 def _runner_thread_alive(session_id: str) -> bool:
@@ -1336,11 +1328,11 @@ def test_result_ring_count_trim_and_refill_monotonic_seq(flag: dict[str, bool]) 
             _code, rep, _ = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
             return rep["status"] == "ok" and len(rep["results"]) == 2 and not rep["running"]
 
-        _wait_until(_first_pass_idle)
+        wait_until(_first_pass_idle)
 
         _post_json(app, "/v1/session/sync", {"partial": True, "run": True}, session_id=sid)
         # Nothing has been acknowledged, so after=0 goes out_of_order only because count trimming dropped older entries.
-        _wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["status"] == "out_of_order")
+        wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["status"] == "out_of_order")
         r_trim, _ = _collect_until(app, sid, after=2, count=2, until_idle=True)
         assert [r["seq"] for r in r_trim] == [3, 4]
 
@@ -1380,9 +1372,9 @@ def test_result_ring_byte_trim_and_ack_trim() -> None:
             session_id=sid,
         )
         # seq 2 byte-trims seq 1, so after=0 becomes out_of_order.
-        _wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["status"] == "out_of_order")
+        wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["status"] == "out_of_order")
         # seq 2 now exists, so after=1 goes stale only once seq 3 byte-trims seq 2.
-        _wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 1}, session_id=sid)[1]["status"] == "out_of_order")
+        wait_until(lambda: _post_json(app, "/v1/session/results", {"after": 1}, session_id=sid)[1]["status"] == "out_of_order")
         res, _ = _collect_until(app, sid, after=2, count=1, until_idle=True)
         assert [(r["seq"], r["result"]) for r in res] == [(3, "c" * 10)]
 
@@ -1436,7 +1428,7 @@ def test_idle_expiry_drops_session_and_stops_runner() -> None:
         _collect_until(app, sid, after=0, count=1, until_idle=True)
         assert mirror.session_status(sid) is not None
 
-        _wait_until(lambda: mirror.session_status(sid) is None and not _runner_thread_alive(sid))
+        wait_until(lambda: mirror.session_status(sid) is None and not _runner_thread_alive(sid))
 
         code, rep, _ = _post_json(app, "/v1/session/sync", {"partial": True}, session_id=sid)
         assert code == 200 and rep["status"] == "unknown_session"
@@ -1476,7 +1468,7 @@ def test_poll_semaphore_isolates_sync_and_execute_and_gates_excess_polls() -> No
 
         t1 = threading.Thread(target=_run_poll)
         t1.start()
-        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
+        wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
 
         # While every poll_semaphore slot is occupied, /v1/execute and /v1/session/sync still return 200 OK
         code_exec, rep_exec, _ = _post_json(app, "/v1/execute", {"code": "1+1"})
@@ -1575,7 +1567,7 @@ def test_graceful_shutdown_wakes_polls_stops_runners_and_returns_503() -> None:
 
     t = threading.Thread(target=_wait_poll)
     t.start()
-    _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
+    wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.active_polls == 1)
 
     mirror.shutdown(wait=True, timeout=3.0)
     t.join(timeout=3.0)
@@ -1656,7 +1648,7 @@ def test_buffered_results_follow_order_preserving_move() -> None:
             _code, rep, _ = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
             return rep["status"] == "ok" and len(rep["results"]) == 2 and not rep["running"]
 
-        _wait_until(_done_unacked)
+        wait_until(_done_unacked)
 
         code, rep_move, _ = _post_json(
             app,
@@ -2042,13 +2034,13 @@ def test_empty_mirror_reset_reports_running_until_done() -> None:
     try:
         code, rep, _ = _post_json(app, "/v1/session/sync", {"cells": [], "reset": True}, session_id=sid)
         assert code == 200 and rep["status"] == "ok"
-        _wait_until(lambda: bool(pool.reset_calls))
+        wait_until(lambda: bool(pool.reset_calls))
 
         code, poll_busy, _ = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
         assert code == 200 and poll_busy["status"] == "ok" and poll_busy["running"] is True
 
         release.set()
-        _wait_until(lambda: not _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["running"])
+        wait_until(lambda: not _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)[1]["running"])
     finally:
         release.set()
         mirror.shutdown()
@@ -2109,7 +2101,7 @@ def test_evicted_runner_drains_before_reconnected_session_executes() -> None:
             session_id=sid,
         )
         assert code == 200 and rep2["status"] == "ok"
-        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
+        wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
         # Wait briefly while the old runner is still blocked; the new runner must not touch the pool yet.
         time.sleep(0.05)
         with pool.lock:
@@ -2181,7 +2173,7 @@ def test_evicted_runner_blocked_in_reset_drains_before_reconnected_session() -> 
             session_id=sid,
         )
         assert code == 200 and rep2["status"] == "ok"
-        _wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
+        wait_until(lambda: (st := mirror.session_status(sid)) is not None and st.runner_alive)
         time.sleep(0.05)
         with pool.lock:
             assert pool.exec_calls == []

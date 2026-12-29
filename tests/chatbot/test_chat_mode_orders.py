@@ -59,7 +59,7 @@ def test_voice_two_orders() -> None:
     _run_scenario("voice_two", _DEFAULT_ORDERS, respect_env=True)
 
 
-# scripts/fuzz_orders.py chat_order_scenarios reads test_*_orders from this module only.
+# scripts/fuzz_orders.py loads this module but not test_voice_orders.py, so the voice scenarios are declared here.
 def test_voice_rec_one_orders() -> None:
     run_voice_scenario("voice_rec_one", _DEFAULT_ORDERS, respect_env=True)
 

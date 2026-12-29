@@ -40,7 +40,7 @@ What several MCP agents and a typing user do to each other needs real documents.
 
 ## Running it
 
-Except in the speech tests, a failed seed prints the command that repeats it. The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`), but `make chat-fuzz` includes neither. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech tests, a failed seed prints the command that repeats it. The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`); `make chat-fuzz` includes sub-agent, MCP server, and MCP client, but not the agent backend orders. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 | To run | Command |
 |---|---|

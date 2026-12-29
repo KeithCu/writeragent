@@ -6,6 +6,7 @@ from plugin.chatbot.record_gesture import (
     exit_sticky,
     gesture_action,
     gesture_hold_elapsed,
+    gesture_lost_release,
     gesture_press,
     gesture_release,
     hands_free_silence_text,
@@ -131,6 +132,29 @@ def test_press_no_release_then_press_again() -> None:
     s2 = gesture_press(s1.gesture, label_is_record=True)
     assert s2.start_timer is True
     assert s2.gesture.phase == RecordPhase.DOWN
+
+
+def test_lost_release_lets_the_next_action_through() -> None:
+    """A grey button drops mouse-up; the next keyboard Record or Send must run."""
+    gesture, records = _run(["press", "hold"])
+    assert gesture.holding is True
+    step = gesture_lost_release(gesture)
+    assert step.cancel_timer is True
+    assert step.gesture.holding is False
+    assert step.gesture.sticky is True
+    action = gesture_action(step.gesture)
+    assert action.swallowed_action is False
+    idle = gesture_lost_release(RecordGesture())
+    assert idle.gesture == RecordGesture()
+    assert idle.cancel_timer is False
+    assert records == 1
+    # Held Record, start fails: exit_sticky leaves SUPPRESS_ACTION. A grey
+    # button must clear that phase so the next keyboard action still runs.
+    suppressed = exit_sticky(RecordGesture(phase=RecordPhase.FIRED, sticky=True))
+    assert suppressed.phase == RecordPhase.SUPPRESS_ACTION
+    lost = gesture_lost_release(suppressed)
+    assert lost.gesture.phase == RecordPhase.IDLE
+    assert gesture_action(lost.gesture).swallowed_action is False
 
 
 def test_press_while_holding_when_not_record_is_noop() -> None:
