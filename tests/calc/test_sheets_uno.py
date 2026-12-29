@@ -902,11 +902,16 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             assert r0 not in res_end.get("message", ""), res_end
             got_end = _cf_formulas_by_row(sheets.getByName("CopyEnd"))
             assert got_end[0] == "SUM(Sales!RC:R[1]C[1])+CopyEnd!RC>1", got_end[0]
+            # A formula that cannot be adjusted keeps the text LibreOffice's own copy gave it.
+            assert got_end[10] == "SUM(Third:CopyEnd!RC:RC)>1", got_end[10]
 
             res_zero = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyZero", "position": 0})
             assert res_zero.get("status") == "ok", res_zero
             assert r0 in res_zero.get("message", ""), res_zero
             assert r_span in res_zero.get("message", ""), res_zero
+            got_zero = _cf_formulas_by_row(sheets.getByName("CopyZero"))
+            assert got_zero[0] == "SUM(#REF!!RC:R[1]C[1])+CopyZero!RC>1", got_zero[0]
+            assert got_zero[10] == "SUM(#REF!:CopyZero!RC:RC)>1", got_zero[10]
         finally:
             TestingFactory.close_doc(doc)
 
