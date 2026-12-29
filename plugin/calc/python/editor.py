@@ -620,16 +620,22 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         return
     doc, cell = resolved
 
-    # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
-    try:
-        initial_code, parsed_parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
-    except Exception:
-        _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
-        if failed_parts is None or not failed_parts.code_is_ref:
-            raise
-        log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
-        msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(failed_parts.code))
+    def _load_for_editor() -> tuple[str, PyFormula | None, Any | None, str | None] | None:
+        # Follow =PY($A$1) into A1 (plain code cell). Do not quote the ref on save.
+        try:
+            return load_python_cell_editor(doc, cell)
+        except Exception:
+            _code, failed_parts, _source = _load_cell_editor_code(cell, _cell_formula_strings(cell))
+            if failed_parts is None or not failed_parts.code_is_ref:
+                raise
+            log.debug("python_editor: could not resolve code ref %r", failed_parts.code, exc_info=True)
+            msgbox(ctx, product_display_name(ctx), _("Could not open the code cell {0}.").format(failed_parts.code))
+            return None
+
+    loaded = _load_for_editor()
+    if loaded is None:
         return
+    initial_code, parsed_parts, code_cell, code_ref = loaded
 
     log.info("python_editor: initial_code len=%s parsed=%s follow=%s", len(initial_code), parsed_parts is not None, code_ref)
 
@@ -638,6 +644,11 @@ def _open_python_cell_editor_impl(ctx: Any) -> None:
         if _launch_editor_with_code(ctx, doc, cell, initial_code=initial_code, parsed_parts=parsed_parts, exe=exe, code_cell=code_cell, code_ref=code_ref):
             return
         log.info("python_editor: web editor failed to start; opening native cell editor")
+        # The wait and the error box can last a while, and the sheet stays editable.
+        loaded = _load_for_editor()
+        if loaded is None:
+            return
+        initial_code, parsed_parts, code_cell, code_ref = loaded
 
     # Lazy: cell_editor_ui imports this module at its top.
     from plugin.calc.python.cell_editor_ui import show_native_python_cell_editor

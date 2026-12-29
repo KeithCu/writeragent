@@ -86,6 +86,24 @@ def test_failed_launch_opens_native_cell_editor():
     native.assert_called_once()
 
 
+def test_failed_launch_rereads_cell_before_native_editor():
+    doc = MagicMock()
+    cell = MagicMock()
+    loads = [("old_code()", None, None, None), ("typed_during_wait()", None, None, None)]
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(pe, "_get_active_calc_cell", return_value=(doc, cell)))
+        stack.enter_context(patch.object(pe, "load_python_cell_editor", side_effect=loads))
+        stack.enter_context(patch.object(pe, "monaco_editor_available", return_value=("/venv/bin/python", True)))
+        stack.enter_context(patch.object(pe, "launch_monaco_editor", return_value=False))
+        native = stack.enter_context(
+            patch("plugin.calc.python.cell_editor_ui.show_native_python_cell_editor", return_value=(True, None))
+        )
+        stack.enter_context(patch("plugin.calc.python.editor.install_calc_cell_context_menu"))
+        pe.open_python_cell_editor(MagicMock())
+    native.assert_called_once()
+    assert native.call_args.kwargs["initial_code"] == "typed_during_wait()"
+
+
 def test_second_cell_edit_after_failed_start_opens_native_without_retry():
     from plugin.scripting import editor_host as eh
 

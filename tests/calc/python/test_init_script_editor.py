@@ -24,6 +24,24 @@ def _clear_failed_web_editor_start():
     eh.clear_web_editor_start_failed()
 
 
+def _native_dialog(*, typed: str):
+    dlg = MagicMock()
+    code_edit = MagicMock()
+    code_edit.getText.return_value = typed
+    listeners: dict[str, object] = {}
+
+    def _control(name: str):
+        if name == "CodeEdit":
+            return code_edit
+        ctrl = MagicMock()
+        ctrl.addActionListener.side_effect = lambda listener, n=name: listeners.__setitem__(n, listener)
+        return ctrl
+
+    dlg.getControl.side_effect = _control
+    dlg.execute.side_effect = lambda: listeners["BtnSave"].actionPerformed(MagicMock())
+    return dlg, code_edit
+
+
 def test_open_init_script_editor_no_calc_doc():
     ctx = MagicMock()
     with (
@@ -35,67 +53,27 @@ def test_open_init_script_editor_no_calc_doc():
         mock_box.assert_called_once()
 
 
-def test_open_init_script_editor_force_internal():
+@pytest.mark.parametrize(
+    "monaco",
+    [(None, False), ("/bin/python", False)],
+    ids=["no_exe", "no_webview"],
+)
+def test_open_init_script_editor_falls_back_to_native(monaco):
     ctx = MagicMock()
     doc = MagicMock()
     with (
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
         patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
-        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=(None, False)),
-        patch("plugin.calc.python.init_script_editor.get_config", side_effect=lambda k: k == "scripting.force_internal_script_editor"),
-        patch("plugin.calc.python.init_script_editor.msgbox") as mock_box,
-    ):
-        open_init_script_editor(ctx)
-        mock_box.assert_called_once()
-
-
-def test_open_init_script_editor_no_venv():
-    ctx = MagicMock()
-    doc = MagicMock()
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
-        patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
-        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=(None, False)),
-        patch("plugin.calc.python.init_script_editor.get_config", return_value=False),
-        patch("plugin.calc.python.init_script_editor.resolve_editor_python", return_value=(None, "No python")),
-        patch("plugin.calc.python.init_script_editor.msgbox") as mock_box,
-    ):
-        open_init_script_editor(ctx)
-        mock_box.assert_called_once()
-        assert mock_box.call_args[0][2] == "No python"
-
-
-def test_open_init_script_editor_webview_failure():
-    ctx = MagicMock()
-    doc = MagicMock()
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
-        patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
-        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=("/bin/python", False)),
-        patch("plugin.calc.python.init_script_editor.get_config", return_value=False),
-        patch("plugin.calc.python.init_script_editor.cached_webview_probe", return_value=(False, "No webview module")),
-        patch("plugin.calc.python.init_script_editor.msgbox_with_report") as mock_report,
-    ):
-        open_init_script_editor(ctx)
-        mock_report.assert_called_once()
-
-
-def test_open_init_script_editor_probe_pending():
-    ctx = MagicMock()
-    doc = MagicMock()
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
-        patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
-        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=("/bin/python", False)),
-        patch("plugin.calc.python.init_script_editor.get_config", return_value=False),
-        patch("plugin.calc.python.init_script_editor.cached_webview_probe", return_value=None),
-        patch("plugin.scripting.editor_host.probe_webview_import", side_effect=AssertionError("probe_webview_import must not run")),
-        patch("plugin.calc.python.init_script_editor.msgbox") as mock_box,
+        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=monaco),
+        patch("plugin.calc.python.init_script_editor.get_calc_init_script", return_value="# init"),
         patch("plugin.calc.python.init_script_editor.launch_monaco_editor") as mock_launch,
+        patch("plugin.calc.python.init_script_editor.show_native_init_script_editor") as native,
+        patch("plugin.calc.python.init_script_editor.msgbox") as mock_box,
     ):
         open_init_script_editor(ctx)
-        mock_box.assert_called_once()
-        mock_launch.assert_not_called()
+    mock_launch.assert_not_called()
+    native.assert_called_once_with(ctx, doc=doc, initial="# init")
+    mock_box.assert_not_called()
 
 
 def test_open_init_script_editor_success_and_on_save():
@@ -223,6 +201,22 @@ def test_failed_launch_opens_native_init_script_editor():
     native.assert_called_once_with(ctx, doc=doc, initial="# init")
 
 
+def test_failed_launch_rereads_init_script_before_native_editor():
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.framework.queue_executor.main.is_current", return_value=True),
+        patch("plugin.calc.python.init_script_editor.get_calc_document_from_ctx", return_value=doc),
+        patch("plugin.calc.python.init_script_editor.monaco_editor_available", return_value=("/bin/python", True)),
+        patch("plugin.calc.python.init_script_editor.get_calc_init_script", side_effect=["# old", "# typed_during_wait"]),
+        patch("plugin.calc.python.init_script_editor.document_scripts_identity", return_value="doc_1"),
+        patch("plugin.calc.python.init_script_editor.launch_monaco_editor", return_value=False),
+        patch("plugin.calc.python.init_script_editor.show_native_init_script_editor") as native,
+    ):
+        open_init_script_editor(ctx)
+    native.assert_called_once_with(ctx, doc=doc, initial="# typed_during_wait")
+
+
 def test_second_init_edit_after_failed_start_opens_native_editor():
     from plugin.scripting import editor_host as eh
 
@@ -256,28 +250,33 @@ def test_second_init_edit_after_failed_start_opens_native_editor():
 def test_native_init_script_editor_save_writes_changed_code():
     ctx = MagicMock()
     doc = MagicMock()
-    dlg = MagicMock()
-    code_edit = MagicMock()
-    code_edit.getText.return_value = "changed init"
-    listeners: dict[str, object] = {}
-
-    def _control(name: str):
-        if name == "CodeEdit":
-            return code_edit
-        ctrl = MagicMock()
-        ctrl.addActionListener.side_effect = lambda listener, n=name: listeners.__setitem__(n, listener)
-        return ctrl
-
-    dlg.getControl.side_effect = _control
-
-    def _execute():
-        listeners["BtnSave"].actionPerformed(MagicMock())
-
-    dlg.execute.side_effect = _execute
+    dlg, _code_edit = _native_dialog(typed="changed init")
     with (
         patch("plugin.calc.python.init_script_editor.load_writeragent_dialog", return_value=dlg),
         patch("plugin.calc.python.init_script_editor.set_calc_init_script", return_value=None) as mock_set,
     ):
         show_native_init_script_editor(ctx, doc=doc, initial="# init")
     mock_set.assert_called_once_with(doc, "changed init")
+    dlg.endDialog.assert_called_once_with(1)
     dlg.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "store",
+    [MagicMock(return_value="This document is read-only."), MagicMock(side_effect=RuntimeError("write failed"))],
+    ids=["returned_error", "exception"],
+)
+def test_native_init_script_editor_failed_save_keeps_dialog_open(store):
+    ctx = MagicMock()
+    doc = MagicMock()
+    dlg, code_edit = _native_dialog(typed="typed init")
+    with (
+        patch("plugin.calc.python.init_script_editor.load_writeragent_dialog", return_value=dlg),
+        patch("plugin.calc.python.init_script_editor.set_calc_init_script", store),
+        patch("plugin.calc.python.init_script_editor.msgbox") as mock_box,
+    ):
+        show_native_init_script_editor(ctx, doc=doc, initial="# init")
+    mock_box.assert_called()
+    dlg.endDialog.assert_not_called()
+    assert code_edit.getText() == "typed init"
+    assert mock_box.call_args[0][2] != "Could not open the built-in initialization script editor."

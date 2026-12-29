@@ -1179,12 +1179,11 @@ class PersistentEditor:
 
 _PERSISTENT_EDITOR = PersistentEditor()
 # After a failed window start, skip the web editor until restart or an editor/venv setting change.
+# Without this, every later edit repeats the wait of up to 45 s and the error box.
 _WEB_EDITOR_START_FAILED = False
-
-
-def web_editor_start_failed() -> bool:
-    """True when a previous launch failed and the built-in editor should open instead."""
-    return _WEB_EDITOR_START_FAILED
+# Bumped when those settings change, so a start that was already waiting cannot
+# put the skip flag back after the user picked a new venv or editor.
+_WEB_EDITOR_START_GEN = 0
 
 
 def _mark_web_editor_start_failed() -> None:
@@ -1205,6 +1204,7 @@ def terminate_persistent_editor() -> None:
 
 
 def _on_config_changed(**kwargs: Any) -> None:
+    global _WEB_EDITOR_START_GEN
     key = kwargs.get("key", "")
     changed = kwargs.get("keys") or ()
     # Settings OK emits one event with key="" and the changed names in keys, so both are checked.
@@ -1218,6 +1218,7 @@ def _on_config_changed(**kwargs: Any) -> None:
         return
 
     clear_web_editor_start_failed()
+    _WEB_EDITOR_START_GEN += 1
 
     if venv_changed or editor_changed:
         # The probe checks different packages per editor (rocher only for Monaco).
@@ -1512,14 +1513,23 @@ def launch_monaco_editor(
     Returns True when the editor matches the request: the load was sent, the
     user kept the current buffer, or a save-then-load was queued. Returns False
     only when the child failed to start or the load could not be sent.
+    A failed start of a child this call spawned also makes
+    ``monaco_editor_available`` return False until restart or an editor/venv
+    setting change. A load failure on a reused window, or a start whose wait
+    overlapped such a setting change, leaves the next open free to try again.
     """
     title = product_display_name(ctx)
+    # None until this call spawns; a reused window never records a start attempt.
+    attempt: int | None = None
 
     def _launch_fail(summary: str, report_title: str, detail: str = "") -> bool:
         # The box is one sentence; stderr and tracebacks stay in the log and Report bug.
         if detail:
             log.error("%s\n%s", summary, detail)
-        _mark_web_editor_start_failed()
+        else:
+            log.error("%s", summary)
+        if attempt is not None and attempt == _WEB_EDITOR_START_GEN:
+            _mark_web_editor_start_failed()
         msgbox_with_report(ctx, title, summary, reportable=True, report_title=report_title, report_extra=detail)
         return False
 
@@ -1551,10 +1561,10 @@ def launch_monaco_editor(
         # and kill and reap what remains of the old process tree.
         terminate_persistent_editor()
         log.info("editor_host: spawning new editor background process")
+        attempt = _WEB_EDITOR_START_GEN
         try:
             proc = spawn_editor_process(exe)
         except OSError as e:
-            log.exception("Failed to spawn editor")
             return _launch_fail(_("Could not start the Python editor."), "Python editor spawn failed", failure_detail(exc=e))
 
         _PERSISTENT_EDITOR.start(proc)
@@ -1598,7 +1608,6 @@ def launch_monaco_editor(
         log.error("editor_host: refused to replace a dirty editor buffer")
         return True
     except Exception as e:
-        log.exception("Failed to send load to editor")
         ipc_detail = "\n\n".join(filter(None, [_PERSISTENT_EDITOR.read_stderr_tail(), exception_traceback(e)]))
         # Same as the ready-timeout path: a live child with no session makes
         # the next open skip the webview probe.
