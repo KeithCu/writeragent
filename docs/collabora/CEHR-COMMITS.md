@@ -10,7 +10,7 @@
   - Omit reviewer notes (rejected approaches, similar sites), guard bookkeeping, function-by-function narration, minor edge cases, and test names.
   - Keep every real limitation and `TODO:` line in full under a short `Limitations:` or `TODO:` block after the prose; never trim them for size.
   - Pre-push check: `python3 /home/keithcu/Desktop/Python/writeragent/scripts/check_collabora_diff.py --commit-msg "$MSG_FILE" --for-push` (or `--check-head-commit` after committing).
-- Re-check every sentence against the diff after trimming for the byte cap.
+- Re-check every sentence against the diff after trimming.
 - One push approval covers one push. No Gerrit comments or reviewer adds without approval. Diff the patch-set file list against the previous patch set before pushing.
 - Cover letter: issue #16010, experimental/default off, non-goals, residual risk.
 - Put reviewer-flagged unrelated work (configure default, parser swap) in its own Gerrit change, not this patch set.

@@ -7,7 +7,8 @@
 - C++ namespace `co::pythoncompute`; UNO identity `org.collaboraoffice.sheet.addin.*`. Name source files `addin`, `anyjson`, `bridge`, `volatile` (no `pythoncompute_` prefix); C ABI symbols keep it.
 - Reuse existing helpers (`o3tl::trim`, `tools::JsonWriter::finishAndGetAsStdString()`, `comphelper::containerToSequence`, `comphelper::Base64`, `GraphicFilter`, `ScDrawLayer` anchor helpers, `ScDrawObjData::Type`); grep before writing a new one.
 - Smallest correct diff. No drive-by refactors, forwarders, re-exports, renames of shared names, or header tidying. Delete unnecessary lines.
-- Present-tense invariant comments only; see [Comment style](#comment-style).
+- Present-tense invariant comments only; see [Comment style](#comment-style). Keep history, war stories, and model names out of READMEs.
+- Name new static functions lowerCamelCase.
 - Place feature guards on call sites in `.cxx` files including `config_features.h`, not in headers. Keep a small generic helper unguarded only if correct for every object and build.
 - Keep to the scoped plan; put pre-existing shared-code bugs and shared mechanisms in separate changes, never folded in mid-fix.
 - Test placement, layout, and test comments follow [CEHR-TESTING.md](CEHR-TESTING.md#a-test-a-reviewer-can-follow).
@@ -15,6 +16,8 @@
 - English-only help and cell strings are accepted for now; note this in the cover letter rather than translating isolated strings. Text sent to Python or cache keys is a stable ASCII token ([invariant 13](collabora-engine-house-rules.md#2-invariants)).
 - Delete dead branches. Do not look up an id you just minted with a monotonic counter.
 - Keep `sc` core free of feature special cases: no `=PY()` branch, flag, or PY-specific state behind `HAVE_FEATURE_PYTHON_COMPUTE` in `ScDocument`, `ScFormulaCell`, `ScInterpreter`, or cell rendering. Extend core with general mechanisms (Kohei, 21451, 21132; [invariants 11 and 13](collabora-engine-house-rules.md#2-invariants)).
+- Extract an `OUString` with `>>=` directly. `>>=` into `OUString` already returns false for a non-string, so a preceding `TypeClass_STRING` check, and a single-use lambda around that extraction, are unnecessary. Do not drop a `TypeClass_DOUBLE` check for the same reason: `>>=` into a `double` also accepts other numeric types (Kohei, 25965). `check_collabora_diff.py` flags the redundant `TypeClass_STRING` check on added lines.
+- Name a flag for the condition it tests. A flag that is true when a string is empty is `bResultEmpty`, not `bResultNull` (Kohei, 25965).
 - Modern C++ signatures: return `std::optional<T>` instead of `bool` plus out-ref; take `std::string_view` for read-only strings so callers pass literals (Kohei, 24834). Key containers by the type callers already hold (`OUString`).
 - Parse JSON with a real parser, never byte scanning: `orcus::json_parser` in production ([invariant 10](collabora-engine-house-rules.md#2-invariants)), `boost::property_tree::read_json` in tests.
 
@@ -25,6 +28,7 @@ Production comments follow these rules. For tests, see [CEHR-TESTING.md](CEHR-TE
 - **Density:** ~10–15% of lines, ~10–15 words/sentence; multi-line only for subtle invariants.
 - **Omit:** self-evident getters/setters, trivial bodies, `.cxx` copies of `.hxx` docs, and identical sibling overloads.
 - **Place:** non-obvious private members (contents, reset trigger), enum values, architectural/lifetime limits (after a blank line in the type doc), and trailing `//` fragments without periods on non-obvious returns/`continue`.
+- **Parts:** when a function has distinct sequential parts, start each part with a one-line `//` comment saying what that part does (Kohei, 25965).
 - **Markers & names:** `.hxx`: `/** ... */` or `///` (public), `//` (private/enum). `.cxx`: `//`. Cite exact parameter names (`rPos`, `aKind`, `nTab`).
 - **Voice:** imperatives for helpers/steps (`Get`, `Write`, `Collect`, `Test whether`, `Skip`), never `The`/`Whether`/third-person (`Starts`, `Adds`). Noun phrases for types/aliases.
 - **Vocabulary & reader:** write for a LibreOffice maintainer—state once, drop restatements, keep every condition/guard. Prefer concrete verbs (`holds`, `gets`, `keeps`, `sends`, `writes`, `counted from 1`, `none for a regular one`) and explicit nullability. Avoid filler (`ensures`, `handles the case where`, `Note that`, `Here we`, `appropriately`, `properly`, `robustly`, `This guarantees that`) and tells (`such as`, `so`-clauses, prose semicolons, `e.g.`, stacked `of`, casual `we`).
@@ -62,7 +66,7 @@ void putChangedValues(JsonWriter& rWriter, const Entry* pOld, const Entry& rNew)
 void putChangedValues(JsonWriter& rWriter, const Range2D*, const Range2D& rNew);
 void putChangedValues(JsonWriter& rWriter, const OtherEntry* pOld, const OtherEntry& rNew);
 
-// Inside a function (non-obvious invariant or skip branch only):
+// Inside a function (a non-obvious invariant, a skip branch, or the start of a distinct part):
 // A new group gets an empty entry here.
 ScRangeList& rRanges = aJoinedRanges[aGroupId];
 if (pOld && *pOld == rNew)
@@ -88,7 +92,7 @@ Skip on Round 1; apply when fixing review findings.
 - Treat review fix sketches as hints: reproduce, then make the smallest correct change. Skip sketches that break an invariant in [collabora-engine-house-rules.md](collabora-engine-house-rules.md#2-invariants) and note why in `STATUS.md`.
 - **Fix the class, not the instance.** When a finding names one site, enumerate the class ([CEHR-PLANNING.md](CEHR-PLANNING.md#sibling-sets-to-grep-in-round-0)) in the same round, fix at the lowest common choke point, and list every site as handled or parked in `STATUS.md`.
 - **A fix adding state is a small feature.** Add rows in the plan's tables before coding any new cache, eviction, guard scope, flag, state item, or lifetime: consumers ([CEHR-STATE-AND-CACHES.md](CEHR-STATE-AND-CACHES.md)), siblings ([CEHR-PLANNING.md](CEHR-PLANNING.md#sibling-sets-to-grep-in-round-0)), and cost. Flag any new mechanism in `STATUS.md` for interdiff review next round. Shared-code mechanisms (drawinglayer eviction, browser resource-tracker re-ask, all-document paint order) go in their own commit below the feature with a non-feature test ([House style](#house-style)).
-- **A second site in a class triggers the sweep, once.** On a second finding in a class (another `default:` returning `Err:502`, another ignored chunk type), stop fixing individual sites. Run the round-0 sweep ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md), [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder), [CEHR-RENDERERS.md](CEHR-RENDERERS.md)), record the table in the decided file, and fix or park every row in one round.
+- **A second site in a class triggers the sweep, once.** On a second finding in a class (another `default:` returning `Err:502`, another ignored chunk type), stop fixing individual sites. Run the round-0 sweep ([CEHR-RESULT-TYPES.md](CEHR-RESULT-TYPES.md), [CEHR-DECODERS-AND-IMPORTERS.md](CEHR-DECODERS-AND-IMPORTERS.md#bytes-handed-to-a-decoder), [CEHR-RENDERERS.md](CEHR-RENDERERS.md)), record the table in the decided file, and fix or park every row in one round. For a new result type, if the existing `default:` or fallback is memory-safe and gives an error or an empty value, leave the function alone: list it as undecided, and do not add an arm or a test.
 - **Pause on open questions.** If a finding needs Keith's decision, stop work on that mechanism—no fix or review runs until decided.
 - Never edit the decided file or matrix from a fix round; propose text in `STATUS.md`. Mark a decided-file entry "fixed" only with its SHA and `file:line`.
 
@@ -110,7 +114,7 @@ Before Round-1 review, copy this template into `STATUS.md` and fill each line fr
 5. **Guard scopes (`EnableUndo(false)`, clip, map mode):**
    - `<file:line>`: covers `<first stmt>` .. `<last stmt>`, restored on every exit via `<RAII / path>`
 6. **Style & clang-plugin checks (every added line, tests included):**
-   - `check_collabora_diff.py`: `<exact summary / 0 hits>`; manual clang-plugin check (`override`, C-style casts, unused locals/params in this commit): `<checked>`
+   - `check_collabora_diff.py`: `<exact summary / 0 hits>`; manual clang-plugin check (`override`, unused locals/params in this commit): `<checked>`
 7. **Refusal / error tests (neighbour ruled out):**
    - `<TestName>`: same assertion could come from `<neighbour>`, ruled out by `<input detail>`
 8. **Cross-module error-path claims (`retried`, `refused before decode`, etc.):**

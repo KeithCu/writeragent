@@ -28,7 +28,7 @@ Never build or run the Collabora repo locally; Jenkins runs these targets per pa
 - After restacking, check declarations against the new base—clean applies can still fail to compile.
 - On behavior changes, grep existing tests for the old behavior to prevent stale assertion breaks.
 - Add new test targets (`CppunitTest_*.mk` + `Module_*.mk`) to the table above in the same change, and verify the first Jenkins run actually executes them (gated skipped targets look green).
-- **Clang plugins are errors on `gerrit_linux_clang_dbgutil_main` (absent on local gcc).** Check manually what static checks miss: `override` on overrides, no C-style casts, and no unused variables/parameters (or helpers only a later commit uses). For other new constructs, inspect matching tests in `engine/compilerplugins/clang/test/`.
+- **Clang plugins are errors on `gerrit_linux_clang_dbgutil_main` (absent on local gcc).** Check manually what static checks miss: `override` on overrides, and no unused variables/parameters (or helpers only a later commit uses). For other new constructs, inspect matching tests in `engine/compilerplugins/clang/test/`.
 - Check test preconditions against constructors: `Graphic(GDIMetaFile())` has preferred size 1×1, not empty.
 - **Forbidden locally:** building/running tests in Collabora `engine`/`online`, switching branches on the laptop checkout, `pkill soffice`.
 - **Allowed local probes (outside repo, e.g. `/tmp`):** C/C++ probes against system libraries (`libpng`, `libjpeg`, `libwebp`, `zlib`) using tree callbacks/limits; running emitted JSON through local `writeragent` venv (`calc_range.materialize_inputs`); headless probes on stock system LibreOffice/Calc (`soffice --headless -env:UserInstallation=file:///tmp/...`). Report what ran.
@@ -86,6 +86,8 @@ CPPUNIT_TEST_FIXTURE(ScTiledRenderingTest, testSheetInventoryDeltaCallback)
 - Name `ScAddress` vars for their A1 coordinates (`aA1`, `aB1`, `aOtherA1`).
 - No JSON string literals: helpers take typed values and build replies via `tools::JsonWriter` (`completeOk(2)`, `completeOk("#BUSY!")`).
 - Assert only what the patch decides—leave reviewer-open questions unasserted in tests and commit messages.
+- Cut a new test whose comment says "Passes without this change", unless it guards a limit or a crash.
+- **One owner per test.** A consumer patch does not repeat a behavior already tested by the patch that owns it.
 - Don't pin implementation by-products (e.g. 63-deep array yielding `[1]`); drop them or note desired changes as follow-ups (Kohei, 24834).
 - Reuse or minimally extend existing tests covering the same code (Kohei, 24834).
 - Assert error codes or non-emptiness, never error wording; use an enum (`ResultKind`) when distinguishing error conditions. Pass-through reply messages may be asserted (Kohei, 24834).
