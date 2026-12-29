@@ -36,7 +36,7 @@ class FakeBand:
 
 
 class FakeTable:
-    def __init__(self, rows, cols, cells=None, name="T", anchor_text=None, cell_names=None, seps_by_row=None, row_spans=None, protected=None):
+    def __init__(self, rows, cols, cells=None, name="T", anchor_text=None, cell_names=None, seps_by_row=None, row_spans=None, protected=None, covered=None):
         self._cols = FakeBand(cols)
         self._cells = cells or {}
         self._name = name
@@ -46,14 +46,17 @@ class FakeTable:
         self._seps_by_row = seps_by_row or {}
         self._row_spans = row_spans or {}
         self._protected = set(protected or ())
+        # Covered boxes stay reachable by positional name, matching getCellByName.
+        self._covered = set(covered or ())
         self._rows = FakeBand(rows, seps_fn=self._row_separators)
 
     def _row_separators(self, row_idx):
         if row_idx in self._seps_by_row:
             return list(self._seps_by_row[row_idx])
         if self._explicit_names is not None:
+            names = list(self._explicit_names) + list(self._covered)
             count = sum(
-                1 for n in self._explicit_names
+                1 for n in names
                 if "." not in n and (pos := writer_cell_position(n)) is not None and pos[1] == row_idx
             )
             ncols = max(count, 1)
@@ -90,7 +93,7 @@ class FakeTable:
         ]
 
     def getCellByName(self, name):
-        if self._explicit_names is not None and name not in self._explicit_names:
+        if self._explicit_names is not None and name not in self._explicit_names and name not in self._covered:
             raise RuntimeError("no cell %s" % name)
         return SimpleNamespace(
             getString=lambda: self._cells.get(name, ""),
