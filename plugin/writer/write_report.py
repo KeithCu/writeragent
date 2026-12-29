@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from plugin.framework.errors import Diagnostic, ToolExecutionError, append_warnings
-from plugin.framework.i18n import _
 
 from .hyperlink_fixup import StaleReason
 
@@ -437,7 +436,7 @@ def attach_write_report(
         names = ", ".join(repr(n) for n in dict.fromkeys(report.unplaced_controls))
         diags.append({
             "code": "CONTROL_NOT_RESTORED",
-            "message": _(
+            "message": (
                 "The content was written, but these content controls could not be put back: %s."
             ) % names,
         })

@@ -799,17 +799,11 @@ def _text_paragraphs(xtext: Any, *, region: bool) -> list[Any]:
     return cell_paragraphs(xtext)
 
 
-def _joined_para_text(paragraphs: Sequence[Any]) -> str:
-    return "\n".join(field_restore.paragraph_portion_map(para)[0] for para in paragraphs)
-
-
 class _ControlSnap(NamedTuple):
     """Where a content control sat, and the writable properties to put back."""
 
-    para: int
     start: int
     end: int
-    inner: str
     name: str
     props: tuple[tuple[str, Any], ...]
 
@@ -835,16 +829,20 @@ def _apply_control_props(control: Any, props: Sequence[tuple[str, Any]]) -> None
     """Write *props* onto *control*. ``ListItems`` needs a typed sequence or Writer stores none."""
     for name, value in props:
         if name == "ListItems":
-            uno.invoke(
-                control,
-                "setPropertyValue",
-                cast("Any", (name, uno_any("[][]com.sun.star.beans.PropertyValue", value))),
-            )
+            # An empty list is the default on every control kind. Writing it makes
+            # SwXContentControl::setPropertyValue turn DropDown on when neither ComboBox
+            # nor DropDown is set (sw/source/core/unocore/unocontentcontrol.cxx:703-725).
+            if value:
+                uno.invoke(
+                    control,
+                    "setPropertyValue",
+                    cast("Any", (name, uno_any("[][]com.sun.star.beans.PropertyValue", value))),
+                )
         else:
             control.setPropertyValue(name, value)
 
 
-def _controls_in_paragraph(para: Any, para_idx: int, base: int) -> list[_ControlSnap]:
+def _controls_in_paragraph(para: Any, base: int) -> list[_ControlSnap]:
     """Content controls in *para*, including nested ones, with portion-map offsets."""
     found: list[_ControlSnap] = []
 
@@ -854,15 +852,18 @@ def _controls_in_paragraph(para: Any, para_idx: int, base: int) -> list[_Control
             kind = portion.getPropertyValue("TextPortionType")
             if kind == "ContentControl":
                 control = portion.getPropertyValue("ContentControl")
+                # CreateXContentControl returns null when the control has no text node
+                # (sw/source/core/unocore/unocontentcontrol.cxx:295-296).
+                if control is None:
+                    continue
                 start = pos
                 # Nested controls sit inside this span; walk them before advancing past the inner text.
                 pos = _walk(control.createEnumeration(), pos)
                 alias = str(control.getPropertyValue("Alias") or "")
                 inner = control.getAnchor().getString()
-                if inner:
-                    found.append(_ControlSnap(
-                        para_idx, base + start, base + pos, inner, alias or inner, _writable_control_props(control),
-                    ))
+                found.append(_ControlSnap(
+                    base + start, base + pos, alias or inner, _writable_control_props(control),
+                ))
                 continue
             if kind == "TextField":
                 pos += 1
@@ -875,19 +876,17 @@ def _controls_in_paragraph(para: Any, para_idx: int, base: int) -> list[_Control
 
 
 def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
-    """Record each content control's text, paragraph, offsets, and writable properties."""
+    """Record each content control's text, offsets, and writable properties."""
     saved: list[_TextControlSnap] = []
     for table, cell, xtext in _region_texts(text_obj):
         paragraphs = _text_paragraphs(xtext, region=table < 0)
         controls: list[_ControlSnap] = []
-        bases: list[int] = []
         base = 0
         texts: list[str] = []
-        for para_idx, para in enumerate(paragraphs):
+        for para in paragraphs:
             joined = field_restore.paragraph_portion_map(para)[0]
             texts.append(joined)
-            bases.append(base)
-            controls.extend(_controls_in_paragraph(para, para_idx, base))
+            controls.extend(_controls_in_paragraph(para, base))
             base += len(joined) + 1
         if controls:
             saved.append(_TextControlSnap(table, cell, "\n".join(texts), tuple(controls)))
@@ -897,7 +896,7 @@ def _snapshot_content_controls(text_obj: Any) -> list[_TextControlSnap]:
 def _restore_content_controls(
     model: Any, text_obj: Any, saved: Sequence[_TextControlSnap],
 ) -> list[str]:
-    """Wrap each saved control at its mapped position. Returns names of controls that could not be placed."""
+    """Wrap each saved control that ends its paragraph. Returns names of controls that were not put back."""
     dropped: list[str] = []
     tables = [
         el for el in iter_elements(text_obj.createEnumeration())
@@ -912,22 +911,24 @@ def _restore_content_controls(
             dropped.extend(control.name for control in snap.controls)
             continue
         paragraphs = _text_paragraphs(xtext, region=snap.table < 0)
-        new_text = _joined_para_text(paragraphs)
-        spans = [(control.start, control.end) for control in snap.controls]
-        mapped = field_restore.kept_field_offsets(snap.text, spans, new_text)
         para_bases: list[int] = []
         base = 0
         para_maps: list[tuple[Any, list[int], list[Any], str]] = []
+        texts: list[str] = []
         for para in paragraphs:
             joined, offsets, portions = field_restore.paragraph_portion_map(para)
             para_bases.append(base)
             para_maps.append((para, offsets, portions, joined))
+            texts.append(joined)
             base += len(joined) + 1
-        # Last to first so wrapping a later control does not shift an earlier one's offsets.
+        new_text = "\n".join(texts)
+        spans = [(control.start, control.end) for control in snap.controls]
+        mapped = field_restore.kept_field_offsets(snap.text, spans, new_text)
+        # Outer controls first: wrapping inserts hidden start and end characters, and an
+        # outer selection that steps over an inner control's start character ends one short.
         ordered = sorted(
             zip(snap.controls, mapped),
-            key=lambda item: item[0].start,
-            reverse=True,
+            key=lambda item: (item[0].start, -item[0].end),
         )
         for control, new_off in ordered:
             if new_off is None:
@@ -942,6 +943,15 @@ def _restore_content_controls(
             para, offsets, portions, joined = para_maps[para_idx]
             local = new_off - para_bases[para_idx]
             length = control.end - control.start
+            # Restore only a control that ends its paragraph. Undo of a content-control
+            # insert erases the start dummy character and leaves the end one
+            # (SwTextNode::InsertHint, sw/source/core/txtnode/thints.cxx:1601-1617;
+            # SwTextNode::DeleteAttributes, thints.cxx:1869-1875), so every later
+            # Undo/Redo position to the right of that leftover is one off and Redo
+            # deletes a following character. An empty span cannot be placed by offset.
+            if control.start == control.end or local + length != len(joined):
+                dropped.append(control.name)
+                continue
             cursor = field_restore.paragraph_match_cursor(
                 xtext, offsets, portions, local, length,
             )
@@ -1532,14 +1542,9 @@ def replace_xtext_with_html(
     saved_flat_fields = None if recording or clearing else field_restore.snapshot_flattened_fields(text_obj)
     old_trailing_chars: tuple[tuple[str, Any], ...] = ()
     if not recording:
-        elems = list(iter_elements(text_obj.createEnumeration()))
-        if (
-            len(elems) >= 2
-            and supports_service(elems[-2], "com.sun.star.text.TextTable")
-            and supports_service(elems[-1], "com.sun.star.text.Paragraph")
-            and not elems[-1].getString()
-        ):
-            old_trailing_chars = field_restore.direct_char_values(elems[-1])
+        trailing = html_import.empty_paragraph_after_table(text_obj)
+        if trailing is not None:
+            old_trailing_chars = field_restore.direct_char_values(trailing)
     saved_bms = bookmarks_in_range(text_obj)
     extend_bms = recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
@@ -1750,17 +1755,8 @@ def replace_xtext_with_html(
                 if old_style:
                     html_import.restore_trailing_table_para_style(text_obj, old_style)
                 if old_trailing_chars:
-                    last_el = None
-                    prev_el = None
-                    for el in iter_elements(text_obj.createEnumeration()):
-                        prev_el = last_el
-                        last_el = el
-                    if (
-                        last_el is not None
-                        and supports_service(prev_el, "com.sun.star.text.TextTable")
-                        and supports_service(last_el, "com.sun.star.text.Paragraph")
-                        and not last_el.getString()
-                    ):
+                    last_el = html_import.empty_paragraph_after_table(text_obj)
+                    if last_el is not None:
                         set_para_props(last_el, dict(old_trailing_chars))
         except Exception as e:
             reraise_if_disposed(e)

@@ -3766,17 +3766,31 @@ def _header_portion_types(header):
     return kinds
 
 
-def _region_controls(text):
+def _walk_region_controls(text, keep_control):
     found = []
 
-    def _walk_para(para, where):
-        enum = para.createEnumeration()
-        while enum_has_more(enum):
-            portion = enum.nextElement()
+    def _walk(portion_enum, where):
+        while enum_has_more(portion_enum):
+            portion = portion_enum.nextElement()
             if portion.getPropertyValue("TextPortionType") != "ContentControl":
                 continue
             control = portion.getPropertyValue("ContentControl")
-            found.append((where, control.getPropertyValue("Alias"), control.getAnchor().getString(), control))
+            if control is None:
+                continue
+            alias = control.getPropertyValue("Alias")
+            inner = control.getAnchor().getString()
+            nested = control.createEnumeration()
+            # Drop the control before the next portion: a live wrapper held across Undo/Redo
+            # crashes LibreOffice on the next Alias read (CreateXContentControl).
+            if keep_control:
+                found.append((where, alias, inner, control))
+            else:
+                found.append((alias, inner))
+                control = None
+            _walk(nested, where)
+
+    def _walk_para(para, where):
+        _walk(para.createEnumeration(), where)
 
     for el in iter_elements(text.createEnumeration()):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -3786,6 +3800,14 @@ def _region_controls(text):
         elif supports_service(el, "com.sun.star.text.Paragraph"):
             _walk_para(el, "")
     return found
+
+
+def _region_controls(text):
+    return _walk_region_controls(text, True)
+
+
+def _control_alias_inners(text):
+    return _walk_region_controls(text, False)
 
 
 def _control_props(control):
@@ -3850,20 +3872,39 @@ def test_header_writeback_keeps_content_control_uno(ctx, doc):
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
-    header.setString("Letterhead")
+    header.setString("")
+    header.insertTextContent(header.getEnd(), doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    header.insertString(header.getEnd(), " Letterhead", False)
     para = next(iter_elements(header.createEnumeration()))
-    cur = header.createTextCursorByRange(para.getStart())
-    cur.gotoEndOfParagraph(True)
+    cur = header.createTextCursorByRange(para.getEnd())
+    cur.goLeft(len("Letterhead"), True)
     control = doc.createInstance("com.sun.star.text.ContentControl")
     control.setPropertyValue("Alias", "Head")
     header.insertTextContent(cur, control, True)
-    header.insertTextContent(header.getEnd(), doc.createInstance("com.sun.star.text.textfield.PageNumber"), False)
+    before_plain = _control_props(control)
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "2026-12-28", False)
+    date_para = list(iter_elements(header.createEnumeration()))[-1]
+    date_cur = header.createTextCursorByRange(date_para.getStart())
+    date_cur.gotoEndOfParagraph(True)
+    date_control = doc.createInstance("com.sun.star.text.ContentControl")
+    date_control.setPropertyValue("Alias", "When")
+    date_control.setPropertyValue("Date", True)
+    date_control.setPropertyValue("DateFormat", "YYYY-MM-DD")
+    date_control.setPropertyValue("DateLanguage", "en-US")
+    header.insertTextContent(date_cur, date_control, True)
+    before_date = _control_props(date_control)
     got = _get(doc, ctx, "header")
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     header = _region_text(doc, "header")
     controls = _region_controls(header)
-    assert [(alias, inner) for _where, alias, inner, _ctrl in controls] == [("Head", "Letterhead")], controls
+    assert [(alias, inner) for _where, alias, inner, _ctrl in controls] == [
+        ("Head", "Letterhead"), ("When", "2026-12-28"),
+    ], controls
+    by_alias = {alias: ctrl for _where, alias, _inner, ctrl in controls}
+    assert _control_props(by_alias["Head"]) == before_plain, (_control_props(by_alias["Head"]), before_plain)
+    assert _control_props(by_alias["When"]) == before_date, (_control_props(by_alias["When"]), before_date)
 
 
 @native_test
@@ -4032,7 +4073,7 @@ def test_header_writeback_keeps_user_field_grab_bag_uno(ctx, doc):
 @native_test(nightly=True)
 @with_native_doc("writer", reuse=False)
 def test_header_writeback_places_content_controls_by_position_uno(ctx, doc):
-    """Content controls stay on the same span when inner text repeats, a field precedes them, two share a line, or a table cell holds the same text."""
+    """Content controls stay on the same span when inner text repeats, a field precedes them, two share a line, a table cell holds the same text, or controls nest."""
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
 
@@ -4095,10 +4136,15 @@ def test_header_writeback_places_content_controls_by_position_uno(ctx, doc):
     second = doc.createInstance("com.sun.star.text.ContentControl")
     second.setPropertyValue("Alias", "Matter")
     header.insertTextContent(joined_end, second, True)
-    header = _identity()
-    assert [(alias, inner) for _w, alias, inner, _c in _region_controls(header)] == [
-        ("Client", "Acme"), ("Matter", "1234"),
-    ]
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert _control_alias_inners(header) == [("Matter", "1234")]
+    assert any(
+        w.get("code") == "CONTROL_NOT_RESTORED" and "Client" in w.get("message", "")
+        for w in (res.get("warnings") or [])
+    ), res
 
     header = style.getPropertyValue("HeaderText")
     header.setString("")
@@ -4118,6 +4164,125 @@ def test_header_writeback_places_content_controls_by_position_uno(ctx, doc):
     assert [(where, alias, inner) for where, alias, inner, _c in _region_controls(header)] == [
         ("B1", "Client", "Acme"),
     ]
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Client: Acme Corp")
+    para = next(iter_elements(header.createEnumeration()))
+    inner_cur = header.createTextCursorByRange(para.getEnd())
+    inner_cur.goLeft(4, True)
+    inner = doc.createInstance("com.sun.star.text.ContentControl")
+    inner.setPropertyValue("Alias", "Inner")
+    header.insertTextContent(inner_cur, inner, True)
+    para = next(iter_elements(header.createEnumeration()))
+    outer_cur = header.createTextCursorByRange(para.getStart())
+    outer_cur.goRight(len("Client: "), False)
+    outer_cur.gotoEndOfParagraph(True)
+    outer = doc.createInstance("com.sun.star.text.ContentControl")
+    outer.setPropertyValue("Alias", "Outer")
+    header.insertTextContent(outer_cur, outer, True)
+    del inner, outer
+    before_text = header.getString()
+    before_spans = _control_alias_inners(header)
+    header = _identity()
+    assert set(_control_alias_inners(header)) == {("Outer", "Acme Corp"), ("Inner", "Corp")}
+    um = doc.getUndoManager()
+    um.undo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert set(_control_alias_inners(header)) == set(before_spans)
+    um.redo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert set(_control_alias_inners(header)) == {("Outer", "Acme Corp"), ("Inner", "Corp")}
+    um.undo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert set(_control_alias_inners(header)) == set(before_spans)
+    um.redo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert set(_control_alias_inners(header)) == {("Outer", "Acme Corp"), ("Inner", "Corp")}
+
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Client: Acme Corp")
+    para = next(iter_elements(header.createEnumeration()))
+    inner_cur = header.createTextCursorByRange(para.getStart())
+    inner_cur.goRight(len("Client: "), False)
+    inner_cur.goRight(4, True)
+    inner = doc.createInstance("com.sun.star.text.ContentControl")
+    inner.setPropertyValue("Alias", "Inner")
+    header.insertTextContent(inner_cur, inner, True)
+    para = next(iter_elements(header.createEnumeration()))
+    outer_cur = header.createTextCursorByRange(para.getStart())
+    outer_cur.goRight(len("Client: "), False)
+    outer_cur.gotoEndOfParagraph(True)
+    outer = doc.createInstance("com.sun.star.text.ContentControl")
+    outer.setPropertyValue("Alias", "Outer")
+    header.insertTextContent(outer_cur, outer, True)
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert _control_alias_inners(header) == [("Outer", "Acme Corp")]
+    assert any(
+        w.get("code") == "CONTROL_NOT_RESTORED" and "Inner" in w.get("message", "")
+        for w in (res.get("warnings") or [])
+    ), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_writeback_drops_control_followed_by_text_uno(ctx, doc):
+    """A control with text after it is named and dropped; a control that ends its paragraph stays. Undo and Redo keep the header text."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Client: Acme")
+    para = next(iter_elements(header.createEnumeration()))
+    cur = header.createTextCursorByRange(para.getEnd())
+    cur.goLeft(4, True)
+    control = doc.createInstance("com.sun.star.text.ContentControl")
+    control.setPropertyValue("Alias", "Client")
+    header.insertTextContent(cur, control, True)
+    header.insertString(header.getEnd(), " end", False)
+    header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+    header.insertString(header.getEnd(), "Matter: 1234", False)
+    last = list(iter_elements(header.createEnumeration()))[-1]
+    matter_cur = header.createTextCursorByRange(last.getEnd())
+    matter_cur.goLeft(4, True)
+    matter = doc.createInstance("com.sun.star.text.ContentControl")
+    matter.setPropertyValue("Alias", "Matter")
+    header.insertTextContent(matter_cur, matter, True)
+    del control, matter
+    before_text = header.getString()
+    before_spans = _control_alias_inners(header)
+    got = _get(doc, ctx, "header")
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert _control_alias_inners(header) == [("Matter", "1234")]
+    assert any(
+        w.get("code") == "CONTROL_NOT_RESTORED" and "Client" in w.get("message", "")
+        for w in (res.get("warnings") or [])
+    ), res
+    um = doc.getUndoManager()
+    um.undo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert _control_alias_inners(header) == before_spans
+    um.redo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert _control_alias_inners(header) == [("Matter", "1234")]
+    um.undo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert _control_alias_inners(header) == before_spans
+    um.redo()
+    header = _region_text(doc, "header")
+    assert header.getString() == before_text, header.getString()
+    assert _control_alias_inners(header) == [("Matter", "1234")]
 
 
 @native_test

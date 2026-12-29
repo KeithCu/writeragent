@@ -40,6 +40,7 @@ from plugin.doc.text_helpers import (
     go_right,
     iter_elements,
     iter_portions,
+    SKIP_CHAR_STYLE_NAME_PROPS,
     set_para_props,
     textfield_service_name,
     writable_char_names,
@@ -542,11 +543,6 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         raise ToolExecutionError("Could not restore the %s field." % title) from e
 
 
-# CharAutoStyleName and CharStyleNames are pool or list names, not values to stamp onto a run
-# (_direct_char_names in html_import.py leaves them out for the same reason).
-_SKIP_DIRECT_CHAR_PROPS = frozenset({"CharAutoStyleName", "CharStyleNames"})
-
-
 def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
     """Direct writable Char* values on *rng*, for keeping a field or empty paragraph's size."""
     names = writable_char_names(rng)
@@ -557,7 +553,7 @@ def direct_char_values(rng: Any) -> tuple[tuple[str, Any], ...]:
     return tuple(
         (name, value)
         for name, state, value in zip(names, states, values)
-        if state.value == "DIRECT_VALUE" and name not in _SKIP_DIRECT_CHAR_PROPS
+        if state.value == "DIRECT_VALUE" and name not in SKIP_CHAR_STYLE_NAME_PROPS
     )
 
 
@@ -1014,7 +1010,7 @@ def _restore_flat_fields_in_elems(
     items: Sequence[tuple[int, str, Any]],
     new_elems: Sequence[Any],
     place_field: Callable[[Any, Any, str], Callable[[], None] | None],
-) -> list[tuple[str, str]]:
+) -> list[Any]:
     """Put flattened-kind fields back where the imported text still shows them.
 
     Walks *new_elems* with ``paragraph_portion_map`` (already-restored fields appear as
@@ -1035,7 +1031,7 @@ def _restore_flat_fields_in_elems(
         para_bases.append(base)
         para_maps.append((offsets, portions))
         base += len(joined) + 1
-    restored: list[tuple[str, str]] = []
+    restored: list[Any] = []
     if not para_texts:
         return restored
     new_text = "\n".join(para_texts)
@@ -1095,8 +1091,7 @@ def _restore_flat_fields_in_elems(
             return place_field(at_end, src, expected)
 
         if _replace_span_after_end(text_obj, field_cur, len(shown), _insert_field):
-            content = payload.content if isinstance(payload, FlatField) else str(payload.getPresentation(True))
-            restored.append((shown, content))
+            restored.append(payload)
     return restored
 
 
@@ -1292,14 +1287,17 @@ def restore_snapshot_flattened_fields(
     """Put snapshotted User and GetReference fields back; return ``(presentation, content)`` of each restore."""
     restored: list[tuple[str, str]] = []
     if old.body is not None:
-        restored.extend(_restore_flat_fields_in_elems(
-            model,
-            text_obj,
-            old.body.text,
-            [(field.offset, field.shown, field) for field in old.body.fields],
-            list(iter_elements(text_obj.createEnumeration())),
-            lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
-        ))
+        restored.extend(
+            (field.shown, field.content)
+            for field in _restore_flat_fields_in_elems(
+                model,
+                text_obj,
+                old.body.text,
+                [(field.offset, field.shown, field) for field in old.body.fields],
+                list(iter_elements(text_obj.createEnumeration())),
+                lambda at_end, snap, expected: _place_snapshot_field(model, text_obj, at_end, snap, expected),
+            )
+        )
     tables = [
         el for el in iter_elements(text_obj.createEnumeration())
         if supports_service(el, "com.sun.star.text.TextTable")
@@ -1308,14 +1306,17 @@ def restore_snapshot_flattened_fields(
         if table_idx >= len(tables) or cell_name not in tables[table_idx].getCellNames():
             continue
         cell = tables[table_idx].getCellByName(cell_name)
-        restored.extend(_restore_flat_fields_in_elems(
-            model,
-            cell,
-            snap.text,
-            [(field.offset, field.shown, field) for field in snap.fields],
-            cell_paragraphs(cell),
-            lambda at_end, field, expected, dest=cell: _place_snapshot_field(
-                model, dest, at_end, field, expected,
-            ),
-        ))
+        restored.extend(
+            (field.shown, field.content)
+            for field in _restore_flat_fields_in_elems(
+                model,
+                cell,
+                snap.text,
+                [(field.offset, field.shown, field) for field in snap.fields],
+                cell_paragraphs(cell),
+                lambda at_end, field, expected, dest=cell: _place_snapshot_field(
+                    model, dest, at_end, field, expected,
+                ),
+            )
+        )
     return restored

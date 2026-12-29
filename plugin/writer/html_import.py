@@ -45,6 +45,7 @@ from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, ControllerLock, Undo
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     FAILED,
+    SKIP_CHAR_STYLE_NAME_PROPS,
     PARA_FILL_PROPERTIES,
     DeletionState,
     TrackedDeletions,
@@ -1797,7 +1798,7 @@ def _direct_char_names(para: Any) -> tuple[str, ...]:
     return tuple(
         n
         for n in writable_char_names(para) or ()
-        if n not in _SKIP_DIRECT_CHAR_PROPS or n == "CharInteropGrabBag"
+        if n not in SKIP_CHAR_STYLE_NAME_PROPS
     )
 
 
@@ -3016,10 +3017,8 @@ def numbering_format(cursor: Any) -> dict[str, Any]:
     return fmt
 
 
-def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
-    """Restore *old_style* on the mandatory empty paragraph left after a trailing table."""
-    if not old_style or old_style == "Standard":
-        return
+def empty_paragraph_after_table(text_obj: Any) -> Any | None:
+    """The empty last paragraph after a table, or ``None``."""
     prev_el: Any = None
     last_el: Any = None
     for el in iter_elements(text_obj.createEnumeration()):
@@ -3028,8 +3027,19 @@ def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> N
     if (
         last_el is not None
         and supports_service(prev_el, "com.sun.star.text.TextTable")
+        and supports_service(last_el, "com.sun.star.text.Paragraph")
         and not last_el.getString()
     ):
+        return last_el
+    return None
+
+
+def restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
+    """Restore *old_style* on the mandatory empty paragraph left after a trailing table."""
+    if not old_style or old_style == "Standard":
+        return
+    last_el = empty_paragraph_after_table(text_obj)
+    if last_el is not None:
         last_el.setPropertyValue("ParaStyleName", old_style)
 
 

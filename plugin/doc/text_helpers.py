@@ -883,6 +883,10 @@ def paragraph_at(text_obj: Any, pos: Any) -> Any | None:
     return next(iter_elements(para_cur.createEnumeration()), None)
 
 
+# CharAutoStyleName and CharStyleNames are pool or list names, not values to stamp onto a run.
+SKIP_CHAR_STYLE_NAME_PROPS = frozenset({"CharAutoStyleName", "CharStyleNames"})
+
+
 def writable_char_names(rng: Any) -> list[str] | None:
     """Return writable Char* property names on *rng*, or None when property info is missing."""
     info = rng.getPropertySetInfo()
