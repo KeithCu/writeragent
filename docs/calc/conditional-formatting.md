@@ -97,7 +97,7 @@ File: [`plugin/calc/conditional.py`](../../plugin/calc/conditional.py).
    - Both `conditional_formatting_add` and `conditional_formatting_remove` read `ConditionalFormat`, mutate the detached snapshot, then run `setPropertyToDefault("ConditionalFormat")` and write `ConditionalFormat` back inside `UndoStepOrRollback` (`_replace_conditional_format`). Because Calc's `SC_WID_UNO_CONDFMT` setter removes old rules without recording undo (and skips `ReplaceConditionalFormat` when cleared), the `setPropertyToDefault` reset records the prior rules for Ctrl+Z while the trailing write updates `sheet.ConditionalFormats` (and an extra redo action repeats the empty write when all rules are removed so Redo also clears `sheet.ConditionalFormats`).
 
 6. **Tests**  
-   - UNO: [`tests/calc/test_calc_uno.py`](../../tests/calc/test_calc_uno.py) — `test_calc_conditional_formatting` covers **BETWEEN** and **DUPLICATE** behavior (operator labels exercised indirectly).
+   - UNO: [`tests/calc/test_conditional_uno.py`](../../tests/calc/test_conditional_uno.py) — `test_calc_conditional_formatting` covers **BETWEEN** and **DUPLICATE** behavior (operator labels exercised indirectly).
 ---
 
 ## 5. What to do next (recommended roadmap)

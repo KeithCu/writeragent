@@ -1856,11 +1856,14 @@ def set_style_keeping_direct(model: Any, cursor: Any, style: str) -> None:
 def _use_unstyled_target(model: Any, cursor: Any) -> tuple[str, str] | None:
     """Park the paragraph at *cursor* in ``_ROOT_PARA_STYLE`` when its stamp source sets character formatting.
 
-    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) starts in the target node
-    and leaves out imported formatting that the node's style already has, so bold content put
-    before a bold heading would come out plain. It also splits the node twice: an empty target
-    stamps with the style two ``FollowStyle`` hops away (``SwTextNode::MakeNewTextNode``,
-    ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a target with text keeps its own style.
+    ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:563-598``) splits the target
+    node twice and collects the target's character attributes, including those from its style.
+    ``SetTextCollAttrs`` (``swhtml.cxx:4648``, ``:4835-4856``) stamps them onto imported blocks, and
+    ``SwpHints::BuildPortions`` (``sw/source/core/txtnode/thints.cxx:894-914``, ``:928-967``) omits
+    run formatting that matches those stamped paragraph attributes, so bold content put before a
+    bold heading would come out plain. An empty target stamps with the style two ``FollowStyle``
+    hops away (``SwTextNode::MakeNewTextNode``, ``sw/source/core/txtnode/ndtxt.cxx:3117``), while a
+    target with text keeps its own style.
     Only a collapsed cursor at paragraph start is handled. An empty target that restarts
     numbering is skipped so switching styles does not disturb restart state. Two numbered targets
     with text are skipped too, and bold is lost there, because the style change would damage

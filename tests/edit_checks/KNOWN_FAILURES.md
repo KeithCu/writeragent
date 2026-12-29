@@ -1,6 +1,6 @@
 # Edit-check known failures (classified)
 
-Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`, as of master commit `1ffeef01e`.
+Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_checks/`.
 
 Categories:
 - **Product bug**: WriterAgent behavior under `plugin/` to fix.
