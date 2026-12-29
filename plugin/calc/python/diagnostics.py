@@ -49,7 +49,6 @@ class DiagnosticEntry:
     stdout: str = ""
     traceback: str = ""
     timestamp: float = field(default_factory=time.time)
-    sheet: str = ""
     address: str = ""
 
     @property
@@ -86,7 +85,7 @@ class PythonDiagnosticsStore:
         self._by_workbook: OrderedDict[str, deque[DiagnosticEntry]] = OrderedDict()
         self._listeners: list[Callable[[DiagnosticEntry], None]] = []
 
-    def record(self, *, workbook_key: str, code: str, status: str, message: str = "", stdout: str = "", traceback: str = "", sheet: str = "", address: str = "") -> DiagnosticEntry:
+    def record(self, *, workbook_key: str, code: str, status: str, message: str = "", stdout: str = "", traceback: str = "", address: str = "") -> DiagnosticEntry:
         key = _normalize_workbook_key(workbook_key)
         snippet = (code or "")[:_CODE_SNIPPET_MAX]
         entry = DiagnosticEntry(
@@ -96,7 +95,6 @@ class PythonDiagnosticsStore:
             message=_clip(message, _CLIP_MESSAGE),
             stdout=_clip(stdout, _CLIP_STDOUT),
             traceback=_clip(traceback, _CLIP_TRACEBACK),
-            sheet=sheet,
             address=address,
         )
         with self._lock:

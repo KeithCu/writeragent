@@ -35,6 +35,7 @@ from plugin.framework.tool import ToolBase
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
+from plugin.calc.array_formula import CellRect
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
@@ -383,36 +384,13 @@ def _retarget_formula_str(
     include_explicit_self: bool = False,
 ) -> tuple[str, bool]:
     """Parse *formula* at *src_pos* (on *src_idx*), retarget cross-sheet refs to *dst_idx*, print at *dst_pos*."""
+    if not formula:
+        return formula, False
     toks = parser.parseFormula(formula, src_pos)
     fixed = retarget_copied_tokens(toks, toks, src_idx, dst_idx)
     if fixed is None and not (include_explicit_self and has_explicit_self_ref(toks)):
         return formula, False
     return str(parser.printFormula(fixed if fixed is not None else toks, dst_pos)), True
-
-
-def _native_keeps_relative_sheet_flag(parser: Any, pos: Any) -> bool:
-    """True when the native parser round-trips ``REF_SHEET_RELATIVE`` (Calc A1, not Excel A1/R1C1)."""
-    ref = uno.createUnoStruct(
-        "com.sun.star.sheet.SingleReference",
-        Column=0,
-        Row=0,
-        Sheet=0,
-        RelativeColumn=0,
-        RelativeRow=0,
-        RelativeSheet=0,
-        Flags=REF_SHEET_RELATIVE | REF_SHEET_3D,
-    )
-    tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
-    printed = str(parser.printFormula((tok,), pos))
-    parsed = parser.parseFormula(printed, pos)
-    if len(parsed) != 1:
-        return False
-    data = parsed[0].Data
-    return (
-        data is not None
-        and type(data).__name__.endswith("SingleReference")
-        and bool(int(data.Flags) & REF_SHEET_RELATIVE)
-    )
 
 
 def _has_ambiguous_self_ref(tokens: Any, src_idx: int) -> bool:
@@ -507,16 +485,12 @@ def _retarget_native_formula_str(
 
     fixed = retarget_copied_tokens(src_for_retarget, src_for_retarget, src_idx, dst_idx)
     out = list(fixed if fixed is not None else src_for_retarget)
-    if counts_match:
-        # Keep the copy's own NameToken so sheet-local names stay bound to the copy in every syntax.
-        for idx, (st, dt) in enumerate(zip(out, dst_toks)):
-            if (
-                st.Data is not None
-                and dt.Data is not None
-                and type(st.Data).__name__.endswith("NameToken")
-                and type(dt.Data).__name__.endswith("NameToken")
-            ):
-                out[idx] = dt
+    # CopyTab leaves a NameToken's sheet and index stale; re-resolve source-local names by text on dst_pos.
+    for idx, st in enumerate(out):
+        if st.Data is not None and type(st.Data).__name__.endswith("NameToken") and int(st.Data.Sheet) == src_idx:
+            own = parser.parseFormula(str(parser.printFormula((st,), src_pos)), dst_pos)
+            if len(own) == 1 and type(own[0].Data).__name__.endswith("NameToken") and int(own[0].Data.Sheet) == dst_idx:
+                out[idx] = own[0]
     return str(parser.printFormula(tuple(out), dst_pos))
 
 
@@ -524,28 +498,27 @@ def _make_formula_parser(doc: Any, *, english: bool) -> Any:
     """Create a FormulaParser for English API grammar (*english=True*) or the document's native grammar.
 
     ``ScConditionEntryObj`` compiles and returns formulas in ``GetDocument().GetGrammar()``
-    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``), so leaving ``FormulaConvention``
-    unset on the native parser follows Calc A1, Excel A1, or Excel R1C1.
+    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``). Setting ``FormulaConvention``
+    explicitly to the document's own convention makes ``ScCompiler::GetSetupTabNames``
+    (``sc/source/core/tool/compiler.cxx:486``) quote sheet names with apostrophes properly
+    in Calc A1, Excel A1, and Excel R1C1.
     """
     parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
     if english:
         parser.FormulaConvention = 0  # com.sun.star.sheet.AddressConvention.CONV_OOO
+    else:
+        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Flags=REF_SHEET_3D)
+        tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
+        text = str(parser.printFormula((tok,), uno.createUnoStruct("com.sun.star.table.CellAddress")))
+        parser.FormulaConvention = 0 if text.endswith(".$A$1") else 1 if text.endswith("!$A$1") else 2
     parser.CompileEnglish = english
     return parser
 
 
 def _ranges_overlap(addrs_a: Any, addrs_b: Any) -> bool:
     """True when any rectangle in *addrs_a* intersects any rectangle in *addrs_b*."""
-    for a in addrs_a:
-        for b in addrs_b:
-            if (
-                int(a.StartColumn) <= int(b.EndColumn)
-                and int(b.StartColumn) <= int(a.EndColumn)
-                and int(a.StartRow) <= int(b.EndRow)
-                and int(b.StartRow) <= int(a.EndRow)
-            ):
-                return True
-    return False
+    rects_b = [CellRect.from_address(b) for b in addrs_b]
+    return any(CellRect.from_address(a).overlaps(b) for a in addrs_a for b in rects_b)
 
 
 def _restore_copied_conditional_formats(
@@ -569,10 +542,23 @@ def _restore_copied_conditional_formats(
     dst_cfs = dst_sheet.ConditionalFormats.getConditionalFormats()
     dst_rngs = [cf.Range for cf in dst_cfs]
     dst_addrs_list = [rng.getRangeAddresses() for rng in dst_rngs]
+    # ScTable::CopyConditionalFormat merges equal formats into one
+    # (sc/source/core/data/table2.cxx:693-717), so pair by position rather than zipping directly.
+    kept: list[Any] = []
+    for cf in src_cfs:
+        if len(kept) == len(dst_cfs):
+            break
+        a = cf.Range.getRangeAddresses()[0]
+        if any(
+            d.StartColumn <= a.StartColumn <= d.EndColumn and d.StartRow <= a.StartRow <= d.EndRow
+            for d in dst_addrs_list[len(kept)]
+        ):
+            kept.append(cf)
+    keeps_rel_sheet = int(native_parser.FormulaConvention) == 0
     unfixed: list[str] = []
     unchecked: list[str] = []
 
-    for cf_idx, (src_cf, dst_cf) in enumerate(zip(src_cfs, dst_cfs)):
+    for cf_idx, (src_cf, dst_cf) in enumerate(zip(kept, dst_cfs)):
         # Hold dst_rng before any write: ConditionalFormat setter deletes the old rule and
         # inserts one with a new key (cellsuno.cxx:2231-2248), invalidating dst_cf.Range.
         dst_rng = dst_rngs[cf_idx]
@@ -623,21 +609,19 @@ def _restore_copied_conditional_formats(
                     se = s_entries.getByIndex(i)
                     de = d_entries.getByIndex(i)
                     spos, dpos = se.getSourcePosition(), de.getSourcePosition()
-                    f1, f2 = str(de.getFormula1()), str(de.getFormula2())
-                    sf1, sf2 = str(se.getFormula1()), str(se.getFormula2())
-                    if sf1 and sf1 != f1:
-                        new_f1, ch1 = _retarget_formula_str(api_parser, sf1, spos, dpos, src_idx, dst_idx)
-                        if ch1 and new_f1 != f1:
-                            de.setFormula1(new_f1)
-                            f1 = new_f1
-                            any_updated = True
-                    if sf2 and sf2 != f2:
-                        new_f2, ch2 = _retarget_formula_str(api_parser, sf2, spos, dpos, src_idx, dst_idx)
-                        if ch2 and new_f2 != f2:
-                            de.setFormula2(new_f2)
-                            f2 = new_f2
-                            any_updated = True
-                    expected.append((f1, f2))
+                    pair: list[str] = []
+                    for sf, df, setter in (
+                        (str(se.getFormula1()), str(de.getFormula1()), de.setFormula1),
+                        (str(se.getFormula2()), str(de.getFormula2()), de.setFormula2),
+                    ):
+                        if sf != df:
+                            new_f, ch = _retarget_formula_str(api_parser, sf, spos, dpos, src_idx, dst_idx)
+                            if ch and new_f != df:
+                                setter(new_f)
+                                df = new_f
+                                any_updated = True
+                        pair.append(df)
+                    expected.append((pair[0], pair[1]))
                 if any_updated:
                     dst_rng.setPropertyValue("ConditionalFormat", d_entries)
                     check = dst_rng.getPropertyValue("ConditionalFormat")
@@ -658,7 +642,6 @@ def _restore_copied_conditional_formats(
         dpos = uno.createUnoStruct(
             "com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(first_addr.StartColumn), Row=int(first_addr.StartRow)
         )
-        keeps_rel_sheet: bool | None = None
         cf_unfixed = False
         for i in range(count):
             se, de = src_cf.getByIndex(i), dst_cf.getByIndex(i)
@@ -667,8 +650,6 @@ def _restore_copied_conditional_formats(
             for prop in ("Formula1", "Formula2"):
                 sf, df = str(se.getPropertyValue(prop)), str(de.getPropertyValue(prop))
                 if sf and sf != df:
-                    if keeps_rel_sheet is None:
-                        keeps_rel_sheet = _native_keeps_relative_sheet_flag(native_parser, spos)
                     new_f = _retarget_native_formula_str(
                         native_parser, sf, df, spos, dpos, src_idx, dst_idx, keeps_rel_sheet=keeps_rel_sheet
                     )
@@ -714,23 +695,16 @@ def _restore_copied_validations(
         if not f1 and not f2:
             continue
         dpos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=dst_idx, Column=int(sp.Column), Row=int(sp.Row))
-        new_f1, ch1 = (
-            _retarget_formula_str(api_parser, f1, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
-            if f1
-            else (f1, False)
-        )
-        new_f2, ch2 = (
-            _retarget_formula_str(api_parser, f2, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
-            if f2
-            else (f2, False)
-        )
-        if not (ch1 or ch2):
+        updated = False
+        for formula, setter in ((f1, val.setFormula1), (f2, val.setFormula2)):
+            new_f, ch = _retarget_formula_str(api_parser, formula, sp, dpos, src_idx, dst_idx, include_explicit_self=True)
+            if ch:
+                if not updated:
+                    val.setSourcePosition(dpos)
+                    updated = True
+                setter(new_f)
+        if not updated:
             continue
-        val.setSourcePosition(dpos)
-        if ch1:
-            val.setFormula1(new_f1)
-        if ch2:
-            val.setFormula2(new_f2)
         group.setPropertyValue("Validation", val)
         if int(rep.getPropertyValue("Validation").getSourcePosition().Sheet) != dst_idx:
             unfixed.append(f"validation on {group.getRangeAddressesAsString()}")

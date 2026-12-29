@@ -753,16 +753,25 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             shs.insertNewByName("Third", 2)
             return d, shs, shs.getByName("Costs")
 
-        # Calc A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; $Costs.A1+Sales.A1>1 & LocalN+Costs.A1>1 at src idx.
+        # Calc A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; $Costs.A1+Sales.A1>1, local names, and apostrophe copy name.
         _set_grammar(0)
         doc, sheets, costs = _new_book()
         try:
-            costs.NamedRanges.addNewByName(
-                "LocalN", "$Costs.$A$1", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0), 0
-            )
+            sales = sheets.getByName("Sales")
+            third = sheets.getByName("Third")
+            sales.NamedRanges.addNewByName("SalesOne", "$Sales.$A$1", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=0), 0)
+            sales.NamedRanges.addNewByName("SalesTwo", "$Sales.$A$2", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=0), 0)
+            costs.NamedRanges.addNewByName("LocalN", "$Costs.$A$1", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0), 0)
+            costs.NamedRanges.addNewByName("LocalTwo", "$Costs.$A$2", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=0, Row=0), 0)
+            third.NamedRanges.addNewByName("ThirdOne", "$Third.$A$1", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=2, Column=0, Row=0), 0)
+            third.NamedRanges.addNewByName("ThirdTwo", "$Third.$A$2", uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=2, Column=0, Row=0), 0)
+
             _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
             _add_overlapping_formula_cf(doc, costs, 10, api_formula="$Costs.A1+Sales.A1>1")
             _add_overlapping_formula_cf(doc, costs, 20, api_formula="LocalN+Costs.A1>1")
+            _add_overlapping_formula_cf(doc, costs, 30, api_formula="Sales.SalesTwo+Sales.A1>1")
+            _add_overlapping_formula_cf(doc, costs, 40, api_formula="Third.ThirdTwo+Sales.A1>1")
+            _add_overlapping_formula_cf(doc, costs, 50, api_formula="LocalN+Sales.A1>1")
 
             for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
                 res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
@@ -770,6 +779,11 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
                 assert "Could not adjust" not in res.get("message", ""), res
                 got = _cf_formulas_by_row(sheets.getByName(name))
                 assert got[0] == f"SUM(Sales.A1:B2)+{name}.A1>1", (name, got[0])
+                assert got[20] == f"LocalN+{name}.A1>1", (name, got[20])
+                if name == "CopyZero":
+                    assert got[30] == "Sales.SalesTwo+Sales.A1>1", got[30]
+                    assert got[40] == "Third.ThirdTwo+Sales.A1>1", got[40]
+                    assert got[50] == "LocalN+Sales.A1>1", got[50]
 
             res_self = _execute_calc_tool(
                 doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopySelf", "position": int(costs.getRangeAddress().Sheet)}
@@ -780,24 +794,78 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             assert got_self[0] == "SUM(Sales.A1:B2)+CopySelf.A1>1", got_self[0]
             assert got_self[10] == "$Costs.A1+Sales.A1>1", got_self[10]
             assert got_self[20] == "LocalN+CopySelf.A1>1", got_self[20]
+            assert got_self[30] == "Sales.SalesTwo+Sales.A1>1", got_self[30]
+            assert got_self[40] == "Third.ThirdTwo+Sales.A1>1", got_self[40]
+            assert got_self[50] == "LocalN+Sales.A1>1", got_self[50]
+
+            res_ap = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Costs' copy"})
+            assert res_ap.get("status") == "ok", res_ap
+            assert "Could not adjust" not in res_ap.get("message", ""), res_ap
+            got_ap = _cf_formulas_by_row(sheets.getByName("Costs' copy"))
+            assert got_ap[0] == "SUM(Sales.A1:B2)+'Costs'' copy'.A1>1", got_ap[0]
         finally:
             TestingFactory.close_doc(doc)
 
-        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; external-file rule must not rewrite Costs!A1.
+        # Calc A1 non-overlapping duplicate rules: CopyConditionalFormat merges equal formats (repro B).
+        doc, sheets, costs = _new_book()
+        try:
+            for col_rng, formula in (
+                ("A1:A3", "Sales.A1>1"),
+                ("C1:C3", "Sales.C1>1"),
+                ("E1:E3", "Sales.$B$9>5"),
+                ("G1:G3", "Sales.$B$8>7"),
+            ):
+                rng = costs.getCellRangeByName(col_rng)
+                cf = rng.getPropertyValue("ConditionalFormat")
+                start = rng.getRangeAddress()
+                cf.addNew(
+                    (
+                        create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+                        create_property_value("Formula1", formula),
+                        create_property_value("StyleName", "Accent"),
+                        create_property_value(
+                            "SourcePosition",
+                            uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=int(start.StartColumn), Row=0),
+                        ),
+                    )
+                )
+                rng.setPropertyValue("ConditionalFormat", cf)
+            res_dup = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "CopyDup"})
+            assert res_dup.get("status") == "ok", res_dup
+            assert "Could not adjust" not in res_dup.get("message", ""), res_dup
+            copied_dup = sheets.getByName("CopyDup")
+            def dup_f(r: str) -> str:
+                return str(copied_dup.getCellRangeByName(r).getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1())
+            assert dup_f("A1:A3") == "Sales.A1>1", dup_f("A1:A3")
+            # A1:A3 and C1:C3 merge into one conditional format anchored at A1.
+            assert dup_f("C1:C3") == "Sales.A1>1", dup_f("C1:C3")
+            assert dup_f("E1:E3") == "Sales.$B$9>5", dup_f("E1:E3")
+            assert dup_f("G1:G3") == "Sales.$B$8>7", dup_f("G1:G3")
+        finally:
+            TestingFactory.close_doc(doc)
+
+        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; external-file rule; apostrophe copy name.
         _set_grammar(1)
         doc, sheets, costs = _new_book()
         try:
             _add_overlapping_formula_cf(doc, costs, 0, api_formula="SUM(Sales.A1:B2)+Costs.A1>1")
-            ext_rng = _add_overlapping_formula_cf(
+            _add_overlapping_formula_cf(
                 doc, costs, 10, api_formula=f"'{ext_uri}'#$Sheet1.A1+Costs.A1>0"
             )
             for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
                 res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
                 assert res.get("status") == "ok", res
-                assert ext_rng in res.get("message", ""), (name, res)
+                assert "Could not adjust" not in res.get("message", ""), res
                 got = _cf_formulas_by_row(sheets.getByName(name))
                 assert got[0] == f"SUM(Sales!A1:B2)+{name}!A1>1", (name, got[0])
-                assert "Costs!A1" not in got[10], (name, got[10])
+                assert got[10] == f"['{ext_uri}']Sheet1!A1+{name}!A1>0", (name, got[10])
+
+            res_ap = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Costs' copy"})
+            assert res_ap.get("status") == "ok", res_ap
+            assert "Could not adjust" not in res_ap.get("message", ""), res_ap
+            got_ap = _cf_formulas_by_row(sheets.getByName("Costs' copy"))
+            assert got_ap[0] == "SUM(Sales!A1:B2)+'Costs'' copy'!A1>1", got_ap[0]
+            assert got_ap[10] == f"['{ext_uri}']Sheet1!A1+'Costs'' copy'!A1>0", got_ap[10]
         finally:
             TestingFactory.close_doc(doc)
 

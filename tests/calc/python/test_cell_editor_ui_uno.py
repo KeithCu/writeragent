@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import with_native_doc
 def test_native_dialog_save_keeps_moved_ranges(ctx, doc):
     """Inserting a row moves the formula; dialog Save with unchanged Data keeps the new ranges."""
     from plugin.calc.python.cell_editor_ui import NativePythonCellEditorDialog
-    from plugin.calc.python.editor import load_python_cell_editor
+    from plugin.calc.python.editor import CellEditorSave, load_python_cell_editor
     from plugin.calc.python.formula_edit import PyFormula
 
     sheet = doc.getSheets().getByIndex(0)
@@ -24,15 +24,8 @@ def test_native_dialog_save_keeps_moved_ranges(ctx, doc):
     cell = sheet.getCellByPosition(3, 4)
     cell.setFormula('=PY("result=1";A1:A2)')
     initial_code, parsed_parts, code_cell, code_ref = load_python_cell_editor(doc, cell)
-    dlg = NativePythonCellEditorDialog(
-        ctx,
-        doc=doc,
-        cell=cell,
-        initial_code=initial_code,
-        parsed_parts=parsed_parts,
-        code_cell=code_cell,
-        code_ref=code_ref,
-    )
+    session = CellEditorSave(doc, cell, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    dlg = NativePythonCellEditorDialog(ctx, session, initial_code)
     try:
         assert dlg.is_open
         sheet.getRows().insertByIndex(0, 1)

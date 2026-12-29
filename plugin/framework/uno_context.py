@@ -38,7 +38,7 @@ import urllib.parse
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Iterable
 
 from plugin.framework.constants import (
     EXTENSION_ID_LIBREHARPER,
@@ -521,6 +521,14 @@ def uno_same(a: Any, b: Any) -> bool:
     except Exception:
         log.debug("uno_same equality probe failed", exc_info=True)
     return False
+
+
+def uno_index_of(items: Iterable[Any], target: Any) -> int:
+    """Return the index of the first item matching *target* via :func:`uno_same`, or ``-1``."""
+    for idx, item in enumerate(items):
+        if uno_same(item, target):
+            return idx
+    return -1
 
 
 def enum_has_more(enum: Any) -> bool:

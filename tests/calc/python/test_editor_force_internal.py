@@ -16,7 +16,7 @@ import plugin.calc.python.editor as pe
 from plugin.tests.testing_utils import DisposedException
 
 
-def _open_editor(*, monaco, native=(True, None), code=("print(1)", None, None)):
+def _open_editor(*, monaco, native=(True, None), code=("print(1)", None)):
     doc = MagicMock()
     cell = MagicMock()
     with ExitStack() as stack:
@@ -50,7 +50,7 @@ def test_open_python_cell_editor_falls_back_to_native(monaco):
 
 
 def test_open_python_cell_editor_native_failure_msgbox():
-    res = _open_editor(monaco=(None, False), native=(False, "XDL missing"), code=("x", None, None))
+    res = _open_editor(monaco=(None, False), native=(False, "XDL missing"), code=("x", None))
     res.msgbox.assert_called_once()
     assert "XDL missing" in res.msgbox.call_args.args[2]
 
@@ -75,7 +75,7 @@ def test_failed_launch_opens_native_cell_editor():
     cell = MagicMock()
     with ExitStack() as stack:
         stack.enter_context(patch.object(pe, "_get_active_calc_cell", return_value=(doc, cell)))
-        stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None, None)))
+        stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None)))
         stack.enter_context(patch.object(pe, "monaco_editor_available", return_value=("/venv/bin/python", True)))
         launch = stack.enter_context(patch.object(pe, "launch_monaco_editor", return_value=False))
         native = stack.enter_context(
@@ -139,7 +139,7 @@ def test_second_cell_edit_after_failed_start_opens_native_without_retry():
     try:
         with ExitStack() as stack:
             stack.enter_context(patch.object(pe, "_get_active_calc_cell", return_value=(doc, cell)))
-            stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None, None)))
+            stack.enter_context(patch.object(pe, "_load_cell_editor_code", return_value=("print(1)", None)))
             stack.enter_context(patch.object(eh, "resolve_probeable_editor_python", return_value="/venv/bin/python"))
             stack.enter_context(patch.object(eh, "cached_webview_probe", return_value=(True, "ok")))
             stack.enter_context(patch.object(eh, "spawn_editor_process", spawn))

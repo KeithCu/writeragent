@@ -836,9 +836,9 @@ def test_refresh_caches_cell_lines_and_restores_selection():
     cells_list.getModel.return_value = MockModel()
     ctrl._ctrl = lambda name: cells_list if name == "cells_list" else MagicMock()
 
-    cell1 = PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="1+1", formula="=PY()")
-    cell2 = PythonCellInfo(sheet="Sheet1", row=1, column=0, address="Sheet1.A2", code="2+2", formula="=PY()")
-    cell3 = PythonCellInfo(sheet="Sheet1", row=2, column=0, address="Sheet1.A3", code="3+3", formula="=PY()")
+    cell1 = PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="1+1", formula="=PY()")
+    cell2 = PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="2+2", formula="=PY()")
+    cell3 = PythonCellInfo(row=2, column=0, address="Sheet1.A3", code="3+3", formula="=PY()")
     cells = [cell1, cell2, cell3]
     ctrl._cells = list(cells)
 
@@ -964,7 +964,7 @@ def test_control_ids_match_xdl_controls():
     assert set(_xdl_snapshot()) == set(_CONTROL_IDS)
 
 
-def test_diag_enrichment_with_duplicate_code_different_sheets():
+def test_diag_enrichment_skips_ambiguous_duplicate_code():
     from plugin.calc.python.cell_discovery import PythonCellInfo
     from plugin.calc.python.diagnostics import DiagnosticEntry
     from plugin.librepy.python_sidebar import PythonSidebarController
@@ -973,13 +973,14 @@ def test_diag_enrichment_with_duplicate_code_different_sheets():
     ctrl._disposed = False
     ctrl._diags = []
     ctrl._cells = [
-        PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="x = 10", formula="=PY()"),
-        PythonCellInfo(sheet="Sheet2", row=5, column=2, address="Sheet2.C6", code="x = 10", formula="=PY()"),
+        PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="x = 10", formula="=PY()"),
+        PythonCellInfo(row=5, column=2, address="Sheet2.C6", code="x = 10", formula="=PY()"),
+        PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()"),
     ]
-    diag_with_sheet = DiagnosticEntry(workbook_key="calc:test", code="x = 10", status="error", message="fail", sheet="Sheet2", address="")
-    diag_ambiguous = DiagnosticEntry(workbook_key="calc:test", code="x = 10", status="error", message="fail", sheet="", address="")
+    diag_ambiguous = DiagnosticEntry(workbook_key="calc:test", code="x = 10", status="error", message="fail", address="")
+    diag_unique = DiagnosticEntry(workbook_key="calc:test", code="y = 2", status="error", message="fail", address="")
     ctrl._store = MagicMock()
-    ctrl._store.list_entries.return_value = [diag_with_sheet, diag_ambiguous]
+    ctrl._store.list_entries.return_value = [diag_ambiguous, diag_unique]
     ctrl._ctrl = lambda _name: MagicMock()
     ctrl._suppress_diag_nav = False
     ctrl._last_diag_detail_text = None
@@ -989,11 +990,8 @@ def test_diag_enrichment_with_duplicate_code_different_sheets():
         ctrl._refresh_diagnostics(doc)
 
     assert len(ctrl._diags) == 2
-    # diag_with_sheet gets enriched with matching sheet's address
-    assert ctrl._diags[0].sheet == "Sheet2"
-    assert ctrl._diags[0].address == "Sheet2.C6"
-    # diag_ambiguous has duplicate global matches, so address is not arbitrarily assigned
-    assert ctrl._diags[1].address == ""
+    assert ctrl._diags[0].address == ""
+    assert ctrl._diags[1].address == "Sheet1.A2"
 
 
 def test_cell_selection_matches_cell_diagnostic():
@@ -1005,12 +1003,12 @@ def test_cell_selection_matches_cell_diagnostic():
     ctrl.ctx = MagicMock()
     ctrl._calc_document = MagicMock(return_value=MagicMock())
     ctrl._disposed = False
-    cell1 = PythonCellInfo(sheet="Sheet1", row=0, column=0, address="Sheet1.A1", code="x = 1", formula="=PY()")
-    cell2 = PythonCellInfo(sheet="Sheet1", row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()")
+    cell1 = PythonCellInfo(row=0, column=0, address="Sheet1.A1", code="x = 1", formula="=PY()")
+    cell2 = PythonCellInfo(row=1, column=0, address="Sheet1.A2", code="y = 2", formula="=PY()")
     ctrl._cells = [cell1, cell2]
 
-    diag1 = DiagnosticEntry(workbook_key="k", code="x = 1", status="ok", stdout="out1", sheet="Sheet1", address="Sheet1.A1")
-    diag2 = DiagnosticEntry(workbook_key="k", code="y = 2", status="error", message="err2", sheet="Sheet1", address="Sheet1.A2")
+    diag1 = DiagnosticEntry(workbook_key="k", code="x = 1", status="ok", stdout="out1", address="Sheet1.A1")
+    diag2 = DiagnosticEntry(workbook_key="k", code="y = 2", status="error", message="err2", address="Sheet1.A2")
     ctrl._diags = [diag1, diag2]
 
     mock_cells_list = MagicMock()

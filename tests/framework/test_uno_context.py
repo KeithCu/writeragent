@@ -312,6 +312,21 @@ def test_uno_same_proxy_eq_unwraps_target():
     assert uno_same(real, proxy) is True
 
 
+def test_uno_index_of_matches_via_uno_same():
+    from plugin.framework.uno_context import uno_index_of
+
+    class _Same:
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, _Same) and self.key == other.key
+
+    items = [_Same("a"), _Same("b")]
+    assert uno_index_of(items, _Same("b")) == 1
+    assert uno_index_of(items, _Same("c")) == -1
+
+
 def test_uno_same_off_thread_raises_on_thread_still_works(monkeypatch):
     from plugin.framework import thread_guard as tg
     from plugin.framework.uno_context import uno_same

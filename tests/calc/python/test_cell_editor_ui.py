@@ -216,9 +216,11 @@ def test_native_save_error_status():
 
 
 def test_native_retarget_reloads_code():
+    from plugin.calc.python import editor
+
     dlg, inst = _open_native(initial_code="a = 1", parsed_parts=None)
     doc_b, cell_b = _stub_calc()
-    inst.retarget(doc=doc_b, cell=cell_b, initial_code="a = 2", parsed_parts=None)
+    inst.retarget(editor.CellEditorSave(doc_b, cell_b, parsed_parts=None), "a = 2")
     assert dlg.controls["CodeEdit"].getText() == "a = 2"
     assert inst._session.cell is cell_b
 
@@ -537,9 +539,11 @@ def test_native_focuses_code_after_visible():
 
 
 def test_native_retarget_refocuses_code():
+    from plugin.calc.python import editor
+
     dlg, inst = _open_native(initial_code="first", parsed_parts=None)
     dlg.events.clear()
-    inst.retarget(doc=MagicMock(), cell=MagicMock(), initial_code="second", parsed_parts=None)
+    inst.retarget(editor.CellEditorSave(MagicMock(), MagicMock(), parsed_parts=None), "second")
     assert dlg.events.count("focus") == 1
     assert "visible" not in dlg.events
 

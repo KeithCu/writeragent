@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
+from functools import cache
 from itertools import accumulate, chain
 import logging
 import math
@@ -54,7 +55,7 @@ from plugin.calc.address_utils import (
     qualify_a1,
     split_sheet_prefix,
 )
-from plugin.calc.array_formula import CellRect, MAX_ARRAY_CELLS, nests_py_call, plan_target, returns_array
+from plugin.calc.array_formula import CellRect, MAX_ARRAY_CELLS, nests_py_call, plan_target, returns_array, skip_quoted
 from plugin.calc.calc_utils import (
     CELL_CONTENT_FLAGS,
     CELL_FLAG_FORMULA,
@@ -372,17 +373,14 @@ def _range_rep_references_sheet(rep: str, target_cf: str) -> bool:
     """
     parts: list[str] = []
     start = 0
-    in_quote = False
     idx = 0
     n = len(rep)
     while idx < n:
         ch = rep[idx]
         if ch == "'":
-            if in_quote and idx + 1 < n and rep[idx + 1] == "'":
-                idx += 2
-                continue
-            in_quote = not in_quote
-        elif not in_quote and ch in ";,":
+            idx = skip_quoted(rep, idx)
+            continue
+        if ch in ";,":
             parts.append(rep[start:idx])
             start = idx + 1
         idx += 1
@@ -453,13 +451,7 @@ def refs_to_sheet(doc: Any, target_idx: int, sheet_name: str) -> SheetRefs:
     local_names = [str(n) for n in target_sheet.NamedRanges.getElementNames()]
     needles = [sheet_name, *([sheet_name.replace("'", "''")] if "'" in sheet_name else []), *db_names, *local_names]
 
-    opcodes: tuple[int, int] | None = None
-
-    def _get_opcodes() -> tuple[int, int]:
-        nonlocal opcodes
-        if opcodes is None:
-            opcodes = _special_opcodes(doc)
-        return opcodes
+    _get_opcodes = cache(lambda: _special_opcodes(doc))
 
     broken_cells: list[tuple[str, int, int]] = []
     for sheet_idx, name, col, row, sheet in _iter_matching_formula_coords(doc, needles, skip_sheet_idx=target_idx):
@@ -524,14 +516,7 @@ def refs_to_named_range(
     nr_cf = nr_name.casefold()
     target_tab = -1 if target_sheet_idx is None else target_sheet_idx
 
-    state: tuple[int, int] | None = None
-
-    def _get_target() -> tuple[int, int]:
-        nonlocal state
-        if state is None:
-            oc_name, _oc_db_area = _special_opcodes(doc)
-            state = (oc_name, int(nr.getPropertyValue("TokenIndex")))
-        return state
+    _get_target = cache(lambda: (_special_opcodes(doc)[0], int(nr.getPropertyValue("TokenIndex"))))
 
     broken_cells: list[tuple[str, int, int]] = []
     for _sheet_idx, name, col, row, sheet in _iter_matching_formula_coords(doc, (nr_name,)):
@@ -564,18 +549,13 @@ def _broken_refs_payload(
     details: dict[str, Any] = dict(extra_details or {})
     details["refs_broken"] = len(refs.cells) + len(refs.names) + len(refs.charts) + len(refs.pivots)
     details["broken_cells"] = sample
-    if refs.names:
-        details["broken_names"] = [
-            {"name": nm, "scope": sc} for sc, nm in refs.names[:_MAX_REPORTED_CELLS]
-        ]
-    if refs.charts:
-        details["broken_charts"] = [
-            {"name": nm, "sheet": sh} for sh, nm in refs.charts[:_MAX_REPORTED_CELLS]
-        ]
-    if refs.pivots:
-        details["broken_pivots"] = [
-            {"name": nm, "sheet": sh} for sh, nm in refs.pivots[:_MAX_REPORTED_CELLS]
-        ]
+    for key, items, field in (
+        ("broken_names", refs.names, "scope"),
+        ("broken_charts", refs.charts, "sheet"),
+        ("broken_pivots", refs.pivots, "sheet"),
+    ):
+        if items:
+            details[key] = [{"name": nm, field: loc} for loc, nm in items[:_MAX_REPORTED_CELLS]]
     return details, _broken_refs_summary(refs, sample)
 
 
@@ -619,18 +599,17 @@ def _broken_refs_summary(refs: SheetRefs, cell_sample: Sequence[str]) -> str:
     parts: list[str] = []
     if refs.cells:
         parts.append(f"{len(refs.cells)} formula cell(s) ({', '.join(cell_sample)})")
-    if refs.names:
-        labels = ", ".join(
-            nm if sc == "global" else f"{nm} (sheet {sc})"
-            for sc, nm in refs.names[:_MAX_REPORTED_CELLS]
-        )
-        parts.append(f"{len(refs.names)} named range(s) ({labels})")
-    if refs.charts:
-        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in refs.charts[:_MAX_REPORTED_CELLS])
-        parts.append(f"{len(refs.charts)} chart(s) ({labels})")
-    if refs.pivots:
-        labels = ", ".join(f"{nm} (sheet {sh})" for sh, nm in refs.pivots[:_MAX_REPORTED_CELLS])
-        parts.append(f"{len(refs.pivots)} pivot table(s) ({labels})")
+    for label, items, is_names in (
+        ("named range(s)", refs.names, True),
+        ("chart(s)", refs.charts, False),
+        ("pivot table(s)", refs.pivots, False),
+    ):
+        if items:
+            labels = ", ".join(
+                nm if is_names and loc == "global" else f"{nm} (sheet {loc})"
+                for loc, nm in items[:_MAX_REPORTED_CELLS]
+            )
+            parts.append(f"{len(items)} {label} ({labels})")
     if len(parts) > 1:
         return ", ".join(parts[:-1]) + " and " + parts[-1]
     return parts[0] if parts else ""
@@ -872,12 +851,7 @@ def _sheet_pivot_outputs(sheet: Any) -> list[tuple[str, CellRect]]:
     out: list[tuple[str, CellRect]] = []
     for name in names:
         ora = tables.getByName(name).getOutputRange()
-        out.append(
-            (
-                str(name),
-                CellRect(int(ora.StartColumn), int(ora.StartRow), int(ora.EndColumn), int(ora.EndRow)),
-            )
-        )
+        out.append((str(name), CellRect.from_address(ora)))
     return out
 
 
@@ -885,13 +859,9 @@ def _pivot_overlapping_range(
     sheet: Any, start_col: int, start_row: int, end_col: int, end_row: int
 ) -> tuple[str, str] | None:
     """Return ``(name, A1 block)`` of the first pivot whose output overlaps the rectangle."""
+    target = CellRect(start_col, start_row, end_col, end_row)
     for name, rect in _sheet_pivot_outputs(sheet):
-        if not (
-            end_col < rect.left
-            or rect.right < start_col
-            or end_row < rect.top
-            or rect.bottom < start_row
-        ):
+        if target.overlaps(rect):
             return name, format_range(rect.left, rect.top, rect.right, rect.bottom)
     return None
 
@@ -909,18 +879,12 @@ def _pivot_blocking_structure(
     """
     last = index + count - 1
     for name, rect in _sheet_pivot_outputs(sheet):
-        if structure_type == "rows":
-            blocked = (
-                (index > 0 and rect.top <= index - 1 <= rect.bottom)
-                if insert
-                else not (last < rect.top or index > rect.bottom)
-            )
-        else:
-            blocked = (
-                (index > 0 and rect.left <= index - 1 <= rect.right)
-                if insert
-                else not (last < rect.left or index > rect.right)
-            )
+        first, end = (rect.top, rect.bottom) if structure_type == "rows" else (rect.left, rect.right)
+        blocked = (
+            (index > 0 and first <= index - 1 <= end)
+            if insert
+            else not (last < first or index > end)
+        )
         if blocked:
             return name, rect
     return None
@@ -937,43 +901,26 @@ def _pivot_structure_message(
     pivot_rect: CellRect,
 ) -> str:
     action = "insert" if insert else "delete"
-    first, end = (
-        (pivot_rect.top, pivot_rect.bottom) if kind == "row" else (pivot_rect.left, pivot_rect.right)
-    )
+    is_row = kind == "row"
+    first, end = (pivot_rect.top, pivot_rect.bottom) if is_row else (pivot_rect.left, pivot_rect.right)
+    label = (lambda i: str(i + 1)) if is_row else index_to_column
+    before, after = ("above", "below") if is_row else ("left of", "right of")
     pivot_range = format_range(pivot_rect.left, pivot_rect.top, pivot_rect.right, pivot_rect.bottom)
     if insert:
-        if kind == "row":
-            place = (
-                f"Insert rows above row {first + 1}, or starting at row {end + 3}, "
-                "or delete the pivot table first with pivot_table_delete."
-            )
-        else:
-            place = (
-                f"Insert columns left of column {index_to_column(first)}, or starting at "
-                f"column {index_to_column(end + 2)}, or delete the pivot table first with pivot_table_delete."
-            )
-    elif kind == "row":
-        # A pivot that starts on row 1 has no row above it to delete.
-        if first == 0:
-            place = (
-                f"Delete rows below row {end + 1}, "
-                "or delete the pivot table first with pivot_table_delete."
-            )
-        else:
-            place = (
-                f"Delete rows above row {first + 1} or below row {end + 1}, "
-                "or delete the pivot table first with pivot_table_delete."
-            )
-    elif first == 0:
-        # A pivot that starts in column A has no column to its left to delete.
         place = (
-            f"Delete columns right of column {index_to_column(end)}, "
+            f"Insert {kind}s {before} {kind} {label(first)}, or starting at {kind} {label(end + 2)}, "
+            "or delete the pivot table first with pivot_table_delete."
+        )
+    elif first == 0:
+        # A pivot at row 1 or column A has no row above or column left of it to delete.
+        place = (
+            f"Delete {kind}s {after} {kind} {label(end)}, "
             "or delete the pivot table first with pivot_table_delete."
         )
     else:
         place = (
-            f"Delete columns left of column {index_to_column(first)} or right of "
-            f"column {index_to_column(end)}, or delete the pivot table first with pivot_table_delete."
+            f"Delete {kind}s {before} {kind} {label(first)} or {after} {kind} {label(end)}, "
+            "or delete the pivot table first with pivot_table_delete."
         )
     return (
         f"Cannot {action} {count} {kind}(s) starting at {kind} {where} on sheet {sheet_name}: "
@@ -2399,12 +2346,7 @@ class CellManipulator:
         cur = sheet.createCursorByRange(sheet.getCellRangeByPosition(sc, sr, sc, sr))
         cur.collapseToMergedArea()
         merged_addr = cur.getRangeAddress()
-        if (
-            int(merged_addr.StartColumn),
-            int(merged_addr.StartRow),
-            int(merged_addr.EndColumn),
-            int(merged_addr.EndRow),
-        ) != (sc, sr, ec, er):
+        if CellRect.from_address(merged_addr) != (sc, sr, ec, er):
             return MergeOutcome(False, 0, [])
 
         log.info("Range %s merged.", range_str.upper())
@@ -2436,13 +2378,8 @@ class CellManipulator:
                 block = self._array_block(sheet, start_col + c_off, start_row + r_off)
                 if not block:
                     continue
-                box = (
-                    int(block.StartColumn),
-                    int(block.StartRow),
-                    int(block.EndColumn),
-                    int(block.EndRow),
-                )
-                if box[0] == box[2] and box[1] == box[3]:
+                box = CellRect.from_address(block)
+                if box.left == box.right and box.top == box.bottom:
                     continue
                 return format_range(*box)
         return None
@@ -2733,6 +2670,22 @@ class CellManipulator:
             target = sheet.getCellRangeByPosition(start_col + c0, start_row + r0, start_col + c1, start_row + r1)
             target.setPropertyValue("NumberFormat", int(key))
 
+    def _sheet_ranges(self, sheet_index: int, rects: Sequence[CellRect]) -> Any:
+        addrs = tuple(
+            uno.createUnoStruct(
+                "com.sun.star.table.CellRangeAddress",
+                Sheet=sheet_index,
+                StartColumn=rect.left,
+                EndColumn=rect.right,
+                StartRow=rect.top,
+                EndRow=rect.bottom,
+            )
+            for rect in rects
+        )
+        ranges = self.bridge.doc.createInstance("com.sun.star.sheet.SheetCellRanges")
+        ranges.addRangeAddresses(addrs, False)
+        return ranges
+
     def _set_number_formats(self, sheet: Any, cells: list[tuple[int, int, int]]) -> None:
         """Apply NumberFormat keys in batches, one SheetCellRanges write per distinct key.
 
@@ -2746,21 +2699,11 @@ class CellManipulator:
             return
 
         sheet_index = sheet.getRangeAddress().Sheet
-        by_key: dict[int, list[Any]] = {}
+        by_key: dict[int, list[CellRect]] = {}
         for col, row, key in cells:
-            addr = uno.createUnoStruct(
-                "com.sun.star.table.CellRangeAddress",
-                Sheet=sheet_index,
-                StartColumn=col,
-                EndColumn=col,
-                StartRow=row,
-                EndRow=row,
-            )
-            by_key.setdefault(key, []).append(addr)
-        for key, addrs in by_key.items():
-            ranges = self.bridge.doc.createInstance("com.sun.star.sheet.SheetCellRanges")
-            ranges.addRangeAddresses(tuple(addrs), False)
-            ranges.setPropertyValue("NumberFormat", key)
+            by_key.setdefault(key, []).append(CellRect(col, row, col, row))
+        for key, rects in by_key.items():
+            self._sheet_ranges(sheet_index, rects).setPropertyValue("NumberFormat", key)
 
     def _probe_array_formula(
         self,
@@ -2913,21 +2856,11 @@ class CellManipulator:
         if array_mask is None:
             return
         self.raise_if_intersects_array(sheet, start[0], start[1], end[0], end[1], changed=array_coords)
-        sheet_index = sheet.getRangeAddress().Sheet
-        addrs = tuple(
-            uno.createUnoStruct(
-                "com.sun.star.table.CellRangeAddress",
-                Sheet=sheet_index,
-                StartColumn=start[0] + c0,
-                EndColumn=start[0] + c1,
-                StartRow=start[1] + r0,
-                EndRow=start[1] + r1,
-            )
+        rects = [
+            CellRect(start[0] + c0, start[1] + r0, start[0] + c1, start[1] + r1)
             for r0, r1, c0, c1 in _changed_rects(array_mask)
-        )
-        ranges = self.bridge.doc.createInstance("com.sun.star.sheet.SheetCellRanges")
-        ranges.addRangeAddresses(addrs, False)
-        ranges.clearContents(CELL_CONTENT_FLAGS)
+        ]
+        self._sheet_ranges(sheet.getRangeAddress().Sheet, rects).clearContents(CELL_CONTENT_FLAGS)
 
     def commit(
         self,
@@ -3424,10 +3357,7 @@ class CellManipulator:
                 return _attach_pivot_write_warning(
                     {"message": f"Range {plan.range_str} cleared."},
                     sheet,
-                    int(addr.StartColumn),
-                    int(addr.StartRow),
-                    int(addr.EndColumn),
-                    int(addr.EndRow),
+                    *CellRect.from_address(addr),
                 )
             if plan.kind == "array":
                 result = self._write_array_formula(

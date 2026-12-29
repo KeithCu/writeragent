@@ -57,9 +57,9 @@ class NativePythonCellEditorDialog:
     _dirty: bool
     _loading: bool
 
-    def __init__(self, ctx: Any, *, doc: Any, cell: Any, initial_code: str, parsed_parts: PyFormula | None, code_cell: Any | None = None, code_ref: str | None = None) -> None:
+    def __init__(self, ctx: Any, session: editor.CellEditorSave, initial_code: str) -> None:
         self._ctx = ctx
-        self._set_target(doc=doc, cell=cell, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+        self._session = session
         self._dlg: Any | None = None
         self._dirty = False
         self._loading = False
@@ -67,22 +67,12 @@ class NativePythonCellEditorDialog:
         self._open_failure_detail: str | None = None
         self._open(initial_code)
 
-    def _set_target(self, *, doc: Any, cell: Any, parsed_parts: PyFormula | None, code_cell: Any | None, code_ref: str | None) -> None:
-        # CellEditorSave owns the loaded cell, the moved-or-changed check, and the write.
-        self._session = editor.CellEditorSave(
-            doc,
-            cell,
-            parsed_parts=parsed_parts,
-            code_cell=code_cell,
-            code_ref=code_ref,
-        )
-
     @property
     def is_open(self) -> bool:
         return self._dlg is not None
 
-    def retarget(self, *, doc: Any, cell: Any, initial_code: str, parsed_parts: PyFormula | None, code_cell: Any | None = None, code_ref: str | None = None) -> None:
-        self._set_target(doc=doc, cell=cell, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    def retarget(self, session: editor.CellEditorSave, initial_code: str) -> None:
+        self._session = session
         self._apply_load(initial_code)
         self._dirty = False
         self._focus_code()
@@ -253,21 +243,23 @@ class NativePythonCellEditorDialog:
 def show_native_python_cell_editor(ctx: Any, *, doc: Any, cell: Any, initial_code: str, parsed_parts: PyFormula | None, code_cell: Any | None = None, code_ref: str | None = None) -> tuple[bool, str | None]:
     """Open or retarget the native cell editor. Returns (opened, failure_detail)."""
     global _active
-    if _active is not None and _active.is_open:
-        if _active._dirty:
-            # Unsaved prompt names _active._edited_cell() (follow mode may edit the code cell, not the selection).
-            choice = editor.confirm_unsaved_cell_edit(ctx, editor.format_cell_a1(_active._edited_cell()))
-            if choice == "cancel":
+    active = _active
+    if active is not None and active.is_open and active._dirty:
+        # Unsaved prompt names active._edited_cell() (follow mode may edit the code cell, not the selection).
+        choice = editor.confirm_unsaved_cell_edit(ctx, editor.format_cell_a1(active._edited_cell()))
+        if choice == "cancel":
+            return True, None
+        if choice == "save":
+            active._save()
+            if active._dirty:
                 return True, None
-            if choice == "save":
-                _active._save()
-                if _active._dirty:
-                    return True, None
-                # The caller loaded this cell before the prompt Save, so read it again.
-                initial_code, parsed_parts, code_cell, code_ref = editor.load_python_cell_editor(doc, cell)
-        _active.retarget(doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+            # The caller loaded this cell before the prompt Save, so read it again.
+            initial_code, parsed_parts, code_cell, code_ref = editor.load_python_cell_editor(doc, cell)
+    session = editor.CellEditorSave(doc, cell, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    if active is not None and active.is_open:
+        active.retarget(session, initial_code)
         return True, None
-    inst = NativePythonCellEditorDialog(ctx, doc=doc, cell=cell, initial_code=initial_code, parsed_parts=parsed_parts, code_cell=code_cell, code_ref=code_ref)
+    inst = NativePythonCellEditorDialog(ctx, session, initial_code)
     if inst.is_open:
         _active = inst
         return True, None

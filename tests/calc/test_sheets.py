@@ -603,18 +603,3 @@ def test_sheet_copy_names_unfixed_and_unchecked_references_separately():
     assert "formula B10" in res["message"]
     assert "(and 2 more)" in res["message"]
     assert "Could not check formula thresholds in: color scale conditional format on Copy.D1:D2" in res["message"]
-
-
-def test_make_formula_parser_leaves_convention_unset_for_native_grammar():
-    from plugin.calc.sheets import _make_formula_parser
-
-    doc = MagicMock()
-    doc.createInstance.side_effect = lambda _svc: SimpleNamespace(FormulaConvention=-1, CompileEnglish=None)
-
-    api_parser = _make_formula_parser(doc, english=True)
-    assert api_parser.FormulaConvention == 0
-    assert api_parser.CompileEnglish is True
-
-    native_parser = _make_formula_parser(doc, english=False)
-    assert native_parser.FormulaConvention == -1
-    assert native_parser.CompileEnglish is False

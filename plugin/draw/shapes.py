@@ -45,14 +45,14 @@ from plugin.doc.compound_undo import (
     unlocked_undo_manager,
 )
 from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects, go_right, iter_elements, iter_portions
-from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
-from plugin.writer.range_copy import iter_nested_texts, region_shapes, shape_name
+from plugin.writer.range_copy import is_graphic, iter_nested_texts, region_shapes, shape_name
 from plugin.writer.record_changes import has_redline_overlapping, is_recording_changes, redline_kinds_covering, redline_spans
 from plugin.writer.recorded_edit import flag_tracked, flag_untracked, record_write
 from plugin.writer.shape_text_search import shape_is_text_box, shape_text_boxes, text_box_frame
@@ -148,15 +148,27 @@ def _lookup_ref(
     return addr, shape, parent, None
 
 
-def _reject_duplicate_shapes(addresses: list[int | str]) -> dict[str, Any] | None:
-    """Reject duplicate shape references using canonical addresses from ``_lookup_ref``.
+def _lookup_refs(
+    page: Any,
+    refs: list[Any],
+) -> tuple[list[tuple[int | str, Any, Any]], dict[str, Any] | None]:
+    """Resolve *refs* via ``_lookup_ref`` and reject duplicate canonical addresses.
 
     An integer index, a digit string, and a shape Name resolve to the same canonical
     address, whereas PyUNO hands out a new proxy object on each lookup.
     """
+    resolved: list[tuple[int | str, Any, Any]] = []
+    addresses: list[int | str] = []
+    for ref in _resolve_top_level_name_refs(page, refs):
+        addr, shape, parent, err_res = _lookup_ref(page, ref)
+        if err_res is not None:
+            return [], err_res
+        assert addr is not None and shape is not None and parent is not None
+        resolved.append((addr, shape, parent))
+        addresses.append(addr)
     if len(set(addresses)) < len(addresses):
-        return make_tool_error("Duplicate shape in indices; pass each shape once.")
-    return None
+        return [], make_tool_error("Duplicate shape in indices; pass each shape once.")
+    return resolved, None
 
 
 _DIGIT_REF_SCHEMA_NOTE = (
@@ -180,12 +192,8 @@ def _try_writer_anchor_shape_before_add(shape: Any) -> None:
 
     Uses ``TextContentAnchorType.AT_PAGE`` when the property exists (``text.Shape``).
     """
-    try:
-        shape.setPropertyValue("AnchorType", AT_PAGE)
-    except Exception as ex:
-        if is_disposal(ex):
-            raise
-        log.warning("shape_upsert writer_anchor: set AnchorType failed: %s: %s", type(ex).__name__, ex)
+    if not uno_write(lambda: shape.setPropertyValue("AnchorType", AT_PAGE)):
+        log.warning("shape_upsert writer_anchor: set AnchorType failed")
 
 
 # offapi/com/sun/star/text/RelOrientation.idl: PAGE_FRAME=7, PAGE_PRINT_AREA=8.
@@ -214,14 +222,13 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
 
 def _try_writer_reapply_position_after_anchor(shape: Any, position: Any, size: Any) -> None:
     """Writer: setting ``AnchorPageNo`` / orient can reset placement; re-apply ``Position``/``Size``."""
-    try:
+    def _apply() -> None:
         shape.setPosition(position)
         shape.setSize(size)
+    if uno_write(_apply):
         log.debug("shape_upsert writer_reapply_pos: pos=(%s,%s) size=(%sx%s)", position.X, position.Y, size.Width, size.Height)
-    except Exception as ex:
-        if is_disposal(ex):
-            raise
-        log.warning("shape_upsert writer_reapply_pos: %s: %s", type(ex).__name__, ex)
+    else:
+        log.warning("shape_upsert writer_reapply_pos failed")
 
 
 def _try_writer_invalidate_and_pump(doc: Any) -> None:
@@ -509,7 +516,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
                 top_location = hf_lookup.location(s) if hf_lookup is not None else None
             if top_level_only and is_child:
                 continue
-            shape_name = uno_read(lambda: str(s.Name or ""), "")
+            shape_name = _child_name(s)
             if pattern is not None and not fnmatch.fnmatchcase(shape_name, pattern):
                 continue
             row_index: int | str = int(addr) if not is_child else addr
@@ -749,7 +756,7 @@ def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
     """Return preorder addresses (int at page level, dotted str in groups) matching *pattern*."""
     out: list[int | str] = []
     for addr, shape, _parent in iter_shape_addresses(page):
-        name = uno_read(lambda: str(shape.Name or ""), "")
+        name = _child_name(shape)
         if fnmatch.fnmatchcase(name, pattern):
             out.append(int(addr) if "." not in addr else addr)
     return out
@@ -881,20 +888,12 @@ def _clamp_shape_text_autogrow(shape: Any, *, apply_autofit: bool = True) -> Non
     another explicit fit/font override) skip AUTOFIT so CharHeight wins.
     """
     for prop, value in (("TextAutoGrowHeight", False), ("TextAutoGrowWidth", False)):
-        try:
-            shape.setPropertyValue(prop, value)
-        except Exception as ex:
-            if is_disposal(ex):
-                raise
-            log.debug("setPropertyValue %s failed", prop, exc_info=True)
+        if not uno_write(partial(shape.setPropertyValue, prop, value)):
+            log.debug("setPropertyValue %s failed", prop)
     if not apply_autofit:
         return
-    try:
-        shape.setPropertyValue("TextFitToSize", _drawing_enum("TextFitToSizeType", "AUTOFIT"))
-    except Exception as ex:
-        if is_disposal(ex):
-            raise
-        log.debug("set TextFitToSize AUTOFIT failed", exc_info=True)
+    if not uno_write(lambda: shape.setPropertyValue("TextFitToSize", _drawing_enum("TextFitToSizeType", "AUTOFIT"))):
+        log.debug("set TextFitToSize AUTOFIT failed")
 
 
 _DEFAULT_ARROWHEAD_WIDTH = 300
@@ -1071,6 +1070,16 @@ def _requested_character_uno_names(kwargs: dict[str, Any]) -> list[str]:
     return names
 
 
+def _char_props(kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "font_name": kwargs.get("font_name"),
+        "font_size_pt": kwargs.get("font_size"),
+        "bold": kwargs.get("bold"),
+        "italic": kwargs.get("italic"),
+        "color": kwargs.get("text_color"),
+    }
+
+
 def _apply_run_character_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     """Apply the character formats requested in *kwargs* to existing runs in *shape*.
 
@@ -1093,13 +1102,7 @@ def _apply_run_character_properties(shape: Any, kwargs: dict[str, Any]) -> list[
         # An empty drawing shape has no runs to restyle. The tool formats existing
         # text only, so an empty frame reports the requested format as not applied.
         return _requested_character_uno_names(kwargs) if is_text_frame else []
-    char_props = {
-        "font_name": kwargs.get("font_name"),
-        "font_size_pt": kwargs.get("font_size"),
-        "bold": kwargs.get("bold"),
-        "italic": kwargs.get("italic"),
-        "color": kwargs.get("text_color"),
-    }
+    char_props = _char_props(kwargs)
     if shape.getShapeType() == "FrameShape":
         # A start-to-end cursor on a Writer frame spans any table inside it and restyles
         # its cells too, so walk only the frame's top-level paragraphs.
@@ -1286,13 +1289,7 @@ def _apply_shape_properties(
     if _requested_character_uno_names(kwargs):
 
         def _apply_text_properties() -> None:
-            char_props = {
-                "font_name": kwargs.get("font_name"),
-                "font_size_pt": kwargs.get("font_size"),
-                "bold": kwargs.get("bold"),
-                "italic": kwargs.get("italic"),
-                "color": kwargs.get("text_color"),
-            }
+            char_props = _char_props(kwargs)
             # A Writer TextFrame has no Char* properties (GetFramePropertyMap,
             # sw/source/core/unocore/unomap1.cxx:786-819); the write belongs on its paragraphs.
             if not _is_writer_text_frame(shape):
@@ -2075,7 +2072,7 @@ def _run_upsert_shape(
                     code="TEXT_FRAME_OBJECT",
                     frame_name=old_name or None,
                 )
-            if (has_pos or has_size) and _is_writer_graphic(shape):
+            if (has_pos or has_size) and is_graphic(shape):
                 pic_label = old_name or str(shape_idx)
                 return make_tool_error(
                     f"'{pic_label}' is a Writer picture, not a drawing shape, so shape_upsert cannot move or resize it. "
@@ -2528,25 +2525,18 @@ class GroupShapes(_AnyDocumentShapeTool):
             refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
         if len(refs) < 2:
             return self._tool_error("At least two shape indices are required to group.")
-        refs = _resolve_top_level_name_refs(page, refs)
 
         shape_collection = _create_shape_collection(ctx.ctx)
-        resolved_shapes: list[Any] = []
-        addresses: list[int | str] = []
-        for ref in refs:
-            addr, shape, parent, err_res = _lookup_ref(page, ref)
-            if err_res is not None:
-                return err_res
-            assert shape is not None and parent is not None and addr is not None
+        resolved, err_res = _lookup_refs(page, refs)
+        if err_res is not None:
+            return err_res
+        for addr, _shape, parent in resolved:
             if not uno_same(parent, page):
                 return self._tool_error(
                     "Cannot group shape %s: it is not a top-level shape on the page." % addr,
                 )
-            resolved_shapes.append(shape)
-            addresses.append(addr)
-        dup_err = _reject_duplicate_shapes(addresses)
-        if dup_err is not None:
-            return dup_err
+        addresses = [addr for addr, _s, _p in resolved]
+        resolved_shapes = [shape for _a, shape, _p in resolved]
         # SwXFrame::getShapeType (sw/source/core/unocore/unoframe.cxx) reports Writer text frames,
         # pictures and OLE objects as plain "FrameShape"; page.group silently drops them, and an
         # exact match leaves out Draw's qualified com.sun.star.drawing.FrameShape.
@@ -2668,23 +2658,16 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     if len(indices) < min_count:
         return make_tool_error(too_few)
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(page_kwargs.get("page"), active_page_index=ctx.active_page_index)
-    shapes: list[Any] = []
-    resolved_indices: list[int | str] = []
-    for ref in _resolve_top_level_name_refs(page, indices):
-        addr, shape, _parent, err_res = _lookup_ref(page, ref)
-        if err_res is not None:
-            return err_res
-        assert shape is not None and addr is not None
-        shapes.append(shape)
-        resolved_indices.append(addr)
-    dup_err = _reject_duplicate_shapes(resolved_indices)
-    if dup_err is not None:
-        return dup_err
+    resolved, err_res = _lookup_refs(page, indices)
+    if err_res is not None:
+        return err_res
+    resolved_indices = [addr for addr, _s, _p in resolved]
+    shapes = [shape for _a, shape, _p in resolved]
     # SwXFrame::getPosition throws on every Writer frame subclass (sw/source/core/unocore/unoframe.cxx:3123-3126).
     # Check before _x_follows_text so inline pictures, frames, and embedded objects also return their own pointer.
     for pred, code, msg_fmt in (
         (
-            _is_writer_graphic,
+            is_graphic,
             "TEXT_GRAPHIC_OBJECT",
             "Writer pictures are not drawing shapes and cannot be aligned or distributed: %s. "
             "Leave them out of indices; place them with image_set_properties "
@@ -3025,7 +3008,7 @@ class DeleteShape(_AnyDocumentShapeTool):
         if err_res is not None:
             return err_res
         assert addr is not None and parent is not None and shape is not None
-        picture = is_writer(ctx.doc) and uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False)
+        picture = is_writer(ctx.doc) and is_graphic(shape)
         try:
             tracked = False
             if picture:
@@ -3285,16 +3268,10 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         return out
 
 
-def _is_writer_graphic(shape: Any) -> bool:
-    return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
-
-
 def _is_writer_text_frame(shape: Any) -> bool:
     # Writer frames, pictures and embedded objects all report FrameShape, and the
     # service tells a text frame apart.
-    return shape.getShapeType() == "FrameShape" and bool(
-        uno_read(lambda: shape.supportsService("com.sun.star.text.TextFrame"), False)
-    )
+    return shape.getShapeType() == "FrameShape" and supports_service(shape, "com.sun.star.text.TextFrame")
 
 
 _TEXT_FRAME_TEXT_EDIT_KEYS = frozenset({"text", "text_color", "font_size", "font_name", "bold", "italic"})
@@ -3369,7 +3346,7 @@ def _text_frame_edit_was_recorded(
 
 
 def _is_writer_embedded(shape: Any) -> bool:
-    return bool(uno_read(lambda: shape.supportsService("com.sun.star.text.TextEmbeddedObject"), False))
+    return supports_service(shape, "com.sun.star.text.TextEmbeddedObject")
 
 
 def _child_name(shape: Any) -> str:
@@ -3466,28 +3443,19 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
         if kwargs.get("match") is not None:
             refs.extend(_matching_addresses(page, kwargs["match"]))
 
-        resolved: list[tuple[int | str, Any, Any]] = []
-        addresses: list[int | str] = []
-        for ref in _resolve_top_level_name_refs(page, refs):
-            addr, shape, parent, err_res = _lookup_ref(page, ref)
-            if err_res is not None:
-                return err_res
-            assert addr is not None and shape is not None and parent is not None
-            resolved.append((addr, shape, parent))
-            addresses.append(addr)
-
-        dup_err = _reject_duplicate_shapes(addresses)
-        if dup_err is not None:
-            return dup_err
+        resolved, err_res = _lookup_refs(page, refs)
+        if err_res is not None:
+            return err_res
         if not resolved:
             return self._tool_error("No shapes matched to delete.", code="INVALID_PARAM")
 
+        addresses = [addr for addr, _s, _p in resolved]
         addr_set = set(addresses)
         resolved = [(addr, shape, parent) for addr, shape, parent in resolved if not _has_ancestor_address(addr, addr_set)]
 
         if is_writer(ctx.doc):
             for addr, shape, _parent in resolved:
-                if _is_writer_graphic(shape):
+                if is_graphic(shape):
                     return self._tool_error(
                         "Writer pictures cannot be deleted with shape_delete_many; use shape_delete.",
                         code="INVALID_PARAM",
