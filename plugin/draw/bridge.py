@@ -28,7 +28,16 @@ from plugin.draw.layouts import BLANK_LAYOUT_ID
 from plugin.framework import async_drain_guard
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
-from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal, reraise_if_disposed, uno_call, uno_read
+from plugin.framework.errors import (
+    ToolExecutionError,
+    best_effort,
+    best_effort_unless_disposed,
+    is_disposal,
+    reraise_if_disposed,
+    uno_call,
+    uno_read,
+    uno_write,
+)
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
@@ -39,6 +48,7 @@ from plugin.framework.uno_context import (
     get_ctx,
     supports_service,
     uno,
+    uno_index_of,
     uno_same,
 )
 from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
@@ -81,21 +91,14 @@ def drop_added_shapes(page: Any, before: list[Any]) -> None:
                 continue
             if any(uno_same(shape, old) for old in before):
                 continue
-            try:
-                page.remove(shape)
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
+            if not uno_write(partial(page.remove, shape)):
                 return
             removed = True
             break
         if not removed:
             return
-        try:
-            count = int(page.getCount())
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
+        count = uno_read(lambda: int(page.getCount()), -1)
+        if count < 0:
             return
 
 
@@ -331,6 +334,15 @@ def _shows_slides(controller: Any) -> bool:
     return _draw_view_mode_name(controller) not in ("NOTES", "HANDOUT")
 
 
+def _sorter_deck(doc: Any) -> tuple[Any, Any, int] | None:
+    controller = uno_read(lambda: doc.getCurrentController(), None)
+    if controller is None or not _is_slide_sorter(controller):
+        return None
+    pages = uno_read(lambda: doc.getDrawPages(), None)
+    count = int(uno_read(lambda: pages.getCount(), 0)) if pages is not None else 0
+    return (controller, pages, count) if count > 0 else None
+
+
 def show_first_slide_in_sorter(doc: Any, *, only_on_last: bool = False) -> Any | None:
     """Make slide 0 current in Slide Sorter before removing slides via UNO.
 
@@ -345,15 +357,9 @@ def show_first_slide_in_sorter(doc: Any, *, only_on_last: bool = False) -> Any |
     ``restore_slide_in_sorter`` if it remains in the deck, or None when not in
     Slide Sorter (or when ``only_on_last`` skips the switch).
     """
-    controller = uno_read(lambda: doc.getCurrentController(), None)
-    if controller is None or not _is_slide_sorter(controller):
+    if (deck := _sorter_deck(doc)) is None:
         return None
-    pages = uno_read(lambda: doc.getDrawPages(), None)
-    if pages is None:
-        return None
-    count = int(uno_read(lambda: pages.getCount(), 0))
-    if count < 1:
-        return None
+    controller, pages, count = deck
     prev = uno_read(lambda: controller.getCurrentPage(), None)
     if only_on_last and not uno_same(prev, pages.getByIndex(count - 1)):
         return None
@@ -363,15 +369,9 @@ def show_first_slide_in_sorter(doc: Any, *, only_on_last: bool = False) -> Any |
 
 def restore_slide_in_sorter(doc: Any, page: Any | None) -> None:
     """Restore *page* as the current slide in Slide Sorter when it is still in *doc*."""
-    if page is None:
+    if page is None or (deck := _sorter_deck(doc)) is None:
         return
-    controller = uno_read(lambda: doc.getCurrentController(), None)
-    if controller is None or not _is_slide_sorter(controller):
-        return
-    pages = uno_read(lambda: doc.getDrawPages(), None)
-    if pages is None:
-        return
-    count = int(uno_read(lambda: pages.getCount(), 0))
+    controller, pages, count = deck
     if any(uno_same(pages.getByIndex(i), page) for i in range(count)):
         controller.setCurrentPage(page)
 
@@ -652,12 +652,10 @@ class DrawBridge:
                 if is_disposal(exc):
                     raise
                 log.debug("insert_slide_from_master MasterPage: %s", exc)
-                try:
-                    pages.remove(new_page)
-                except Exception as rm_exc:
-                    if is_disposal(rm_exc):
-                        raise
-                    log.debug("insert_slide_from_master could not remove the new page: %s", rm_exc)
+                best_effort_unless_disposed(
+                    partial(pages.remove, new_page),
+                    "insert_slide_from_master could not remove the new page",
+                )
                 raise RuntimeError("Failed to assign master page: %s" % exc) from exc
         # View follows the real slot. ``_insert_page_at(..., switch=False)``
         # only restores a front-insert; the jump happens after MasterPage
@@ -1042,13 +1040,11 @@ class DrawBridge:
             log.debug("move_slide native DiaMode dispatch failed: %s", exc)
         finally:
             if restore_cmd is not None:
-                try:
+                def _restore_view() -> None:
                     execute_dispatch(uno_ctx, controller, restore_cmd)
                     _settle_view_switch(uno_ctx, controller, want_sorter=False)
-                except Exception as restore_exc:
-                    if is_disposal(restore_exc):
-                        raise
-                    log.debug("move_slide restore view %s failed: %s", restore_cmd, restore_exc)
+
+                best_effort_unless_disposed(_restore_view, f"move_slide restore view {restore_cmd} failed")
             # CurrentSlideManager switches the main view asynchronously, so restore the page synchronously.
             self._restore_controller_page(controller, prev_page)
         return moved
@@ -1142,11 +1138,7 @@ class DrawBridge:
         in_sorter: bool,
     ) -> None:
         count = int(pages.getCount())
-        actual = -1
-        for i in range(count):
-            if uno_same(pages.getByIndex(i), source):
-                actual = i
-                break
+        actual = uno_index_of((pages.getByIndex(i) for i in range(count)), source)
         if actual < 0 or actual == target_index:
             return
         try:
@@ -1159,24 +1151,12 @@ class DrawBridge:
             log.debug("move_slide undo native move failed: %s", exc)
 
     def _restore_controller_page(self, controller: Any, page: Any | None) -> None:
-        if page is None:
-            return
-        try:
-            controller.setCurrentPage(page)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("restore controller page failed: %s", exc)
+        if page is not None:
+            best_effort_unless_disposed(partial(controller.setCurrentPage, page), "restore controller page failed")
 
     def _restore_selection(self, controller: Any, selection: Any | None) -> None:
-        if selection is None:
-            return
-        try:
-            controller.select(selection)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("restore controller selection failed: %s", exc)
+        if selection is not None:
+            best_effort_unless_disposed(partial(controller.select, selection), "restore controller selection failed")
 
     def _check_fallback_movable(self, pages: Any, first_index: int, last_index: int) -> None:
         lo, hi = (first_index, last_index) if first_index <= last_index else (last_index, first_index)
@@ -1347,32 +1327,23 @@ class DrawBridge:
                 except Exception as exc:
                     if is_disposal(exc):
                         raise
-                    try:
-                        src.add(shape)
-                    except Exception as restore_exc:
-                        if is_disposal(restore_exc):
-                            raise
-                        log.debug("move_slide return shape to source failed", exc_info=True)
+                    best_effort_unless_disposed(partial(src.add, shape), "move_slide return shape to source failed")
                     raise
                 moved.append(shape)
         except Exception:
             for shape in moved:
-                try:
+                def _undo_shape_move() -> None:
                     dest.remove(shape)
                     src.add(shape)
-                except Exception as restore_exc:
-                    if is_disposal(restore_exc):
-                        raise
-                    log.debug("move_slide undo shape move failed", exc_info=True)
+
+                best_effort_unless_disposed(_undo_shape_move, "move_slide undo shape move failed")
             raise
         finally:
             for shape in dependent:
-                try:
-                    shape.setPropertyValue("IsPlaceholderDependent", True)
-                except Exception as restore_exc:
-                    if is_disposal(restore_exc):
-                        raise
-                    log.debug("move_slide restore placeholder dependence failed", exc_info=True)
+                best_effort_unless_disposed(
+                    partial(shape.setPropertyValue, "IsPlaceholderDependent", True),
+                    "move_slide restore placeholder dependence failed",
+                )
 
     def _swap_page_meta(self, first: Any, second: Any) -> None:
         """Swap name, layout, master, visibility, footer/date/number, transition, notes, and comments."""
@@ -1420,13 +1391,12 @@ class DrawBridge:
         except Exception as exc:
             if is_disposal(exc):
                 raise
-            try:
+
+            def _restore_names() -> None:
                 first.Name = name_first
                 second.Name = name_second
-            except Exception as restore_exc:
-                if is_disposal(restore_exc):
-                    raise
-                log.debug("move_slide restore names failed", exc_info=True)
+
+            best_effort_unless_disposed(_restore_names, "move_slide restore names failed")
             raise
 
     def _swap_page_props(self, first: Any, second: Any) -> None:
@@ -1493,12 +1463,10 @@ class DrawBridge:
         try:
             self._write_page_prop(second, prop, value_first)
         except Exception:
-            try:
-                self._write_page_prop(first, prop, value_first)
-            except Exception as restore_exc:
-                if is_disposal(restore_exc):
-                    raise
-                log.debug("move_slide restore page prop %s failed", prop, exc_info=True)
+            best_effort_unless_disposed(
+                partial(self._write_page_prop, first, prop, value_first),
+                f"move_slide restore page prop {prop} failed",
+            )
             raise
         return True
 
@@ -1546,12 +1514,7 @@ class DrawBridge:
             if not set_notes_text(second, text_first):
                 raise RuntimeError("move_slide notes shape missing")
         except Exception:
-            try:
-                set_notes_text(first, text_first)
-            except Exception as restore_exc:
-                if is_disposal(restore_exc):
-                    raise
-                log.debug("move_slide restore notes failed", exc_info=True)
+            best_effort_unless_disposed(partial(set_notes_text, first, text_first), "move_slide restore notes failed")
             raise
 
     def _swap_annotations(self, first: Any, second: Any) -> None:
@@ -1592,25 +1555,17 @@ class DrawBridge:
             raise
 
     def _remove_page_quietly(self, pages: Any, page: Any) -> None:
-        try:
-            pages.remove(page)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("move_slide rollback remove failed: %s", exc)
+        best_effort_unless_disposed(partial(pages.remove, page), "move_slide rollback remove failed")
 
     def rename_slide(self, index: int, name: str) -> bool:
-        try:
+        def _apply() -> bool:
             pages = self.get_pages()
             if index < 0 or index >= pages.getCount():
                 return False
             pages.getByIndex(index).Name = name
             return True
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            log.debug("rename_slide failed: %s", exc)
-        return False
+
+        return uno_read(_apply, False)
 
     def set_current_page_index(self, index: int) -> bool:
         pages = self.get_pages()
@@ -1619,14 +1574,7 @@ class DrawBridge:
         page = pages.getByIndex(index)
         controller = self.doc.getCurrentController()
         if controller is not None and hasattr(controller, "setCurrentPage"):
-            try:
-                controller.setCurrentPage(page)
-                return True
-            except Exception as exc:
-                # setCurrentPage disposal must propagate, not return False as a view-switch miss.
-                if is_disposal(exc):
-                    raise
-                log.debug("set_current_page_index failed: %s", exc)
+            return uno_write(partial(controller.setCurrentPage, page))
         return False
 
     def get_active_page_index(self) -> int:
@@ -1650,9 +1598,8 @@ class DrawBridge:
                             raise
                         log.debug("page.getNumber failed; using page identity", exc_info=True)
 
-                for i in range(count):
-                    if uno_same(pages.getByIndex(i), page):
-                        return i
+                if (idx := uno_index_of((pages.getByIndex(i) for i in range(count)), page)) >= 0:
+                    return idx
         except Exception as exc:
             # get_active_page on a closed document raises disposal. Re-raise that; other
             # failures log and fall through to the default index.
@@ -1800,35 +1747,27 @@ def find_notes_shape(notes_page: Any) -> Any | None:
     if notes_page is None:
         return None
     for i in range(uno_read(lambda: notes_page.getCount(), 0)):
-        try:
-            shape = notes_page.getByIndex(i)
-            if shape.getShapeType() == _NOTES_SHAPE_TYPE:
-                return shape
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
+        shape = uno_read(partial(notes_page.getByIndex, i), None)
+        if shape is not None and shape_type_name(shape) == _NOTES_SHAPE_TYPE:
+            return shape
     return None
+
+
+def notes_shape(page: Any) -> Any | None:
+    """Return the NotesShape on *page*'s notes page, or None."""
+    if page is None:
+        return None
+    return find_notes_shape(uno_read(lambda: page.getNotesPage(), None))
 
 
 def notes_text(page: Any) -> str | None:
     """Read the speaker notes string from a slide page, or None if no NotesShape."""
-    if page is None:
-        return None
-    notes_page = uno_read(lambda: page.getNotesPage(), None)
-    if notes_page is None:
-        return None
-    shape = find_notes_shape(notes_page)
-    return shape_text(shape)
+    return shape_text(notes_shape(page))
 
 
 def set_notes_text(page: Any, text: str) -> bool:
     """Set the speaker notes string on a slide page. Return True on success, False if no NotesShape."""
-    if page is None:
-        return False
-    notes_page = uno_read(lambda: page.getNotesPage(), None)
-    if notes_page is None:
-        return False
-    shape = find_notes_shape(notes_page)
+    shape = notes_shape(page)
     if shape is None:
         return False
     shape.setString(text)
@@ -1853,12 +1792,10 @@ def get_draw_context_for_chat(model: Any, max_context: int) -> str:
 
         # Compare with uno_same: PyUNO can hand out two wrappers for one page, so ``is`` can miss.
         # -1 means the controller's page is not in the deck.
-        active_page_idx = -1
-        for i in range(page_count):
-            candidate = uno_call(lambda: pages.getByIndex(i), "Get page by index")
-            if uno_same(candidate, active_page):
-                active_page_idx = i
-                break
+        active_page_idx = uno_index_of(
+            (uno_call(partial(pages.getByIndex, i), "Get page by index") for i in range(page_count)),
+            active_page,
+        )
 
         ctx_str += "Active %s Index: %d\n" % ("Slide" if is_impress_doc else "Page", active_page_idx)
 
