@@ -23,10 +23,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action
-from plugin.framework.errors import make_tool_ok, name_miss_details, uno_read
+from plugin.framework.errors import make_tool_ok, name_miss_details
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, lo_version_below
 from plugin.calc.address_utils import format_range_address
+from plugin.calc.array_formula import CellRect
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcConditionalBase
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import range_args
@@ -38,6 +39,7 @@ from plugin.doc.visual_helpers import clear_complex_color, color_param
 from com.sun.star.awt import FontWeight
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
     from plugin.framework.tool import ToolContext
 
 log = logging.getLogger(__name__)
@@ -76,24 +78,22 @@ _SHEET_OPS: dict[str, int] = {
 _SHEET_OP_NAMES: dict[int, str] = {code: name for name, code in _SHEET_OPS.items()}
 
 
-def _entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
-    """Convert a conditional entry to a readable dict."""
-    result: dict[str, Any] = {"index": idx}
-    op_code = int(entry.getConditionOperator())
-    op_name = _OPS[op_code] if 0 <= op_code < len(_OPS) else str(op_code)
-    result["operator_code"] = op_code
-    result["operator"] = op_name
-    f1 = entry.getFormula1()
+def _rule_dict(idx: int, op_code: int, op_name: str, f1: Any, f2: Any, style: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {"index": idx, "operator_code": op_code, "operator": op_name}
     if f1:
         result["formula1"] = f1
-    f2 = entry.getFormula2()
     if op_name in ("BETWEEN", "NOT_BETWEEN") and f2 is not None:
         result["formula2"] = f2
-    sn = entry.getStyleName()
-    if sn:
-        result["style"] = sn
-
+    if style:
+        result["style"] = style
     return result
+
+
+def _entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
+    """Convert a conditional entry to a readable dict."""
+    op_code = int(entry.getConditionOperator())
+    op_name = _OPS[op_code] if 0 <= op_code < len(_OPS) else str(op_code)
+    return _rule_dict(idx, op_code, op_name, entry.getFormula1(), entry.getFormula2(), entry.getStyleName())
 
 
 def _format_rule_signature(formats: Any) -> tuple[tuple[int, str, str, str, int, int], ...]:
@@ -209,6 +209,15 @@ def _sheet_formats_covering(cell_range: Any) -> list[Any]:
     return covering
 
 
+def _format_groups(cell_range: Any) -> Iterator[Any]:
+    """Yield non-empty unique cell-format range groups covering *cell_range*."""
+    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
+    while enum_has_more(grp_enum):
+        group = grp_enum.nextElement()
+        if group.getCount() > 0:
+            yield group
+
+
 def _collect_mixed_format_groups(ctx: Any, cell_range: Any) -> list[tuple[Any, Any]] | None:
     """Group *cell_range*'s format ranges by identical conditional rules.
 
@@ -218,11 +227,7 @@ def _collect_mixed_format_groups(ctx: Any, cell_range: Any) -> list[tuple[Any, A
     formatted cells (e.g. a bold cell in the middle of the range).
     """
     merged: dict[tuple[Any, Any], tuple[Any, Any]] = {}
-    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
-    while enum_has_more(grp_enum):
-        group = grp_enum.nextElement()
-        if group.getCount() == 0:
-            continue
+    for group in _format_groups(cell_range):
         rep_formats = _ensure_table_conditional_format(ctx, group.getByIndex(0).getCellByPosition(0, 0))
         # All sub-ranges in a group share one cell pattern, so the first reflects the group's live IDs.
         live = _sheet_formats_covering(group.getByIndex(0))
@@ -259,13 +264,7 @@ def _format_range_equals(fmt: Any, cell_range: Any) -> bool:
         return False
     addr = cell_range.getRangeAddress()
     other = addrs[0]
-    return (
-        int(other.Sheet) == int(addr.Sheet)
-        and int(other.StartColumn) == int(addr.StartColumn)
-        and int(other.StartRow) == int(addr.StartRow)
-        and int(other.EndColumn) == int(addr.EndColumn)
-        and int(other.EndRow) == int(addr.EndRow)
-    )
+    return int(other.Sheet) == int(addr.Sheet) and CellRect.from_address(other) == CellRect.from_address(addr)
 
 
 def _live_formats(cell_range: Any) -> list[Any]:
@@ -282,11 +281,7 @@ def _live_formats(cell_range: Any) -> list[Any]:
     if not any(_format_has_special_entry(fmt) for fmt in _sheet_formats_on(cell_range)):
         return []
     by_id: dict[int, Any] = {}
-    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
-    while enum_has_more(grp_enum):
-        group = grp_enum.nextElement()
-        if group.getCount() == 0:
-            continue
+    for group in _format_groups(cell_range):
         for fmt in _sheet_formats_covering(group.getByIndex(0)):
             by_id[int(fmt.ID)] = fmt
     return list(by_id.values())
@@ -365,21 +360,18 @@ def _sheet_classic_entry_to_dict(entry: Any, idx: int) -> dict[str, Any]:
     (``ScConditionEntryObj::getPropertyValue``, ``condformatuno.cxx:769-776``),
     unlike the range getter which returns API formulas and programmatic names.
     """
-    result: dict[str, Any] = {"index": idx}
     sheet_op = int(entry.getPropertyValue("Operator"))
     op_name = _SHEET_OP_NAMES.get(sheet_op, str(sheet_op))
-    result["operator_code"] = _OPS.index(op_name) if op_name in _OPS else sheet_op
-    result["operator"] = op_name
-    f1 = str(entry.getPropertyValue("Formula1") or "")
-    if f1:
-        result["formula1"] = f1
+    op_code = _OPS.index(op_name) if op_name in _OPS else sheet_op
     f2 = entry.getPropertyValue("Formula2")
-    if op_name in ("BETWEEN", "NOT_BETWEEN") and f2 is not None:
-        result["formula2"] = str(f2)
-    sn = str(entry.getPropertyValue("StyleName") or "")
-    if sn:
-        result["style"] = sn
-    return result
+    return _rule_dict(
+        idx,
+        op_code,
+        op_name,
+        str(entry.getPropertyValue("Formula1") or ""),
+        str(f2) if f2 is not None else None,
+        str(entry.getPropertyValue("StyleName") or ""),
+    )
 
 
 def _exact_range_formats(cell_range: Any) -> list[Any]:
@@ -432,14 +424,7 @@ def _closed_snapshot_range(cell_range: Any) -> Any:
             if int(fmt.ID) >= low
         ]
         grown = _bounding_range_for_formats(box, later)
-        grown_addr = grown.getRangeAddress()
-        box_addr = box.getRangeAddress()
-        if (
-            int(grown_addr.StartColumn) == int(box_addr.StartColumn)
-            and int(grown_addr.StartRow) == int(box_addr.StartRow)
-            and int(grown_addr.EndColumn) == int(box_addr.EndColumn)
-            and int(grown_addr.EndRow) == int(box_addr.EndRow)
-        ):
+        if CellRect.from_address(grown.getRangeAddress()) == CellRect.from_address(box.getRangeAddress()):
             return grown
         box = grown
 
@@ -493,11 +478,7 @@ def _classic_format_on_exact_range(cell_range: Any) -> Any | None:
             continue
         fmt_id = int(fmt.ID)
         live = True
-        grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
-        while enum_has_more(grp_enum):
-            group = grp_enum.nextElement()
-            if group.getCount() == 0:
-                continue
+        for group in _format_groups(cell_range):
             if fmt_id not in [int(other.ID) for other in _sheet_formats_covering(group.getByIndex(0))]:
                 live = False
                 break
@@ -510,6 +491,19 @@ def _native_formulas(doc: Any, cell_range: Any, formula1: str, formula2: str) ->
     range_addr = cell_range.getRangeAddress()
     addr = make_cell_address(range_addr.Sheet, range_addr.StartColumn, range_addr.StartRow)
     return _formula_to_native(doc, formula1, addr), _formula_to_native(doc, formula2, addr)
+
+
+def _write_with_snapshot(
+    doc: Any,
+    snapshot_range: Any,
+    title: str,
+    undo_fn: Callable[[], None],
+    redo_fn: Callable[[], Any],
+) -> Any:
+    with UndoStepOrRollback(doc, title):
+        _record_range_snapshot(snapshot_range)
+        add_undo_action(doc.getUndoManager(), title, undo_fn, redo_fn)
+        return redo_fn()
 
 
 def _append_classic_beside_special(
@@ -541,12 +535,7 @@ def _append_classic_beside_special(
     def _append() -> None:
         _write_classic_entry(_exact_range_formats(cell_range)[0], sheet_op, native1, native2, display_style)
 
-    with UndoStepOrRollback(doc, title):
-        _record_range_snapshot(cell_range)
-        um = uno_read(lambda: doc.getUndoManager(), None)
-        if um is not None:
-            add_undo_action(um, title, lambda: None, _append)
-        _append()
+    _write_with_snapshot(doc, cell_range, title, lambda: None, _append)
     return _classic_entry_count(_exact_range_formats(cell_range)[0])
 
 
@@ -601,13 +590,7 @@ def _add_separate_classic_format(
         fmt = _exact_range_formats(cell_range)[-1]
         cell_range.getSpreadsheet().ConditionalFormats.removeByID(int(fmt.ID))
 
-    with UndoStepOrRollback(doc, title):
-        _record_range_snapshot(snapshot_range)
-        um = uno_read(lambda: doc.getUndoManager(), None)
-        if um is not None:
-            add_undo_action(um, title, _undo_write, _write)
-        written = _write()
-    return _classic_entry_count(written)
+    return _classic_entry_count(_write_with_snapshot(doc, snapshot_range, title, _undo_write, _write))
 
 
 def _sheet_rule_signature(fmt: Any) -> tuple[tuple[int, str, str, str], ...] | None:
@@ -649,13 +632,9 @@ def _read_conditional_format(cell_range: Any) -> Any:
     signatures = {_sheet_rule_signature(fmt) for fmt in _sheet_formats_on(cell_range)}
     if len(signatures) != 1 or None in signatures:
         return formats
-    grp_enum = cell_range.getUniqueCellFormatRanges().createEnumeration()
     common: Any = None
     common_sig: tuple[tuple[int, str, str, str, int, int], ...] | None = None
-    while enum_has_more(grp_enum):
-        group = grp_enum.nextElement()
-        if group.getCount() == 0:
-            continue
+    for group in _format_groups(cell_range):
         rep_formats = group.getByIndex(0).getCellByPosition(0, 0).getPropertyValue("ConditionalFormat")
         if rep_formats is None or rep_formats.getCount() == 0:
             return formats
@@ -699,14 +678,12 @@ def _replace_conditional_format(doc: Any, cell_range: Any, title: str, formats: 
         cell_range.setPropertyToDefault("ConditionalFormat")
         cell_range.setPropertyValue("ConditionalFormat", formats)
         if formats.getCount() == 0:
-            um = uno_read(lambda: doc.getUndoManager(), None)
-            if um is not None:
-                add_undo_action(
-                    um,
-                    title,
-                    lambda: None,
-                    lambda: cell_range.setPropertyValue("ConditionalFormat", formats),
-                )
+            add_undo_action(
+                doc.getUndoManager(),
+                title,
+                lambda: None,
+                lambda: cell_range.setPropertyValue("ConditionalFormat", formats),
+            )
 
 
 class ListConditionalFormats(ToolCalcConditionalBase):
@@ -956,42 +933,37 @@ class AddConditionalFormat(ToolCalcConditionalBase):
                 resolved_style,
                 _("WriterAgent: Add conditional format"),
             )
-            log.info("Conditional format added to %s.", range_str.upper())
-            if inline:
-                return make_tool_ok(range=range_str, rule_count=rule_count, style=resolved_style, style_created=created)
-            return make_tool_ok(range=range_str, rule_count=rule_count)
-
-        props = [
-            create_property_value("Operator", idx),
-            create_property_value("Formula1", formula1),
-            create_property_value("SourcePosition", addr),
-        ]
-        if formula2:
-            props.append(create_property_value("Formula2", formula2))
-        props.append(create_property_value("StyleName", resolved_style))
-
-        if mixed:
-            prop_tuple = tuple(props)
-            for _grp, group_formats in group_writes:
-                group_formats.addNew(prop_tuple)
-            # Write the empty container to the whole range before each group so
-            # Redo clears stale entries when the sub-range rule is at the top.
-            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Add conditional format")):
-                cell_range.setPropertyToDefault("ConditionalFormat")
-                cell_range.setPropertyValue("ConditionalFormat", formats)
-                for group, group_formats in group_writes:
-                    group.setPropertyValue("ConditionalFormat", group_formats)
-            # Report the largest rule count across merged groups.
-            rule_count = max(gf.getCount() for _grp, gf in group_writes)
         else:
-            formats.addNew(tuple(props))
-            _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Add conditional format"), formats)
-            rule_count = formats.getCount()
+            props = [
+                create_property_value("Operator", idx),
+                create_property_value("Formula1", formula1),
+                create_property_value("SourcePosition", addr),
+            ]
+            if formula2:
+                props.append(create_property_value("Formula2", formula2))
+            props.append(create_property_value("StyleName", resolved_style))
+
+            if mixed:
+                prop_tuple = tuple(props)
+                for _grp, group_formats in group_writes:
+                    group_formats.addNew(prop_tuple)
+                # Write the empty container to the whole range before each group so
+                # Redo clears stale entries when the sub-range rule is at the top.
+                with UndoStepOrRollback(ctx.doc, _("WriterAgent: Add conditional format")):
+                    cell_range.setPropertyToDefault("ConditionalFormat")
+                    cell_range.setPropertyValue("ConditionalFormat", formats)
+                    for group, group_formats in group_writes:
+                        group.setPropertyValue("ConditionalFormat", group_formats)
+                # Report the largest rule count across merged groups.
+                rule_count = max(gf.getCount() for _grp, gf in group_writes)
+            else:
+                formats.addNew(tuple(props))
+                _replace_conditional_format(ctx.doc, cell_range, _("WriterAgent: Add conditional format"), formats)
+                rule_count = formats.getCount()
 
         log.info("Conditional format added to %s.", range_str.upper())
-        if inline:
-            return make_tool_ok(range=range_str, rule_count=rule_count, style=resolved_style, style_created=created)
-        return make_tool_ok(range=range_str, rule_count=rule_count)
+        extras = {"style": resolved_style, "style_created": created} if inline else {}
+        return make_tool_ok(range=range_str, rule_count=rule_count, **extras)
 
 
 class RemoveConditionalFormats(ToolCalcConditionalBase):
