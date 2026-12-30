@@ -98,13 +98,20 @@ def cell_var_name(code: str) -> str:
     return code.strip()
 
 
+# Maps each fake-cell digest produced by eval_fake_cell to the variable name that made it, so
+# SheetClient can check that accepted results belong to the cell at that position. Cleared on
+# entry to simulated_service so long fuzz workers do not grow it unboundedly.
+MADE_BY: dict[str, str] = {}
+
+
 def eval_fake_cell(
     code: str,
     data_json: bytes | None,
     init_script: str | None,
     names: dict[str, str],
 ) -> str:
-    """Hash *code*, *data_json*, *init_script*, and *names*, then add this cell's name."""
+    """Hash *code*, *data_json*, *init_script*, and *names* (omitting *names* for ``q``-prefixed data-only cells), then add this cell's name."""
+    var_name = cell_var_name(code)
     h = hashlib.blake2b(digest_size=8)
     h.update((init_script or "").encode("utf-8"))
     h.update(b"\x00")
@@ -112,15 +119,17 @@ def eval_fake_cell(
     h.update(b"\x00")
     h.update(data_json if data_json is not None else b"")
     h.update(b"\x00")
-    for key, val in sorted(names.items()):
-        if key.startswith(DIRECT_VAR_PREFIX):
-            continue
-        h.update(key.encode("utf-8"))
-        h.update(b"=")
-        h.update(val.encode("utf-8"))
-        h.update(b"\x00")
+    if not var_name.startswith("q"):
+        for key, val in sorted(names.items()):
+            if key.startswith(DIRECT_VAR_PREFIX):
+                continue
+            h.update(key.encode("utf-8"))
+            h.update(b"=")
+            h.update(val.encode("utf-8"))
+            h.update(b"\x00")
     digest = h.hexdigest()
-    names[cell_var_name(code)] = digest
+    names[var_name] = digest
+    MADE_BY[digest] = var_name
     return digest
 
 
@@ -390,12 +399,17 @@ class FakeWorker:
 def simulated_service(
     scheduler: Scheduler,
     worker_factory: Callable[[int], Any] | None = None,
+    *,
+    allow_wait_timeout: Callable[[], bool] | None = None,
 ) -> Generator[list[Any], None, None]:
     """Patch compute-service modules onto *scheduler* and swap ``BaseProcessWorker``.
 
-    Yields the list of fake workers constructed while the context is active, and
-    checks each worker's recorded invariants on normal exit.
+    Yields the list of fake workers constructed while the context is active, clears
+    :data:`MADE_BY` on entry, checks each worker's recorded invariants on normal exit,
+    and fails if ``GeometricSessionManager._wait_cell_unlocked`` hits ``cell_wait_sec``
+    for a cell that already has code unless *allow_wait_timeout* returns True.
     """
+    MADE_BY.clear()
     factory = (lambda wid: FakeWorker(scheduler, wid)) if worker_factory is None else worker_factory
     created: list[Any] = []
 
@@ -414,15 +428,40 @@ def simulated_service(
         return w
 
     orig_worker_cls = worker_base.BaseProcessWorker
+    orig_wait_cell = formula_mirror.GeometricSessionManager._wait_cell_unlocked
+    wait_violations: list[AssertionError] = []
+
+    def _checked_wait_cell(
+        self: GeometricSessionManager,
+        session: Any,
+        pass_obj: Any,
+        ready: Callable[[CellPos, Any], bool],
+    ) -> tuple[CellPos, Any] | None:
+        waited = orig_wait_cell(self, session, pass_obj, ready)
+        if waited is not None:
+            pos, cell = waited
+            if cell.code is not None and not ready(pos, cell) and not (allow_wait_timeout is not None and allow_wait_timeout()):
+                # Record rather than raise here because GeometricSessionManager._run_session catches Exception.
+                wait_violations.append(
+                    AssertionError(
+                        f"_wait_cell_unlocked hit cell_wait_sec limit on {pos} (code present, ready still False)"
+                    )
+                )
+        return waited
+
     with patched(scheduler, (formula_mirror, formula_pool, worker_base, child_runtime)):
         worker_base.BaseProcessWorker = _make_worker  # type: ignore[assignment]
+        formula_mirror.GeometricSessionManager._wait_cell_unlocked = _checked_wait_cell  # type: ignore[method-assign]
         try:
             yield created
         finally:
+            formula_mirror.GeometricSessionManager._wait_cell_unlocked = orig_wait_cell  # type: ignore[method-assign]
             worker_base.BaseProcessWorker = orig_worker_cls
     for worker in created:
         if isinstance(worker, FakeWorker):
             worker.check_invariants()
+    if wait_violations:
+        raise wait_violations[0]
 
 
 @dataclass
@@ -568,6 +607,9 @@ class SheetClient:
         self._target_pass_id: int | None = None
         self._pass_answered: set[CellPos] = set()
         self._pass_pending: bool = False
+        self._late: set[CellPos] = set()
+        self._last_edit: CellPos | None = None
+        self._dep_odds: int = (4, 2, 1)[choose(3, "dep_odds")]
 
         self._next_var = 0
         self._next_ver = 1
@@ -581,21 +623,28 @@ class SheetClient:
 
     def _new_code(self, var_name: str | None = None) -> str:
         if var_name is None:
-            var_name = f"v{self._next_var}"
+            prefix = "q" if self._choose(2, "data_only") == 0 else "v"
+            var_name = f"{prefix}{self._next_var}"
             self._next_var += 1
         ver = self._next_ver
         self._next_ver += 1
         return self._make_code(var_name, ver)
 
+    def _free_pos(self) -> CellPos:
+        sheet = int(self._choose(4, "sheet") == 0)
+        col = int(self._choose(4, "col") == 0)
+        used = {p[1] for p in self.cells if p[0] == sheet and p[2] == col}
+        nxt = (max(used) + 1) if used else 0
+        if self._choose(3, "free_row") != 0:
+            return (sheet, nxt, col)
+        free = [r for r in range(nxt + 2) if r not in used]
+        return (sheet, free[self._choose(len(free), "free_row_pick")], col)
+
     def _pick_deps(self, pos: CellPos) -> tuple[CellPos, ...]:
         above = [p for p in sorted(self.cells) if p < pos]
         if not above:
             return ()
-        picked: list[CellPos] = []
-        for cand in above:
-            if self._choose(3, "add_dep") != 0:
-                picked.append(cand)
-        return tuple(picked)
+        return tuple(cand for cand in above if self._choose(6, "add_dep") < self._dep_odds)
 
     def _make_set_op(self, pos: CellPos) -> SetCell:
         cell = self.cells[pos]
@@ -660,7 +709,9 @@ class SheetClient:
             self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> transport_error")
             return False
         self._record(f"t={self._now():.3f} sync({label}, partial={partial}, run={run}, reset={reset}) -> {reply['status']} pass={reply['pass_id']} started={reply['started']}")
-        # No step produces out_of_order; reset highest_seq only for unknown_session (see _full_resend_locked).
+        # A batch with run or reset after a transport error can produce out_of_order after the
+        # retry full resend. out_of_order comes from a live session, which keeps its sequence
+        # numbers, so only unknown_session resets highest_seq.
         if reply["status"] in ("unknown_session", "out_of_order"):
             if reply["status"] == "unknown_session":
                 self.highest_seq = 0
@@ -679,7 +730,7 @@ class SheetClient:
         self._target_pass_id = None
         self._pass_answered.clear()
         positions = tuple(sorted(self.cells))
-        ops = tuple(self._make_set_op(pos) for pos in positions)
+        ops = tuple(self._make_set_op(pos) for pos in positions if pos not in self._late)
         req = CellsSyncRequest(
             req_id=self._req_id("full"),
             partial=False,
@@ -729,6 +780,8 @@ class SheetClient:
         self.cells = new_cells
         self.values = {move_map.get(pos, pos): val for pos, val in self.values.items()}
         self._pass_answered = {move_map.get(pos, pos) for pos in self._pass_answered}
+        self._late = {move_map.get(pos, pos) for pos in self._late}
+        self._last_edit = None
 
     def apply_recorded_sync(self, body: dict[str, Any]) -> bool:
         """Apply one recorded ``/v1/session/sync`` JSON body through this client's normal rules."""
@@ -743,26 +796,55 @@ class SheetClient:
                     for op in parsed.ops
                     if isinstance(op, SetCell)
                 }
+                self._late.clear()
+                self._last_edit = None
+                if parsed.cells is not None:
+                    for pos in parsed.cells:
+                        if pos not in self.cells:
+                            self.cells[pos] = ClientCell(code="", deps=())
+                            self._late.add(pos)
                 return self._full_resend_locked(reason="replay", reset=parsed.reset)
 
+            if parsed.cells is not None:
+                wanted = set(parsed.cells)
+                for pos in list(self.cells):
+                    if pos not in wanted:
+                        del self.cells[pos]
+                        self.values.pop(pos, None)
+                        self._pass_answered.discard(pos)
+                        self._late.discard(pos)
+                        if self._last_edit == pos:
+                            self._last_edit = None
+                for pos in parsed.cells:
+                    if pos not in self.cells:
+                        self.cells[pos] = ClientCell(code="", deps=())
+                        self._late.add(pos)
+
             move_map = {op.src: op.dst for op in parsed.ops if isinstance(op, MoveCell)}
-            if move_map:
-                self._rekey_move_locked(move_map)
+            # Match formula_mirror._stage_mirror: process ops in order, applying all moves at the first MoveCell.
+            moves_applied = False
             ops_out: list[CellOp] = []
             for op in parsed.ops:
                 if isinstance(op, MoveCell):
+                    if not moves_applied and move_map:
+                        moves_applied = True
+                        self._rekey_move_locked(move_map)
                     ops_out.append(op)
                 elif isinstance(op, DeleteCell):
                     self.cells.pop(op.cell, None)
                     self.values.pop(op.cell, None)
                     self._pass_answered.discard(op.cell)
+                    self._late.discard(op.cell)
+                    if self._last_edit == op.cell:
+                        self._last_edit = None
                     ops_out.append(op)
                 elif isinstance(op, SetCell):
                     self.cells[op.cell] = ClientCell(code=op.code, deps=op.waits_on)
+                    self._late.discard(op.cell)
                     ops_out.append(self._make_set_op(op.cell))
             return self._send_sync_locked(
                 partial=True,
-                cells=None,
+                cells=parsed.cells,
                 ops=tuple(ops_out),
                 run=parsed.run,
                 reset=parsed.reset,
@@ -772,19 +854,24 @@ class SheetClient:
 
     def start_initial_snapshot(self) -> None:
         with self.lock:
-            for row in range(3):
-                pos = (0, row, 0)
-                deps = self._pick_deps(pos)
-                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+            n = 3 + self._choose(6, "init_cells")
+            for _idx in range(n):
+                pos = self._free_pos()
+                self.cells[pos] = ClientCell(code=self._new_code(), deps=self._pick_deps(pos))
             self._full_resend_locked(reason="init", update_edit_time=True)
 
     def start_chain_snapshot(self, count: int = 3) -> None:
-        """Create *count* cells in column 0 where each cell waits on the one above it."""
+        """Create *count* cells in column 0 where each cell waits on the one above it.
+
+        Uses ``v``-prefixed names so deterministic event-pair sweeps still depend on the worker namespace.
+        """
         with self.lock:
             for row in range(count):
                 pos = (0, row, 0)
                 deps = ((0, row - 1, 0),) if row > 0 else ()
-                self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
+                var_name = f"v{self._next_var}"
+                self._next_var += 1
+                self.cells[pos] = ClientCell(code=self._new_code(var_name), deps=deps)
             self._full_resend_locked(reason="init_chain", update_edit_time=True)
 
     def _edit_code_locked(self) -> None:
@@ -792,6 +879,8 @@ class SheetClient:
         pos = positions[self._choose(len(positions), "edit_pos")]
         old = self.cells[pos]
         self.cells[pos] = ClientCell(code=self._new_code(cell_var_name(old.code)), deps=old.deps, extra_data=old.extra_data)
+        self._late.discard(pos)
+        self._last_edit = pos
         self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"edit {pos}", update_edit_time=True)
 
     def _edit_data_locked(self) -> None:
@@ -799,14 +888,12 @@ class SheetClient:
         pos = positions[self._choose(len(positions), "edit_data_pos")]
         old = self.cells[pos]
         self.cells[pos] = ClientCell(code=old.code, deps=old.deps, extra_data=(old.extra_data or 0) + 1)
+        self._late.discard(pos)
+        self._last_edit = pos
         self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"data {pos}", update_edit_time=True)
 
     def _add_cell_locked(self) -> None:
-        used_rows = {pos[1] for pos in self.cells}
-        max_row = max(used_rows) if used_rows else 0
-        free_rows = [r for r in range(max_row + 3) if r not in used_rows]
-        row = free_rows[self._choose(len(free_rows), "add_row")]
-        pos = (0, row, 0)
+        pos = self._free_pos()
         deps = self._pick_deps(pos)
         self.cells[pos] = ClientCell(code=self._new_code(), deps=deps)
         self._send_sync_locked(partial=True, cells=None, ops=(self._make_set_op(pos),), label=f"add {pos}", update_edit_time=True)
@@ -821,34 +908,141 @@ class SheetClient:
         del self.cells[pos]
         self.values.pop(pos, None)
         self._pass_answered.discard(pos)
+        self._late.discard(pos)
+        if self._last_edit == pos:
+            self._last_edit = None
         ops: list[CellOp] = [DeleteCell(cell=pos)]
         for other_pos in sorted(self.cells):
             other = self.cells[other_pos]
             if pos in other.deps:
                 new_deps = tuple(d for d in other.deps if d != pos)
                 self.cells[other_pos] = ClientCell(code=other.code, deps=new_deps, extra_data=other.extra_data)
-                ops.append(self._make_set_op(other_pos))
+                if other_pos not in self._late:
+                    ops.append(self._make_set_op(other_pos))
         self._send_sync_locked(partial=True, cells=None, ops=tuple(ops), label=f"del {pos}", update_edit_time=True)
 
-    def _move_down_locked(self) -> None:
-        positions = sorted(self.cells)
-        max_row = max(pos[1] for pos in positions)
-        insert_at = self._choose(max_row + 1, "insert_row")
-        move_map: dict[CellPos, CellPos] = {
-            pos: (pos[0], pos[1] + 1, pos[2]) for pos in positions if pos[1] >= insert_at
-        }
-        if not move_map:
+    def _send_ops_locked(
+        self,
+        *,
+        delete: set[CellPos],
+        move_map: dict[CellPos, CellPos],
+        edit: set[CellPos],
+        label: str,
+        run: bool = False,
+        reset: bool = False,
+    ) -> None:
+        """One sync: deletes, then all moves at once, then the cells that changed. *edit* names cells by their old place."""
+        if len(self.cells) - len(delete) < 1:
             return
-        self._rekey_move_locked(move_map)
-        ops_move: tuple[CellOp, ...] = tuple(MoveCell(src=src, dst=dst) for src, dst in sorted(move_map.items()))
-        self._send_sync_locked(
-            partial=True,
-            cells=None,
-            ops=ops_move,
-            bumps_poll_epoch=True,
-            label=f"insert_row@{insert_at}",
-            update_edit_time=True,
+        ops: list[CellOp] = [DeleteCell(cell=pos) for pos in sorted(delete)]
+        for pos in delete:
+            del self.cells[pos]
+            self.values.pop(pos, None)
+            self._pass_answered.discard(pos)
+            self._late.discard(pos)
+            if self._last_edit == pos:
+                self._last_edit = None
+        move_map = {src: dst for src, dst in move_map.items() if src in self.cells and src != dst}
+        touched = {move_map.get(pos, pos) for pos in edit if pos in self.cells}
+        for pos, cell in self.cells.items():
+            if any(dep in delete for dep in cell.deps):
+                cell.deps = tuple(dep for dep in cell.deps if dep not in delete)
+                touched.add(move_map.get(pos, pos))
+        for pos in edit & set(self.cells):
+            self.cells[pos].code = self._new_code(cell_var_name(self.cells[pos].code))
+        if move_map:
+            ops += [MoveCell(src=src, dst=dst) for src, dst in sorted(move_map.items())]
+            # The data of a cell lists what it reads from top to bottom, so a swap can change it.
+            for pos, cell in self.cells.items():
+                moved = [move_map.get(dep, dep) for dep in cell.deps]
+                if moved != sorted(moved):
+                    touched.add(move_map.get(pos, pos))
+            self._rekey_move_locked(move_map)
+            for pos, cell in self.cells.items():
+                # The clients only read upward, so a cell that landed above one it read lets go of it.
+                if any(dep >= pos for dep in cell.deps):
+                    cell.deps = tuple(dep for dep in cell.deps if dep < pos)
+                    touched.add(pos)
+        ops += [self._make_set_op(pos) for pos in sorted(touched) if pos not in self._late]
+        if ops or run or reset:
+            self._send_sync_locked(
+                partial=True,
+                cells=None,
+                ops=tuple(ops),
+                run=run,
+                reset=reset,
+                bumps_poll_epoch=bool(move_map),
+                label=label,
+                update_edit_time=True,
+            )
+
+    def _move_down_locked(self) -> None:
+        self.insert_or_delete_locked(insert=True)
+
+    def insert_or_delete_locked(self, *, insert: bool) -> None:
+        """Insert or delete a whole row or column of one sheet. A delete right after an edit takes the edited cell's line."""
+        positions = sorted(self.cells)
+        at = positions[self._choose(len(positions), "line_at")]
+        if not insert and self._last_edit is not None:
+            at, self._last_edit = self._last_edit, None
+        axis = 1 + (self._choose(4, "axis") == 3)
+        gone = set() if insert else {p for p in positions if p[0] == at[0] and p[axis] == at[axis]}
+        step = 1 if insert else -1
+        moves = {
+            p: (p[0], p[1] + step, p[2]) if axis == 1 else (p[0], p[1], p[2] + step)
+            for p in positions
+            if p[0] == at[0] and p not in gone and p[axis] >= at[axis]
+        }
+        self._send_ops_locked(delete=gone, move_map=moves, edit=set(), label=f"{'insert' if insert else 'delete'} {'row' if axis == 1 else 'col'} at {at}")
+
+    def _some(self, odds: int) -> set[CellPos]:
+        return {pos for pos in sorted(self.cells) if self._choose(odds, "some") == 0}
+
+    def swap_locked(self) -> None:
+        """Swap two cells, or two sheets."""
+        positions = sorted(self.cells)
+        if self._choose(4, "swap_sheets") == 3:
+            moves = {p: (1 - p[0], p[1], p[2]) for p in positions}
+        elif len(positions) < 2:
+            moves = {}
+        else:
+            first = self._choose(len(positions), "swap")
+            second = (first + 1 + self._choose(len(positions) - 1, "swap_other")) % len(positions)
+            x, y = positions[first], positions[second]
+            moves = {x: y, y: x}
+        self._send_ops_locked(delete=set(), move_map=moves, edit=set(), label=f"swap {sorted(moves.items())[:2]}")
+
+    def batch_locked(self) -> None:
+        """What a paste or an Undo sends: deletes, a shift and edits in one request."""
+        positions = sorted(self.cells)
+        delete = self._some(4)
+        if len(delete) == len(positions):
+            delete.discard(positions[-1])
+        moves = {p: (p[0], p[1] + 1, p[2]) for p in positions if p[0] == 0 and p[1] >= 1} if self._choose(2, "batch_move") == 0 else {}
+        self._send_ops_locked(
+            delete=delete,
+            move_map=moves,
+            edit=self._some(3),
+            run=self._choose(5, "batch_run") == 0,
+            reset=self._choose(9, "batch_reset") == 0,
+            label=f"batch del={sorted(delete)}",
         )
+
+    def announce_late_locked(self) -> None:
+        """Name a new cell in the cell list without its code. Its code follows in a later request."""
+        pos = self._free_pos()
+        self.cells[pos] = ClientCell(code=self._new_code(), deps=self._pick_deps(pos))
+        self._late.add(pos)
+        self._send_sync_locked(partial=True, cells=tuple(sorted(self.cells)), ops=(), label=f"announce {pos}", update_edit_time=True)
+
+    def send_late_locked(self) -> bool:
+        late, self._late = sorted(self._late), set()
+        if not late:
+            return True
+        ok = self._send_sync_locked(partial=True, cells=None, ops=tuple(self._make_set_op(pos) for pos in late), label=f"late code {late}", update_edit_time=True)
+        if not ok:
+            self._late.update(late)
+        return ok
 
     def _run_all_locked(self) -> None:
         self._send_sync_locked(partial=True, cells=None, ops=(), run=True, label="run", update_edit_time=True)
@@ -884,6 +1078,47 @@ class SheetClient:
         with self.lock:
             self._move_down_locked()
 
+    def delete_line(self) -> None:
+        with self.lock:
+            self.insert_or_delete_locked(insert=False)
+
+    def swap(self) -> None:
+        with self.lock:
+            self.swap_locked()
+
+    def batch(self) -> None:
+        with self.lock:
+            self.batch_locked()
+
+    def _late_step_locked(self) -> None:
+        if self._late and self._choose(2, "late_send") == 0:
+            self.send_late_locked()
+        elif self._max_cells is None or len(self.cells) < self._max_cells:
+            self.announce_late_locked()
+        elif self._late:
+            self.send_late_locked()
+        else:
+            self._edit_code_locked()
+
+    def late_code(self) -> None:
+        with self.lock:
+            self._late_step_locked()
+
+    def send_late(self) -> bool:
+        with self.lock:
+            return self.send_late_locked()
+
+    def drop_late(self) -> None:
+        """Remove cells still awaiting code so a truncated replay can run plain_run."""
+        with self.lock:
+            for pos in self._late:
+                self.cells.pop(pos, None)
+                self.values.pop(pos, None)
+                self._pass_answered.discard(pos)
+                if self._last_edit == pos:
+                    self._last_edit = None
+            self._late.clear()
+
     def run_all(self) -> None:
         with self.lock:
             self._run_all_locked()
@@ -905,7 +1140,7 @@ class SheetClient:
         self._send_sync_locked(partial=True, cells=None, ops=(), label=label, update_edit_time=True)
 
     def do_edit_step(self, *, allow_poll: bool) -> None:
-        # Weighted mix favoring edits, moves, deletes, run/reset/init, and (when single-threaded) polls.
+        # Weighted mix favoring edits, moves, deletes, swaps, batches, late code, run/reset/init, and (when single-threaded) polls.
         choices = [
             "edit_code",
             "edit_code",
@@ -913,13 +1148,25 @@ class SheetClient:
             "add_cell",
             "delete_cell",
             "insert_row",
+            "insert_row",
+            "delete_line",
+            "delete_line",
+            "swap",
+            "batch",
+            "late",
+            "refill",
             "run",
             "reset",
             "init_script",
         ]
         if allow_poll:
             choices.extend(["poll", "poll", "lost_poll"])
-        action = choices[self._choose(len(choices), "step_kind")]
+        with self.lock:
+            has_last_edit = self._last_edit is not None
+        if has_last_edit and self._choose(2, "after_edit") == 0:
+            action = "delete_line"
+        else:
+            action = choices[self._choose(len(choices), "step_kind")]
 
         if action in ("poll", "lost_poll"):
             if self._fast_quiet and not self._pass_pending:
@@ -943,6 +1190,16 @@ class SheetClient:
                 self._delete_cell_locked()
             elif action == "insert_row":
                 self._move_down_locked()
+            elif action == "delete_line":
+                self.insert_or_delete_locked(insert=False)
+            elif action == "swap":
+                self.swap_locked()
+            elif action == "batch":
+                self.batch_locked()
+            elif action == "late":
+                self._late_step_locked()
+            elif action == "refill":
+                self._full_resend_locked(reason="refill", update_edit_time=True)
             elif action == "run":
                 self._run_all_locked()
             elif action == "reset":
@@ -1013,7 +1270,15 @@ class SheetClient:
                 pos: CellPos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
                 cell_status = entry["status"]
                 if cell_status == "ok":
-                    new_val: tuple[str, Any] = ("ok", entry.get("result"))
+                    val = entry.get("result")
+                    # A plain delete or add does not bump poll_epoch, so a reply built before a
+                    # delete-and-refill at the same place can still arrive with the old cell's value.
+                    if sent_sync_version == self.sync_version and pos in self.cells and isinstance(val, str) and val in MADE_BY:
+                        expected_name = cell_var_name(self.cells[pos].code)
+                        assert MADE_BY[val] == expected_name, (
+                            f"Cell {pos} ({expected_name}) received value made by {MADE_BY[val]!r}"
+                        )
+                    new_val: tuple[str, Any] = ("ok", val)
                 else:
                     new_val = (cell_status, entry.get("error"))
                 if self._target_pass_id is not None and entry["pass_id"] >= self._target_pass_id:
@@ -1026,7 +1291,7 @@ class SheetClient:
             if changed_positions:
                 dep_ops: list[CellOp] = []
                 for pos in sorted(self.cells):
-                    if any(dep in changed_positions for dep in self.cells[pos].deps):
+                    if pos not in self._late and any(dep in changed_positions for dep in self.cells[pos].deps):
                         dep_ops.append(self._make_set_op(pos))
                 if dep_ops:
                     resent = True

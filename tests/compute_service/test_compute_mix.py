@@ -668,6 +668,20 @@ def test_replay_kill_when_all_workers_dead_stays_clean(tmp_path: Path) -> None:
     assert seed is None, f"Expected clean replay after killing already-dead workers, got seed={seed}: {err}"
 
 
+def test_replay_cut_off_before_late_code_stays_clean(tmp_path: Path) -> None:
+    """Four announced cells whose code never arrives hold the pass for longer than the quiet limit."""
+    lines = _kill_replay_record([], run_time=0.5)
+    cells = [list(cell) for cell in lines[1]["body"]["cells"]]
+    for idx in range(4):
+        cells.append([0, 10 + idx, 0])
+        body = {"partial": True, "cells": list(cells), "ops": [], "init_script": None, "run": False, "reset": False}
+        lines.append({"t": 0.6 + idx * 0.05, "kind": "req", "req_id": f"late{idx}", "workbook": "wb-0", "route": "/v1/session/sync", "timeout_sec": 30.0, "body": body})
+        reply = {"status": "ok", "pass_id": 3 + idx, "started": True, "missing": [cells[-1]]}
+        lines.append({"t": 0.601 + idx * 0.05, "kind": "reply", "req_id": f"late{idx}", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.001, "reply": reply})
+    seed, err = replay_record(_write_record(tmp_path, lines), 0, max_orders=5)
+    assert seed is None, f"Expected clean replay with code missing for four cells, got seed={seed}: {err}"
+
+
 @pytest.mark.parametrize("workbook", ["99", "shared-0"])
 def test_main_replay_unknown_workbook_exits_with_error(tmp_path: Path, workbook: str) -> None:
     path = _write_record(tmp_path, _good_record_lines())
@@ -837,6 +851,40 @@ def test_check_record_rough_complete_rejects_4xx(tmp_path: Path) -> None:
     ]
     failures = check_record(_write_record(tmp_path, lines))
     assert any(f.check == "check_rough_complete" and "HTTP 400" in f.message for f in failures)
+
+
+def test_apply_sync_to_state_deletes_before_moves() -> None:
+    st = compute_mix._WorkbookCheckState(
+        cells={
+            (0, 0, 0): ClientCell(code="v0 = 1", deps=()),
+            (0, 1, 0): ClientCell(code="v1 = 2", deps=()),
+        },
+        values={(0, 0, 0): ("ok", "a"), (0, 1, 0): ("ok", "b")},
+    )
+    compute_mix._apply_sync_to_state(
+        st,
+        {
+            "partial": True,
+            "ops": [
+                {"op": "delete", "cell": [0, 1, 0]},
+                {"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]},
+            ],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+    )
+    assert st.cells == {(0, 1, 0): ClientCell(code="v0 = 1", deps=())}
+    assert st.values == {(0, 1, 0): ("ok", "a")}
+
+
+def test_eval_real_cell_data_only_omits_other_names() -> None:
+    q_code = make_real_cell_code("q0", 1)
+    assert "sorted(_ns.items())" not in q_code
+    assert eval_real_cell(q_code, b"[[]]", None, {}) == eval_real_cell(q_code, b"[[]]", None, {"v1": "abc"})
+    v_code = make_real_cell_code("v0", 1)
+    assert "sorted(_ns.items())" in v_code
+    assert eval_real_cell(v_code, b"[[]]", None, {}) != eval_real_cell(v_code, b"[[]]", None, {"v1": "abc"})
 
 
 @pytest.mark.slow
