@@ -1796,7 +1796,10 @@ def test_move_slide_native_dispatch_via_diamode_restores_view_and_moves_page_obj
             pages.pages.insert(idx + 1, pages.pages.pop(idx))
 
     bridge = DrawBridge(doc, ctx=object())
-    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+    with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+    ):
         assert bridge.move_slide(0, 2) is True
 
     # Real page objects moved (not content-swapped), view mode and active page restored.
@@ -1809,7 +1812,10 @@ def test_move_slide_native_dispatch_via_diamode_restores_view_and_moves_page_obj
 
     # Front insert also uses the native move path and keeps controller on its previous slide.
     dispatched.clear()
-    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+    with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+    ):
         new_page, landed = bridge.create_slide(0, switch=False)
     assert landed == 0
     assert pages.pages[0] is new_page
@@ -1876,6 +1882,7 @@ def test_move_slide_native_settles_async_diamode_and_skips_when_drain_owned() ->
 
     bridge = DrawBridge(doc, ctx=object())
     with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
         patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
         patch("plugin.draw.bridge.process_events_to_idle", side_effect=_fake_pump) as pump_mock,
     ):
@@ -1888,6 +1895,7 @@ def test_move_slide_native_settles_async_diamode_and_skips_when_drain_owned() ->
     dispatched.clear()
     with (
         async_drain_guard.drain_owner_scope("chat"),
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
         patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
         patch("plugin.draw.bridge.process_events_to_idle", side_effect=_fake_pump),
     ):
@@ -1940,6 +1948,7 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
             pages.pages.insert(2, pages.pages.pop(1))
 
     with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
         patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_slide),
         pytest.raises(PageExchangeRollbackError, match="partially reordered"),
     ):
@@ -1961,6 +1970,7 @@ def test_move_slide_native_raises_rollback_error_when_wrong_slide_moved() -> Non
             pages2.pages.insert(2, pages2.pages.pop(1))
 
     with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
         patch("plugin.draw.bridge.execute_dispatch", side_effect=_move_wrong_in_diamode),
         pytest.raises(PageExchangeRollbackError, match="partially reordered"),
     ):
@@ -2043,17 +2053,65 @@ def test_move_slide_native_groups_undo_and_front_insert_locks_undo() -> None:
             um.record_move()
 
     bridge = DrawBridge(doc, ctx=object())
-    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+    with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+    ):
         assert bridge.move_slide(0, 2) is True
     assert um.stack == ["Move slide"]
     assert um.open_contexts == []
 
     um.stack.clear()
-    with patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch):
+    with (
+        patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=False)),
+        patch("plugin.draw.bridge.execute_dispatch", side_effect=_fake_dispatch),
+    ):
         _page, landed = bridge.create_slide(0, switch=False)
     assert landed == 0
     assert um.stack == []
     assert um.locked == 0
+
+
+def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    pages = _named_deck("A", "B", "C")
+    orig_pages = list(pages.pages)
+
+    class _EditingController(_ViewController):
+        def getFrame(self) -> object:
+            return object()
+
+    ctrl = _EditingController(pages.pages[0])
+    doc = _ViewDoc(pages, ctrl)
+    bridge = DrawBridge(doc, ctx=object())
+
+    with (
+        patch(
+            "plugin.draw.bridge.query_dispatch_state",
+            return_value=SimpleNamespace(IsEnabled=True),
+        ) as query_mock,
+        patch("plugin.draw.bridge.execute_dispatch") as dispatch_mock,
+        patch.object(ctrl, "setCurrentPage", wraps=ctrl.setCurrentPage) as set_page_mock,
+    ):
+        assert bridge.user_edits_text() is True
+        assert bridge.insert_slide_with_undo(1, None) is None
+        assert bridge.insert_slide_with_undo(0, None) is None
+        assert bridge.duplicate_slide_with_undo(0) is None
+        assert bridge.assign_layout_with_undo(pages.pages[0], 0, 1) is False
+
+        with pytest.raises(ToolExecutionError) as move_exc:
+            bridge.move_slide(1, 0)
+        assert move_exc.value.code == "USER_IS_TYPING"
+
+        with pytest.raises(ToolExecutionError) as front_exc:
+            bridge.create_slide(0, switch=False)
+        assert front_exc.value.code == "USER_IS_TYPING"
+
+    assert pages.pages == orig_pages
+    dispatch_mock.assert_not_called()
+    set_page_mock.assert_not_called()
+    assert all(call.args[2] == ".uno:ChangeCaseToUpper" for call in query_mock.call_args_list)
 
 
 def test_move_shapes_primes_position_and_size_before_remove() -> None:

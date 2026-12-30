@@ -116,7 +116,7 @@ class AddSlide(ToolBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         page_idx = kwargs.get("page")
-        switch_view = kwargs["activate"]
+        switch_view = kwargs["activate"] and not bridge.user_edits_text()
 
         lid: int | None = None
         if is_impress(ctx.doc):
@@ -471,7 +471,7 @@ class DuplicateSlide(_SlideMutationTool):
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         source, _idx = bridge.resolve_page(page_idx)
         names = shape_names(source)
-        switch_view = kwargs["activate"]
+        switch_view = kwargs["activate"] and not bridge.user_edits_text()
         # One group, so the shape renames below undo together with the new slide.
         with UndoStepOrRollback(ctx.doc, _("WriterAgent: Duplicate slide")):
             new_page = bridge.duplicate_slide_with_undo(page_idx)

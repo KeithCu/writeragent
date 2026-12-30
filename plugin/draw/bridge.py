@@ -51,6 +51,7 @@ from plugin.framework.uno_context import (
     uno_index_of,
     uno_same,
 )
+from plugin.framework.uno_listeners import query_dispatch_state
 from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
 
 if TYPE_CHECKING:
@@ -689,6 +690,7 @@ class DrawBridge:
             # insertNewByIndex(count) lands at the end (or the only slot).
             return pages.insertNewByIndex(count), count, False
         if index == 0:
+            self._refuse_while_user_edits_text()
             # InsertSdPage inserts after index 0 (lands at 1). Move it to index 0
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
@@ -784,6 +786,7 @@ class DrawBridge:
             return False
         if from_index == to_index:
             return True
+        self._refuse_while_user_edits_text()
         if self._try_native_move(from_index, to_index):
             return True
         self._check_fallback_movable(pages, from_index, to_index)
@@ -854,9 +857,32 @@ class DrawBridge:
         controller = uno_read(lambda: self.doc.getCurrentController(), None)
         if controller is None or not hasattr(controller, "setCurrentPage"):
             return None
-        if uno_read(lambda: controller.getFrame(), None) is None:
+        if uno_read(lambda: controller.getFrame(), None) is None or self.user_edits_text():
             return None
         return uno_ctx, controller
+
+    def user_edits_text(self) -> bool:
+        """True while a text box on the slide is open for typing.
+
+        The page commands (``.uno:InsertPage`` and its siblings) and switching slides close it, and
+        what the user types next is lost or lands in another shape. ``.uno:ChangeCaseToUpper``
+        (``SID_TRANSLITERATE_UPPER``) is disabled whenever ``GetView()->GetTextEditOutliner()`` is
+        null (``DrawViewShell::GetCtrlState``, ``sd/source/ui/view/drviewsf.cxx``).
+        """
+        uno_ctx = self._uno_ctx()
+        frame = uno_read(lambda: self.doc.getCurrentController().getFrame(), None)
+        if uno_ctx is None or frame is None:
+            return False
+        event = query_dispatch_state(uno_ctx, frame, ".uno:ChangeCaseToUpper")
+        return event is not None and bool(event.IsEnabled)
+
+    def _refuse_while_user_edits_text(self) -> None:
+        """Raise for a slide move, which has no way that leaves the text box open."""
+        if self.user_edits_text():
+            raise ToolExecutionError(
+                _("The user is typing in a text box. Nothing was changed; try again in a moment, or ask the user to press Esc."),
+                code="USER_IS_TYPING",
+            )
 
     def _dispatch_new_page(self, anchor_index: int, command: str, args: tuple[Any, ...] = ()) -> Any | None:
         """Dispatch a slide-creating command after *anchor_index* and verify where the new page landed."""
