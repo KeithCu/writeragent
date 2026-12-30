@@ -1427,6 +1427,7 @@ def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, d
         seed_styled_body(doc, five)
         _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_tb", "RecTB")
         doc.setPropertyValue("RecordChanges", True)
+        _select(doc, 4, 0, 4, len("Tail"))
         try:
             wrote = get_tools().execute(
                 "apply_content",
@@ -1436,6 +1437,9 @@ def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, d
                 content="<p>New1</p><p>New2</p><p>New3</p>",
             )
             assert wrote.get("status") == "ok", (action, wrote)
+            rec_sel = doc.getCurrentController().getSelection()
+            assert rec_sel.supportsService("com.sun.star.text.TextRanges"), (action, rec_sel.getImplementationName())
+            assert rec_sel.getByIndex(0).getString() == "Tail", action
             if action == "accept":
                 accept_all_changes(doc, ctx)
                 assert body_texts(doc.getText()) == ["Intro", "New1", "New2", "New3", "Tail"]

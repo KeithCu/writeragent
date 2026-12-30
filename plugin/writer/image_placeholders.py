@@ -911,14 +911,17 @@ def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
 
 
 def _leave_shape_selection(ctx: Any, controller: Any) -> None:
-    """Exit Writer's draw shell after selecting or pasting a drawing shape.
+    """Exit Writer's draw shell after capturing a drawing shape.
 
     SwXTextView::select calls EnterStdMode rather than AssureStdMode
     (sw/source/uibase/uno/unotxvw.cxx:164, wrtsh/select.cxx:572), so a text
-    selection cannot leave the draw shell that a shape selection opens.
+    selection cannot leave the draw shell that selecting a shape opens.
     FN_ESCAPE clears the draw selection and calls AttrChangedNotify
-    (sw/source/uibase/uiview/view2.cxx:1242-1252).
+    (sw/source/uibase/uiview/view2.cxx:1242-1252). Pasting does not need this
+    because SwXTextView::insertTransferable calls EnterSelFrameMode when a
+    pasted object is selected (unotxvw.cxx:1728-1729), which EnterStdMode leaves.
     """
+    # Public callers such as keep_placeholder_images default ctx to None.
     if ctx is None:
         return
     sel = uno_read(controller.getSelection, None)
@@ -930,7 +933,7 @@ def _frame_transferables(
     model: Any,
     targets: Sequence[tuple[Any, str, FrameKind]],
     *,
-    ctx: Any = None,
+    ctx: Any,
 ) -> list[Any]:
     """Capture a UNO transferable for each ``(obj, name, kind)`` via the document controller.
 
@@ -949,11 +952,8 @@ def _frame_transferables(
                     return None
                 return controller.getTransferable()
 
-            try:
-                transferables[idx] = uno_read(_grab, None)
-            finally:
-                if kind == "shape":
-                    _leave_shape_selection(ctx, controller)
+            transferables[idx] = uno_read(_grab, None)
+        _leave_shape_selection(ctx, controller)
     return transferables
 
 
@@ -999,7 +999,7 @@ def _capture_slot_frames(
     carried_ids: frozenset[str],
     kept: Sequence[KeptPlaceholder],
     has_shapes: bool,
-    ctx: Any = None,
+    ctx: Any,
 ) -> list[tuple[int, _KeptFrame]]:
     """Capture ``AT_PARAGRAPH`` text frames and drawing shapes anchored on each ``(slot, paragraph)``."""
     # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
@@ -1053,7 +1053,7 @@ def _capture_unshown_frames(
     kept: Sequence[KeptPlaceholder],
     content: str,
     *,
-    ctx: Any = None,
+    ctx: Any,
 ) -> _UnshownFrames | None:
     """Capture AT_PARAGRAPH text frames and drawing shapes in *target_range* that *content* does not carry.
 
@@ -1127,7 +1127,7 @@ def _capture_recorded_unshown_frames(
     content: str,
     swapped: str,
     *,
-    ctx: Any = None,
+    ctx: Any,
 ) -> tuple[str, list[_KeptFrame]]:
     """Inject write-side markers for uncarried AT_PARAGRAPH frames on recorded whole-covered paragraphs.
 
@@ -1746,7 +1746,7 @@ def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
         log.debug("reattach %s %r failed: %s", anchor_val, item.name, exc)
 
 
-def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder], *, ctx: Any = None) -> None:
+def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None:
     """Put a copy of each deleted picture or frame where its marker landed, and remove the marker."""
     search = model.createSearchDescriptor()
     search.SearchCaseSensitive = True
@@ -1821,8 +1821,6 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder], *, ctx:
                     controller.insertTransferable(item.transferable)
                     if item.position is not None:
                         _restore_shape_position(model, before_shapes, item.position)
-                if item.kind == "shape":
-                    _leave_shape_selection(ctx, controller)
                 if found.getString() == item.marker:
                     found.setString("")
                 continue
@@ -1932,4 +1930,4 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
             if self._unshown is not None:
                 self._kept.extend(_mark_unshown_frames(self._unshown))
             if self._kept:
-                _restore_image_placeholders(self._model, self._kept, ctx=self._ctx)
+                _restore_image_placeholders(self._model, self._kept)
