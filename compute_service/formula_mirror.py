@@ -38,6 +38,7 @@ from compute_service.json_forward import (
     MoveCell,
     SetCell,
     SyncStatus,
+    dumps_response,
     scan_worker_result_json,
 )
 from plugin.framework.child_runtime import Deadline
@@ -57,6 +58,12 @@ reset_namespace_per_pass: bool = True
 # pool call itself raised (no worker reply). Later cells would miss the names that cell defines,
 # so the pass stops there.
 _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVICE_SHUTDOWN, ec.INTERNAL_ERROR})
+
+# Result bytes one /v1/session/results reply carries. coolwsd drops a response over 16 MiB
+# (security.python_compute.max_payload_bytes), and a client that cannot take a reply asks for the
+# same results forever. Half of that cap leaves room for the JSON around each result, which
+# _result_entry_bytes does not count.
+_MAX_REPLY_BYTES = 8 * 1024 * 1024
 
 
 class FormulaPoolLike(Protocol):
@@ -166,7 +173,9 @@ def _result_entry_bytes(entry: CellResult, raw: bytes) -> int:
     total = len(raw)
     err = entry.get("error")
     if err:
-        total += len(err.encode("utf-8"))
+        # Count the error as the reply sends it. dumps_response escapes non-ASCII characters,
+        # which can make the sent text several times its UTF-8 length.
+        total += len(dumps_response(err))
     images = entry.get("images")
     if images:
         for img in images:
@@ -188,6 +197,18 @@ def _pass_cancelled(session: _Session, pass_obj: _Pass) -> bool:
     return session.stopped or pass_obj.cancelled or session.current is not pass_obj
 
 
+def _kept_place(pos: CellPos, move_map: dict[CellPos, CellPos], move_dsts: set[CellPos], staged: dict[CellPos, MirrorCell]) -> CellPos | None:
+    """Where the cell that had a result at *pos* is after a sync, or None when it was deleted.
+
+    A staged cell with no result_digest is new, so what is recorded at its position belongs to a deleted cell.
+    """
+    new_pos = move_map.get(pos, pos)
+    cell = staged.get(new_pos)
+    if (pos in move_map or pos not in move_dsts) and cell is not None and cell.result_digest is not None:
+        return new_pos
+    return None
+
+
 def _rekey_pass(pass_obj: _Pass, move_map: dict[CellPos, CellPos], staged: dict[CellPos, MirrorCell]) -> None:
     if move_map:
         pass_obj.order = tuple(move_map.get(pos, pos) for pos in pass_obj.order)
@@ -196,13 +217,11 @@ def _rekey_pass(pass_obj: _Pass, move_map: dict[CellPos, CellPos], staged: dict[
             pass_obj.running_cell = move_map.get(pass_obj.running_cell, pass_obj.running_cell)
     move_dsts = set(move_map.values())
     # A deleted cell's marker must not pass to the cell that takes its place: readers would wait
-    # cell_wait_sec for a result no reply will carry. A staged cell with no result_digest is new,
-    # so an entry at its position belongs to a deleted cell.
+    # cell_wait_sec for a result no reply will carry.
     changed: dict[CellPos, int] = {}
     for pos, seq in pass_obj.changed.items():
-        new_pos = move_map.get(pos, pos)
-        cell = staged.get(new_pos)
-        if (pos in move_map or pos not in move_dsts) and cell is not None and cell.result_digest is not None:
+        new_pos = _kept_place(pos, move_map, move_dsts, staged)
+        if new_pos is not None:
             changed[new_pos] = seq
     pass_obj.changed = changed
 
@@ -518,14 +537,21 @@ class GeometricSessionManager:
                     _rekey_pass(session.current, move_map, staged)
                 if session.last_pass is not None:
                     _rekey_pass(session.last_pass, move_map, staged)
-                if move_map:
-                    # Entries are copied because a poll reply may still be serializing the old dicts.
+                if move_map or pos_changed:
+                    # Waiting results move with their cells. A deleted cell's result is dropped, or a reply
+                    # would give it to the cell that takes its place. trimmed_before_seq stays as it is,
+                    # because the client loses nothing it could still use.
+                    move_dsts = set(move_map.values())
                     rekeyed: deque[tuple[CellResult, bytes, int]] = deque()
                     for entry, raw, nbytes in session.results:
                         pos = (entry["cell"][0], entry["cell"][1], entry["cell"][2])
-                        if pos in move_map:
+                        new_pos = _kept_place(pos, move_map, move_dsts, staged)
+                        if new_pos is None:
+                            session.results_bytes -= nbytes
+                        elif new_pos != pos:
+                            # Entries are copied because a poll reply may still be serializing the old dicts.
                             moved_entry = entry.copy()
-                            moved_entry["cell"] = list(move_map[pos])
+                            moved_entry["cell"] = list(new_pos)
                             rekeyed.append((moved_entry, raw, nbytes))
                         else:
                             rekeyed.append((entry, raw, nbytes))
@@ -578,9 +604,22 @@ class GeometricSessionManager:
                         dropped, _raw, dropped_bytes = session.results.popleft()
                         session.results_bytes -= dropped_bytes
                         session.trimmed_before_seq = max(session.trimmed_before_seq, dropped["seq"])
-                    if session.results and session.results[-1][0]["seq"] > req.after:
-                        pending = [(e, r) for e, r, _nb in session.results if e["seq"] > req.after]
-                        return (_results_reply(req.req_id, "ok", pass_id=_session_pass_id(session), running=running, results=[e for e, _r in pending]), [r for _e, r in pending])
+                    if session.results:
+                        entries: list[CellResult] = []
+                        raws: list[bytes] = []
+                        reply_bytes = 0
+                        for entry, raw, nbytes in session.results:
+                            # The first result always goes out, or one over this limit would never be sent.
+                            # One over coolwsd's own cap still blocks the results behind it.
+                            if entries and reply_bytes + nbytes > _MAX_REPLY_BYTES:
+                                # More results wait. Reporting running keeps a client that stops polling
+                                # at running false coming back for them after the pass has ended.
+                                running = True
+                                break
+                            entries.append(entry)
+                            raws.append(raw)
+                            reply_bytes += nbytes
+                        return (_results_reply(req.req_id, "ok", pass_id=_session_pass_id(session), running=running, results=entries), raws)
                     if session.stopped:
                         return (_results_reply(req.req_id, "ok", pass_id=_session_pass_id(session), running=False, results=[]), [])
                     rem = wait_end - time.monotonic()
