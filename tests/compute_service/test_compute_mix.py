@@ -839,6 +839,40 @@ def test_check_record_rough_complete_rejects_4xx(tmp_path: Path) -> None:
     assert any(f.check == "check_rough_complete" and "HTTP 400" in f.message for f in failures)
 
 
+def test_apply_sync_to_state_deletes_before_moves() -> None:
+    st = compute_mix._WorkbookCheckState(
+        cells={
+            (0, 0, 0): ClientCell(code="v0 = 1", deps=()),
+            (0, 1, 0): ClientCell(code="v1 = 2", deps=()),
+        },
+        values={(0, 0, 0): ("ok", "a"), (0, 1, 0): ("ok", "b")},
+    )
+    compute_mix._apply_sync_to_state(
+        st,
+        {
+            "partial": True,
+            "ops": [
+                {"op": "delete", "cell": [0, 1, 0]},
+                {"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]},
+            ],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+    )
+    assert st.cells == {(0, 1, 0): ClientCell(code="v0 = 1", deps=())}
+    assert st.values == {(0, 1, 0): ("ok", "a")}
+
+
+def test_eval_real_cell_data_only_omits_other_names() -> None:
+    q_code = make_real_cell_code("q0", 1)
+    assert "sorted(_ns.items())" not in q_code
+    assert eval_real_cell(q_code, b"[[]]", None, {}) == eval_real_cell(q_code, b"[[]]", None, {"v1": "abc"})
+    v_code = make_real_cell_code("v0", 1)
+    assert "sorted(_ns.items())" in v_code
+    assert eval_real_cell(v_code, b"[[]]", None, {}) != eval_real_cell(v_code, b"[[]]", None, {"v1": "abc"})
+
+
 @pytest.mark.slow
 @pytest.mark.integration
 @pytest.mark.timeout(120)

@@ -204,7 +204,11 @@ def run_event_pair(
     try:
         with Scheduler(choose, max_steps=15_000, max_virtual_sec=60.0) as sched:
             run.scheduler = sched
-            with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
+            with simulated_service(
+                sched,
+                _worker_factory(sched, env_box),
+                allow_wait_timeout=lambda: bool(env_box) and env_box[0].client_paused,
+            ) as created_workers:
                 def event_b_thread() -> None:
                     nonlocal b_after_a
                     sched.block(
@@ -227,6 +231,15 @@ def run_event_pair(
                     client.start_chain_snapshot(3)
                     client.wait_until_quiet()
 
+                    def wait_quiet() -> None:
+                        with client.lock:
+                            client.editor_done = True
+                            client.last_edit_time = max(client.last_edit_time, sched.now)
+                        while True:
+                            client.send_late()
+                            if client.poll_once(drop_reply=False):
+                                return
+
                     # Step 2: start A on client thread, then poll until quiet.
                     a_start_step = len(sched.trace)
                     a_started = True
@@ -234,14 +247,14 @@ def run_event_pair(
                     run.record(f"t={sched.now:.3f} A:{event_a}")
                     spec_a.action(env)
                     if not client.shutdown_started:
-                        client.wait_until_quiet()
+                        wait_quiet()
                     a_steps = len(sched.trace) - a_start_step
                     a_done = True
 
                     # Step 3/4: wait for B to finish, then wait until quiet again and check.
                     b_handle_box[0].join()
                     if not client.shutdown_started:
-                        client.wait_until_quiet()
+                        wait_quiet()
                         _check_and_recover(env)
                         env.manager.shutdown(wait=True, timeout=5.0)
                         env.pool.shutdown()
@@ -374,7 +387,11 @@ def run_event_chain(
         line_seed=line_seed,
     ) as sched:
         run.scheduler = sched
-        with simulated_service(sched, _worker_factory(sched, env_box)) as created_workers:
+        with simulated_service(
+            sched,
+            _worker_factory(sched, env_box),
+            allow_wait_timeout=lambda: bool(env_box) and env_box[0].client_paused,
+        ) as created_workers:
             def driver() -> None:
                 env = _make_run_objects(sched, run, env_box)
                 client = env.client
@@ -389,6 +406,7 @@ def run_event_chain(
                     if (ev.empties_session and ev.name in active_since_quiet) or any(
                         exclusion_reason(prev, ev.name) is not None for prev in active_since_quiet
                     ):
+                        client.send_late()
                         client.wait_until_quiet()
                         active_since_quiet.clear()
                     pause_ms = sched.choose(_CHAIN_PAUSE_MAX_MS + 1, "chain_pause_ms")
@@ -398,6 +416,7 @@ def run_event_chain(
                     ev.action(env)
                     active_since_quiet.add(ev.name)
 
+                client.send_late()
                 client.wait_until_quiet()
                 _check_and_recover(env)
                 env.manager.shutdown(wait=True, timeout=5.0)
@@ -418,7 +437,7 @@ def test_event_table_covers_service_surface() -> None:
         assert b in EVENTS_BY_NAME, f"Excluded pair names unknown event {b!r}"
         assert EXCLUDED[(a, b)].strip(), f"Excluded pair ({a}, {b}) needs a reason"
 
-    # Chain weights: 9 of 10 from the 7 common events.
+    # Chain weights: 9 of 10 from the 11 common events.
     common_weight = sum(ev.weight for ev in EVENTS if ev.name in COMMON_EVENT_NAMES)
     total_weight = sum(ev.weight for ev in EVENTS)
     assert common_weight * 10 == total_weight * 9, (

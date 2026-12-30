@@ -22,8 +22,10 @@ from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     DIRECT_VAR_PREFIX,
+    MADE_BY,
     RETIRE_AFTER_RUN,
     SOFT_EXECUTION_TIMEOUT,
+    DirectSheetTransport,
     FakeWorker,
     SheetClient,
     eval_fake_cell,
@@ -328,3 +330,93 @@ def test_full_resend_resets_highest_seq_only_for_new_session() -> None:
     transport.result_replies.append(_poll_reply(1, 1))
     client.poll_once()
     assert client.highest_seq == 1
+
+
+def test_eval_fake_cell_data_only_and_made_by_check() -> None:
+    ns_empty: dict[str, str] = {}
+    ns_other: dict[str, str] = {"v0": "abc"}
+    q_empty = eval_fake_cell("q1 = 1", b"[1]", None, ns_empty)
+    q_other = eval_fake_cell("q1 = 1", b"[1]", None, ns_other)
+    assert q_empty == q_other
+    assert MADE_BY[q_empty] == "q1"
+
+    v_empty = eval_fake_cell("v1 = 2", b"[1]", None, {"q1": q_empty})
+    v_other = eval_fake_cell("v1 = 2", b"[1]", None, {"q1": q_empty, "v0": "abc"})
+    assert v_empty != v_other
+    assert MADE_BY[v_empty] == "v1"
+
+    class _WrongDigestTransport:
+        def sync(self, _req: CellsSyncRequest) -> CellsSyncReply:
+            return {"status": "ok", "pass_id": 1, "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply:
+            del drop_reply
+            entry = {"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": v_empty}
+            return cast("CellsResultsReply", {"status": "ok", "pass_id": 1, "running": False, "results": [entry]})
+
+    client = SheetClient(lambda _n, _k: 0, lambda: 0.0, _WrongDigestTransport(), threading.Lock())
+    client.start_chain_snapshot(1)
+    with pytest.raises(AssertionError, match=r"received value made by 'v1'"):
+        client.poll_once()
+
+
+def test_apply_recorded_sync_deletes_before_moves() -> None:
+    class _RecordingTransport:
+        def __init__(self) -> None:
+            self.last_req: CellsSyncRequest | None = None
+
+        def sync(self, req: CellsSyncRequest) -> CellsSyncReply:
+            self.last_req = req
+            return {"status": "ok", "pass_id": 1, "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            del drop_reply
+            return None
+
+    transport = _RecordingTransport()
+    client = SheetClient(lambda _n, _k: 0, lambda: 0.0, transport, threading.Lock())
+    client.start_chain_snapshot(2)
+    old_row0_code = client.cells[(0, 0, 0)].code
+
+    body = {
+        "partial": True,
+        "ops": [
+            {"op": "delete", "cell": [0, 1, 0]},
+            {"op": "move", "from": [0, 0, 0], "to": [0, 1, 0]},
+        ],
+        "init_script": None,
+        "run": False,
+        "reset": False,
+    }
+    assert client.apply_recorded_sync(body) is True
+    assert list(client.cells) == [(0, 1, 0)]
+    assert client.cells[(0, 1, 0)].code == old_row0_code
+    assert transport.last_req is not None
+    assert [type(op).__name__ for op in transport.last_req.ops] == ["DeleteCell", "MoveCell"]
+
+
+def test_simulated_service_catches_wait_cell_timeout_with_code() -> None:
+    with pytest.raises(AssertionError, match="_wait_cell_unlocked hit cell_wait_sec limit"):
+        with Scheduler(random_chooser(0), max_steps=1000, max_virtual_sec=60.0) as sched:
+            with simulated_service(sched):
+                settings_obj = ComputeSettings(workers=1, results_poll_sec=0.05, idle_worker_ttl_sec=0, cell_wait_sec=0.1)
+                pool = FormulaProcessPool(settings=settings_obj)
+                manager = formula_mirror.GeometricSessionManager(lambda: pool, settings_obj)
+                client = SheetClient(
+                    sched.choose,
+                    lambda: sched.now,
+                    DirectSheetTransport(manager, "wb"),
+                    sched.threading_facade().Lock(),
+                )
+
+                def driver() -> None:
+                    try:
+                        client.start_chain_snapshot(2)
+                        # Sleep past cell_wait_sec without polling so cell 1 stays unready with its code present.
+                        sched.sleep(0.2)
+                    finally:
+                        manager.shutdown(wait=True, timeout=5.0)
+                        pool.shutdown()
+
+                sched.spawn(driver, "driver")
+                sched.run()

@@ -103,8 +103,16 @@ _SELF_KILL_CELL_CODE = "import faulthandler\nfaulthandler._sigsegv()\n"
 
 
 def make_real_cell_code(var_name: str, ver: int) -> str:
-    """Return quick real Python code that defines *var_name* and hashes code, data, init, and visible names."""
+    """Return quick real Python code that defines *var_name* and hashes code, data, init, and visible names (omitting names for ``q``-prefixed cells)."""
     tag = f"{var_name} = {ver}"
+    hash_ns = (
+        ""
+        if var_name.startswith("q")
+        else (
+            "for _k, _v in sorted(_ns.items()):\n"
+            '    _h.update((_k + "=" + _v + "\\0").encode("utf-8"))\n'
+        )
+    )
     return (
         f"{tag}\n"
         "import hashlib, json\n"
@@ -122,8 +130,7 @@ def make_real_cell_code(var_name: str, ver: int) -> str:
         "_d = None if data is None else data.values[0]\n"
         '_h.update(b"" if _d is None else json.dumps(_d, separators=(",", ":")).encode("utf-8"))\n'
         '_h.update(b"\\0")\n'
-        "for _k, _v in sorted(_ns.items()):\n"
-        '    _h.update((_k + "=" + _v + "\\0").encode("utf-8"))\n'
+        f"{hash_ns}"
         f"{var_name} = _h.hexdigest()\n"
         f"_ns[{var_name!r}] = {var_name}\n"
         f"result = {var_name}\n"
@@ -173,8 +180,9 @@ def eval_real_cell(
         row = raw[0] if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], list) else raw
         h.update(json.dumps(row, separators=(",", ":")).encode("utf-8"))
     h.update(b"\x00")
-    for key, val in sorted(names.items()):
-        h.update(f"{key}={val}\x00".encode("utf-8"))
+    if not var_name.startswith("q"):
+        for key, val in sorted(names.items()):
+            h.update(f"{key}={val}\x00".encode("utf-8"))
     digest = h.hexdigest()
     names[var_name] = digest
     return digest
@@ -694,10 +702,10 @@ def run_mix(
                         if not broken:
                             deadline = time.monotonic() + _QUIET_LIMIT_SEC
                             try:
-                                sent = client.send_recovery_run()
+                                sent = client.send_late() and client.send_recovery_run()
                                 while not sent and time.monotonic() < deadline:
                                     time.sleep(0.1)
-                                    sent = client.send_recovery_run()
+                                    sent = client.send_late() and client.send_recovery_run()
                                 if sent:
                                     while time.monotonic() < deadline:
                                         if client.poll_once(drop_reply=False):
@@ -1092,17 +1100,22 @@ def _apply_sync_to_state(st: _WorkbookCheckState, body: dict[str, Any]) -> None:
         for raw_op in ops:
             if raw_op.get("op") == "move":
                 moves[_to_pos(raw_op["from"])] = _to_pos(raw_op["to"])
-        if moves:
-            new_cells: dict[CellPos, ClientCell] = {}
-            for pos, cell in st.cells.items():
-                dst = moves.get(pos, pos)
-                new_deps = tuple(sorted(moves.get(d, d) for d in cell.deps))
-                new_cells[dst] = ClientCell(code=cell.code, deps=new_deps)
-            st.cells = new_cells
-            st.values = {moves.get(pos, pos): val for pos, val in st.values.items()}
+        # Match formula_mirror._stage_mirror: process ops in order, applying all moves at the first move.
+        moves_applied = False
         for raw_op in ops:
             kind = raw_op.get("op")
-            if kind == "delete":
+            if kind == "move":
+                if moves_applied or not moves:
+                    continue
+                moves_applied = True
+                new_cells: dict[CellPos, ClientCell] = {}
+                for pos, cell in st.cells.items():
+                    dst = moves.get(pos, pos)
+                    new_deps = tuple(sorted(moves.get(d, d) for d in cell.deps))
+                    new_cells[dst] = ClientCell(code=cell.code, deps=new_deps)
+                st.cells = new_cells
+                st.values = {moves.get(pos, pos): val for pos, val in st.values.items()}
+            elif kind == "delete":
                 pos = _to_pos(raw_op["cell"])
                 st.cells.pop(pos, None)
                 st.values.pop(pos, None)
