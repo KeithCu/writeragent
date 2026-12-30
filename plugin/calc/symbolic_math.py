@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.calc.base import ToolCalcPythonBase
+from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError
@@ -92,6 +93,8 @@ class SymbolicMathTool(ToolCalcPythonBase):
             is_calc = ctx.doc_type == "calc"
             if is_calc:
                 def _insert_calc() -> None:
+                    # The result goes to the selected cell, which is the one the user is typing in.
+                    refuse_while_user_types(ctx.ctx, ctx.doc)
                     with track_tool_undo(ctx.doc):
                         insert_symbolic_result_into_doc(ctx.ctx, ctx.doc, result, display_block=display_block)
 

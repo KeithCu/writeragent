@@ -255,10 +255,11 @@ def test_symbolic_math_accepts_numeric_zero_param(mock_run, writer_ctx):
     mock_run.assert_called_once()
 
 
+@patch("plugin.calc.symbolic_math.refuse_while_user_types")
 @patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.symbolic_math.run_domain")
-def test_symbolic_math_calc_does_not_claim_math_inserted(mock_run, mock_main_thread, mock_insert, writer_ctx):
+def test_symbolic_math_calc_does_not_claim_math_inserted(mock_run, mock_main_thread, mock_insert, _mock_refuse, writer_ctx):
     mock_run.return_value = {
         "status": "ok",
         "helper": "symbolic_simplify",
@@ -284,10 +285,11 @@ def test_symbolic_math_calc_does_not_claim_math_inserted(mock_run, mock_main_thr
         ("writer", None, RuntimeError("boom"), "TOOL_EXECUTION_ERROR", "Tool execution failed: boom"),
     ],
 )
+@patch("plugin.calc.symbolic_math.refuse_while_user_types")
 @patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.symbolic_math.run_domain")
-def test_symbolic_math_error_passthrough(mock_run, mock_main_thread, mock_insert, writer_ctx, doc_type, insert_err, run_err, expected_code, expected_sub):
+def test_symbolic_math_error_passthrough(mock_run, mock_main_thread, mock_insert, _mock_refuse, writer_ctx, doc_type, insert_err, run_err, expected_code, expected_sub):
     from plugin.framework.errors import CalcError
 
     writer_ctx.doc_type = doc_type
@@ -303,10 +305,11 @@ def test_symbolic_math_error_passthrough(mock_run, mock_main_thread, mock_insert
         assert expected_sub in result["message"]
 
 
+@patch("plugin.calc.symbolic_math.refuse_while_user_types")
 @patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.symbolic_math.run_domain")
-def test_symbolic_math_calc_error_preserves_code_and_details(mock_run, mock_main_thread, mock_insert, writer_ctx):
+def test_symbolic_math_calc_error_preserves_code_and_details(mock_run, mock_main_thread, mock_insert, _mock_refuse, writer_ctx):
     from plugin.framework.errors import CalcError
 
     writer_ctx.doc_type = "calc"
@@ -318,6 +321,28 @@ def test_symbolic_math_calc_error_preserves_code_and_details(mock_run, mock_main
     assert result["status"] == "error"
     assert result["code"] == "SPILL_BLOCKED"
     assert result["details"] == {"needed_range": "A1:B3"}
+
+
+@patch("plugin.calc.symbolic_math.refuse_while_user_types")
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
+@patch("plugin.framework.queue_executor.main.call")
+@patch("plugin.calc.symbolic_math.run_domain")
+def test_symbolic_math_calc_refuses_while_user_types(mock_run, mock_main_thread, mock_insert, mock_refuse, writer_ctx):
+    from plugin.framework.errors import CalcError
+
+    writer_ctx.doc_type = "calc"
+    mock_main_thread.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+    mock_run.return_value = {"status": "ok", "helper": "latex_to_math_object", "latex": "x^2", "text": "x^2"}
+    mock_refuse.side_effect = CalcError(
+        "The user is typing in a cell. Nothing was changed; try again in a moment, or ask the user to press Enter.",
+        code="USER_IS_TYPING",
+    )
+
+    result = _tool().execute_safe(writer_ctx, helper="latex_to_math_object", params={"latex": "x^2"})
+    assert result["status"] == "error"
+    assert result["code"] == "USER_IS_TYPING"
+    mock_refuse.assert_called_once_with(writer_ctx.ctx, writer_ctx.doc)
+    mock_insert.assert_not_called()
 
 
 def test_symbolic_math_unknown_helper_has_code(writer_ctx):
