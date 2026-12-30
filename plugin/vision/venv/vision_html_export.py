@@ -210,7 +210,16 @@ def _convert_tex_in_text(text: str) -> str:
                 if close_at != -1 and close_at > i + 1:
                     inner = text[i + 1 : close_at]
                     unescaped = html_module.unescape(inner)
-                    if "\\" in unescaped or "^" in unescaped or re.search(r"_[{\\A-Za-z]", unescaped):
+                    blocked_after = close_at + 1 < n and (
+                        text[close_at + 1].isalnum() or text[close_at + 1] in "_{"
+                    )
+                    if (
+                        not blocked_after
+                        and unescaped
+                        and not unescaped[0].isspace()
+                        and not unescaped[-1].isspace()
+                        and ("\\" in unescaped or "^" in unescaped or re.search(r"_[{\\A-Za-z]", unescaped))
+                    ):
                         mathml = _latex_to_math_element(unescaped, display_block=False)
                         if mathml is not None:
                             out.append(mathml)
@@ -360,10 +369,7 @@ def prepare_html_for_lo_import(html: str) -> str:
 
     if not html.strip():
         return html
-    # css_inline.inline() loads remote stylesheets by default. Pass
-    # CSSInliner(load_remote_stylesheets=False) so export does not fetch them.
-    inliner = css_inline.CSSInliner(load_remote_stylesheets=False)
-    inlined = inliner.inline(html.strip())
+    inlined = css_inline.inline(html.strip())
     with_headings = augment_lo_heading_styles(inlined)
     with_body = augment_lo_body_paragraph_styles(with_headings)
     with_math = convert_latex_delimiters_to_mathml(with_body)

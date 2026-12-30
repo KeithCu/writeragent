@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -26,14 +26,36 @@ from plugin.vision.venv.vision_html_export import (
 
 def test_prepare_html_for_lo_import_inlines():
     raw = "<html><head><style>h1 { color: blue; }</style></head><body><h1>Hi</h1></body></html>"
-    with patch("css_inline.CSSInliner") as mock_cls:
-        mock_inliner = MagicMock()
-        mock_inliner.inline.return_value = '<h1 style="color: blue;">Hi</h1>'
-        mock_cls.return_value = mock_inliner
+    with patch("css_inline.inline", return_value='<h1 style="color: blue;">Hi</h1>') as mock_inline:
         out = prepare_html_for_lo_import(raw)
-    mock_cls.assert_called_once_with(load_remote_stylesheets=False)
-    mock_inliner.inline.assert_called_once_with(raw)
+    mock_inline.assert_called_once_with(raw)
     assert "style=" in out
+
+
+def test_prepare_html_for_lo_import_real_css_inline():
+    pytest.importorskip("css_inline")
+    out = prepare_html_for_lo_import("<style>p{color:red}</style><p>Hi</p>")
+    match = re.search(r'<p\s+style="([^"]*)"', out)
+    assert match is not None
+    assert "color" in match.group(1)
+    assert "red" in match.group(1)
+
+
+def test_prepare_html_for_lo_import_ignores_cssinliner_api(monkeypatch):
+    import sys
+    import types
+
+    fake = types.ModuleType("css_inline")
+
+    def _refuse(*args, **kwargs):
+        raise TypeError("CSSInliner must not be called")
+
+    fake.CSSInliner = _refuse
+    fake.inline = lambda html: '<p style="color: red;">Hi</p>'
+    monkeypatch.setitem(sys.modules, "css_inline", fake)
+
+    out = prepare_html_for_lo_import("<style>p{color:red}</style><p>Hi</p>")
+    assert '<p style="color: red;">Hi</p>' in out
 
 
 def test_prepare_html_for_lo_import_empty_passthrough():
@@ -71,13 +93,9 @@ def test_augment_lo_body_paragraph_styles_skips_existing_style():
 
 def test_prepare_html_for_lo_import_applies_heading_and_body_augment():
     raw = "<html><head><style>h2 { color: blue; } p { margin: 1em; }</style></head><body><h2>Hi</h2><p>there</p></body></html>"
-    with patch("css_inline.CSSInliner") as mock_cls:
-        mock_inliner = MagicMock()
-        mock_inliner.inline.return_value = '<h2 style="color: blue;">Hi</h2><p>there</p>'
-        mock_cls.return_value = mock_inliner
+    with patch("css_inline.inline", return_value='<h2 style="color: blue;">Hi</h2><p>there</p>') as mock_inline:
         out = prepare_html_for_lo_import(raw)
-    mock_cls.assert_called_once_with(load_remote_stylesheets=False)
-    mock_inliner.inline.assert_called_once_with(raw)
+    mock_inline.assert_called_once_with(raw)
     assert "font-weight: bold" in out
     assert "font-family: Arial" in out
 
@@ -253,6 +271,22 @@ def test_convert_latex_delimiters_skips_currency_dollars():
     assert "<math" not in out
 
 
+def test_convert_latex_delimiters_skips_shell_paths_keeps_inline_math():
+    pytest.importorskip("latex2mathml")
+    assert convert_latex_delimiters_to_mathml("<p>PATH=$HOME_DIR/bin:$PATH</p>") == "<p>PATH=$HOME_DIR/bin:$PATH</p>"
+    assert convert_latex_delimiters_to_mathml("<p>cp $SRC_DIR/a $DST_DIR/b</p>") == "<p>cp $SRC_DIR/a $DST_DIR/b</p>"
+    assert convert_latex_delimiters_to_mathml("<p>$ x^2$</p>") == "<p>$ x^2$</p>"
+    assert convert_latex_delimiters_to_mathml("<p>$x^2 $</p>") == "<p>$x^2 $</p>"
+    assert convert_latex_delimiters_to_mathml("<p>$x^2$a $x^2$2 $x^2$_ $x^2${</p>") == "<p>$x^2$a $x^2$2 $x^2$_ $x^2${</p>"
+    out = convert_latex_delimiters_to_mathml("<p>so $x_{i}^2$ here</p>")
+    assert "<math" in out
+    assert 'display="inline"' in out
+    assert "$" not in out
+    axis = convert_latex_delimiters_to_mathml("<p>$x^2$-axis</p>")
+    assert "<math" in axis
+    assert "-axis" in axis
+
+
 def test_convert_latex_delimiters_leaves_existing_mathml():
     html = '<p><math display="block"><mi>x</mi></math></p>'
     assert convert_latex_delimiters_to_mathml(html) == html
@@ -341,12 +375,9 @@ def test_promote_table_header_rows_skips_layout_tables():
 
 def test_prepare_html_for_lo_import_applies_table_and_math_augment():
     raw = "<html><body><p>$$x^2$$</p><table><tr><th>A</th></tr><tr><td>1</td></tr></table></body></html>"
-    with patch("css_inline.CSSInliner") as mock_cls:
-        mock_inliner = MagicMock()
-        mock_inliner.inline.return_value = "<p>$$x^2$$</p><table><tr><th>A</th></tr><tr><td>1</td></tr></table>"
-        mock_cls.return_value = mock_inliner
+    with patch("css_inline.inline", return_value="<p>$$x^2$$</p><table><tr><th>A</th></tr><tr><td>1</td></tr></table>") as mock_inline:
         out = prepare_html_for_lo_import(raw)
-    mock_cls.assert_called_once_with(load_remote_stylesheets=False)
+    mock_inline.assert_called_once_with(raw)
     assert "<math" in out
     assert 'border="1"' in out
     assert "<thead>" in out
@@ -376,10 +407,7 @@ def test_public_fragment_and_table_helpers():
     assert len(untruncated) == 1
     assert "<p>" not in untruncated[0]
     assert finalize_fragment(["", "   "]) == ""
-    with patch("css_inline.CSSInliner") as mock_cls:
-        mock_inliner = MagicMock()
-        mock_inliner.inline.side_effect = lambda html: html
-        mock_cls.return_value = mock_inliner
+    with patch("css_inline.inline", side_effect=lambda html: html):
         out = finalize_fragment(["<p>Hi</p>"])
     assert "<p " in out and "Hi</p>" in out
 
