@@ -13,6 +13,7 @@ pipe; they talk HTTP. The user types with xdotool.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from typing import Any
@@ -145,6 +146,65 @@ def _set_title(doc: Any, title: str) -> None:
     doc.getDocumentProperties().Title = title
     frame = doc.getCurrentController().getFrame()
     frame.setTitle(title)
+
+
+# What a flat ODF file holds besides the document: times, window state, ids that
+# are new in every save, what LibreOffice fills in when it draws a page, and the
+# preview picture of a chart (VCLMTF).
+_XML_NOISE = re.compile(
+    r"<office:(settings|scripts|font-face-decls)>.*?</office:\1>"
+    r"|<(meta:creation-date|meta:editing-duration|meta:editing-cycles|meta:generator|dc:date)>[^<]*</\2>"
+    r'|<meta:user-defined meta:name="WriterAgent[^>]*>[^<]*</meta:user-defined>'
+    r"|(?<=__Annotation__)\d+_\d+|(?<=__RefHeading___Toc)\d+_\d+"
+    r"|<office:binary-data>\s*VkNMTVRG[^<]*</office:binary-data>"
+    # Writer's table styles, which some exports leave out.
+    r"|<table:table-template .*?</table:table-template>"
+    r'|<style:style style:name="[^"]*\.\d+" (?:style:display-name="[^"]*" )?style:family="table-cell".*?</style:style>'
+    r"|(?<=<text:tab/>)\d+(?=</text:a>)"
+    r"|<meta:document-statistic[^>]*>|<office:forms[^>]*/>|<text:soft-page-break/>"
+    r'| (?:xml:id|text:use-soft-page-breaks|text:time-value|text:date-value|draw:z-index|draw:notify-on-update-of-ranges|(?:officeooo|loext):(?:paragraph-)?rsid)="[^"]*"',
+    re.S,
+)
+_EMPTY_ELEMENT = re.compile(r"<([\w:-]+)([^<>]*)></\1>")
+_FLAT_FILTERS = {
+    "com.sun.star.text.TextDocument": "OpenDocument Text Flat XML",
+    "com.sun.star.sheet.SpreadsheetDocument": "OpenDocument Spreadsheet Flat XML",
+    "com.sun.star.presentation.PresentationDocument": "OpenDocument Presentation Flat XML",
+    "com.sun.star.drawing.DrawingDocument": "OpenDocument Drawing Flat XML",
+}
+
+
+def _xml(doc: Any, path: str) -> str:
+    """The whole document as flat ODF without the parts that differ in every save."""
+    filter_name = next(name for service, name in _FLAT_FILTERS.items() if doc.supportsService(service))
+    doc.storeToURL(uno.systemPathToFileUrl(path), (_prop("FilterName", filter_name),))
+    with open(path, encoding="utf-8") as handle:
+        text = _XML_NOISE.sub("", handle.read())
+    text = re.sub(r"<chart:[^>]*>", lambda tag: re.sub(r' svg:\w+="[^"]*"', "", tag[0]), text)
+    # A page number is 0 until the page is drawn.
+    text = re.sub(r"(<text:page-(?:number|count)[^>]*>)[^<]*", r"\1", text)
+    return _EMPTY_ELEMENT.sub(r"<\1\2/>", re.sub(r">\s+<", "><", text))
+
+
+def _load_charts(doc: Any) -> None:
+    """Load every chart. One that nobody has shown yet is saved again as it was read, with fewer details."""
+    if doc.supportsService("com.sun.star.text.TextDocument"):
+        return
+    pages = doc.getDrawPages()
+    for page in map(pages.getByIndex, range(pages.getCount())):
+        for shape in map(page.getByIndex, range(page.getCount())):
+            if shape.supportsService("com.sun.star.drawing.OLE2Shape"):
+                shape.getPropertyValue("Model")
+
+
+def _user_place(doc: Any) -> Any:
+    """Where the user types: the second paragraph, cell A3, or the shape USER."""
+    if doc.supportsService("com.sun.star.text.TextDocument"):
+        return _walk(doc.getText().createEnumeration())[1]
+    if doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
+        return doc.getSheets().getByIndex(0).getCellByPosition(0, 2)
+    page = doc.getDrawPages().getByIndex(0)
+    return next(shape for shape in map(page.getByIndex, range(page.getCount())) if shape.getName() == "USER")
 
 
 def _kind_of(doc: Any) -> str:
@@ -298,6 +358,73 @@ class Helper:
                 )
         return {"ok": True, "docs": out}
 
+    def new_fixture(self, kind: str) -> dict[str, Any]:
+        """A new document with the place where the user types. Closes the start-up window."""
+        # Writer marks typed text with the id of the editing session, which text
+        # set over UNO does not get, and each mark makes a style of its own.
+        provider = self.ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", self.ctx)
+        config = provider.createInstanceWithArguments(
+            "com.sun.star.configuration.ConfigurationUpdateAccess",
+            (_prop("nodepath", "/org.openoffice.Office.Writer/Comparison"),),
+        )
+        config.StoreRSID = False
+        config.commitChanges()
+        others = self._open_models()
+        factory = {"writer": "swriter", "calc": "scalc", "draw": "sdraw", "impress": "simpress"}[kind]
+        doc = self.desktop.loadComponentFromURL("private:factory/" + factory, "_blank", 0, ())
+        for model in others:
+            model.close(True)
+        if kind == "writer":
+            doc.getText().setString("First line\r\r")
+        elif kind in ("draw", "impress"):
+            shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
+            shape.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", 1000, 4000))
+            shape.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 9000, 2000))
+            doc.getDrawPages().getByIndex(0).add(shape)
+            shape.setName("USER")
+        self.docs["fixture"] = doc
+        return {"ok": True, "uid": str(doc.RuntimeUID)}
+
+    def save_fixture(self, path: str) -> dict[str, Any]:
+        doc = self.docs["fixture"]
+        doc.storeToURL(uno.systemPathToFileUrl(path), ())
+        return {"ok": True}
+
+    def open_case(self, doc_id: str, path: str, title: str, text: str, select: str) -> dict[str, Any]:
+        """Open an untitled copy of the fixture with *text* in the user's place.
+
+        *select* is ``""`` (the cursor stands there), ``"text"`` (the text is
+        selected) or ``"cells"`` (Calc: a block of cells starting there).
+        """
+        doc = self.desktop.loadComponentFromURL(uno.systemPathToFileUrl(path), "_blank", 0, (_prop("AsTemplate", True),))
+        self.docs[doc_id] = doc
+        doc.getCurrentController().getFrame().setTitle(title)
+        _load_charts(doc)
+        if doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
+            # A sheet nobody has changed yet is saved as it was read, with other style names.
+            for sheet in map(doc.getSheets().getByIndex, range(doc.getSheets().getCount())):
+                cell = sheet.getCellRangeByName("Z99")
+                cell.setString("x")
+                cell.setString("")
+        place = _user_place(doc)
+        if text:
+            place.setString(text)
+        controller = doc.getCurrentController()
+        if doc.supportsService("com.sun.star.text.TextDocument"):
+            view = controller.getViewCursor()
+            view.gotoRange(place.getStart(), False)
+            view.gotoRange(place.getEnd(), bool(select))
+        elif select == "cells":
+            controller.select(doc.getSheets().getByIndex(0).getCellRangeByName("A3:B4"))
+        else:
+            controller.select(place)
+        doc.getUndoManager().clear()
+        doc.setModified(False)
+        return {"ok": True, "uid": str(doc.RuntimeUID)}
+
+    def xml(self, doc_id: str, path: str) -> dict[str, Any]:
+        return {"ok": True, "xml": _xml(self.docs[doc_id], path)}
+
     def close_all(self) -> dict[str, Any]:
         for doc_id, doc in list(self.docs.items()):
             try:
@@ -346,6 +473,10 @@ def main() -> int:
         "create_docs": lambda msg: helper.create_docs(msg["docs"]),
         "snapshot": lambda _msg: helper.snapshot(),
         "undo_all": lambda _msg: helper.undo_all(),
+        "new_fixture": lambda msg: helper.new_fixture(msg["kind"]),
+        "save_fixture": lambda msg: helper.save_fixture(msg["path"]),
+        "open_case": lambda msg: helper.open_case(msg["id"], msg["path"], msg["title"], msg["text"], msg["select"]),
+        "xml": lambda msg: helper.xml(msg["id"], msg["path"]),
         "close_all": lambda _msg: helper.close_all(),
         "refresh_open": lambda _msg: helper.refresh_open(),
         "quit": lambda _msg: {"ok": True, "quit": True},
