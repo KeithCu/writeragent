@@ -378,7 +378,7 @@ class HttpSheetTransport:
 # =============================================================================
 
 
-def _formula_worker_pids(server_pid: int) -> list[int]:
+def formula_worker_pids(server_pid: int) -> list[int]:
     """Return PIDs of live ``formula_worker`` children of *server_pid* via Linux ``/proc``."""
     pids: list[int] = []
     proc_root = Path("/proc")
@@ -397,9 +397,9 @@ def _formula_worker_pids(server_pid: int) -> list[int]:
     return pids
 
 
-def _alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
+def alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
     """Return live formula-worker PIDs that are still children of *server_pid* or reparented orphans from *candidate_pids*."""
-    found = set(_formula_worker_pids(server_pid))
+    found = set(formula_worker_pids(server_pid))
     for pid in candidate_pids:
         entry = Path(f"/proc/{pid}")
         if not entry.is_dir():
@@ -415,7 +415,7 @@ def _alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> lis
 
 def _proc_snapshot(server_pid: int) -> tuple[dict[str, int], list[int]]:
     """Read worker count, open fd count, and thread count for *server_pid* from ``/proc/<pid>``."""
-    worker_pids = _formula_worker_pids(server_pid)
+    worker_pids = formula_worker_pids(server_pid)
     fds = len(list(Path(f"/proc/{server_pid}/fd").iterdir()))
     threads = len(list(Path(f"/proc/{server_pid}/task").iterdir()))
     return {"pid": server_pid, "workers": len(worker_pids), "fds": fds, "threads": threads}, worker_pids
@@ -801,7 +801,7 @@ def run_mix(
                     action = deck.pop()
                     trouble_counts[action] += 1
                     if action == "kill":
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         writer.write("trouble", action="kill", workbook=None, phase="start")
                         _kill_formula_workers(server_pid)
                         writer.write("trouble", action="kill", workbook=None, phase="done")
@@ -817,7 +817,7 @@ def run_mix(
                             req_id=f"trouble-timeout-{seq}",
                         )
                     elif action == "self_kill":
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         writer.write("trouble", action="self_kill", workbook=None)
                         http.post_json(
                             "/v1/execute",
@@ -912,7 +912,7 @@ def run_mix(
                         if sleep_for > 0:
                             time.sleep(sleep_for)
                         coord.run_quiet_point(final=False)
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         quiet_points_checked += 1
                         next_quiet = time.monotonic() + _QUIET_INTERVAL_SEC
                     else:
@@ -920,7 +920,7 @@ def run_mix(
                         break
                 rough_stop.set()
                 coord.run_quiet_point(final=True)
-                _record_worker_pids(_formula_worker_pids(server_pid))
+                _record_worker_pids(formula_worker_pids(server_pid))
                 quiet_points_checked += 1
             finally:
                 rough_stop.set()
@@ -995,10 +995,10 @@ def run_mix(
         reap_deadline = time.monotonic() + 2.0
         with pid_lock:
             candidates = set(seen_worker_pids)
-        remaining = _alive_formula_worker_pids(candidates, server_pid)
+        remaining = alive_formula_worker_pids(candidates, server_pid)
         while remaining and time.monotonic() < reap_deadline:
             time.sleep(0.05)
-            remaining = _alive_formula_worker_pids(candidates, server_pid)
+            remaining = alive_formula_worker_pids(candidates, server_pid)
         workers_after_stop = len(remaining)
         writer.write("proc", phase="stopped", pid=server_pid, workers=workers_after_stop, remaining_pids=remaining)
     finally:
