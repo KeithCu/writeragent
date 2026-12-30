@@ -21,7 +21,8 @@ from plugin.tests.testing_utils import TestingFactory
 SnapT = TypeVar("SnapT")
 AllowT = TypeVar("AllowT")
 
-# A Failure says "save" for every format at once; a known failure names the format that fails.
+# A Failure says "save" for every format at once; a known failure names the format that fails,
+# so that a known .pptx loss cannot hide a new .odp one.
 CheckName = Literal[
     "landed",
     "neighbours",

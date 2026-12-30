@@ -134,6 +134,6 @@ def test_calc_object_known_failures_for_version_include_rotated_shape_bugs_befor
     for name in ("shape_connect", "shape_diagram_custom", "shape_edit_rotate"):
         assert (name, "save.xlsx") in old_known
         assert (name, "save.xlsx") not in new_known
-    # shape_diagram_vertical_flow already has a version-independent connector-loop entry, kept via setdefault.
+    # shape_diagram_vertical_flow already has a version-independent connector-loop entry.
     assert "connector loops" in old_known[("shape_diagram_vertical_flow", "save.xlsx")]
     assert "connector loops" in new_known[("shape_diagram_vertical_flow", "save.xlsx")]

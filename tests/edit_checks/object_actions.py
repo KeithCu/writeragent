@@ -1742,8 +1742,9 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     }),
 }
 
-# Edits that leave a shape or connector standing upright.
-_CALC_BEFORE_26_8 = "shape_connect shape_diagram_vertical_flow shape_diagram_custom shape_edit_rotate"
+# Edits that leave a shape or connector standing upright (shape_diagram_vertical_flow is also
+# affected, but already has a version-independent connector-loop entry above).
+_CALC_BEFORE_26_8 = "shape_connect shape_diagram_custom shape_edit_rotate"
 
 
 def _known_for_version(app_name: str, lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
@@ -1751,7 +1752,7 @@ def _known_for_version(app_name: str, lo_ver: tuple[int, ...]) -> dict[tuple[str
     known = dict(KNOWN_FAILURES[app_name])
     if app_name == "calc" and lo_ver < (26, 8):
         for name in _CALC_BEFORE_26_8.split():
-            known.setdefault((name, "save.xlsx"), "LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in .xlsx")
+            known[(name, "save.xlsx")] = "LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in .xlsx"
     return known
 
 

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A few object edits per app through the live tools; ``test_object_actions_full_uno.py`` runs them all.
+"""A few object edits per app through the live tools; ``test_object_actions_full_*_uno.py`` runs them all.
 
 Rebuilding the document and reading every object takes seconds per edit, so this module runs a
 small sample without the save check.
