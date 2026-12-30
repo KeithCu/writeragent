@@ -88,16 +88,18 @@ The dump includes LibreOffice's start-up window and leaves out hidden documents,
 
 ### Every tool while the user types
 
-A smaller check found the most. `make mcp-typing-check` runs every MCP tool once in each of these ways, and the user types on every time:
+A smaller check found the most. `make mcp-typing-check` runs the MCP tools, one call at a time, in each of these ways, and the user types on every time:
 
 - **`cursor`:** the user is in the middle of a word in the document the tool works on.
 - **`selection`:** a word is selected there, and the user types over it.
 - **`cells`:** a block of cells is selected there (Calc only).
 - **`background`:** the user is in the middle of a word in the front document, and the tool works on one behind it.
 
-First each call runs alone, in a document that already holds the user's word. The saved flat ODF file of that document is the answer key: after the same call with the user typing around it, the file must be the same, so the word is whole and the edit is there once. In the last way the user's own document must also be as if no tool had run. "The user is typing" (`USER_IS_TYPING`) is a proper answer when nothing changed.
+First each call runs alone, in a document that already holds the user's word. The saved flat ODF file of that document is the answer key: after the same call with the user typing around it, the file must be the same, so the word is whole and the edit is there once. A few Writer tools insert at the user's cursor; there the new object may be before or behind the word. In the last way the user's own document must also be as if no tool had run. "The user is typing" (`USER_IS_TYPING`) is a proper answer when nothing changed.
 
-The calls are in [`scripts/mcp_typing_check_cases.py`](../../scripts/mcp_typing_check_cases.py), for Writer, Calc, Draw and Impress. A tool that MCP lists and the table doesn't know is reported, so a new tool needs a line there, or a reason to leave it out. Bugs of LibreOffice itself are listed as `KNOWN`; they are printed and don't fail the check.
+The calls are in [`scripts/mcp_typing_check_cases.py`](../../scripts/mcp_typing_check_cases.py), for Writer, Calc, Draw and Impress. A tool that MCP lists and the table doesn't know fails the check, so a new tool needs a line there, or a reason to leave it out. Bugs of LibreOffice itself are listed as `KNOWN`; they are printed and don't fail the check.
+
+Linux only and run by hand: it isn't part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`.
 
 ```bash
 make mcp-typing-check                        # all four apps at once, about 11 minutes
