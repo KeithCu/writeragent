@@ -142,6 +142,7 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **Real tunnel services.** Their programs are only played, from their documented output.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
+- **OCR.** Its Python process was killed and stalled once with a pretend Docling ([OCR fuzzing](ocr-fuzzing.md)).
 - **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
 - **MCP agents on slides and drawings**, and with Track Changes on.
 - **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run. A later run also killed harper-ls and the Python child in a real LibreOffice ([LibrePy and LibreHarper](librepy-libreharper-fuzzing.md)).
@@ -159,4 +160,4 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - `[eng S few]` Look at where the keyboard focus goes when a new document opens beside a sidebar chat. After two chats it was sometimes in the chat's text, so typing went nowhere.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
-- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. Vision runs in the ordinary Python child, so it only needs a job in those orders.
+- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. OCR was tried this way once.
