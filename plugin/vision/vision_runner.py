@@ -62,7 +62,7 @@ def discover_vision_images(doc: Any) -> list[tuple[str, Any | None]]:
 
 
 def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | None = None) -> tuple[Any, bytes]:
-    """Return the graphic to OCR and its bytes (visible crop; PNG, or JPEG if PNG exceeds the limit).
+    """Return the graphic to OCR and its bytes (original JPEG/PNG/WebP if uncropped and unflipped within limit; otherwise visible crop as PNG, or JPEG quality 85 if PNG exceeds limit).
 
     Uses *graphic* when given, else looks up *image_name*, else reads the selected graphic.
     """
