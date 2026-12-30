@@ -11,6 +11,7 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 | [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
 | [Real mix](../../tests/harness/compute_mix.py) | Workbooks, one-shot calls, killed workers and broken connections against the real server | real |
 | [Recalculation storm](../../tests/compute_service/test_recalc_storm.py) | Many documents recalculate at once on the real server; every value must be right and `/health` must stay quick | real |
+| [Server restart](../../tests/compute_service/test_server_restart.py) | The real server is stopped six times with SIGTERM, SIGINT or SIGKILL under mixed load and started again on the same port; every sheet must recover | real |
 | [Parser tests](../../tests/compute_service/test_parsers_verification.py) | Random and damaged requests go through the service's own parsers | no threads |
 
 ## How it works
@@ -60,6 +61,7 @@ The storm asks a different question: does the service cope when far more cells w
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
 | Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
+| Server restart, by hand | `python -m pytest tests/compute_service/test_server_restart.py`. `WRITERAGENT_COMPUTE_SEED=<seed>` picks the signal schedule. |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
 | One part with more seeds | `WRITERAGENT_COMPUTE_ORDERS=5000 python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py` |
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
@@ -70,7 +72,7 @@ Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, 
 
 `make chat-fuzz` uses the same runner. Commands, seeds and known failures for those orders are in [chat and script editor fuzzing](chat-and-editor-fuzzing.md) and, for the MCP orders, [process and network failure fuzzing](failure-fuzzing.md). A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm runs only by hand.
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm and the restart test run only by hand.
 
 ## What was run
 

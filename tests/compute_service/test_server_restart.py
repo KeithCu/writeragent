@@ -416,11 +416,7 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
         for t in load_threads:
             t.join()
 
-        # Check 4: whole answer or broken connection, never half a JSON text and never silence.
         assert not client_errors, f"Load thread error(s): {client_errors}"
-        assert not http.protocol_errors, (
-            f"Check 4 failure(s) ({len(http.protocol_errors)}): {http.protocol_errors[:10]}"
-        )
         assert quick_ok_count > 0, "No quick one-shot cell was answered ok"
 
         # Check 5: each sheet goes quiet and equals a plain run; new service returns unknown_session
@@ -439,6 +435,12 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
             f"{_PROBE_WB}: expected full sheet resend after unknown_session "
             f"(unknown_session={dict(http.unknown_session_count)}, "
             f"full_resend_after_unknown={dict(http.full_resend_after_unknown)})"
+        )
+
+        # Check 4: whole answer or broken connection, never half a JSON text and never silence.
+        # Checked last so that it covers the recovery requests too.
+        assert not http.protocol_errors, (
+            f"Check 4 failure(s) ({len(http.protocol_errors)}): {http.protocol_errors[:10]}"
         )
     except BaseException as exc:
         if isinstance(exc, AssertionError):
