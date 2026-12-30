@@ -35,7 +35,8 @@ from tests.harness.order_runs import OrderFailure, OrderRun, planted, run_orders
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _DEFAULT_ORDERS = 5
-_CELLS_PER_ORDER = 50
+# 98 leaves + 5 * 39 random + 6 picture checks = 299 cells (under the 300-cell cap).
+_CELLS_PER_ORDER = 39
 _MAX_DEPTH = 3
 
 _MPL_HELPER = (
@@ -74,7 +75,7 @@ class _Piece:
     images: tuple[str, ...] = ()
     helpers: tuple[str, ...] = ()
     kind: str = ""
-    # Object arrays, DataFrames, Series, and sets stay outside other containers that cannot represent them cleanly.
+    # Large arrays and tables stay at the top level to keep nested trees fast and compact.
     nestable: bool = True
 
 
@@ -125,8 +126,8 @@ _PLAIN_LEAVES: tuple[_Piece, ...] = (
     _Piece("b'hi\\x00\\xff'", "b'hi\\x00\\xff'", kind="bytes"),
     _Piece("complex(1, -2)", "(1-2j)", kind="complex"),
     _Piece("complex(float('nan'), 1)", "(nan+1j)", kind="complex"),
-    _Piece("{3, 1, 2}", [1, 2, 3], kind="set", nestable=False),
-    _Piece("{'b', 'a'}", ["a", "b"], kind="set", nestable=False),
+    _Piece("{3, 1, 2}", [1, 2, 3], kind="set"),
+    _Piece("{'b', 'a'}", ["a", "b"], kind="set"),
 )
 
 _NUMPY_SCALAR_LEAVES: tuple[_Piece, ...] = (
@@ -195,56 +196,48 @@ _PANDAS_LEAVES: tuple[_Piece, ...] = (
         [["t", "n"], ["a", 1.0], [None, None], ["=1+1", 3.0]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'x': pd.array([1, pd.NA, 3], dtype='Int64')})",
         [["x"], [1.0], [None], [3.0]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'a': pd.array([1, pd.NA], dtype='Int64'), 'b': ['x', None], 'c': pd.Categorical(['p', 'q'])})",
         [["a", "b", "c"], [1, "x", "p"], [None, None, "q"]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'c': pd.Categorical(['a', 'b', 'a'])})",
         [["c"], ["a"], ["b"], ["a"]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'d': pd.to_datetime(['2026-01-01', None])})",
         [["d"], ["2026-01-01T00:00:00"], [None]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'t': pd.to_datetime(['2026-01-01 12:30:00Z']).tz_convert('US/Eastern')})",
         [["t"], ["2026-01-01T07:30:00"]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame([[1, 2]], columns=['a', 'a'])",
         [["a", "a_1"], [1, 2]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'a': pd.Series([], dtype='int64'), 'b': pd.Series([], dtype='str')})",
         [["a", "b"]],
         _IMP_PD,
         kind="df",
-        nestable=False,
     ),
     _Piece(
         "pd.DataFrame({'k': list(range(2000)), 'v': [i * 0.5 for i in range(2000)]})",
@@ -259,14 +252,12 @@ _PANDAS_LEAVES: tuple[_Piece, ...] = (
         [["s"], [1.0], [None], [3.0]],
         _IMP_PD,
         kind="series",
-        nestable=False,
     ),
     _Piece(
         "pd.Series([1, None, 3])",
         [1.0, None, 3.0],
         _IMP_PD,
         kind="series",
-        nestable=False,
     ),
 )
 
@@ -299,9 +290,9 @@ _ALL_LEAVES: tuple[_Piece, ...] = (
 )
 _NESTABLE_LEAVES: tuple[_Piece, ...] = tuple(p for p in _ALL_LEAVES if p.nestable)
 # Keep object-array children free of matplotlib/PIL so image extraction order matches plain nested lists/dicts,
-# and free of ndarrays/masked arrays because np.array([arr], dtype='O') flattens the axis and strips masks.
+# and free of ndarrays, masked arrays, DataFrames, and Series because np.array([x], dtype='O') flattens axes and strips masks/headers.
 _OBJ_ARRAY_LEAVES: tuple[_Piece, ...] = tuple(
-    p for p in _NESTABLE_LEAVES if not p.images and p.kind not in ("np_array", "np_masked")
+    p for p in _NESTABLE_LEAVES if not p.images and p.kind not in ("np_array", "np_masked", "df", "series")
 )
 
 
@@ -343,18 +334,15 @@ def _check_images(out: dict[str, Any], want_formats: tuple[str, ...], *, label: 
         raw_b64 = img.get("data_b64")
         assert isinstance(raw_b64, str) and raw_b64, f"{label}: image[{idx}] empty data_b64"
         blob = base64.b64decode(raw_b64.encode("ascii"), validate=True)
-        if fmt == "png":
-            assert blob.startswith(_PNG_SIGNATURE), f"{label}: image[{idx}] invalid PNG header"
+        assert blob.startswith(_PNG_SIGNATURE), f"{label}: image[{idx}] invalid PNG header"
 
 
 def _render_piece(piece: _Piece) -> str:
-    imports = list(dict.fromkeys(piece.imports))
-    helpers = list(dict.fromkeys(piece.helpers))
     parts: list[str] = []
-    if imports:
-        parts.append("\n".join(imports))
-    if helpers:
-        parts.append("\n".join(helpers))
+    if piece.imports:
+        parts.append("\n".join(piece.imports))
+    if piece.helpers:
+        parts.append("\n".join(piece.helpers))
     parts.append(f"result = {piece.expr}")
     return "\n".join(parts)
 
@@ -366,19 +354,17 @@ def _merge_meta(children: list[_Piece], extra_imports: tuple[str, ...] = ()) -> 
     return imports, helpers, images
 
 
-def _build_piece(rng: random.Random, depth: int, *, allow_images: bool = True, for_obj_array: bool = False) -> _Piece:
+def _build_piece(rng: random.Random, depth: int, *, for_obj_array: bool = False) -> _Piece:
     if depth >= _MAX_DEPTH or (depth > 0 and rng.random() < 0.55):
-        pool = _OBJ_ARRAY_LEAVES if for_obj_array else (_NESTABLE_LEAVES if depth > 0 else _ALL_LEAVES)
-        if not allow_images:
-            pool = tuple(p for p in pool if not p.images)
+        pool = _OBJ_ARRAY_LEAVES if for_obj_array else _NESTABLE_LEAVES
         return rng.choice(pool)
 
-    # At depth 0 allow any container; never nest pictures inside object arrays.
+    # At depth 0 allow any container; never nest object arrays inside object arrays.
     kinds = ("list", "tuple", "dict") if for_obj_array else ("list", "tuple", "dict", "obj_array")
     container = rng.choice(kinds)
     if container == "obj_array":
         size = rng.randint(1, 3)
-        children = [_build_piece(rng, depth + 1, allow_images=False, for_obj_array=True) for _idx in range(size)]
+        children = [_build_piece(rng, depth + 1, for_obj_array=True) for _idx in range(size)]
         imports, helpers, images = _merge_meta(children, extra_imports=_IMP_NP)
         elems = ", ".join(c.expr for c in children)
         return _Piece(f"np.array([{elems}], dtype='O')", [c.expected for c in children], imports, images, helpers, kind="obj_array")
@@ -386,12 +372,12 @@ def _build_piece(rng: random.Random, depth: int, *, allow_images: bool = True, f
     size = rng.randint(0, 3)
     if container == "dict":
         keys = rng.sample(_DICT_KEYS, size)
-        children = [_build_piece(rng, depth + 1, allow_images=allow_images, for_obj_array=for_obj_array) for _idx in range(size)]
+        children = [_build_piece(rng, depth + 1, for_obj_array=for_obj_array) for _idx in range(size)]
         imports, helpers, images = _merge_meta(children)
         pairs = ", ".join(f"{k!r}: {c.expr}" for k, c in zip(keys, children))
         return _Piece("{" + pairs + "}", {k: c.expected for k, c in zip(keys, children)}, imports, images, helpers, kind="dict")
 
-    children = [_build_piece(rng, depth + 1, allow_images=allow_images, for_obj_array=for_obj_array) for _idx in range(size)]
+    children = [_build_piece(rng, depth + 1, for_obj_array=for_obj_array) for _idx in range(size)]
     imports, helpers, images = _merge_meta(children)
     elems = ", ".join(c.expr for c in children)
     if container == "tuple":
@@ -434,6 +420,12 @@ def _run_random_batch(run: OrderRun) -> None:
         _run_and_verify_piece(piece, label=label)
 
 
+def test_all_leaves() -> None:
+    """Every leaf entry in _ALL_LEAVES produces strict JSON, matches its expected value, and repeats identically."""
+    for idx, piece in enumerate(_ALL_LEAVES):
+        _run_and_verify_piece(piece, label=f"leaf={idx} kind={piece.kind}")
+
+
 def test_random_results() -> None:
     """Random plain, NumPy, pandas, date/exact, picture, and nested results match strict JSON and repeat identically."""
     run_orders(_run_random_batch, _DEFAULT_ORDERS)
@@ -456,14 +448,14 @@ def test_pictures_alone_and_nested() -> None:
 def test_planted_finite_or_none_returns_input() -> None:
     """Planting _finite_or_none to return its input is caught by the random result suite."""
     with planted(json_egress, "_finite_or_none", "        return None", "        return x"):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match=r"Failed check: AssertionError: seed=\d+ cell=\d+ kind=nonfinite:"):
             run_orders(_run_random_batch, 5, respect_env=False)
 
 
 def test_planted_dataframe_to_labeled_grid_drops_header() -> None:
     """Planting dataframe_to_labeled_grid to omit the header row is caught by the random result suite."""
     with planted(json_egress, "dataframe_to_labeled_grid", "out = [header] + body", "out = body"):
-        with pytest.raises(OrderFailure):
+        with pytest.raises(OrderFailure, match=r"Failed check: AssertionError: seed=\d+ cell=\d+ kind=df:"):
             run_orders(_run_random_batch, 5, respect_env=False)
 
 
@@ -488,30 +480,36 @@ _DATA_SCALAR_CELLS: tuple[Any, ...] = (
 )
 
 
-def _random_grid_data(rng: random.Random) -> Any:
+def _random_grid_data(rng: random.Random) -> tuple[Any, Any]:
+    """Return ``(data, expected)`` for one random grid shape matching CalcRange echoing."""
     shape = rng.choice(["null", "scalar", "one_row", "small_2d", "rows_300", "empty", "multi"])
     if shape == "null":
-        return None
+        return None, None
     if shape == "scalar":
-        return rng.choice(_DATA_SCALAR_CELLS)
+        value = rng.choice(_DATA_SCALAR_CELLS)
+        return value, (None if value is None else [[value]])
     if shape == "one_row":
-        return [[rng.choice(_DATA_SCALAR_CELLS) for _idx in range(rng.randint(1, 5))]]
+        grid = [[rng.choice(_DATA_SCALAR_CELLS) for _idx in range(rng.randint(1, 5))]]
+        return grid, grid
     if shape == "small_2d":
         cols = rng.randint(1, 4)
         rows = rng.randint(2, 5)
-        return [[rng.choice(_DATA_SCALAR_CELLS) for _c in range(cols)] for _r in range(rows)]
+        grid = [[rng.choice(_DATA_SCALAR_CELLS) for _c in range(cols)] for _r in range(rows)]
+        return grid, grid
     if shape == "rows_300":
-        return [[r, rng.choice(_DATA_SCALAR_CELLS)] for r in range(300)]
+        grid = [[r, rng.choice(_DATA_SCALAR_CELLS)] for r in range(300)]
+        return grid, grid
     if shape == "empty":
-        return []
+        return [], []
     # Several ranges: Collabora encodes multi-range arguments as a JSON array of scalars/nested grids.
     first = rng.choice([rng.choice(_DATA_SCALAR_CELLS), [[rng.choice(_DATA_SCALAR_CELLS), rng.choice(_DATA_SCALAR_CELLS)]]])
     second = [[rng.choice(_DATA_SCALAR_CELLS) for _c in range(rng.randint(1, 3))] for _r in range(rng.randint(1, 2))]
-    return [first, second]
+    first_expected = first if isinstance(first, list) else [[first]]
+    return [first, second], [first_expected, second]
 
 
 def _escape_some_ascii_as_u(text: str) -> str:
-    """Replace safe ASCII characters inside JSON string values with \\uXXXX escapes."""
+    """Replace safe ASCII characters inside JSON strings (keys and values) with \\uXXXX escapes."""
     out: list[str] = []
     in_str = False
     idx = 0
@@ -548,7 +546,7 @@ def _encode_json_variant(obj: Any, *, spaced: bool, u_escape: bool) -> bytes:
     return text.encode("utf-8")
 
 
-def _post_json(url: str, obj: Any, *, spaced: bool, u_escape: bool, timeout: float = 30.0) -> RequestResponse:
+def _post_json(url: str, obj: Any, *, spaced: bool = False, u_escape: bool = False, timeout: float = 30.0) -> RequestResponse:
     raw = _encode_json_variant(obj, spaced=spaced, u_escape=u_escape)
     return execute_request_detail(url, raw, timeout=timeout, content_type="application/json")
 
@@ -602,8 +600,6 @@ def _sync_and_poll(
         poll_resp = _post_json(
             f"{base_url}/v1/session/results?session_id={session_id}",
             {"id": f"poll-{session_id}", "after": after},
-            spaced=False,
-            u_escape=False,
             timeout=35.0,
         )
         assert poll_resp.status_code == 200 and poll_resp.data is not None, f"results failed: {poll_resp}"
@@ -631,16 +627,17 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
     rng = random.Random(2026)
     with ManagedBenchmarkServer(workers=1) as base_url:
         # Warm the single worker before the parity loop.
-        warm = _post_json(f"{base_url}/v1/execute", {"id": "warm", "code": "result = 1"}, spaced=False, u_escape=False)
+        warm = _post_json(f"{base_url}/v1/execute", {"id": "warm", "code": "result = 1"})
         assert warm.status_code == 200 and warm.data is not None and warm.data["result"] == 1
 
         # 60 random cells across all four ways in.
         for idx in range(60):
-            data_obj = _random_grid_data(rng)
+            data_obj, expected_data = _random_grid_data(rng)
             spaced = bool(idx & 1)
             u_escape = bool(idx & 2)
-            init_script: str | None = "BONUS = 7\n" if idx % 10 == 0 else None
+            init_script: str | None = "BONUS = 7\n" if idx % 7 == 0 else None
             code = _ECHO_DATA_AND_BONUS_CODE if init_script is not None else _ECHO_DATA_CODE
+            expected_result: Any = {"data": expected_data, "bonus": 7} if init_script is not None else expected_data
 
             json_body: dict[str, Any] = {"id": f"j-{idx}", "code": code, "data": data_obj}
             if init_script is not None:
@@ -676,35 +673,33 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
                 "session": _comparable_outcome(r_sess.data),
                 "sync": _comparable_outcome(sync_entry),
             }
-            want = outcomes["json"]
-            assert want[0] == "ok", f"cell {idx} unexpected error: {want}"
+            want = ("ok", expected_result, None)
             for way, got in outcomes.items():
-                assert _values_equal(got[1], want[1]) and got[0] == want[0] and got[2] == want[2], (
+                assert got[0] == want[0] and _values_equal(got[1], want[1]) and got[2] == want[2], (
                     f"cell {idx} mismatch on {way}: got={got!r} want={want!r} data={data_obj!r}"
                 )
 
         # Init scripts that raise, divide by zero, fail to parse, or never end.
         bad_inits = [
-            ("raise", "raise RuntimeError('init boom')", 5000),
-            ("divzero", "x = 1 / 0", 5000),
-            ("syntax", "def (", 5000),
-            ("loop", "while True:\n    pass\n", 1000),
+            ("raise", "raise RuntimeError('init boom')", 5000, "RuntimeError: init boom"),
+            ("divzero", "x = 1 / 0", 5000, "ZeroDivisionError"),
+            ("syntax", "def (", 5000, "SyntaxError"),
+            ("loop", "while True:\n    pass\n", 1000, "exceeded the maximum execution time"),
         ]
-        for label, bad_init, timeout_ms in bad_inits:
+        for label, bad_init, timeout_ms, err_fragment in bad_inits:
             resp = _post_json(
                 f"{base_url}/v1/execute",
                 {"id": f"init-{label}", "code": "result = 1", "init_script": bad_init, "timeout_ms": timeout_ms},
-                spaced=False,
-                u_escape=False,
                 timeout=20.0,
             )
             assert resp.status_code == 200 and resp.data is not None, f"init {label} HTTP failure: {resp}"
             assert resp.data.get("status") == "error", f"init {label} expected cell error: {resp.data}"
+            assert err_fragment in str(resp.data.get("error", "")), (
+                f"init {label} expected {err_fragment!r} in error: {resp.data!r}"
+            )
             after = _post_json(
                 f"{base_url}/v1/execute",
                 {"id": f"after-{label}", "code": "result = 42"},
-                spaced=False,
-                u_escape=False,
                 timeout=20.0,
             )
             assert after.status_code == 200 and after.data is not None and after.data.get("result") == 42, (
@@ -715,8 +710,6 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
         cs_json = _post_json(
             f"{base_url}/v1/execute",
             {"id": "cs-ok-j", "code": "result = calc.year(0)", "calc_settings": {"null_date": [1904, 1, 1]}},
-            spaced=False,
-            u_escape=False,
         )
         assert cs_json.status_code == 200 and cs_json.data is not None and cs_json.data.get("result") == 1904
         cs_mp = _post_multipart(
@@ -731,8 +724,6 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
             r_j = _post_json(
                 f"{base_url}/v1/execute",
                 {"id": f"cs-bad-j-{bad_idx}", "code": "result = 1", "calc_settings": bad_cs},
-                spaced=False,
-                u_escape=False,
             )
             assert r_j.status_code == 400 and r_j.data is not None and r_j.data.get("code") == ec.INVALID_REQUEST, r_j
             r_m = _post_multipart(
@@ -751,16 +742,12 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
         seed_resp = _post_json(
             f"{base_url}/v1/execute?session_id={big_sid}",
             {"id": "big-seed", "code": "kept_name = 12345\nresult = kept_name"},
-            spaced=False,
-            u_escape=False,
         )
         assert seed_resp.status_code == 200 and seed_resp.data is not None and seed_resp.data.get("result") == 12345
 
         ok_resp = _post_json(
             f"{base_url}/v1/execute?session_id={big_sid}",
             {"id": "big-ok", "code": f"result = 'a' * {big_ok_len}"},
-            spaced=False,
-            u_escape=False,
             timeout=60.0,
         )
         assert ok_resp.status_code == 200 and ok_resp.data is not None and ok_resp.data.get("status") == "ok", ok_resp
@@ -769,8 +756,6 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
         too_big = _post_json(
             f"{base_url}/v1/execute?session_id={big_sid}",
             {"id": "big-fail", "code": f"result = 'b' * {big_fail_len}"},
-            spaced=False,
-            u_escape=False,
             timeout=60.0,
         )
         assert too_big.status_code == 413 and too_big.data is not None and too_big.data.get("code") == ec.RESULT_TOO_LARGE, too_big
@@ -778,7 +763,5 @@ def test_real_server_four_ways_in_parity_and_limits() -> None:
         kept_resp = _post_json(
             f"{base_url}/v1/execute?session_id={big_sid}",
             {"id": "big-kept", "code": "result = kept_name"},
-            spaced=False,
-            u_escape=False,
         )
         assert kept_resp.status_code == 200 and kept_resp.data is not None and kept_resp.data.get("result") == 12345, kept_resp
