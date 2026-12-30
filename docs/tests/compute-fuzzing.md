@@ -130,7 +130,7 @@ What a storm still does:
 ## What isn't covered
 
 - **The process itself, on the scheduler.** Starting, reading from and killing a Python process are pretend there. Only the real mix has them, in whatever order they happen.
-- **OCR workers.** They use the same pool, but no run in the repository gives them work. A throwaway run did once ([OCR fuzzing](ocr-fuzzing.md)).
+- **OCR workers.** They have a pool of their own, built on the same base class as the one for cells. The pool orders drive the one for cells. What was tried with pictures is in [OCR fuzzing](ocr-fuzzing.md).
 - **Cells that read a cell below them.** The clients only read upward.
 - **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.

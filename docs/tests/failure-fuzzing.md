@@ -4,7 +4,7 @@ What happens when something WriterAgent depends on dies, hangs, or answers nonse
 
 The dependencies themselves are not under test. Each one is replaced by a small pretend version that misbehaves on demand. All the WriterAgent code around it is real.
 
-Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, the seeds and `planted(...)`, which are used here too. [The mock sidebar tests](mock-llm-sidebar.md) try single failures in a real LibreOffice.
+Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, the seeds and `planted(...)`, which are used here too. [OCR fuzzing](ocr-fuzzing.md) kills and stalls the OCR process. [The mock sidebar tests](mock-llm-sidebar.md) try single failures in a real LibreOffice.
 
 ## What is broken, and what stays real
 
@@ -162,4 +162,4 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - `[eng S few]` Look at where the keyboard focus goes when a new document opens beside a sidebar chat. After two chats it was sometimes in the chat's text, so typing went nowhere.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
-- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. OCR was tried this way once.
+- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. OCR was tried this way.
