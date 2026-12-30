@@ -178,6 +178,33 @@ def test_writer_snaps_matching_shape_even_when_shape_counts_differ() -> None:
     assert out_final["parts"]["shapes"] == sorted([matched, extra], key=repr)
 
 
+def test_writer_snaps_small_move_in_open_and_saved_copies() -> None:
+    before = {"size": (4001, 1000), "position": (7999, 6001)}
+    moved = {"size": (4001, 1000), "position": (7999, 5999)}
+    open_init = {"body": [], "parts": {"shapes": [before]}}
+    open_final = {"body": [], "parts": {"shapes": [moved]}}
+    saved_init = {"body": [], "parts": {"shapes": [before]}}
+    saved_final = {"body": [], "parts": {"shapes": [moved]}}
+
+    [out_s0, out_s1], out_init, out_final = match_saved_shapes([open_init, open_final], saved_init, saved_final, ".odt")
+    assert out_s0["parts"]["shapes"] == out_s1["parts"]["shapes"]
+    assert out_init["parts"]["shapes"] == out_final["parts"]["shapes"]
+
+
+def test_writer_keeps_large_open_move_when_saved_copy_only_has_rounding() -> None:
+    before = {"size": (4001, 1000), "position": (7999, 6001)}
+    open_moved = {"size": (4001, 1000), "position": (5001, 6001)}
+    saved_noise = {"size": (4001, 1000), "position": (7998, 6003)}
+    open_init = {"body": [], "parts": {"shapes": [before]}}
+    open_final = {"body": [], "parts": {"shapes": [open_moved]}}
+    saved_init = {"body": [], "parts": {"shapes": [before]}}
+    saved_final = {"body": [], "parts": {"shapes": [saved_noise]}}
+
+    [out_s0, out_s1], out_init, out_final = match_saved_shapes([open_init, open_final], saved_init, saved_final, ".odt")
+    assert out_s0["parts"]["shapes"] != out_s1["parts"]["shapes"]
+    assert out_init["parts"]["shapes"] == out_final["parts"]["shapes"]
+
+
 def test_other_format_returns_snapshots_unchanged() -> None:
     snap = {"parts": {"shapes": [{"size": (10, 10)}]}}
     states, out_init, out_final = match_saved_shapes([snap], snap, snap, ".ods")

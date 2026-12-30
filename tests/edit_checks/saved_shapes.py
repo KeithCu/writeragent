@@ -129,15 +129,23 @@ def _shape_state(snap: Snap) -> tuple[int, list[list[tuple[Any, ...]]], list[Any
     return len(snap["parts"]["shapes"]), runs, [block.get("anchored") for block in body]
 
 
-def _writer_snaps(states: list[Snap], initial: Snap, final: Snap, fmt: str) -> tuple[list[Snap], Snap, Snap]:
-    before, after = initial["parts"]["shapes"], final["parts"]["shapes"]
-    rest, shapes = list(before), []
+def _snap_shapes(snap: Snap, reference: Snap) -> Snap:
+    """*snap* with each shape that differs from one in *reference* by rounding only replaced by that one."""
+    rest, shapes = list(reference["parts"]["shapes"]), []
+    after = snap["parts"]["shapes"]
     for new in after:
         same = next((old for old in rest if _snap_geometry(new, old) == old), None)
         if same is not None:
             rest.remove(same)
         shapes.append(new if same is None else same)
-    final = {**final, "parts": {**final["parts"], "shapes": type(after)(sorted(shapes, key=repr))}}
+    return {**snap, "parts": {**snap["parts"], "shapes": type(after)(sorted(shapes, key=repr))}}
+
+
+def _writer_snaps(states: list[Snap], initial: Snap, final: Snap, fmt: str) -> tuple[list[Snap], Snap, Snap]:
+    # An edit can move a shape by no more than rounding does. Snapping the open and the saved
+    # copies alike keeps such a move from looking like one the saved file lost.
+    states = [*states[:-1], _snap_shapes(states[-1], states[0])]
+    final = _snap_shapes(final, initial)
     # When the edit leaves shapes untouched, both saved copies went through the same .docx
     # anchor conversion, so keeping the runs still catches a moved or re-anchored shape.
     if fmt == ".docx" and _shape_state(states[0]) != _shape_state(states[-1]):
