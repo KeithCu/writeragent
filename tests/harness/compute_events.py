@@ -71,6 +71,8 @@ class EventEnv:
     main_faults: deque[tuple[int, str]] = field(default_factory=deque)
     targeted_faults: dict[str, str] = field(default_factory=dict)
     main_timeout_fired: bool = False
+    # True while idle_worker_evict holds client.lock longer than cell_wait_sec so the client cannot answer a waiting pass.
+    client_paused: bool = False
     _next_ext: int = 1
 
     def next_ext_id(self, prefix: str) -> tuple[int, str]:
@@ -152,6 +154,22 @@ def _ev_delete_cell(env: EventEnv) -> None:
 
 def _ev_move(env: EventEnv) -> None:
     env.client.move_down()
+
+
+def _ev_delete_line(env: EventEnv) -> None:
+    env.client.delete_line()
+
+
+def _ev_swap(env: EventEnv) -> None:
+    env.client.swap()
+
+
+def _ev_batch(env: EventEnv) -> None:
+    env.client.batch()
+
+
+def _ev_late_code(env: EventEnv) -> None:
+    env.client.late_code()
 
 
 def _ev_run(env: EventEnv) -> None:
@@ -241,8 +259,12 @@ def _trigger_main_timeout(env: EventEnv, fault_code: str, label: str) -> None:
     # calling run_all() unconditionally would cancel the in-flight pass and only ever fault cell 0.
     # The wait is a real poll, not a sleep: in a chain this thread is the only poller, and a pass
     # waiting for a dependent's resend (GeometricSessionManager._wait_cell_unlocked) only moves on
-    # when a poll applies its results and resends the dependents.
-    while armed() and env.is_pass_running():
+    # when a poll applies its results and resends the dependents. Send any code held in _late before
+    # each check so a pass waiting on a late cell finishes instead of stalling until the quiet limit.
+    while armed():
+        env.client.send_late()
+        if not env.is_pass_running():
+            break
         env.client.poll_once()
     if armed():
         env.client.run_all()
@@ -274,14 +296,18 @@ def _ev_idle_worker_evict(env: EventEnv) -> None:
     with env.client.lock:
         if env.client.shutdown_started:
             return
-        env.run.record(f"t={env.sched.now:.3f} idle_worker_evict(steps={steps}, step={step_sec:.2f}s)")
-        for _idx in range(steps):
-            env.sched.sleep(step_sec)
-            if env.client.shutdown_started:
-                return
-            if env.probe_results_locked(req_id=env.next_ext_id("keepalive")[1]) is None:
-                return
-        env.client.last_edit_time = env.sched.now
+        env.client_paused = True
+        try:
+            env.run.record(f"t={env.sched.now:.3f} idle_worker_evict(steps={steps}, step={step_sec:.2f}s)")
+            for _idx in range(steps):
+                env.sched.sleep(step_sec)
+                if env.client.shutdown_started:
+                    return
+                if env.probe_results_locked(req_id=env.next_ext_id("keepalive")[1]) is None:
+                    return
+            env.client.last_edit_time = env.sched.now
+        finally:
+            env.client_paused = False
 
 
 def _ev_shutdown(env: EventEnv) -> None:
@@ -291,21 +317,38 @@ def _ev_shutdown(env: EventEnv) -> None:
     env.pool.shutdown()
 
 
-# Weights: the 7 common events (edit_code, edit_data, poll, add_cell, delete_cell, move, run)
-# sum to 126 and the 14 rare chain events sum to 14, giving 126/140 = 9/10 common events.
+# Weights: the 11 common events (edit_code, edit_data, poll, add_cell, delete_cell, move, run,
+# delete_line, swap, batch, late_code) sum to 126 and the 14 rare chain events sum to 14, giving
+# 126/140 = 9/10 common events.
 # shutdown has weight 0 in random chains because it terminates the service permanently.
 COMMON_EVENT_NAMES: frozenset[str] = frozenset(
-    {"edit_code", "edit_data", "poll", "add_cell", "delete_cell", "move", "run"}
+    {
+        "edit_code",
+        "edit_data",
+        "poll",
+        "add_cell",
+        "delete_cell",
+        "move",
+        "run",
+        "delete_line",
+        "swap",
+        "batch",
+        "late_code",
+    }
 )
 
 EVENTS: tuple[EventSpec, ...] = (
     # Cells
     EventSpec("edit_code", _ev_edit_code, weight=30, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
     EventSpec("edit_data", _ev_edit_data, weight=24, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
-    EventSpec("add_cell", _ev_add_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
-    EventSpec("delete_cell", _ev_delete_cell, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(DeleteCell,), covers_manager_methods=("sync",)),
-    EventSpec("move", _ev_move, weight=12, covers_sync_fields=("ops",), covers_cell_ops=(MoveCell,), covers_manager_methods=("sync",)),
-    EventSpec("run", _ev_run, weight=12, covers_sync_fields=("run",), covers_manager_methods=("sync",)),
+    EventSpec("add_cell", _ev_add_cell, weight=9, covers_sync_fields=("ops",), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("delete_cell", _ev_delete_cell, weight=9, covers_sync_fields=("ops",), covers_cell_ops=(DeleteCell,), covers_manager_methods=("sync",)),
+    EventSpec("move", _ev_move, weight=9, covers_sync_fields=("ops",), covers_cell_ops=(MoveCell,), covers_manager_methods=("sync",)),
+    EventSpec("delete_line", _ev_delete_line, weight=3, covers_sync_fields=("ops",), covers_cell_ops=(DeleteCell, MoveCell), covers_manager_methods=("sync",)),
+    EventSpec("swap", _ev_swap, weight=3, covers_sync_fields=("ops",), covers_cell_ops=(MoveCell,), covers_manager_methods=("sync",)),
+    EventSpec("batch", _ev_batch, weight=3, covers_sync_fields=("ops", "run", "reset"), covers_cell_ops=(DeleteCell, MoveCell, SetCell), covers_manager_methods=("sync",)),
+    EventSpec("late_code", _ev_late_code, weight=3, covers_sync_fields=("partial", "cells", "ops"), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
+    EventSpec("run", _ev_run, weight=9, covers_sync_fields=("run",), covers_manager_methods=("sync",)),
     EventSpec("reset", _ev_reset, weight=1, covers_sync_fields=("reset",), covers_manager_methods=("sync",)),
     EventSpec("init_script", _ev_init_script, weight=1, covers_sync_fields=("init_script",), covers_manager_methods=("sync",)),
     EventSpec("full_resend", _ev_full_resend, weight=1, covers_sync_fields=("partial", "cells", "ops"), covers_cell_ops=(SetCell,), covers_manager_methods=("sync",)),
