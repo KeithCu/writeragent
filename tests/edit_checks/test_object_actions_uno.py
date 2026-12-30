@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A few object edits per app through the live tools; ``run.py --app <app>-objects`` runs them all.
+"""A few object edits per app through the live tools; ``test_object_actions_full_uno.py`` runs them all.
 
 Rebuilding the document and reading every object takes seconds per edit, so this module runs a
 small sample without the save check.
@@ -21,7 +21,7 @@ def _run(ctx: Any, app: str, *chains: tuple[str, ...]) -> None:
     """Run each chain of edits on a fresh document, against the known failures of the checks run here."""
     target = OBJECT_TARGETS[app]
     by_name = {action.name: action for action in target.actions}
-    known = {key: why for key, why in target.known_failures.items() if key[1] != "save"}
+    known = {key: why for key, why in target.known_failures.items() if not key[1].startswith("save")}
     problems: list[str] = []
     with target.open_doc(ctx) as (doc, reset):
         for index, names in enumerate(chains):

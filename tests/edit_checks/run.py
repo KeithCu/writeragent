@@ -69,6 +69,7 @@ from tests.edit_checks.core import (  # noqa: E402
     apply_setup,
     check_edits,
     classify_known_failures,
+    split_by_format,
 )
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
@@ -498,7 +499,16 @@ def _is_known_failure(
     fail: Mapping[str, Any],
     known: Mapping[tuple[str, CheckName], str],
 ) -> bool:
-    check = str(fail["check"])
+    checks = split_by_format(str(fail["check"]), str(fail["details"]))
+    return all(_is_known_check(record, fail, check, known) for check in checks)
+
+
+def _is_known_check(
+    record: SequenceRecord,
+    fail: Mapping[str, Any],
+    check: str,
+    known: Mapping[tuple[str, CheckName], str],
+) -> bool:
     if check not in _CHECK_NAMES:
         return False
     check_name = cast("CheckName", check)
@@ -3685,7 +3695,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
     if args.each and not args.known:
-        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        # An edit whose LibreOffice hung or exited was not checked, so its known failures did not pass.
+        ran_names = [
+            rec.names[0]
+            for rec in records
+            if rec.names and not rec.not_run and not rec.skipped and not any(f["check"] in ("timeout", "worker") for f in rec.failures)
+        ]
         observed = [
             Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
             for rec in records
@@ -3694,7 +3709,9 @@ def main(argv: list[str] | None = None) -> int:
         lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
         known_table = known_table_for_each(app_name, target.known_for_version(lo_ver), observed)
         classify_problems = classify_known_failures(ran_names, observed, known_table)
-        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
+        known = sum(
+            (fail.action, check) in known_table for fail in observed for check in split_by_format(fail.check, fail.details)
+        )
         if classify_problems:
             print("Known-failure classification:")
             for item in classify_problems:

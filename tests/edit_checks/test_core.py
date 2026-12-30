@@ -433,6 +433,18 @@ def test_classify_known_failures() -> None:
     assert len(unexpected) == 1 and "set a cell [save]" in unexpected[0]
 
 
+def test_known_save_failures_are_classified_per_format() -> None:
+    known: dict[tuple[str, Any], str] = {("add a shape", "save.docx"): "lost in .docx"}
+    docx = "[.docx] shapes: count 2 -> 1"
+    assert classify_known_failures(["add a shape"], [Failure("save", "add a shape", docx)], known) == []
+
+    both = classify_known_failures(["add a shape"], [Failure("save", "add a shape", docx + "\n[.odt] shapes: count 2 -> 1")], known)
+    assert both == ["add a shape [save.odt]: [.odt] shapes: count 2 -> 1"]
+
+    odt_only = classify_known_failures(["add a shape"], [Failure("save", "add a shape", "[.odt] body: a\nb")], known)
+    assert len(odt_only) == 2 and "[save.odt]: [.odt] body: a\nb" in odt_only[0] and "[save.docx]: XPASS" in odt_only[1]
+
+
 def test_check_edits_noop_equal_snapshots_expects_no_undo_step() -> None:
     """Writing equal values twice leaves snapshots equal and expects no undo step on the second call."""
     doc = _FakeDoc(["a", "b"])

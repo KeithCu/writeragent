@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import random
+import re
 import traceback
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -20,7 +21,22 @@ from plugin.tests.testing_utils import TestingFactory
 SnapT = TypeVar("SnapT")
 AllowT = TypeVar("AllowT")
 
-CheckName = Literal["landed", "neighbours", "save", "undo", "refused"]
+# A Failure says "save" for every format at once; a known failure names the format that fails.
+CheckName = Literal[
+    "landed",
+    "neighbours",
+    "save",
+    "save.odt",
+    "save.docx",
+    "save.ods",
+    "save.xlsx",
+    "save.odp",
+    "save.pptx",
+    "save.odg",
+    "undo",
+    "refused",
+]
+_SAVED_FORMAT_RE = re.compile(r"^\[(\.\w+)\] ")
 
 # Shared text samples (short, normal, multi-line, non-ASCII, and long) drawn from the seed by edit actions.
 SAMPLE_TEXTS: tuple[str, ...] = (
@@ -537,6 +553,23 @@ def check_edits(
     return failures
 
 
+def split_by_format(check: str, details: str) -> dict[str, str]:
+    """Return ``{check name for a known failure: its lines}``: one entry per format for a ``save`` failure.
+
+    :func:`check_edits` starts each ``save`` difference with its format, as in ``[.docx] body[0].text: ...``.
+    """
+    if check != "save":
+        return {check: details}
+    by_check: dict[str, list[str]] = {}
+    name = check
+    for line in details.splitlines():
+        found = _SAVED_FORMAT_RE.match(line)
+        if found is not None:
+            name = f"{check}{found.group(1)}"
+        by_check.setdefault(name, []).append(line)
+    return {key: "\n".join(lines) for key, lines in by_check.items()} or {check: details}
+
+
 def classify_known_failures(
     ran_actions: Sequence[str],
     failures: Sequence[Failure],
@@ -544,12 +577,12 @@ def classify_known_failures(
 ) -> list[str]:
     """Compare observed *failures* for *ran_actions* against *known*, flagging unexpected passes and failures."""
     problems: list[str] = []
-    seen_keys: set[tuple[str, CheckName]] = set()
+    seen_keys: set[tuple[str, str]] = set()
     for failure in failures:
-        key = (failure.action, failure.check)
-        seen_keys.add(key)
-        if key not in known:
-            problems.append(f"{failure.action} [{failure.check}]: {failure.details}")
+        for check, details in split_by_format(failure.check, failure.details).items():
+            seen_keys.add((failure.action, check))
+            if (failure.action, check) not in known:
+                problems.append(f"{failure.action} [{check}]: {details}")
 
     ran_set = set(ran_actions)
     for key, why in known.items():

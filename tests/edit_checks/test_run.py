@@ -2119,6 +2119,44 @@ def test_known_chain_save_failure_and_missing_undo_step_are_left_out() -> None:
     assert [(f["action"], f["check"]) for f in filtered.failures] == [("replace a word", "undo")]
 
 
+def test_known_save_failure_of_one_format_does_not_hide_the_other() -> None:
+    known: dict[tuple[str, Any], str] = {("import styles", "save.docx"): "lost in .docx"}
+
+    def left(details: str) -> int:
+        record = SequenceRecord(
+            names=["import styles"], failures=[{"check": "save", "action": "import styles", "details": details}], seconds=0.1, skipped=[]
+        )
+        [filtered], _omitted = filter_known_failures([record], known)
+        return len(filtered.failures)
+
+    assert left("[.docx] body: a") == 0
+    assert left("[.docx] body: a\n[.odt] body: a") == 1
+
+
+def test_every_known_save_failure_names_its_format() -> None:
+    bare = [(name, key) for name, target in TARGETS.items() for key in target.known_failures if key[1] == "save"]
+    assert bare == []
+
+
+@pytest.mark.parametrize("crash_check", ["timeout", "worker"])
+def test_each_does_not_report_xpass_after_timeout_or_worker_failure(
+    crash_check: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record = SequenceRecord(
+        names=["pivot_refresh"],
+        failures=[{"check": crash_check, "action": "pivot_refresh", "details": "stopped"}],
+        seconds=0.1,
+        skipped=[],
+        app="calc",
+    )
+    with patch("tests.edit_checks.run.run_sequences", return_value=([record], 0)):
+        rc = main(["--app", "calc", "--each"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "XPASS" not in out
+    assert f"pivot_refresh [{crash_check}]: stopped" in out
+
+
 def test_run_files_in_session_reopens_a_copy_that_was_not_undone(tmp_path: Path) -> None:
     """A Word file with a chart is not undone, so the next chain must not run on the edited copy."""
     path = tmp_path / "chart.docx"
