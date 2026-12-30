@@ -500,7 +500,10 @@ class DuplicateSlide(_SlideMutationTool):
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
         result: dict[str, Any] = {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
         if editing:
-            append_warnings(result, [str(_(_SLIDE_TYPING_WARNING)), str(_(_SLIDE_DUPLICATE_TYPING_WARNING))])
+            warnings = [str(_(_SLIDE_TYPING_WARNING))]
+            if active_idx == page_idx:
+                warnings.append(str(_(_SLIDE_DUPLICATE_TYPING_WARNING)))
+            append_warnings(result, warnings)
         return result
 
 

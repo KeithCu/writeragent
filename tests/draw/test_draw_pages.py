@@ -997,11 +997,14 @@ def test_add_and_duplicate_slide_keep_view_and_refuse_front_insert_while_editing
 
         add_out = AddSlide().execute(ctx, activate=True)
         dup_out = DuplicateSlide().execute(ctx, page=0, activate=True)
+        other_out = DuplicateSlide().execute(ctx, page=1, activate=True)
 
     assert add_out["status"] == "ok"
     assert dup_out["status"] == "ok"
+    assert other_out["status"] == "ok"
     assert len(add_out["warnings"]) == 1
     assert len(dup_out["warnings"]) == 2
     assert dup_out["warnings"][0] == add_out["warnings"][0]
+    assert other_out["warnings"] == add_out["warnings"]
     ctrl.setCurrentPage.assert_not_called()
     dispatch_mock.assert_not_called()
