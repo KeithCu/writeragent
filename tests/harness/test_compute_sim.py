@@ -598,3 +598,22 @@ def test_apply_recorded_sync_preserves_announced_cells_across_move() -> None:
         (True, False, ["MoveCell"], "ok", [[0, 3, 0]]),
         (True, False, ["SetCell"], "ok", []),
     ]
+
+
+@pytest.mark.parametrize("flag", ["run", "reset"])
+def test_batch_without_ops_still_sends_run_or_reset(flag: str) -> None:
+    sent: list[CellsSyncRequest] = []
+
+    class _Transport:
+        def sync(self, req: CellsSyncRequest) -> CellsSyncReply:
+            sent.append(req)
+            return {"status": "ok", "pass_id": len(sent), "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            return None
+
+    # Every pick but the flag's declines, so the batch selects no delete, move or edit.
+    client = SheetClient(lambda n, kind: 0 if kind == f"batch_{flag}" else n - 1, lambda: 0.0, _Transport(), threading.Lock())
+    client.cells[(0, 0, 0)] = ClientCell(code="v0 = 1", deps=())
+    client.batch()
+    assert [(req.ops, req.run, req.reset) for req in sent] == [((), flag == "run", flag == "reset")]

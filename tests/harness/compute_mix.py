@@ -1903,6 +1903,10 @@ def _run_replay_once(
                         client.editor_done = True
                         client.last_edit_time = sched.now
 
+                # In a cut-off record, the pass waits cell_wait_sec for each announced cell whose code never arrives.
+                with client.lock:
+                    client.last_edit_time += settings_obj.cell_wait_sec * sum(not cell.code for cell in client.cells.values())
+
                 if poller_handle is not None:
                     poller_handle.join()
 

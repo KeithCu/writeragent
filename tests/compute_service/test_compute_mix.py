@@ -668,6 +668,20 @@ def test_replay_kill_when_all_workers_dead_stays_clean(tmp_path: Path) -> None:
     assert seed is None, f"Expected clean replay after killing already-dead workers, got seed={seed}: {err}"
 
 
+def test_replay_cut_off_before_late_code_stays_clean(tmp_path: Path) -> None:
+    """Four announced cells whose code never arrives hold the pass for longer than the quiet limit."""
+    lines = _kill_replay_record([], run_time=0.5)
+    cells = [list(cell) for cell in lines[1]["body"]["cells"]]
+    for idx in range(4):
+        cells.append([0, 10 + idx, 0])
+        body = {"partial": True, "cells": list(cells), "ops": [], "init_script": None, "run": False, "reset": False}
+        lines.append({"t": 0.6 + idx * 0.05, "kind": "req", "req_id": f"late{idx}", "workbook": "wb-0", "route": "/v1/session/sync", "timeout_sec": 30.0, "body": body})
+        reply = {"status": "ok", "pass_id": 3 + idx, "started": True, "missing": [cells[-1]]}
+        lines.append({"t": 0.601 + idx * 0.05, "kind": "reply", "req_id": f"late{idx}", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.001, "reply": reply})
+    seed, err = replay_record(_write_record(tmp_path, lines), 0, max_orders=5)
+    assert seed is None, f"Expected clean replay with code missing for four cells, got seed={seed}: {err}"
+
+
 @pytest.mark.parametrize("workbook", ["99", "shared-0"])
 def test_main_replay_unknown_workbook_exits_with_error(tmp_path: Path, workbook: str) -> None:
     path = _write_record(tmp_path, _good_record_lines())

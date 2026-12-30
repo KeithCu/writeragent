@@ -964,7 +964,7 @@ class SheetClient:
                     cell.deps = tuple(dep for dep in cell.deps if dep < pos)
                     touched.add(pos)
         ops += [self._make_set_op(pos) for pos in sorted(touched) if pos not in self._late]
-        if ops:
+        if ops or run or reset:
             self._send_sync_locked(
                 partial=True,
                 cells=None,
