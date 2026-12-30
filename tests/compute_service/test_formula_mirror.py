@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable, Iterator
 import io
 import json
@@ -2876,5 +2877,67 @@ def test_reply_limit_counts_error_text_as_sent(monkeypatch: pytest.MonkeyPatch) 
         assert [r["cell"] for r in first["results"]] == [[0, 0, 0]]
         _code, second, _raw = _post_json(app, "/v1/session/results", {"after": first["results"][0]["seq"]}, session_id=sid)
         assert [(r["cell"], r["error"]) for r in second["results"]] == [([0, 1, 0], error)]
+    finally:
+        mirror.shutdown()
+
+
+_TOO_LARGE_ERROR = "The result is too large to show (1 MB, limit 0 MB). Return fewer rows or a smaller picture."
+
+
+def _too_large_env(kind: str, fill: str = "x") -> dict[str, Any]:
+    """A worker reply over a 500-byte _MAX_ONE_RESULT_BYTES, in its value or in its picture."""
+    if kind == "value":
+        return _ok_env(fill * 600)
+    # 450 raw bytes fit the limit, but their 600 base64 characters do not.
+    data_b64 = base64.b64encode(fill.encode() * 450).decode("ascii")
+    return _ok_env("small", images=[{"format": "png", "data_b64": data_b64}])
+
+
+@pytest.mark.parametrize("kind", ["value", "image"])
+def test_too_large_result_becomes_an_error_and_the_pass_goes_on(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    monkeypatch.setattr(formula_mirror, "_MAX_ONE_RESULT_BYTES", 500)
+    fill = ["x"]
+    pool = _FakePool(lambda **kw: _too_large_env(kind, fill[0]) if kw["code"] == "b" else _ok_env(kw["code"]))
+    # The ring holds the error but not the original result, so counting the original would trim the first result.
+    mirror = _make_mirror(pool, ComputeSettings(workers=1, results_poll_sec=0.2), max_result_bytes=400)
+    app = create_wsgi_app(ComputeSettings(workers=1), mirror=mirror)
+    sid = "too-large"
+    try:
+        _post_json(app, "/v1/session/sync", _three_cell_sync(), session_id=sid)
+        wait_until(lambda: mirror._sessions[sid].current is None)
+        results, last = _collect_until(app, sid, after=0, until_idle=True)
+        assert last["running"] is False
+        assert results == [
+            {"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": "a"},
+            {"seq": 2, "pass_id": 1, "cell": [0, 1, 0], "status": "error", "error": _TOO_LARGE_ERROR},
+            {"seq": 3, "pass_id": 1, "cell": [0, 2, 0], "status": "ok", "result": "c"},
+        ]
+
+        # Another oversized result shows the client the same error, so no dependent cell waits for it.
+        fill[0] = "y"
+        _post_json(app, "/v1/session/sync", {"partial": True, "run": True}, session_id=sid)
+        results, _last = _collect_until(app, sid, after=3, count=3, until_idle=True)
+        assert results[1]["error"] == _TOO_LARGE_ERROR
+        last_pass = mirror._sessions[sid].last_pass
+        assert last_pass is not None and last_pass.changed == {}
+    finally:
+        mirror.shutdown()
+
+
+def test_too_large_cell_edited_to_a_small_value_delivers_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(formula_mirror, "_MAX_ONE_RESULT_BYTES", 500)
+    mirror = _make_mirror(_FakePool(lambda **kw: _too_large_env("value") if kw["code"] == "b" else _ok_env(kw["code"])), ComputeSettings(workers=1, results_poll_sec=0.2))
+    app = create_wsgi_app(ComputeSettings(workers=1), mirror=mirror)
+    sid = "too-large-fixed"
+    try:
+        _post_json(app, "/v1/session/sync", _three_cell_sync(), session_id=sid)
+        results, _last = _collect_until(app, sid, after=0, count=3, until_idle=True)
+        assert results[1]["status"] == "error"
+
+        _code, rep, _raw = _post_json(app, "/v1/session/sync", {"partial": True, "ops": [{"op": "set", "cell": [0, 1, 0], "code": "small"}]}, session_id=sid)
+        assert rep["started"] is True
+        results, _last = _collect_until(app, sid, after=3, count=3, until_idle=True)
+        fixed = _pass_results_by_cell(results, rep["pass_id"])[(0, 1, 0)]
+        assert (fixed["status"], fixed["result"]) == ("ok", "small")
     finally:
         mirror.shutdown()

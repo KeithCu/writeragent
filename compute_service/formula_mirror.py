@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
+import math
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Protocol
@@ -64,6 +65,11 @@ _UNRUN_CODES = ec.UNRUN_RESULT_CODES | frozenset({ec.WORKER_POOL_BUSY, ec.SERVIC
 # same results forever. Half of that cap leaves room for the JSON around each result, which
 # _result_entry_bytes does not count.
 _MAX_REPLY_BYTES = 8 * 1024 * 1024
+
+# Largest result one cell may publish, its base64 images included. coolwsd's limit is 16 MiB,
+# and the reply around the result needs a little room. A larger result is published as an error,
+# or it would go out alone in a reply coolwsd refuses and hold up every result after it.
+_MAX_ONE_RESULT_BYTES = 15 * 1024 * 1024
 
 
 class FormulaPoolLike(Protocol):
@@ -609,8 +615,8 @@ class GeometricSessionManager:
                         raws: list[bytes] = []
                         reply_bytes = 0
                         for entry, raw, nbytes in session.results:
-                            # The first result always goes out, or one over this limit would never be sent.
-                            # One over coolwsd's own cap still blocks the results behind it.
+                            # The first result always goes out, or one between this limit and
+                            # _MAX_ONE_RESULT_BYTES would never be sent.
                             if entries and reply_bytes + nbytes > _MAX_REPLY_BYTES:
                                 # More results wait. Reporting running keeps a client that stops polling
                                 # at running false coming back for them after the pass has ended.
@@ -720,13 +726,24 @@ class GeometricSessionManager:
         if images:
             entry["images"] = images
 
+        stored_raw = raw_result_bytes if cell_status == "ok" else b""
+        nbytes = _result_entry_bytes(entry, stored_raw)
+        if nbytes > _MAX_ONE_RESULT_BYTES:
+            # Replaced before the digest, so change detection and the stored size describe the error
+            # the client sees. The size is rounded up so it always reads as more than the limit.
+            size_mb = math.ceil(nbytes / (1024 * 1024))
+            limit_mb = _MAX_ONE_RESULT_BYTES // (1024 * 1024)
+            error_text = f"The result is too large to show ({size_mb} MB, limit {limit_mb} MB). Return fewer rows or a smaller picture."
+            cell_status, stored_raw, images = "error", b"", None
+            entry = {"seq": seq, "pass_id": pass_obj.pass_id, "cell": entry["cell"], "status": cell_status, "error": error_text}
+            nbytes = _result_entry_bytes(entry, stored_raw)
+
         cell = session.cells.get(pos)
         if cell is not None:
-            new_bytes = raw_result_bytes if cell_status == "ok" else b""
             # Stream raw result bytes directly into blake2b with a length prefix to avoid copying multi-MB payloads under session.cond.
             h = hashlib.blake2b(digest_size=16)
-            h.update(len(new_bytes).to_bytes(8, "big"))
-            h.update(new_bytes)
+            h.update(len(stored_raw).to_bytes(8, "big"))
+            h.update(stored_raw)
             h.update(repr((cell_status, error_text, images)).encode("utf-8"))
             digest = h.digest()
             changed = digest != cell.result_digest
@@ -734,8 +751,6 @@ class GeometricSessionManager:
             if changed and cell_status != "skipped":
                 pass_obj.changed[pos] = seq
 
-        stored_raw = raw_result_bytes if cell_status == "ok" else b""
-        nbytes = _result_entry_bytes(entry, stored_raw)
         session.results.append((entry, stored_raw, nbytes))
         session.results_bytes += nbytes
         while len(session.results) > self._max_results or (len(session.results) > 1 and session.results_bytes > self._max_result_bytes):
