@@ -4,8 +4,10 @@ import collections
 import datetime
 import decimal
 import io
+import itertools
 import math
 import struct
+import threading
 from typing import Any
 
 import pytest
@@ -667,6 +669,10 @@ def test_unsupported_result_type_error_names_type_plainly() -> None:
         to_wire(math)
     assert str(mod_exc.value) == "A cell can't show a module. Return a number, text, list or table."
 
+    with pytest.raises(UnsupportedResultTypeError) as lock_exc:
+        to_wire(threading.Lock())
+    assert str(lock_exc.value) == "A cell can't show a thread lock. Return a number, text, list or table."
+
     pd = pytest.importorskip("pandas")
     grouped = pd.DataFrame({"a": [1, 1], "b": [2, 3]}).groupby("a")
     with pytest.raises(UnsupportedResultTypeError) as grp_exc:
@@ -675,3 +681,20 @@ def test_unsupported_result_type_error_names_type_plainly() -> None:
         str(grp_exc.value)
         == "A cell can't show a pandas DataFrameGroupBy. Return a number, text, list or table."
     )
+
+
+@pytest.mark.parametrize(
+    "make_iterator",
+    [
+        pytest.param(lambda: itertools.cycle("rgb"), id="cycle"),
+        pytest.param(itertools.count, id="count"),
+    ],
+)
+def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: Any) -> None:
+    with pytest.raises(UnsupportedResultTypeError, match="endless"):
+        to_wire(make_iterator())
+
+
+def test_iterator_error_keeps_exception_type() -> None:
+    with pytest.raises(ValueError, match="KeyError"):
+        to_wire(map(lambda k: {}[k], ["x"]))

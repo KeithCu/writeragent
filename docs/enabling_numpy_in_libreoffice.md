@@ -417,6 +417,7 @@ Excel’s *saved* static bridges already put ranges on `_xlws.PY` trailing args 
 | **Runs any time**                    | Partial recalc, matrix spill, manual F9 — treat every cell as **restartable**.                                                                                                                                                                             |
 | **Escape hatch**                     | **Reset Python Session** clears workbook namespace, wipes worker executors, closes the session DuckDB connection, and re-seeds helper functions.                                                                                                           |
 | **Yellow recalc contract**           | `=PY()` formula recalculations run in a synchronous host dispatch context (`sync_host_dispatch`). Off-main recalc worker threads never query UNO desktop or document components; session IDs and init kwargs are resolved from UI-thread cached state.          |
+| **Iterators are consumed on display** | A cell that shows an iterator (`zip`, `map`, generator, …) uses it up; store `list(...)` in the shared namespace if a later cell needs to read it again. |
 
 
 

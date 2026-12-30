@@ -2445,6 +2445,16 @@ def test_uncrossable_result_without_open_figure_errors(fresh_sandbox_sessions) -
     assert "A cell can't show" in res.get("message", "")
 
 
+def test_endless_iterator_with_open_figure_returns_image(fresh_sandbox_sessions) -> None:
+    plt = pytest.importorskip("matplotlib.pyplot")
+
+    code = 'import itertools, matplotlib.pyplot as plt\nplt.plot([1, 2])\ncolors = itertools.cycle("rgb")'
+    res = sandbox_run(code, session_id="calc:endless-iterator-fig", timeout_sec=15)
+    assert res["status"] == "ok", res
+    assert is_image_payload(res["result"])
+    assert plt.get_fignums() == []
+
+
 def test_render_error_is_not_replaced_by_another_figure(fresh_sandbox_sessions) -> None:
     plt = pytest.importorskip("matplotlib.pyplot")
 
