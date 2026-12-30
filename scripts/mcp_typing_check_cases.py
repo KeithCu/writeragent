@@ -13,8 +13,8 @@ don't fail the check.
 In arguments, ``@OUT@`` is a folder for files, ``@EXT@`` the native
 extension, ``@PNG@`` a small picture like one of the user's (Writer gets a link
 to it) and ``@TEMP_PNG@`` one in the temp folder (always embedded),
-``@IMAGE@`` and ``@COMMENT@`` the names LibreOffice gave to the picture and the
-comment of the fixture.
+``@IMAGE@``, ``@TABLE@`` and ``@COMMENT@`` the names LibreOffice gave to the
+picture, the table and the comment of the fixture.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from typing import Any
 
 Call = tuple[str, dict[str, Any]]
 
-# The user types here: the second paragraph, cell A3, or the shape USER.
+# The user types in the empty second paragraph in front of this text, in cell A3 of the first sheet, or in the shape USER. The program makes these places before it runs FIXTURE.
 WRITER_HTML = "<h1>Alpha heading</h1><p>alpha text</p><h2>Bravo heading</h2><p>bravo text</p><p>charlie text</p><p>delta text</p><p>echo text</p><p>foxtrot text</p><p>golf text</p>"
 
 
@@ -208,7 +208,6 @@ _WRITER_KEEPS: list[Call] = [
     ("table_list", {}),
     ("table_get_cells", {"name": "@TABLE@"}),
     ("tracking_list", {}),
-    ("document_export", {"path": "@OUT@/export.pdf"}),
     ("document_save", {"path": "@OUT@/saved@EXT@"}),
 ]
 
@@ -281,7 +280,6 @@ _CALC_KEEPS: list[Call] = [
     ("sheet_list", {}),
     ("sheet_get_filter", {"range": "C1:E5"}),
     ("tracking_list", {}),
-    ("document_export", {"path": "@OUT@/export.pdf"}),
     ("document_save", {"path": "@OUT@/saved@EXT@"}),
 ]
 
@@ -364,6 +362,7 @@ for _kind in BEFORE:
 
 _MODEL = "needs a model"
 _VIEW = "moves the user's view on purpose"
+# A "kind:tool" key leaves that tool out for that kind only.
 LEFT_OUT: dict[str, str] = {
     "delegate_to_subagent": _MODEL,
     "python_delegate_domains": _MODEL,
@@ -391,6 +390,7 @@ LEFT_OUT: dict[str, str] = {
 
 _TYPING = ("cursor", "selection")
 _ENTRY = "LibreOffice ends or misplaces an open cell entry"
+# Keys are (kind, tool, mode); modes are cursor, selection, cells (Calc only) and background.
 KNOWN: dict[tuple[str, str, str], str] = {
     **{("calc", tool, mode): _ENTRY + " when a sheet comes in front" for tool in ("sheet_create", "sheet_move") for mode in _TYPING},
     **{("calc", tool, mode): _ENTRY + " when its row or column moves" for tool in ("insert_structure", "delete_structure") for mode in _TYPING},

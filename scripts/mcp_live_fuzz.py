@@ -402,7 +402,9 @@ class McpClient:
     def list_tools(self, timeout: float) -> list[str]:
         payload = {"jsonrpc": "2.0", "id": self._next_id, "method": "tools/list", "params": {}}
         self._next_id += 1
-        _status, data, _headers = _http_json(self.mcp_url, body=payload, headers=self._headers(None), timeout=timeout)
+        status, data, _headers = _http_json(self.mcp_url, body=payload, headers=self._headers(None), timeout=timeout)
+        if status != 200 or not isinstance(data, dict) or "result" not in data:
+            raise RuntimeError("MCP tools/list failed: HTTP %s %r" % (status, data))
         return [tool["name"] for tool in data["result"]["tools"]]
 
     def health(self, timeout: float) -> bool:
