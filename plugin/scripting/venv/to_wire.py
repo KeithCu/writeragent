@@ -484,9 +484,10 @@ def to_wire(
                     collections.abc.ItemsView,
                 ),
             )
-            and not isinstance(val, io.IOBase)
+            and not isinstance(val, (io.IOBase, itertools.groupby))
         ) or (pd_mod is not None and isinstance(val, pd_mod.Index)):
             # An open file is an iterator, and converting it would read the user's file to the end.
+            # Reading a groupby to the end empties each of its groups.
             # Bump depth so a self-referential deque or dict view hits the depth cap instead of RecursionError.
             seq: Any = val
             if isinstance(val, collections.abc.Iterator):

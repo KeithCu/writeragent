@@ -664,6 +664,11 @@ def test_io_stream_is_not_consumed_as_iterator() -> None:
     assert stream.read() == "a\nb\n"
 
 
+def test_itertools_groupby_raises_unsupported_result_type_error() -> None:
+    with pytest.raises(UnsupportedResultTypeError, match="groupby"):
+        to_wire(itertools.groupby("aabbb"))
+
+
 def test_unsupported_result_type_error_names_type_plainly() -> None:
     with pytest.raises(UnsupportedResultTypeError) as mod_exc:
         to_wire(math)
