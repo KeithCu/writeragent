@@ -66,7 +66,7 @@ def _path_under_dir(path: str, directory: str) -> bool:
 
 
 def _should_link_image_path(img_path: str) -> bool:
-    """User file paths are linked; temp/cache/generated paths stay embedded."""
+    """True for a user's own file, which Writer keeps as a link; temp/cache/generated paths are embedded."""
     return bool(img_path) and os.path.isfile(img_path) and not _path_under_dir(os.path.abspath(img_path), tempfile.gettempdir())
 
 
@@ -433,10 +433,9 @@ def _page_style_name(style: Any, requested: str) -> str:
 def cursor_for_writer_view(vc: Any) -> tuple[Any, Any]:
     """Collapsed model cursor at the view cursor, on the host XText.
 
-    Why getStart() first: ``clone_text_range(ViewCursor)`` calls
-    ``host.createTextCursorByRange(vc)`` with the full SwXTextViewCursor.
-    That raises a bare ``RuntimeException`` (empty message) on a plain
-    Writer body; ``createTextCursorByRange(vc.getStart())`` works.
+    Why getStart() first: callers get a collapsed insert position at the
+    start of the selection. Use ``clone_text_range(vc)`` instead when both
+    ends of the selection matter.
 
     Why host XText, not ``model.getText()``: a table-cell or frame range
     cannot be cloned through the body ("End of content node doesn't have
@@ -513,9 +512,14 @@ def _insert_writer_graphic(
     text_cursor: Any = None,
     text_container: Any = None,
 ) -> Any:
-    if _should_link_image_path(img_path):
-        controller = model.CurrentController
-
+    controller = model.CurrentController
+    # The view cursor has no text position while the user edits a shape's text. The picture is
+    # embedded then, and the selection is not restored: SwXTextView::select of a shape ends
+    # that text edit (SdrEndTextEdit, sw/source/uibase/uno/unotxvw.cxx).
+    if _should_link_image_path(img_path) and (
+        text_cursor is None
+        or best_effort(controller.ViewCursor.getStart, "_insert_writer_graphic: view cursor is not in text", default=None) is not None
+    ):
         def _place() -> bool:
             if text_cursor is not None:
                 controller.ViewCursor.gotoRange(text_cursor.getStart(), False)

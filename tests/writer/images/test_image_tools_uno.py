@@ -131,12 +131,11 @@ def test_insert_image_header_first_refused_when_header_off(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_insert_image_plain_writer_body(ctx, doc):
-    """Regression: clone_text_range(ViewCursor) raises RuntimeException on body.
+    """An insert at the view cursor on a plain Writer body lands a graphic.
 
-    PR #796 switched body insert to createTextCursorByRange(view_cursor).
-    That fails on a plain Writer body with a bare UNO RuntimeException that
-    execute_safe used to map to DOCUMENT_DISPOSED. Body insert must use
-    getStart() and land a graphic on a still-live document.
+    When the insert embeds, cursor_for_writer_view gives a collapsed insert
+    position at the start of the selection. Callers that need both ends of
+    the selection use clone_text_range(vc).
     """
     logo = logo_32_path()
     before = _graphic_count(doc)

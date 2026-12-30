@@ -276,8 +276,11 @@ class TestWriterImageCursorConversion:
         view_cursor.jumpToStartOfPage.assert_not_called()
 
     def test_insert_writer_graphic_embeds_when_view_cursor_move_fails(self):
+        # While the user edits a shape's text the view cursor has no text position.
+        # Re-selecting the shape there would end that edit.
         ctx = MagicMock()
         model = MagicMock()
+        model.CurrentController.ViewCursor.getStart.side_effect = RuntimeError("no text selection")
         model.CurrentController.ViewCursor.gotoRange.side_effect = RuntimeError("move failed")
         text_cursor = MagicMock()
 
@@ -292,6 +295,7 @@ class TestWriterImageCursorConversion:
 
         dispatch.assert_not_called()
         assert res == "embedded_img"
+        model.CurrentController.select.assert_not_called()
 
     def test_insert_writer_graphic_at_cursor_restores_selection(self):
         model, doc_text, _unused_cursor, view_cursor = self._make_writer_model(MagicMock())
