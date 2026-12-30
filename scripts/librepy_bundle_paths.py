@@ -126,6 +126,7 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/writer/math/math_mml_export.py",
     "plugin/writer/math/html_math_segment.py",
     "plugin/writer/images/__init__.py",
+    "plugin/writer/images/image_mark.py",
     "plugin/writer/images/image_tools.py",  # graphic insert; image_utils.py is LLM gen (WriterAgent only)
     "plugin/chatbot/bug_report.py",
     "plugin/chatbot/dialogs.py",

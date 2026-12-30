@@ -36,6 +36,7 @@ from plugin.doc.text_helpers import clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_same
+from plugin.writer.images import image_mark
 from plugin.writer.record_changes import insert_recorded_content, is_recording_changes, record_changes
 
 if TYPE_CHECKING:
@@ -858,8 +859,17 @@ def replace_graphic_source(
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
 # or GraphicProvider is missing. The checks are explicit raises, not assert, because
 # python -O strips asserts and the failure would surface later as an unclear AttributeError.
-def export_graphic_object_to_bytes(ctx: Any, obj: Any) -> bytes | None:
-    """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to PNG bytes."""
+def export_graphic_object_to_bytes(
+    ctx: Any,
+    obj: Any,
+    visible_only: bool = False,
+    mime: str = "image/png",
+) -> bytes | None:
+    """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to image bytes.
+
+    With *visible_only*, a cropped picture is cut to its visible pixels first; an unmeasurable
+    crop (Calc shapes have no ``ActualSize``) exports the whole picture instead of failing.
+    """
     graphic = visual_helpers.graphic_from_object(obj)
     if graphic is None:
         return None
@@ -876,13 +886,26 @@ def export_graphic_object_to_bytes(ctx: Any, obj: Any) -> bytes | None:
     gp = sm.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
     if gp is None:
         raise RuntimeError("export_graphic_object_to_bytes: GraphicProvider is missing")
+    if visible_only:
+        crop = visual_helpers.safe_get_property(obj, "GraphicCrop")
+        if crop is not None and (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
+            actual_size = visual_helpers.safe_get_property(obj, "ActualSize")
+            try:
+                region = image_mark.visible_region(crop, actual_size, graphic)
+                width_px, height_px = visual_helpers.pixel_size(graphic)
+            except ValueError as exc:
+                log.debug("export_graphic_object_to_bytes: exporting full graphic (%s)", exc)
+            else:
+                if region != (0, 0, width_px, height_px):
+                    graphic = image_mark.bake(ctx, graphic, region, [], 0)
     # Windows cannot reopen a still-open NamedTemporaryFile (sharing /
     # DeleteOnClose). mkstemp + unlink matches image_utils / payload_codec.
-    fd, tmp_name = tempfile.mkstemp(suffix=".png")
+    suffix = ".jpg" if mime == "image/jpeg" else ".png"
+    fd, tmp_name = tempfile.mkstemp(suffix=suffix)
     os.close(fd)
     try:
         tmp_url = uno.systemPathToFileUrl(tmp_name)
-        props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value="image/png"))
+        props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value=mime))
         gp.storeGraphic(graphic, props)
         with open(tmp_name, "rb") as f:
             return f.read()

@@ -8,12 +8,19 @@ from __future__ import annotations
 
 from typing import Any
 
+import os
+import struct
+import tempfile
+import zlib
+
 import uno
+from com.sun.star.text import GraphicCrop  # type: ignore
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
-from plugin.vision.vision_runner import _resolve_locale_candidates, discover_vision_images
+from plugin.vision.vision_runner import _resolve_locale_candidates, discover_vision_images, resolve_vision_image
+from plugin.writer.images import image_mark
 from plugin.writer.images.image_tools import graphic_from_bytes, insert_image_at_locator
 
 
@@ -113,3 +120,83 @@ def test_discover_vision_images_preserves_graphic_name_whitespace_uno(ctx: Any, 
     doc.getCurrentController().select(g1)
 
     assert [name for name, _obj in discover_vision_images(doc)] == [" Photo "]
+
+
+def _two_half_png_bytes(width: int, height: int, left_rgb: tuple[int, int, int], right_rgb: tuple[int, int, int]) -> bytes:
+    """RGB PNG with *left_rgb* on the left half and *right_rgb* on the right half."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", crc)
+
+    half = width // 2
+    row = b"\x00" + bytes(left_rgb) * half + bytes(right_rgb) * (width - half)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b"")
+
+
+def _decode_image_rgb(ctx: Any, data: bytes) -> tuple[int, int, list[tuple[int, int, int]]]:
+    """Decode exported image bytes via GraphicProvider BMP store -> (width, height, RGB pixels)."""
+    fd, tmp_bmp = tempfile.mkstemp(suffix=".bmp")
+    os.close(fd)
+    try:
+        graphic = graphic_from_bytes(ctx, data)
+        assert graphic is not None
+        provider = ctx.ServiceManager.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
+        image_mark._store(provider, graphic, tmp_bmp, "image/x-MS-bmp")
+        with open(tmp_bmp, "rb") as fh:
+            bmp = fh.read()
+        assert bmp[:2] == b"BM"
+        offset = struct.unpack_from("<I", bmp, 10)[0]
+        width = struct.unpack_from("<i", bmp, 18)[0]
+        height = abs(struct.unpack_from("<i", bmp, 22)[0])
+        bpp = struct.unpack_from("<H", bmp, 28)[0]
+        step = bpp // 8
+        stride = (width * step + 3) & ~3
+        pixels = [
+            (bmp[offset + y * stride + x * step + 2], bmp[offset + y * stride + x * step + 1], bmp[offset + y * stride + x * step])
+            for y in range(height)
+            for x in range(width)
+        ]
+        return width, height, pixels
+    finally:
+        try:
+            os.unlink(tmp_bmp)
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_resolve_vision_image_exports_visible_crop_only_uno(ctx: Any, doc: Any) -> None:
+    png = _two_half_png_bytes(40, 20, (255, 0, 0), (0, 0, 255))
+    fd, tmp_png = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        with open(tmp_png, "wb") as fh:
+            fh.write(png)
+        graphic = insert_image_at_locator(ctx, doc, tmp_png, width_mm=20, height_mm=10)
+        assert graphic is not None
+        doc.getCurrentController().select(graphic)
+
+        _obj, uncropped_bytes = resolve_vision_image(ctx, doc, "")
+        w_full, h_full, px_full = _decode_image_rgb(ctx, uncropped_bytes)
+        assert (w_full, h_full) == (40, 20)
+        assert any(r > 200 and b < 50 for r, _g, b in px_full)
+        assert any(b > 200 and r < 50 for r, _g, b in px_full)
+
+        actual_size = graphic.getPropertyValue("ActualSize")
+        crop = GraphicCrop()
+        crop.Right = actual_size.Width // 2
+        graphic.setPropertyValue("GraphicCrop", crop)
+
+        _obj, cropped_bytes = resolve_vision_image(ctx, doc, "")
+        w_crop, h_crop, px_crop = _decode_image_rgb(ctx, cropped_bytes)
+        assert (w_crop, h_crop) == (20, 20)
+        assert any(r > 200 and b < 50 for r, _g, b in px_crop)
+        assert all(b < 50 for _r, _g, b in px_crop)
+    finally:
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass

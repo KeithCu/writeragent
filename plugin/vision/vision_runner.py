@@ -62,13 +62,15 @@ def discover_vision_images(doc: Any) -> list[tuple[str, Any | None]]:
 
 
 def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | None = None) -> tuple[Any, bytes]:
-    """Return the graphic to OCR and its PNG bytes.
+    """Return the graphic to OCR and its bytes (visible crop; PNG, or JPEG if PNG exceeds the limit).
 
     Uses *graphic* when given, else looks up *image_name*, else reads the selected graphic.
     """
     graphic_obj = visual_helpers.find_image(doc, image_name, graphic)
     try:
-        png_bytes = export_graphic_object_to_bytes(ctx, graphic_obj)
+        image_bytes = export_graphic_object_to_bytes(ctx, graphic_obj, visible_only=True)
+        if image_bytes and len(image_bytes) > VISION_IMAGE_MAX_BYTES:
+            image_bytes = export_graphic_object_to_bytes(ctx, graphic_obj, visible_only=True, mime="image/jpeg")
     except Exception as exc:
         reraise_if_disposed(exc)
         if image_name:
@@ -76,7 +78,7 @@ def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | Non
         else:
             message = _("Could not export the selected image: {error}").format(error=exc)
         raise ToolExecutionError(message, code="IMAGE_EXPORT_FAILED", details={"image_name": image_name}) from exc
-    if not png_bytes:
+    if not image_bytes:
         # A kept shape of a closed document exports as no data; this read raises DocumentDisposedError.
         uno_read(doc.getURL, "")
         if not image_name:
@@ -86,7 +88,7 @@ def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | Non
             code="IMAGE_NOT_FOUND",
             details={"image_name": image_name},
         )
-    return graphic_obj, png_bytes
+    return graphic_obj, image_bytes
 
 
 def _validate_helper(helper: str) -> str:

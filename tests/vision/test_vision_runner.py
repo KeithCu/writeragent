@@ -745,6 +745,87 @@ def test_run_trusted_vision_rejects_oversized_image_before_rpc():
     rpc.assert_not_called()
 
 
+def test_run_trusted_vision_retries_jpeg_when_png_exceeds_limit():
+    calls: list[tuple[bool, str]] = []
+
+    def fake_export(_ctx, _obj, visible_only=False, mime="image/png"):
+        calls.append((visible_only, mime))
+        return b"P" * 10 if mime == "image/png" else b"JPG"
+
+    with (
+        patch("plugin.vision.vision_runner.VISION_IMAGE_MAX_BYTES", 5),
+        patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=MagicMock()),
+        patch("plugin.vision.vision_runner.export_graphic_object_to_bytes", side_effect=fake_export),
+        patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"]),
+        patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
+        patch("plugin.vision.vision_runner.run_vision", return_value={"status": "ok", "helper": "extract_text", "full_text": "hi"}) as rpc,
+    ):
+        result = run_trusted_vision(MagicMock(), MagicMock(), helper="extract_text")
+
+    assert result["status"] == "ok"
+    assert calls == [(True, "image/png"), (True, "image/jpeg")]
+    assert rpc.call_args.args[2] == b"JPG"
+
+
+def test_run_trusted_vision_rejects_when_png_and_jpeg_exceed_limit():
+    calls: list[tuple[bool, str]] = []
+
+    def fake_export(_ctx, _obj, visible_only=False, mime="image/png"):
+        calls.append((visible_only, mime))
+        return b"P" * 10 if mime == "image/png" else b"J" * 8
+
+    with (
+        patch("plugin.vision.vision_runner.VISION_IMAGE_MAX_BYTES", 5),
+        patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=MagicMock()),
+        patch("plugin.vision.vision_runner.export_graphic_object_to_bytes", side_effect=fake_export),
+        patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"]),
+        patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
+        patch("plugin.vision.vision_runner.run_vision") as rpc,
+    ):
+        with pytest.raises(ToolExecutionError) as exc:
+            run_trusted_vision(MagicMock(), MagicMock(), helper="extract_text")
+
+    assert exc.value.code == "IMAGE_TOO_LARGE"
+    assert exc.value.details["size"] == 8
+    assert calls == [(True, "image/png"), (True, "image/jpeg")]
+    rpc.assert_not_called()
+
+
+def test_export_graphic_object_unmeasurable_crop_exports_full_graphic():
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=0, Height=0),
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0),
+        "ActualSize": None,
+    }[name]
+    gp = MagicMock()
+
+    def fake_store(_graphic, props):
+        import urllib.request
+
+        path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
+        with open(path, "wb") as fh:
+            fh.write(b"full")
+
+    gp.storeGraphic.side_effect = fake_store
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+
+    with patch("plugin.writer.images.image_tools.image_mark.bake") as mock_bake:
+        data = export_graphic_object_to_bytes(ctx, obj, visible_only=True)
+
+    assert data == b"full"
+    mock_bake.assert_not_called()
+    assert gp.storeGraphic.call_args.args[0] is graphic
+
+
 def test_ocr_rpc_runs_outside_main_thread_marshal():
     depth = {"n": 0}
     seen: dict[str, int | None] = {"ocr": None, "export": None, "insert": None}
@@ -1156,7 +1237,7 @@ def test_run_and_insert_disposed_during_export_ends_the_run():
     doc = MagicMock()
     names = ["Img1", "Img2"]
 
-    def _export(_ctx, graphic_obj):
+    def _export(_ctx, graphic_obj, **_kwargs):
         if graphic_obj is second_graphic:
             raise DisposedException("closed")
         return b"png"
@@ -1387,7 +1468,7 @@ def test_run_and_insert_keeps_shape_across_selection_change(img_name):
     exported_objs: list[Any] = []
     inserted_graphics: list[Any] = []
 
-    def fake_export(_ctx, obj):
+    def fake_export(_ctx, obj, **_kwargs):
         exported_objs.append(obj)
         return b"\x89PNG\r\n\x1a\n"
 
@@ -1426,7 +1507,7 @@ def test_run_and_insert_writer_named_image_passes_none_graphic_and_looks_up_by_n
     exported_objs: list[Any] = []
     inserted_graphics: list[Any] = []
 
-    def fake_export(_ctx, obj):
+    def fake_export(_ctx, obj, **_kwargs):
         exported_objs.append(obj)
         return b"\x89PNG\r\n\x1a\n"
 
