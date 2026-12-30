@@ -241,6 +241,10 @@ def test_sidebar_fuzz_and_compute_fuzz_minutes_defaults() -> None:
     assert "mcp_live_fuzz.py" in mcp_out
     assert '--minutes "5"' in mcp_out
 
+    typing_out = _make_dry_run("mcp-typing-check", "APP=calc", "TOOL=sort_range")
+    assert "mcp_typing_check.py" in typing_out
+    assert '--app "calc" --tool "sort_range" --mode ""' in typing_out
+
     compute_out = _make_dry_run("compute-fuzz")
     assert "fuzz_orders.py compute" in compute_out
     assert '--minutes "480"' in compute_out
