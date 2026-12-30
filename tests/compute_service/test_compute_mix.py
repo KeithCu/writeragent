@@ -1040,12 +1040,18 @@ def test_check_record_ocr_catches_unexpected_error_codes(tmp_path: Path) -> None
         {"t": 0.89, "kind": "reply", "req_id": "ocr-e-emp", "workbook": None, "route": "/v1/vision", "status": 500, "duration_sec": 0.1, "reply": {"id": "ocr-e-emp", "status": "error", "code": "EMPTY_RESPONSE", "error": "empty"}},
         {"t": 0.9, "kind": "req", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-vis", "op": "raise_convert", "name": "pic-e-vis", "timeout_ms": None}},
         {"t": 0.91, "kind": "reply", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-vis", "status": "error", "code": "VISION_ERROR", "error": "convert failed"}},
+        {"t": 0.92, "kind": "req", "req_id": "ocr-e-status", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-status", "op": "raise_convert", "name": "pic-e-status", "timeout_ms": None}},
+        {"t": 0.93, "kind": "reply", "req_id": "ocr-e-status", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-status", "status": "unknown", "error": "invalid status"}},
+        {"t": 0.94, "kind": "req", "req_id": "ocr-e-message", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-message", "op": "raise_convert", "name": "pic-e-message", "timeout_ms": None}},
+        {"t": 0.95, "kind": "reply", "req_id": "ocr-e-message", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-message", "status": "error", "message": "convert failed"}},
     ]
     failures = check_record(_write_record(tmp_path, lines))
     msgs = [f.message for f in failures if f.check == "check_vision_reply"]
     assert any("ocr-e-400" in m for m in msgs)
     assert any("ocr-e-501" in m for m in msgs)
     assert any("ocr-e-int" in m for m in msgs)
+    assert any("ocr-e-status" in m for m in msgs)
+    assert any("ocr-e-message" in m and "no error text" in m for m in msgs)
     assert not any("ocr-e-to" in m for m in msgs)
     assert not any("ocr-e-emp" in m for m in msgs)
     assert not any("ocr-e-vis" in m for m in msgs)

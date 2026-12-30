@@ -1914,7 +1914,7 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
             elif final_plain and got_id == rid:
                 final_plain_ok += 1
         else:
-            err_text = str((rbody.get("error") or rbody.get("message") or "") if isinstance(rbody, dict) else "").strip()
+            err_text = str((rbody.get("error") or "") if isinstance(rbody, dict) else "").strip()
             if not err_text:
                 failures.append(
                     CheckFailure(
@@ -1924,12 +1924,12 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
                         relevant_lines=rel,
                     )
                 )
-            elif 400 <= status <= 499 or status == 501 or code == ec.INTERNAL_ERROR:
+            elif rbody.get("status") != "error" or 400 <= status <= 499 or status == 501 or code == ec.INTERNAL_ERROR:
                 failures.append(
                     CheckFailure(
                         check="check_vision_reply",
                         workbook=None,
-                        message=f"/v1/vision unexpected error for {rid}: status={status}, code={code!r}, error={err_text!r}",
+                        message=f"/v1/vision unexpected error for {rid}: status={status}, json_status={rbody.get('status')!r}, code={code!r}, error={err_text!r}",
                         relevant_lines=rel,
                     )
                 )
