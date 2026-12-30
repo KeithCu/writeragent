@@ -8,10 +8,13 @@
 """Single wire serialization walker for the LibreOffice pickle boundary."""
 from __future__ import annotations
 
+import collections
+import collections.abc
 import datetime
 import decimal
 import fractions
 import io
+import itertools
 import logging
 import math
 import sys
@@ -33,6 +36,7 @@ from plugin.scripting.venv.coerce import EmptyCell, dedupe_column_names, flat_la
 log = logging.getLogger(__name__)
 
 _MAX_DEPTH = 64
+_MAX_ITERATOR_ITEMS = 1_048_576  # One Calc sheet's rows.
 
 
 def _set_or_list(original: set[Any] | frozenset[Any], elements: list[Any]) -> Any:
@@ -347,7 +351,7 @@ def to_wire(
         and for a list `child_pack_result` already returned.
         """
         if depth > _MAX_DEPTH:
-            raise ValueError("Result is too deeply nested to cross the LibreOffice pickle boundary")
+            raise ValueError("Result is too deeply nested to show in a cell.")
 
         # 1. CalcRange
         if isinstance(val, CalcRange):
@@ -411,10 +415,7 @@ def to_wire(
         if isinstance(val, (dict, list, tuple, set, frozenset)):
             oid = id(val)
             if oid in seen:
-                raise ValueError(
-                    "Result contains a self-referential container and cannot cross "
-                    "the LibreOffice pickle boundary"
-                )
+                raise ValueError("A cell can't show a list or dict that contains itself.")
             seen.add(oid)
             try:
                 if isinstance(val, dict):
@@ -471,8 +472,40 @@ def to_wire(
                 # Fraction (the codec's text lane never sees a Fraction because
                 # to_wire floats it first).
                 return math.inf if val > 0 else -math.inf
-        if isinstance(val, range):
-            return _walk(list(val), depth, is_packing_root)
+        if (
+            isinstance(
+                val,
+                (
+                    range,
+                    collections.deque,
+                    collections.abc.Iterator,
+                    collections.abc.KeysView,
+                    collections.abc.ValuesView,
+                    collections.abc.ItemsView,
+                ),
+            )
+            and not isinstance(val, (io.IOBase, itertools.groupby))
+        ) or (pd_mod is not None and isinstance(val, pd_mod.Index)):
+            # An open file is an iterator, and converting it would read the user's file to the end.
+            # Reading a groupby to the end empties each of its groups.
+            # Bump depth so a self-referential deque or dict view hits the depth cap instead of RecursionError.
+            seq: Any = val
+            if isinstance(val, collections.abc.Iterator):
+                # The script time limit does not interrupt this host-side read, so bound it at one more
+                # than a Calc sheet's rows.
+                try:
+                    items = list(itertools.islice(seq, _MAX_ITERATOR_ITEMS + 1))
+                except Exception as exc:
+                    raise ValueError(
+                        f"Reading the {type(seq).__name__} failed: {type(exc).__name__}: {exc}"
+                    ) from exc
+                if len(items) > _MAX_ITERATOR_ITEMS:
+                    raise UnsupportedResultTypeError(
+                        "A cell can't show an endless or very long iterator. "
+                        "Use itertools.islice to take part of it."
+                    )
+                return _walk(items, depth + 1, is_packing_root)
+            return _walk(list(seq), depth + 1, is_packing_root)
 
         converted_scalar = _temporal_cell_to_stdlib(val, pd_mod)
         if converted_scalar is not val:
@@ -492,9 +525,15 @@ def to_wire(
                 "numpy.clongdouble cannot cross the LibreOffice pickle boundary: "
                 ".item() returns another clongdouble, not a builtin complex"
             )
+        top_mod = type(val).__module__.split(".")[0]
+        type_name = type(val).__name__
+        label = (
+            type_name
+            if top_mod in ("builtins", "__main__")
+            else f"{top_mod.lstrip('_')} {type_name}"
+        )
         raise UnsupportedResultTypeError(
-            f"Result type {type(val).__module__}.{type(val).__name__} "
-            "cannot cross the LibreOffice pickle boundary"
+            f"A cell can't show a {label}. Return a number, text, list or table."
         )
 
     def _frame_body(val: Any, depth: int) -> Any:
