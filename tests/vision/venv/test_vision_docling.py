@@ -643,12 +643,15 @@ def test_load_models_then_extract_reuses_one_converter():
     converter_mod = MagicMock()
     converter_mod.DocumentConverter.side_effect = fake_converter
     converter_mod.ImageFormatOption.side_effect = lambda **kw: kw
+    image_file_mod = MagicMock(LOAD_TRUNCATED_IMAGES=False)
 
     def fake_import(name):
         if name == "docling.datamodel.base_models":
             return base_models
         if name == "docling.document_converter":
             return converter_mod
+        if name == "PIL.ImageFile":
+            return image_file_mod
         raise ImportError(name)
 
     with (
@@ -659,6 +662,7 @@ def test_load_models_then_extract_reuses_one_converter():
         docling_mod._convert_image_bytes(b"\x89PNG\r\n\x1a\n", {})
 
     assert loaded == {"status": "ok", "helper": "load_models"}
+    assert image_file_mod.LOAD_TRUNCATED_IMAGES is True
     assert len(created) == 1
     created[0].initialize_pipeline.assert_called_once_with("IMAGE")
     created[0].convert.assert_called_once()

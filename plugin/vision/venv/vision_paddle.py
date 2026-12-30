@@ -10,7 +10,7 @@ import io
 import logging
 from collections.abc import Iterator
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, cast
 
 from plugin.scripting.venv.results import exc_message
 from plugin.vision.venv.vision_html_export import (
@@ -303,9 +303,11 @@ def decode_image_bytes(image: Any, *, scale: float = 1.0) -> Any:
         raise ValueError("image must be raw bytes")
     # Heavy optional venv dependencies: deferred until image decoding runs.
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageFile, ImageOps
     except ImportError as exc:
         raise ImportError("Pillow is required to decode image bytes for OCR") from exc
+    # LibreOffice still displays JPEGs cut off before EOI; match that tolerance so OCR does not fail on them.
+    cast("Any", ImageFile).LOAD_TRUNCATED_IMAGES = True
     import numpy as np
 
     with Image.open(io.BytesIO(bytes(image))) as raw_img:
