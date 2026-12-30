@@ -439,10 +439,11 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
 
         # Check 4: whole answer or broken connection, never half a JSON text and never silence.
         # Checked last so that it covers the recovery requests too.
-        assert not http.protocol_errors, (
-            f"Check 4 failure(s) ({len(http.protocol_errors)}): {http.protocol_errors[:10]}"
-        )
+        assert not http.protocol_errors, f"Check 4 failure(s) ({len(http.protocol_errors)})"
     except BaseException as exc:
+        errors = list(http.protocol_errors) if http is not None else []
+        if errors:
+            context = f"{context}\nprotocol_errors ({len(errors)}): {errors[:10]}"
         if isinstance(exc, AssertionError):
             raise AssertionError(f"{context}\n{exc}") from exc
         print(context, file=sys.stderr)
