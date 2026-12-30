@@ -1663,12 +1663,14 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "the saved file differs after reload"): (
-            "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_edit_text shape_edit_arrowheads shape_edit_flip shape_many_create "
-            "shape_many_mixed shape_connect shape_diagram_horizontal_flow shape_diagram_vertical_flow "
-            "shape_diagram_grid shape_diagram_custom shape_group shape_ungroup shape_delete_on_page "
-            "shape_delete_list shape_delete_pattern frame_insert_page frame_insert_in_frame form_create_one"
+        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+            "shape_create_connector"
+        ),
+        ("save", "LibreOffice drops the text of a frame inside a frame from .docx"): (
+            "frame_insert_in_frame"
+        ),
+        ("save", ".docx stores the new control as a content control in the text, not as a control shape"): (
+            "form_create_one"
         ),
         ("undo", "undo does not restore the earlier state"): (
             "shape_edit_end_points shape_edit_flip chart_delete image_delete image_anchor image_alignment"
@@ -1678,21 +1680,26 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("landed", "a new connector gets no width or height"): (
             "shape_create_connector"
         ),
-        ("neighbours", "the edit changes more than its target"): (
-            "form_create_many"
-        ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "the saved file differs after reload"): (
-            "shape_create_preset shape_create_textbox shape_create_connector shape_create_polygon shape_edit_flip "
-            "shape_stack_back shape_rename shape_many_create shape_many_mixed shape_connect "
-            "shape_diagram_horizontal_flow shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom "
-            "shape_group shape_ungroup chart_create image_insert_page form_create_one form_create_many "
-            "form_edit_rename form_edit_place_size form_delete"
+        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+            "shape_create_connector"
         ),
-        ("undo", "undo leaves the new objects in place"): (
-            "chart_delete form_create_many"
+        ("save", "the connector loops around two shapes that stand close together, and .xlsx has another loop"): (
+            "shape_diagram_horizontal_flow shape_diagram_vertical_flow shape_diagram_grid"
+        ),
+        ("save", "LibreOffice drops most form controls from .xlsx (board issue 128)"): (
+            "form_create_one form_create_many form_edit_rename form_edit_place_size form_delete"
+        ),
+        ("save", "LibreOffice drops the chart's name from .xlsx (board issue 21)"): (
+            "chart_create"
+        ),
+        ("save", "turning about a point leaves the shape above row 1, where .xlsx has no cell to anchor it"): (
+            "shape_edit_rotate_about_point"
+        ),
+        ("undo", "undo does not restore the earlier state"): (
+            "chart_delete"
         ),
     }),
     "impress": _known({
@@ -1702,19 +1709,23 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "the saved file differs after reload"): (
-            "shape_create_preset shape_create_textbox shape_create_line shape_create_connector "
-            "shape_create_polygon shape_edit_end_points shape_edit_text "
-            "shape_edit_font shape_edit_flip shape_stack_back shape_stack_front shape_many_create "
-            "shape_many_mixed shape_connect shape_diagram_horizontal_flow "
-            "shape_diagram_vertical_flow shape_diagram_grid shape_diagram_custom shape_group shape_ungroup "
-            "chart_titles image_alt_text math_insert_latex math_insert_mathml"
+        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+            "shape_create_connector"
         ),
-        ("undo", "the edit records no undo step"): (
-            "shape_fill_textboxes shape_fill_control"
+        ("save", "the connector loops around two shapes that stand close together, and .pptx has another loop"): (
+            "shape_diagram_horizontal_flow shape_diagram_grid"
         ),
-        ("undo", "undo leaves the new objects in place"): (
+        ("save", ".pptx has one chart title, so the subtitle joins it"): (
+            "chart_titles"
+        ),
+        ("save", "LibreOffice drops a picture's title from .pptx (board issue 129)"): (
+            "image_alt_text"
+        ),
+        ("save", "LibreOffice opens a formula from .pptx as a picture (board issue 130)"): (
             "math_insert_latex math_insert_mathml"
+        ),
+        ("save", "LibreOffice reattaches the connector of a flipped shape on the wrong side from .pptx (board issue 131)"): (
+            "shape_edit_flip"
         ),
     }),
     "draw": _known({
@@ -1724,14 +1735,8 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "the saved file differs after reload"): (
+        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
             "shape_create_connector"
-        ),
-        ("undo", "the edit records no undo step"): (
-            "shape_fill_textboxes shape_fill_control"
-        ),
-        ("undo", "undo leaves the new objects in place"): (
-            "math_insert_latex math_insert_mathml"
         ),
     }),
 }
