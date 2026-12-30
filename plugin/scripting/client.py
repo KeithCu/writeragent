@@ -10,6 +10,7 @@ import math
 from typing import TYPE_CHECKING, Any
 
 from plugin.framework.config import get_config
+from plugin.framework.constants import WORKER_POOL_VISION
 from plugin.scripting.config_limits import (
     DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC,
     DOCLING_WORKER_TIMEOUT_SEC,
@@ -176,6 +177,7 @@ def run_vision(
         error_label="Vision",
         additional_data={"image": image},
         cancel=cancel,
+        worker_pool=WORKER_POOL_VISION,
     )
 
 

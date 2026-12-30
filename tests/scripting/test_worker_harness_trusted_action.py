@@ -179,6 +179,22 @@ def test_handle_request_trusted_action_heartbeat_exception_writes_error_frame(mo
     assert "traceback" in frame
 
 
+@patch(
+    "plugin.scripting.venv.trusted_dispatch.dispatch_spec_domain",
+    side_effect=MemoryError(),
+)
+def test_handle_request_trusted_action_empty_exception_uses_type_name(mock_dispatch) -> None:
+    res = _handle_request(
+        {
+            "action": "run_trusted_action",
+            "data": {"domain": "analysis", "helper": "describe_data", "params": {}},
+        }
+    )
+    assert res is not None
+    assert res["status"] == "error"
+    assert "MemoryError" in res["message"]
+
+
 @patch("plugin.scripting.venv.worker_harness._action_execute", return_value={"status": "ok", "result": 1})
 def test_handle_request_unknown_action_does_not_execute(mock_execute) -> None:
     res = _handle_request({"action": "not_a_real_action", "code": "result = 1"})

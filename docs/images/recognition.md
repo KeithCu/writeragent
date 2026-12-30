@@ -770,6 +770,17 @@ User-visible strings (gettext-ready). Host may raise [`ToolExecutionError`](../.
 - No new protocol for MVP.
 - Return **JSON-serializable dict only** — not raw `ndarray`.
 
+### Dedicated vision subprocess
+
+OCR uses **`WORKER_POOL_VISION`** — a warm venv child isolated from Calc `=PY()` cells and chat scripts, the same pattern as [`WORKER_POOL_EMBEDDINGS`](../embeddings.md#dedicated-embeddings-subprocess). Long OCR runs do not block formula cells, and stopping, timing out, or crashing OCR does not clear variables in any open workbook.
+
+| Pool | Use |
+|------|-----|
+| `WORKER_POOL_DEFAULT` | Calc `=PY()`, chat `python_run_script` |
+| `WORKER_POOL_VISION` | `run_vision` (OCR, Preview, Run, chat `image_extract_structure`) |
+
+Same `scripting.python_venv_path`. The `"Shared Python process restarted (all workbooks)."` hint is appended only when `WORKER_POOL_DEFAULT` restarts.
+
 ---
 
 ## 13. Install, models, and self-check

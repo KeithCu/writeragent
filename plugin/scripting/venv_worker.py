@@ -615,9 +615,13 @@ class PythonWorkerManager:
         self._terminate_worker()
         return RetryWithNewLease(self._err(code, _worker_error_message(exc), attempt=2))
 
+    def _restart_hint(self) -> str:
+        """Note shared-session loss only when the default workbook pool restarts."""
+        return _SHARED_WORKER_RESTART_HINT if self.pool == WORKER_POOL_DEFAULT else ""
+
     def _fail_ipc_no_replay(self, exc: BaseException) -> dict[str, Any]:
         """Terminal IPC failure after the request may have run. Same text at each site."""
-        return self._fail_no_replay("WORKER_IPC_ERROR", f"Python worker failed: {exc}{_SHARED_WORKER_RESTART_HINT}")
+        return self._fail_no_replay("WORKER_IPC_ERROR", f"Python worker failed: {exc}{self._restart_hint()}")
 
     def _read_until_terminal(
         self,
@@ -785,7 +789,7 @@ class PythonWorkerManager:
                 log.warning("Python worker read timed out: %s", outcome.error)
                 return self._fail_no_replay(
                     "VENV_TIMEOUT",
-                    _worker_error_message(outcome.error) + _SHARED_WORKER_RESTART_HINT,
+                    _worker_error_message(outcome.error) + self._restart_hint(),
                     details={"timeout_sec": timeout_sec},
                 )
             # kind "ipc": a rejected frame, a pipe error after the script may have run, or stdout
@@ -821,7 +825,7 @@ class PythonWorkerManager:
             )
             return self._fail_no_replay(
                 "WORKER_IPC_ERROR",
-                f"Python worker response id mismatch.{_SHARED_WORKER_RESTART_HINT}",
+                f"Python worker response id mismatch.{self._restart_hint()}",
             )
         try:
             # host_unpack_data runs after the script has finished, so a rejected
