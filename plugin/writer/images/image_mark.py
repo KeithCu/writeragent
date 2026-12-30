@@ -48,7 +48,7 @@ _COLORS = {"highlight": 0xFFEB3B, "box": 0xE00000, "underline": 0xE00000}
 # Printed width of box and underline strokes, so they look the same at any picture resolution.
 _STROKE_MM = 0.6
 # Minimum scratch-page scale: 1 picture pixel = 10 (1/100 mm). Smaller regions scale up to
-# _MAX_PAGE_UNITS so LogicToPixel rounding in GraphicExporter does not leak past crop edges.
+# _MAX_PAGE_UNITS so LogicToPixel rounding in GraphicExporter keeps the leak to about one pixel.
 _UNITS_PER_PX = 10
 _MAX_PAGE_UNITS = 250_000  # 1/100 mm: below LibreOffice's 3000 mm (300_000) page maximum.
 MAX_BAKE_PIXELS: int = 40_000_000

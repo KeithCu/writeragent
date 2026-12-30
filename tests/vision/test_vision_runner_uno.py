@@ -17,10 +17,10 @@ import uno
 from com.sun.star.text import GraphicCrop  # type: ignore
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
 from plugin.vision.vision_runner import _resolve_locale_candidates, discover_vision_images, resolve_vision_image
-from plugin.writer.images import image_mark
 from plugin.writer.images.image_tools import graphic_from_bytes, insert_image_at_locator
 
 
@@ -143,7 +143,13 @@ def _decode_image_rgb(ctx: Any, data: bytes) -> tuple[int, int, list[tuple[int, 
         graphic = graphic_from_bytes(ctx, data)
         assert graphic is not None
         provider = ctx.ServiceManager.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
-        image_mark._store(provider, graphic, tmp_bmp, "image/x-MS-bmp")
+        provider.storeGraphic(
+            graphic,
+            (
+                create_property_value("URL", uno.systemPathToFileUrl(tmp_bmp)),
+                create_property_value("MimeType", "image/x-MS-bmp"),
+            ),
+        )
         with open(tmp_bmp, "rb") as fh:
             bmp = fh.read()
         assert bmp[:2] == b"BM"
@@ -195,6 +201,51 @@ def test_resolve_vision_image_exports_visible_crop_only_uno(ctx: Any, doc: Any) 
         assert (w_crop, h_crop) == (20, 20)
         assert any(r > 200 and b < 50 for r, _g, b in px_crop)
         assert all(b < 50 for _r, _g, b in px_crop)
+    finally:
+        try:
+            os.unlink(tmp_png)
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_resolve_vision_image_flipped_cropped_exports_whole_picture_uno(ctx: Any, doc: Any) -> None:
+    png = _two_half_png_bytes(40, 20, (255, 0, 0), (0, 0, 255))
+    fd, tmp_png = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        with open(tmp_png, "wb") as fh:
+            fh.write(png)
+        graphic = insert_image_at_locator(ctx, doc, tmp_png, width_mm=20, height_mm=10)
+        assert graphic is not None
+        doc.getCurrentController().select(graphic)
+
+        actual_size = graphic.getPropertyValue("ActualSize")
+        crop = GraphicCrop()
+        crop.Right = actual_size.Width // 2
+        graphic.setPropertyValue("GraphicCrop", crop)
+        graphic.setPropertyValue("HoriMirroredOnEvenPages", True)
+        graphic.setPropertyValue("HoriMirroredOnOddPages", True)
+
+        _obj, exported = resolve_vision_image(ctx, doc, "")
+        w, h, px = _decode_image_rgb(ctx, exported)
+        assert (w, h) == (40, 20)
+        assert any(r > 200 and b < 50 for r, _g, b in px)
+        assert any(b > 200 and r < 50 for r, _g, b in px)
+
+        graphic.setPropertyValue("HoriMirroredOnEvenPages", False)
+        graphic.setPropertyValue("HoriMirroredOnOddPages", False)
+        crop_v = GraphicCrop()
+        crop_v.Top = actual_size.Height // 2
+        graphic.setPropertyValue("GraphicCrop", crop_v)
+        graphic.setPropertyValue("VertMirrored", True)
+
+        _obj, exported_v = resolve_vision_image(ctx, doc, "")
+        wv, hv, pxv = _decode_image_rgb(ctx, exported_v)
+        assert (wv, hv) == (40, 20)
+        assert any(r > 200 and b < 50 for r, _g, b in pxv)
+        assert any(b > 200 and r < 50 for r, _g, b in pxv)
     finally:
         try:
             os.unlink(tmp_png)

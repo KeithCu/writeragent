@@ -68,9 +68,12 @@ def resolve_vision_image(ctx: Any, doc: Any, image_name: str, graphic: Any | Non
     """
     graphic_obj = visual_helpers.find_image(doc, image_name, graphic)
     try:
-        image_bytes = export_graphic_object_to_bytes(ctx, graphic_obj, visible_only=True)
-        if image_bytes and len(image_bytes) > VISION_IMAGE_MAX_BYTES:
-            image_bytes = export_graphic_object_to_bytes(ctx, graphic_obj, visible_only=True, mime="image/jpeg")
+        image_bytes = export_graphic_object_to_bytes(
+            ctx,
+            graphic_obj,
+            visible_only=True,
+            jpeg_fallback_max_bytes=VISION_IMAGE_MAX_BYTES,
+        )
     except Exception as exc:
         reraise_if_disposed(exc)
         if image_name:
@@ -330,35 +333,35 @@ def run_trusted_vision(
     *cancel* aborts the venv OCR mid-run. Callers pass it explicitly: *ctx* is
     the UNO component context, which never carries the tool's stop flag.
     *on_exported*, if given, runs on the calling thread after the export and
-    size check with the exact params dict the OCR call sends and the PNG bytes.
+    size check with the exact params dict the OCR call sends and the image bytes.
     *graphic* is the shape discovery found for a non-Writer image.
     """
     name = _validate_helper(helper)
     params_dict = merge_vision_params(params)
 
     def _export_on_main_thread() -> tuple[bytes, dict[str, Any], list[str], dict[str, Any]]:
-        # Graphic lookup, PNG export, and locale are UNO. OCR itself is not.
+        # Graphic lookup, image export, and locale are UNO. OCR itself is not.
         image_name = str(params_dict.get("image_name") or "")
-        graphic_obj, png_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
+        graphic_obj, image_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
         # Always inferred on the host so stale config or caller params.lang cannot override it.
         lang_candidates = _resolve_locale_candidates(ctx, doc, graphic_obj)
         context: dict[str, Any] = {"source": "graphic_name", "image_name": image_name} if image_name else {"source": "selection"}
-        return png_bytes, params_dict, lang_candidates, context
+        return image_bytes, params_dict, lang_candidates, context
 
     try:
-        png_bytes, params_out, lang_candidates, context = main.call(_export_on_main_thread)
+        image_bytes, params_out, lang_candidates, context = main.call(_export_on_main_thread)
     except Exception as exc:
         # list_graphic_objects raises LibreOffice's own DisposedException for a closed Writer
         # document (sw/source/uibase/uno/unotxdoc.cxx:SwXTextDocument::ThrowIfInvalid).
         reraise_if_disposed(exc)
         raise
-    if len(png_bytes) > VISION_IMAGE_MAX_BYTES:
+    if len(image_bytes) > VISION_IMAGE_MAX_BYTES:
         raise ToolExecutionError(
             _("Image is too large to send to the vision worker ({size} bytes; limit {limit}).").format(
-                size=len(png_bytes), limit=VISION_IMAGE_MAX_BYTES
+                size=len(image_bytes), limit=VISION_IMAGE_MAX_BYTES
             ),
             code="IMAGE_TOO_LARGE",
-            details={"size": len(png_bytes), "limit": VISION_IMAGE_MAX_BYTES},
+            details={"size": len(image_bytes), "limit": VISION_IMAGE_MAX_BYTES},
         )
     base_params = {k: v for k, v in params_out.items() if k != "image_name"}
     dropped_langs: list[str] = []
@@ -369,9 +372,9 @@ def run_trusted_vision(
         spec_params = {**base_params, "lang": lang}
         spec: dict[str, Any] = {"helper": name, "params": spec_params}
         if on_exported is not None:
-            on_exported(spec["params"], png_bytes)
+            on_exported(spec["params"], image_bytes)
         # venv OCR (can take minutes; client._resolve_vision_timeout_sec sets the limit) stays on this thread.
-        result = run_vision(ctx, spec, png_bytes, context=context, cancel=cancel)
+        result = run_vision(ctx, spec, image_bytes, context=context, cancel=cancel)
         if result.get("status") != "error" or result.get("code") != "OCR_LANGUAGE_UNSUPPORTED":
             break
         if is_cancelled(cancel):

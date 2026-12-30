@@ -746,11 +746,11 @@ def test_run_trusted_vision_rejects_oversized_image_before_rpc():
 
 
 def test_run_trusted_vision_retries_jpeg_when_png_exceeds_limit():
-    calls: list[tuple[bool, str]] = []
+    calls: list[tuple[bool, int | None]] = []
 
-    def fake_export(_ctx, _obj, visible_only=False, mime="image/png"):
-        calls.append((visible_only, mime))
-        return b"P" * 10 if mime == "image/png" else b"JPG"
+    def fake_export(_ctx, _obj, visible_only=False, jpeg_fallback_max_bytes=None):
+        calls.append((visible_only, jpeg_fallback_max_bytes))
+        return b"JPG"
 
     with (
         patch("plugin.vision.vision_runner.VISION_IMAGE_MAX_BYTES", 5),
@@ -763,16 +763,16 @@ def test_run_trusted_vision_retries_jpeg_when_png_exceeds_limit():
         result = run_trusted_vision(MagicMock(), MagicMock(), helper="extract_text")
 
     assert result["status"] == "ok"
-    assert calls == [(True, "image/png"), (True, "image/jpeg")]
+    assert calls == [(True, 5)]
     assert rpc.call_args.args[2] == b"JPG"
 
 
 def test_run_trusted_vision_rejects_when_png_and_jpeg_exceed_limit():
-    calls: list[tuple[bool, str]] = []
+    calls: list[tuple[bool, int | None]] = []
 
-    def fake_export(_ctx, _obj, visible_only=False, mime="image/png"):
-        calls.append((visible_only, mime))
-        return b"P" * 10 if mime == "image/png" else b"J" * 8
+    def fake_export(_ctx, _obj, visible_only=False, jpeg_fallback_max_bytes=None):
+        calls.append((visible_only, jpeg_fallback_max_bytes))
+        return b"J" * 8
 
     with (
         patch("plugin.vision.vision_runner.VISION_IMAGE_MAX_BYTES", 5),
@@ -787,8 +787,85 @@ def test_run_trusted_vision_rejects_when_png_and_jpeg_exceed_limit():
 
     assert exc.value.code == "IMAGE_TOO_LARGE"
     assert exc.value.details["size"] == 8
-    assert calls == [(True, "image/png"), (True, "image/jpeg")]
+    assert calls == [(True, 5)]
     rpc.assert_not_called()
+
+
+def test_export_graphic_object_retries_jpeg_once_without_rebaking():
+    import urllib.request
+
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    graphic = MagicMock()
+    baked_graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=1000, Height=500),
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0),
+        "ActualSize": SimpleNamespace(Width=1000, Height=500),
+    }.get(name, False)
+    gp = MagicMock()
+    stored: list[tuple[Any, str]] = []
+
+    def fake_store(stored_graphic, props):
+        mime = props[1].Value
+        stored.append((stored_graphic, mime))
+        path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
+        with open(path, "wb") as fh:
+            fh.write(b"P" * 10 if mime == "image/png" else b"JPG")
+
+    gp.storeGraphic.side_effect = fake_store
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+
+    with patch("plugin.writer.images.image_tools.image_mark.bake", return_value=baked_graphic) as mock_bake:
+        data = export_graphic_object_to_bytes(ctx, obj, visible_only=True, jpeg_fallback_max_bytes=5)
+
+    assert data == b"JPG"
+    mock_bake.assert_called_once()
+    assert stored == [(baked_graphic, "image/png"), (baked_graphic, "image/jpeg")]
+
+
+def test_export_graphic_object_bake_value_error_exports_full_graphic():
+    import urllib.request
+
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=1000, Height=500),
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0),
+        "ActualSize": SimpleNamespace(Width=1000, Height=500),
+    }.get(name, False)
+    gp = MagicMock()
+
+    def fake_store(_graphic, props):
+        path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
+        with open(path, "wb") as fh:
+            fh.write(b"full")
+
+    gp.storeGraphic.side_effect = fake_store
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+
+    with patch(
+        "plugin.writer.images.image_tools.image_mark.bake",
+        side_effect=ValueError("Region exceeds maximum bake limit"),
+    ) as mock_bake:
+        data = export_graphic_object_to_bytes(ctx, obj, visible_only=True)
+
+    assert data == b"full"
+    mock_bake.assert_called_once()
+    assert gp.storeGraphic.call_args.args[0] is graphic
 
 
 def test_export_graphic_object_unmeasurable_crop_exports_full_graphic():
@@ -804,7 +881,7 @@ def test_export_graphic_object_unmeasurable_crop_exports_full_graphic():
         "Graphic": graphic,
         "GraphicCrop": SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0),
         "ActualSize": None,
-    }[name]
+    }.get(name, False)
     gp = MagicMock()
 
     def fake_store(_graphic, props):
