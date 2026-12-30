@@ -49,20 +49,6 @@ def log_event(event: str, **fields: Any) -> None:
         handle.flush()
 
 
-def read_log(run: str) -> list[dict[str, Any]]:
-    """Read all JSON event lines logged in *run*."""
-    path = os.path.join(run, "calls.log")
-    if not os.path.isfile(path):
-        return []
-    rows: list[dict[str, Any]] = []
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
-
-
 def consume_ctor_fault() -> bool:
     """Return True and remove the marker once when a constructor failure is scheduled."""
     marker = os.path.join(run_dir(), RAISE_CTOR_FILE)

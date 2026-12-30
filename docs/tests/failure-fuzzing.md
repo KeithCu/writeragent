@@ -23,7 +23,7 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Agent backends | the sidebar's Send, Stop, Clear and close, `ACPBackend`, `ACPConnection` with its threads | the outside agent (Hermes, Claude Code and so on), its process and pipes, the permission box | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
 | OCR | `run_vision`, the worker manager, the pipes, our HTML export (real `css-inline` and `latex2mathml`) | a small Docling package driven by JSON plans in picture bytes | [`tests/vision/test_ocr_orders.py`](../../tests/vision/test_ocr_orders.py) |
 
-200 random Docling-shaped HTML pages also go through `prepare_html_for_lo_import` in [`tests/vision/venv/test_ocr_random_pages.py`](../../tests/vision/venv/test_ocr_random_pages.py).
+200 random Docling-shaped HTML pages also go through `prepare_html_for_lo_import` in [`tests/vision/venv/test_vision_html_export_random_pages.py`](../../tests/vision/venv/test_vision_html_export_random_pages.py). See [OCR fuzzing](ocr-fuzzing.md).
 
 One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 
@@ -43,7 +43,7 @@ What several MCP agents and a typing user do to each other needs real documents.
 
 ## Running it
 
-Except in the speech tests, a failed seed prints the command that repeats it. The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`); `make chat-fuzz` includes sub-agent, MCP server, and MCP client, but not the agent backend orders. The speech tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
+Except in the speech and OCR tests, a failed seed prints the command that repeats it. The sub-agent and agent backend orders use the chat variables (`WRITERAGENT_CHAT_ORDERS`, `WRITERAGENT_CHAT_SEED`); `make chat-fuzz` includes sub-agent, MCP server, and MCP client, but not the agent backend orders. The speech and OCR tests have fixed seeds and no variable; a failure names the seed or case, and usually the folder with its logs. See [speech engine orders](speech-engine-orders.md). The random orders of the Python child, Harper and the busy server run at night; the others run in every pull request.
 
 | To run | Command |
 |---|---|
@@ -145,7 +145,6 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Transcription through an endpoint.** Only the rough version tried it with failures.
 - **Real tunnel services.** Their programs are only played, from their documented output.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
-- **OCR.** Its Python process was killed and stalled once with a pretend Docling ([OCR fuzzing](ocr-fuzzing.md)).
 - **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
 - **MCP agents on slides and drawings**, and with Track Changes on.
 - **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run. A later run also killed harper-ls and the Python child in a real LibreOffice ([LibrePy and LibreHarper](librepy-libreharper-fuzzing.md)).
