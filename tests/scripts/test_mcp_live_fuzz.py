@@ -16,7 +16,10 @@ import types
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from scripts.mcp_live_fuzz import (
+    McpClient,
     Session,
     UnoPipe,
     _find_window,
@@ -457,6 +460,30 @@ def test_http_json_reports_a_dropped_connection() -> None:
     finally:
         thread.join()
         server.close()
+
+
+def test_list_tools_reports_a_server_error(monkeypatch: Any) -> None:
+    import scripts.mcp_live_fuzz as fuzz
+
+    replies = iter(
+        [
+            (200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "a"}]}}, {}),
+            (
+                504,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "error": {"code": -32000, "message": "main thread timed out"},
+                },
+                {},
+            ),
+        ]
+    )
+    monkeypatch.setattr(fuzz, "_http_json", lambda *_args, **_kwargs: next(replies))
+    client = McpClient("http://127.0.0.1:1")
+    assert client.list_tools(5.0) == ["a"]
+    with pytest.raises(RuntimeError, match="HTTP 504.*main thread timed out"):
+        client.list_tools(5.0)
 
 
 def _load_uno_helper() -> Any:

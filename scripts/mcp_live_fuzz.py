@@ -399,6 +399,14 @@ class McpClient:
             parsed["status"] = "error"
         return parsed, elapsed
 
+    def list_tools(self, timeout: float) -> list[str]:
+        payload = {"jsonrpc": "2.0", "id": self._next_id, "method": "tools/list", "params": {}}
+        self._next_id += 1
+        status, data, _headers = _http_json(self.mcp_url, body=payload, headers=self._headers(None), timeout=timeout)
+        if status != 200 or not isinstance(data, dict) or "result" not in data:
+            raise RuntimeError("MCP tools/list failed: HTTP %s %r" % (status, data))
+        return [tool["name"] for tool in data["result"]["tools"]]
+
     def health(self, timeout: float) -> bool:
         try:
             status, data, _headers = _http_json(self.health_url, timeout=timeout, method="GET")
@@ -523,7 +531,7 @@ def _wait_until(predicate: Any, timeout: float) -> bool:
     return bool(predicate())
 
 
-def _write_mcp_config(profile: Path, port: int) -> None:
+def _write_mcp_config(profile: Path, port: int, **more: Any) -> None:
     cfg_dir = profile / "user" / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     path = cfg_dir / "writeragent.json"
@@ -532,6 +540,7 @@ def _write_mcp_config(profile: Path, port: int) -> None:
         "mcp.mcp_port": port,
         "mcp.tool_exposure_mode": "direct_flat",
         "mcp.tunnel_enabled": False,
+        **more,
     }
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
