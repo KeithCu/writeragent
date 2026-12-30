@@ -51,6 +51,19 @@ def isolate_config(run: str) -> None:
     config_mod._resolved_config_path = os.path.join(run, "writeragent.json")
 
 
+def make_pth_venv(venv_dir: str, python: str, pth_name: str, paths: Sequence[str]) -> str:
+    """Create a pip-less venv whose site-packages exposes *paths* via *pth_name*."""
+    subprocess.check_call([python, "-m", "venv", "--without-pip", venv_dir])
+    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    site_dir = os.path.join(venv_dir, "lib", ver, "site-packages")
+    exe = os.path.join(venv_dir, "bin", "python")
+    os.makedirs(site_dir, exist_ok=True)
+    unique = list(dict.fromkeys(paths))
+    with open(os.path.join(site_dir, pth_name), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(unique) + "\n")
+    return exe
+
+
 def finish_run(run: str, error: BaseException | None) -> None:
     """Delete *run* after a pass or a 0.15 s caller hold. Keep it on other failures."""
     if error is None or isinstance(error, CallerHeldTooLong):

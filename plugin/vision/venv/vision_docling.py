@@ -14,7 +14,7 @@ import sys
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from plugin.scripting.venv.results import exc_message
 from plugin.vision.venv.vision_html_export import prepare_html_for_lo_import
@@ -358,6 +358,9 @@ def _convert_image_bytes(image: Any, params: dict[str, Any]) -> Any:
     norm = DoclingPipelineParams.from_params(params, input_format=input_format)
     converter = _get_docling_converter(norm)
     base_models = importlib.import_module("docling.datamodel.base_models")
+    # LibreOffice still displays JPEGs cut off before EOI; match that tolerance so OCR does not fail on them.
+    image_file_mod = importlib.import_module("PIL.ImageFile")
+    cast("Any", image_file_mod).LOAD_TRUNCATED_IMAGES = True
     buf = BytesIO(image)
     stream_name = "document.pdf" if input_format == "pdf" else "image.png"
     stream = base_models.DocumentStream(name=stream_name, stream=buf)

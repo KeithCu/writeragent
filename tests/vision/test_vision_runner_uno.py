@@ -21,7 +21,7 @@ from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import logo_32_path, with_native_doc
 from plugin.vision.vision_runner import _resolve_locale_candidates, discover_vision_images, resolve_vision_image
-from plugin.writer.images.image_tools import graphic_from_bytes, insert_image_at_locator
+from plugin.writer.images.image_tools import export_graphic_object_to_bytes, graphic_from_bytes, insert_image_at_locator
 
 
 def _uno_locale(language: str, country: str = "") -> Any:
@@ -249,5 +249,60 @@ def test_resolve_vision_image_flipped_cropped_exports_whole_picture_uno(ctx: Any
     finally:
         try:
             os.unlink(tmp_png)
+        except OSError:
+            pass
+
+
+def _jpeg_segments(data: bytes) -> list[tuple[int, bytes]]:
+    assert data[:2] == b"\xff\xd8"
+    out: list[tuple[int, bytes]] = []
+    pos = 2
+    while pos + 2 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker == 0xDA:
+            break
+        seg_len = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        out.append((marker, data[pos + 4 : pos + 2 + seg_len]))
+        pos += 2 + seg_len
+    return out
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_resolve_vision_image_jpeg_passthrough_and_quality_85_uno(ctx: Any, doc: Any) -> None:
+    with open(logo_32_path(), "rb") as fh:
+        logo_graphic = graphic_from_bytes(ctx, fh.read())
+    provider = ctx.ServiceManager.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
+    fd, tmp_jpg = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    try:
+        provider.storeGraphic(
+            logo_graphic,
+            (
+                create_property_value("URL", uno.systemPathToFileUrl(tmp_jpg)),
+                create_property_value("MimeType", "image/jpeg"),
+            ),
+        )
+        with open(tmp_jpg, "rb") as fh:
+            jpg_bytes = fh.read()
+        assert all(marker not in (0xE1, 0xE2) for marker, _payload in _jpeg_segments(jpg_bytes))
+
+        graphic = insert_image_at_locator(ctx, doc, tmp_jpg, width_mm=20, height_mm=20)
+        assert graphic is not None
+        doc.getCurrentController().select(graphic)
+
+        obj, exported = resolve_vision_image(ctx, doc, "")
+        assert exported == jpg_bytes
+
+        default_dqt = next(payload for marker, payload in _jpeg_segments(jpg_bytes) if marker == 0xDB)
+        fallback = export_graphic_object_to_bytes(ctx, obj, jpeg_fallback_max_bytes=1)
+        assert fallback is not None
+        dqt_payload = next(payload for marker, payload in _jpeg_segments(fallback) if marker == 0xDB)
+        # First 4 zigzag luminance quantization values (IJG Annex K): quality 85 gives (5, 3, 4, 4); default 75 gives (8, 6, 6, 7).
+        assert tuple(dqt_payload[1:5]) == (5, 3, 4, 4)
+        assert tuple(dqt_payload[1:5]) != tuple(default_dqt[1:5])
+    finally:
+        try:
+            os.unlink(tmp_jpg)
         except OSError:
             pass

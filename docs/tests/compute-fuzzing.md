@@ -13,6 +13,7 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 | [Recalculation storm](../../tests/compute_service/test_recalc_storm.py) | Many documents recalculate at once on the real server; every value must be right and `/health` must stay quick | real |
 | [Server restart](../../tests/compute_service/test_server_restart.py) | The real server is stopped six times with SIGTERM, SIGINT or SIGKILL under mixed load and started again on the same port; every sheet must recover | real |
 | [Parser tests](../../tests/compute_service/test_parsers_verification.py) | Random and damaged requests go through the service's own parsers | no threads |
+| [Random results](../../tests/compute_service/test_random_results.py) | Cells return random plain, NumPy, pandas, date and picture values, nested up to three deep, and the JSON must match exactly. One test sends random grids to the real server as JSON, as multipart, with a session and through sync, and all four must agree | in-process, and real for the server test |
 
 ## How it works
 
@@ -67,12 +68,14 @@ The storm asks a different question: does the service cope when far more cells w
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
 | One event pair at one step | `WRITERAGENT_COMPUTE_PAIR=run,reset_session,17 python -m pytest …::test_event_pairs` |
 | Parsers, many cases | `WRITERAGENT_VHS_EXTENSIVE=1 python -m pytest --timeout=0 tests/compute_service/test_parsers_verification.py` (`make vhs` includes it) |
+| Random results, more seeds | `WRITERAGENT_COMPUTE_ORDERS=300 python -m pytest --timeout=0 tests/compute_service/test_random_results.py::test_random_results` |
+| The same data four ways into the real server, by hand | `python -m pytest tests/compute_service/test_random_results.py::test_real_server_four_ways_in_parity_and_limits` |
 
 Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, about 8 minutes of one core, and then through the other parts with new seeds until the time is up. A failure doesn't stop it: each kind is saved once under `build/compute-fuzz/`, cut down to fewer events and threads, and listed at the end with the command that replays it.
 
 `make chat-fuzz` uses the same runner. Commands, seeds and known failures for those orders are in [chat and script editor fuzzing](chat-and-editor-fuzzing.md) and, for the MCP orders, [process and network failure fuzzing](failure-fuzzing.md). A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm and the restart test run only by hand.
+**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm, the restart test and the random results test against the real server run only by hand.
 
 ## What was run
 

@@ -24,7 +24,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable, cast
 import uno
 from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
@@ -35,7 +35,7 @@ from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_ins
 from plugin.doc.text_helpers import clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_same
+from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_any, uno_same
 from plugin.writer.images import image_mark
 from plugin.writer.record_changes import insert_recorded_content, is_recording_changes, record_changes
 
@@ -47,6 +47,11 @@ log = logging.getLogger(__name__)
 GALLERY_NAME = "writeragent_images"
 # com.sun.star.graphic.GraphicType.EMPTY: a picture whose data was not loaded.
 GRAPHIC_EMPTY = 0
+# JPEG fallback quality passed as FilterData Quality: 85 leaves less compression noise
+# around small text than LibreOffice's default of 75 (JpegWriter.cxx:124) and stays far
+# smaller than PNG.
+JPEG_EXPORT_QUALITY = 85
+_STREAM_READ_CHUNK_BYTES = 65536
 
 
 def image_cache_dir() -> str:
@@ -856,6 +861,90 @@ def replace_graphic_source(
     return True
 
 
+def _strip_jpeg_app1_app2(data: bytes) -> bytes | None:
+    """Drop APP1 (EXIF, XMP) and APP2 (multi-picture index, ICC) segments before SOS.
+
+    LibreOffice's ``JpegReader.cxx`` ignores EXIF resolution/orientation and MPF indices,
+    whereas Pillow and Docling honour them—shrinking high-EXIF-DPI scans before OCR,
+    rotating ``regions[].box`` out of the exported frame, or adding a truncated MPO page.
+    APP0 (JFIF density, which LibreOffice also uses) and APP14 (Adobe colour) stay intact,
+    as does everything from SOS (``0xDA``) onward. Returns ``None`` if the JFIF header has
+    exactly one zero density value (LibreOffice ignores it; Docling rejects it) or if the
+    marker walk hits anything unexpected so the caller falls back to PNG export.
+    """
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    out = [data[:2]]
+    pos = 2
+    end_pos = len(data)
+    while True:
+        if pos + 2 > end_pos or data[pos] != 0xFF:
+            return None
+        marker = data[pos + 1]
+        if marker == 0xFF:
+            return None
+        if marker == 0xDA:
+            out.append(data[pos:])
+            return b"".join(out)
+        if pos + 4 > end_pos:
+            return None
+        seg_len = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        seg_end = pos + 2 + seg_len
+        if seg_len < 2 or seg_end > end_pos:
+            return None
+        # LibreOffice ignores a JFIF resolution unless both values are non-zero (JpegReader.cxx),
+        # whereas Docling rejects one zero value with "Invalid image DPI metadata".
+        if (
+            marker == 0xE0
+            and seg_end >= pos + 16
+            and data[pos + 4 : pos + 9] == b"JFIF\0"
+            and (data[pos + 12 : pos + 14] == b"\0\0") != (data[pos + 14 : pos + 16] == b"\0\0")
+        ):
+            return None
+        if marker not in (0xE1, 0xE2):
+            out.append(data[pos:seg_end])
+        pos = seg_end
+
+
+def _read_original_graphic_bytes(ctx: Any, sm: Any, graphic: Any, max_bytes: int | None) -> bytes | None:
+    """Return an uncropped JPEG's original encoded bytes with APP1/APP2 metadata removed.
+
+    Uses ``SvXMLGraphicImportExportHelper`` (``xmloff/source/core/xmlgrhlp.cxx``
+    ``GraphicInputStream``): with an empty output mime type, ``createInputStream`` writes
+    the graphic's native ``GfxLink`` bytes without re-encoding. Only ``image/jpeg`` is
+    passed through (PNG is lossless, so re-exporting avoids APNG and 16-bit greyscale
+    failures, and LibreOffice's ``supportNativeWebp()`` is test-only). Returns ``None``
+    when the graphic is not a native JPEG, exceeds *max_bytes*, or fails marker stripping.
+    """
+    if visual_helpers.safe_get_property(graphic, "MimeType", "") != "image/jpeg":
+        return None
+    helper = sm.createInstanceWithArgumentsAndContext("com.sun.star.comp.Svx.GraphicExportHelper", (), ctx)
+    if helper is None:
+        return None
+    try:
+        stream = helper.createInputStream(graphic)
+        if stream is None:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            while True:
+                n_read, seq = stream.readBytes([], _STREAM_READ_CHUNK_BYTES)
+                if not n_read:
+                    break
+                chunk = seq.value
+                total += len(chunk)
+                if max_bytes is not None and total > max_bytes:
+                    return None
+                chunks.append(chunk)
+        finally:
+            stream.closeInput()
+        raw = b"".join(chunks)
+        return _strip_jpeg_app1_app2(raw) if raw else None
+    finally:
+        helper.dispose()
+
+
 def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
     # Windows cannot reopen a still-open NamedTemporaryFile (sharing /
     # DeleteOnClose). mkstemp + unlink matches image_utils / payload_codec.
@@ -864,8 +953,17 @@ def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
     os.close(fd)
     try:
         tmp_url = uno.systemPathToFileUrl(tmp_name)
-        props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value=mime))
-        gp.storeGraphic(graphic, props)
+        base_props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value=mime))
+        if mime == "image/jpeg":
+            # FilterData must travel as a typed Any through uno.invoke; a plain tuple is dropped.
+            filter_data = uno_any(
+                "[]com.sun.star.beans.PropertyValue",
+                (PropertyValue(Name="Quality", Value=JPEG_EXPORT_QUALITY),),
+            )
+            props = (*base_props, PropertyValue(Name="FilterData", Value=filter_data))
+            uno.invoke(gp, "storeGraphic", cast("Any", (graphic, props)))
+        else:
+            gp.storeGraphic(graphic, base_props)
         with open(tmp_name, "rb") as f:
             return f.read()
     finally:
@@ -886,12 +984,14 @@ def export_graphic_object_to_bytes(
 ) -> bytes | None:
     """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to image bytes.
 
-    With *visible_only*, a cropped picture is cut to its visible pixels first. The whole picture
-    is exported instead when the crop cannot be measured (a Calc, Draw or Impress picture whose
-    file has no physical size), the visible region is too large to bake, or a Writer picture is
-    flipped (``HoriMirroredOnEvenPages``, ``HoriMirroredOnOddPages``, or ``VertMirrored``).
-    When *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
-    stored again as JPEG without re-cropping.
+    With *visible_only*, a cropped picture is cut to its visible pixels first. An uncropped,
+    unflipped native JPEG returns its encoded bytes with APP1/APP2 metadata stripped when
+    within *jpeg_fallback_max_bytes*. Otherwise the graphic is stored as PNG (including when
+    the crop cannot be measured, the visible region is too large to bake, a Writer picture is
+    flipped via ``HoriMirroredOnEvenPages`` / ``HoriMirroredOnOddPages`` / ``VertMirrored``,
+    the original bytes exceed the limit, or the JPEG marker walk fails). When
+    *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
+    stored again as JPEG at ``JPEG_EXPORT_QUALITY`` without re-cropping.
     """
     graphic = visual_helpers.graphic_from_object(obj)
     if graphic is None:
@@ -920,6 +1020,10 @@ def export_graphic_object_to_bytes(
             width_px, height_px = visual_helpers.pixel_size(graphic)
             if region != (0, 0, width_px, height_px):
                 graphic = image_mark.bake(ctx, graphic, region, [], 0)
+            else:
+                original = _read_original_graphic_bytes(ctx, sm, graphic, jpeg_fallback_max_bytes)
+                if original is not None:
+                    return original
         except ValueError as exc:
             log.debug("export_graphic_object_to_bytes: exporting full graphic (%s)", exc)
     data = _store_graphic_to_bytes(gp, graphic, "image/png")

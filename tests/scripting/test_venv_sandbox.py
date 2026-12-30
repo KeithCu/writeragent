@@ -292,7 +292,7 @@ def test_unknown_result_type_stays_in_the_child():
     class Weird:
         pass
 
-    with pytest.raises(ValueError, match="pickle boundary"):
+    with pytest.raises(ValueError, match="A cell can't show .*Weird"):
         serialize_result(Weird())
 
 
@@ -328,7 +328,7 @@ def test_optional_module_skips_partially_initialized_module(monkeypatch: pytest.
 def test_serialize_result_rejects_self_referential_list():
     items: list[object] = []
     items.append(items)
-    with pytest.raises(ValueError, match="self-referential"):
+    with pytest.raises(ValueError, match="contains itself"):
         serialize_result(items)
 
 
@@ -336,7 +336,7 @@ def test_serialize_result_rejects_self_referential_list_with_dataframe():
     pd = pytest.importorskip("pandas")
     items: list[object] = [pd.DataFrame({"a": [1]})]
     items.append(items)
-    with pytest.raises(ValueError, match="self-referential"):
+    with pytest.raises(ValueError, match="contains itself"):
         serialize_result(items)
 
 
@@ -344,7 +344,7 @@ def test_serialize_result_rejects_self_referential_dict_with_dataframe():
     pd = pytest.importorskip("pandas")
     d: dict[str, object] = {"df": pd.DataFrame({"a": [1]})}
     d["self"] = d
-    with pytest.raises(ValueError, match="self-referential"):
+    with pytest.raises(ValueError, match="contains itself"):
         serialize_result(d)
 
 
@@ -411,7 +411,7 @@ def test_instance_result_errors_and_keeps_stdout():
         timeout_sec=8,
     )
     assert res["status"] == "error", res
-    assert "cannot cross" in res.get("message", "")
+    assert "A cell can't show" in res.get("message", "")
     assert res.get("stdout") == "hello world\n"
 
 
@@ -424,7 +424,7 @@ def test_system_exit_keeps_stdout():
 def test_module_expression_still_cannot_cross():
     res = sandbox_run("import math\nresult = math", timeout_sec=8)
     assert res["status"] == "error", res
-    assert "cannot cross" in res.get("message", "")
+    assert "A cell can't show" in res.get("message", "")
 
 
 def test_timedelta64_without_pandas_is_fractional_days(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2442,7 +2442,17 @@ def test_uncrossable_result_without_open_figure_errors(fresh_sandbox_sessions) -
     code = "import matplotlib.pyplot as plt\nr = plt.hist([1])\nplt.close()\nr"
     res = sandbox_run(code, session_id="calc:uncrossable-no-fig", timeout_sec=15)
     assert res["status"] == "error", res
-    assert "cannot cross" in res.get("message", "")
+    assert "A cell can't show" in res.get("message", "")
+
+
+def test_endless_iterator_with_open_figure_returns_image(fresh_sandbox_sessions) -> None:
+    plt = pytest.importorskip("matplotlib.pyplot")
+
+    code = 'import itertools, matplotlib.pyplot as plt\nplt.plot([1, 2])\ncolors = itertools.cycle("rgb")'
+    res = sandbox_run(code, session_id="calc:endless-iterator-fig", timeout_sec=15)
+    assert res["status"] == "ok", res
+    assert is_image_payload(res["result"])
+    assert plt.get_fignums() == []
 
 
 def test_render_error_is_not_replaced_by_another_figure(fresh_sandbox_sessions) -> None:
