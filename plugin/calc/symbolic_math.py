@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.calc.base import ToolCalcPythonBase
+from plugin.calc.calc_utils import refuse_while_user_types
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError
@@ -92,6 +93,10 @@ class SymbolicMathTool(ToolCalcPythonBase):
             is_calc = ctx.doc_type == "calc"
             if is_calc:
                 def _insert_calc() -> None:
+                    # The result goes to the selected cell. While the user types there, LibreOffice
+                    # still reports it empty, so the occupied-cell check passes and Enter would replace
+                    # the first result cell. Check after the calculation: the user can start typing during it.
+                    refuse_while_user_types(ctx.ctx, ctx.doc)
                     with track_tool_undo(ctx.doc):
                         insert_symbolic_result_into_doc(ctx.ctx, ctx.doc, result, display_block=display_block)
 
@@ -109,7 +114,7 @@ class SymbolicMathTool(ToolCalcPythonBase):
             if recorded:
                 flag_tracked(result)
         except CalcError:
-            # Occupied target cells: propagate so execute_safe preserves code and details.
+            # Occupied target cells or an open cell entry: propagate so execute_safe preserves code and details.
             raise
         except Exception as exc:
             result["insert_error"] = str(exc)
