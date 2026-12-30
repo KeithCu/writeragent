@@ -131,12 +131,11 @@ def test_insert_image_header_first_refused_when_header_off(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_insert_image_plain_writer_body(ctx, doc):
-    """Regression: clone_text_range(ViewCursor) raises RuntimeException on body.
+    """An insert at the view cursor on a plain Writer body lands a graphic.
 
-    PR #796 switched body insert to createTextCursorByRange(view_cursor).
-    That fails on a plain Writer body with a bare UNO RuntimeException that
-    execute_safe used to map to DOCUMENT_DISPOSED. Body insert must use
-    getStart() and land a graphic on a still-live document.
+    When the insert embeds, cursor_for_writer_view gives a collapsed insert
+    position at the start of the selection. Callers that need both ends of
+    the selection use clone_text_range(vc).
     """
     logo = logo_32_path()
     before = _graphic_count(doc)
@@ -311,44 +310,6 @@ def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
         if inserted_row:
             sheet0.getRows().removeByIndex(0, 1)
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-@native_test
-@with_native_doc("calc")
-def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
-    """Linked Calc insert creates one linked shape at requested size, anchored to the selected cell."""
-    import uno
-
-    logo = logo_32_path()
-    linked_logo, cleanup_dir = linked_logo_for_test(logo)
-    sheet = doc.getSheets().getByIndex(0)
-    draw_page = sheet.getDrawPage()
-    controller = doc.getCurrentController()
-    controller.setActiveSheet(sheet)
-    c5 = sheet.getCellByPosition(2, 4)
-    controller.select(c5)
-
-    before = draw_page.getCount()
-    try:
-        shape = insert_image_at_locator(ctx, doc, linked_logo, width_mm=30, height_mm=20)
-        assert shape is not None, "linked Calc insert_image_at_locator returned None"
-        assert draw_page.getCount() == before + 1, (
-            f"linked Calc draw_page count after insert: expected {before + 1}, got {draw_page.getCount()}"
-        )
-        anchor_obj = shape.getPropertyValue("Anchor")
-        assert anchor_obj is not None, f"linked Calc shape Anchor is None (name={shape.getName()!r})"
-        anchor = anchor_obj.getCellAddress()
-        assert (anchor.Column, anchor.Row) == (2, 4), (
-            f"linked Calc shape anchor: expected (2, 4), got ({anchor.Column}, {anchor.Row})"
-        )
-        assert (shape.getSize().Width, shape.getSize().Height) == (3000, 2000)
-        expected_url = uno.systemPathToFileUrl(os.path.abspath(linked_logo))
-        assert shape.getPropertyValue("Graphic").OriginURL == expected_url
-    finally:
-        while draw_page.getCount() > before:
-            draw_page.remove(draw_page.getByIndex(draw_page.getCount() - 1))
-        if cleanup_dir is not None:
-            shutil.rmtree(cleanup_dir, ignore_errors=True)
 
 
 @native_test

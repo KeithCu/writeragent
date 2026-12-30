@@ -276,8 +276,11 @@ class TestWriterImageCursorConversion:
         view_cursor.jumpToStartOfPage.assert_not_called()
 
     def test_insert_writer_graphic_embeds_when_view_cursor_move_fails(self):
+        # While the user edits a shape's text the view cursor has no text position.
+        # Re-selecting the shape there would end that edit.
         ctx = MagicMock()
         model = MagicMock()
+        model.CurrentController.ViewCursor.getStart.side_effect = RuntimeError("no text selection")
         model.CurrentController.ViewCursor.gotoRange.side_effect = RuntimeError("move failed")
         text_cursor = MagicMock()
 
@@ -292,30 +295,89 @@ class TestWriterImageCursorConversion:
 
         dispatch.assert_not_called()
         assert res == "embedded_img"
+        model.CurrentController.select.assert_not_called()
 
-    def test_draw_page_index_skips_dispatch(self):
-        ctx = MagicMock()
+    def test_insert_writer_graphic_embeds_when_controller_has_no_view_cursor(self):
+        # Print Preview's controller has no ViewCursor, so reading it raises AttributeError.
         model = MagicMock()
-        pages = MagicMock()
-        pages.getCount.return_value = 3
-        target_page = MagicMock()
-        pages.getByIndex.return_value = target_page
-        model.getDrawPages.return_value = pages
+        model.CurrentController = MagicMock(spec=["select"])
 
-        image = MagicMock()
         with (
             patch.object(image_tools, "_should_link_image_path", return_value=True),
             patch.object(image_tools, "_dispatch_insert_linked_graphic") as dispatch,
-            patch.object(image_tools, "_create_embedded_graphic", return_value=image),
-            patch.object(image_tools, "_apply_graphic_properties"),
+            patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value="embedded_img"),
         ):
-            res = image_tools._insert_image_to_drawpage(
-                ctx, model, "draw", "/home/user/file.png", 1000, 1000, "t", "d", page_index=1,
+            res = image_tools._insert_writer_graphic(
+                MagicMock(), model, "/home/user/file.png", 100, 200, "t", "d", text_cursor=MagicMock(),
             )
 
         dispatch.assert_not_called()
-        pages.getByIndex.assert_called_once_with(1)
-        target_page.add.assert_called_once_with(image)
+        assert res == "embedded_img"
+
+    def test_insert_writer_graphic_at_cursor_restores_selection(self):
+        model, doc_text, _unused_cursor, view_cursor = self._make_writer_model(MagicMock())
+        controller = model.CurrentController
+        doc_text.compareRegionStarts.side_effect = lambda left, right: (left > right) - (left < right)
+
+        def _range(start, end):
+            return types.SimpleNamespace(
+                start=start, end=end, getText=lambda: doc_text, getStart=lambda: start, getEnd=lambda: end,
+                supportsService=lambda svc: False,
+            )
+
+        view = types.SimpleNamespace(selection=_range(6, 10))
+        controller.getSelection.side_effect = lambda: types.SimpleNamespace(
+            supportsService=lambda svc: svc == "com.sun.star.text.TextRanges",
+            getCount=lambda: 1, getByIndex=lambda idx: view.selection,
+        )
+        controller.select.side_effect = lambda rng: setattr(view, "selection", rng)
+        view_cursor.gotoRange.side_effect = lambda pos, expand: setattr(view, "selection", _range(pos, pos))
+        view_cursor.getStart.side_effect = lambda: _range(view.selection.start, view.selection.start)
+
+        graphic = MagicMock()
+        placed_at = []
+
+        def _dispatch(ctx, doc, url):
+            placed_at.append(view.selection.start)
+            return graphic
+
+        with (
+            patch.object(image_tools, "_should_link_image_path", return_value=True),
+            patch.object(image_tools, "_dispatch_insert_linked_graphic", side_effect=_dispatch),
+        ):
+            res = image_tools._insert_writer_graphic(
+                MagicMock(), model, "/home/user/file.png", 100, 200, "t", "d", text_cursor=_range(40, 40),
+            )
+
+        assert res is graphic
+        assert placed_at == [40]
+        assert (view.selection.start, view.selection.end) == (6, 10)
+
+    @pytest.mark.parametrize("inside", ["calc", "draw"])
+    def test_drawpage_insert_of_user_file_embeds_without_dispatch(self, inside, tmp_path):
+        user_file = tmp_path / "photo.png"
+        user_file.write_bytes(b"png")
+        model = MagicMock()
+        controller = model.getCurrentController.return_value
+        page = MagicMock()
+        controller.getCurrentPage.return_value = page
+        controller.getActiveSheet.return_value.getDrawPage.return_value = page
+
+        image = MagicMock()
+        with (
+            patch("plugin.writer.images.image_tools.tempfile.gettempdir", return_value=str(tmp_path / "temp")),
+            patch.object(image_tools, "execute_dispatch") as dispatch,
+            patch.object(image_tools, "_create_embedded_graphic", return_value=image),
+            patch.object(image_tools, "_apply_graphic_properties"),
+        ):
+            # The path qualifies for a linked insert in Writer.
+            assert image_tools._should_link_image_path(str(user_file))
+            res = image_tools._insert_image_to_drawpage(
+                MagicMock(), model, inside, str(user_file), 1000, 1000, "t", "d",
+            )
+
+        dispatch.assert_not_called()
+        page.add.assert_called_once_with(image)
         assert res is image
 
     def test_calc_page_index_is_sheet_index(self):

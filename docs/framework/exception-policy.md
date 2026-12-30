@@ -20,7 +20,7 @@ Do **not** wrap UNO dispose as `ToolExecutionError(str(e))`. That strips dispose
 
 `uno_call` re-raises `DocumentDisposedError` only for `DisposedException` (and an already-wrapped `DocumentDisposedError`). A bare `RuntimeException` becomes `UnoObjectError`. `reraise_if_disposed` uses the same `is_disposal` predicate and re-raises an existing `DocumentDisposedError` unchanged. A bare `RuntimeException` is left for the caller.
 
-`execute_safe` maps dispose via `is_disposal`. A bare `RuntimeException` from a still-live document is a real UNO error — e.g. `createTextCursorByRange(ViewCursor)` on a Writer body — and surfaces as `TOOL_EXECUTION_ERROR`, not the lying “Document was closed or disposed by LibreOffice” chat string. User-facing text and `original_error` use `resolve_exception_message`, which still falls back to the type name when both `.Message` and `str` are empty. `DisposedException` / `DocumentDisposedError` map to `DOCUMENT_DISPOSED`. `suppress_disposed` uses `_looks_like_teardown` which includes the `RuntimeException` name match for UI lifecycle teardown.
+`execute_safe` maps dispose via `is_disposal`. A bare `RuntimeException` from a still-live document is a real UNO error and surfaces as `TOOL_EXECUTION_ERROR`, not the lying “Document was closed or disposed by LibreOffice” chat string. User-facing text and `original_error` use `resolve_exception_message`, which still falls back to the type name when both `.Message` and `str` are empty. `DisposedException` / `DocumentDisposedError` map to `DOCUMENT_DISPOSED`. `suppress_disposed` uses `_looks_like_teardown` which includes the `RuntimeException` name match for UI lifecycle teardown.
 
 `if is_disposal(exc): raise` before a generic wrap ensures real disposal propagates.
 

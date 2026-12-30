@@ -17,7 +17,6 @@
 """Image insertion and gallery helpers for LibreOffice."""
 
 import base64
-import contextlib
 import hashlib
 import logging
 import os
@@ -32,7 +31,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_FRAME
 from plugin.calc.calc_utils import anchor_shape_at_cell, selection_top_left_cell
 from plugin.doc import visual_helpers
 from plugin.doc.compound_undo import UndoLock, WriterCompoundUndo, add_shape_insert_undo, edit_with_property_undo
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import KeepViewSelection, clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_any, uno_same
@@ -67,7 +66,7 @@ def _path_under_dir(path: str, directory: str) -> bool:
 
 
 def _should_link_image_path(img_path: str) -> bool:
-    """User file paths are linked; temp/cache/generated paths stay embedded."""
+    """True for a user's own file, which Writer keeps as a link; temp/cache/generated paths are embedded."""
     return bool(img_path) and os.path.isfile(img_path) and not _path_under_dir(os.path.abspath(img_path), tempfile.gettempdir())
 
 
@@ -434,10 +433,9 @@ def _page_style_name(style: Any, requested: str) -> str:
 def cursor_for_writer_view(vc: Any) -> tuple[Any, Any]:
     """Collapsed model cursor at the view cursor, on the host XText.
 
-    Why getStart() first: ``clone_text_range(ViewCursor)`` calls
-    ``host.createTextCursorByRange(vc)`` with the full SwXTextViewCursor.
-    That raises a bare ``RuntimeException`` (empty message) on a plain
-    Writer body; ``createTextCursorByRange(vc.getStart())`` works.
+    Why getStart() first: callers get a collapsed insert position at the
+    start of the selection. Use ``clone_text_range(vc)`` instead when both
+    ends of the selection matter.
 
     Why host XText, not ``model.getText()``: a table-cell or frame range
     cannot be cloned through the body ("End of content node doesn't have
@@ -514,47 +512,33 @@ def _insert_writer_graphic(
     text_cursor: Any = None,
     text_container: Any = None,
 ) -> Any:
-    linking = _should_link_image_path(img_path)
-    restore_view = None
-    if linking and text_cursor is not None:
-        restore_view = best_effort(
-            model.CurrentController.ViewCursor.getStart,
-            "_insert_writer_graphic: could not read view cursor",
-            default=None,
-        )
-
+    controller = model.CurrentController
+    # The view cursor has no text position while the user edits a shape's text, and Print Preview
+    # has no view cursor at all. The picture is embedded then, and the selection is not restored:
+    # SwXTextView::select of a shape ends that text edit (SdrEndTextEdit,
+    # sw/source/uibase/uno/unotxvw.cxx).
+    if _should_link_image_path(img_path) and (
+        text_cursor is None
+        or best_effort(lambda: controller.ViewCursor.getStart(), "_insert_writer_graphic: view cursor is not in text", default=None) is not None
+    ):
         def _place() -> bool:
-            model.CurrentController.ViewCursor.gotoRange(text_cursor.getStart(), False)
+            if text_cursor is not None:
+                controller.ViewCursor.gotoRange(text_cursor.getStart(), False)
             return True
 
-        if not best_effort(_place, "_insert_writer_graphic: could not place view cursor", default=False):
-            linking = False
-
-    if linking:
-        try:
-            file_url = _file_url_for_path(img_path)
-            graphic = _dispatch_insert_linked_graphic(ctx, model, file_url)
-            if graphic is not None:
-                _apply_graphic_properties(
-                    graphic,
-                    width=width,
-                    height=height,
-                    title=title,
-                    description=description,
-                )
-                return graphic
-            log.debug("_insert_writer_graphic: linked dispatch failed, embedding")
-        finally:
-            if restore_view is not None:
-                # .uno:InsertGraphic leaves the new picture selected, and the view cursor refuses
-                # gotoRange then ("no text selection", SwXTextViewCursor::gotoRange in
-                # sw/source/uibase/uno/unotxvw.cxx). XSelectionSupplier.select of a text range
-                # leaves frame mode first (SwXTextView::select calls EnterStdMode).
-                best_effort(
-                    lambda: model.CurrentController.select(restore_view),
-                    "_insert_writer_graphic: could not restore view cursor",
-                    default=False,
-                )
+        # Without a target the picture goes in at the caret and the view stays there. With one,
+        # .uno:InsertGraphic leaves the new picture selected, and the view cursor refuses
+        # gotoRange then ("no text selection", SwXTextViewCursor::gotoRange in
+        # sw/source/uibase/uno/unotxvw.cxx). KeepViewSelection restores through
+        # XSelectionSupplier.select, which leaves frame mode first (SwXTextView::select calls
+        # EnterStdMode).
+        with KeepViewSelection(controller if text_cursor is not None else None):
+            if best_effort(_place, "_insert_writer_graphic: could not place view cursor", default=False):
+                graphic = _dispatch_insert_linked_graphic(ctx, model, _file_url_for_path(img_path))
+                if graphic is not None:
+                    _apply_graphic_properties(graphic, width=width, height=height, title=title, description=description)
+                    return graphic
+                log.debug("_insert_writer_graphic: linked dispatch failed, embedding")
 
     return _insert_embedded_at_writer_cursor(
         model,
@@ -710,39 +694,19 @@ def _insert_image_to_drawpage(
     y_mm: int | float | None = None,
 ) -> Any:
     draw_page = visual_helpers.draw_page_for_insert(model, inside, page_index)
-    # Capture the Calc target cell before .uno:InsertGraphic runs, so even if a
-    # linked insert selects the new graphic, it anchors to the cell that was selected.
     calc_target = _calc_insert_cell(model, page_index) if inside == "calc" else None
 
-    # When page_index is specified, do not dispatch .uno:InsertGraphic because
-    # dispatch inserts on the currently active view page, then setPosition would
-    # run against a different page's coordinates. Embed directly onto draw_page instead.
-    image = None
-    is_embedded = True
-    if page_index is None and _should_link_image_path(img_path):
-        file_url = _file_url_for_path(img_path)
-        count = draw_page.getCount()
-        image = _dispatch_insert_linked_graphic(ctx, model, file_url)
-        # Calc's API insert does not select the new picture (fuins1.cxx lcl_InsertGraphic,
-        # SdrInsertFlags::DONTMARK when bApi), so it is taken as the shape the dispatch appended.
-        if image is None and inside == "calc" and draw_page.getCount() == count + 1:
-            candidate = draw_page.getByIndex(count)
-            if candidate.supportsService(visual_helpers.DRAW_GRAPHIC_SERVICE):
-                image = candidate
-        if image is not None:
-            is_embedded = False
-        else:
-            log.debug("_insert_image_to_drawpage: linked dispatch failed, embedding fallback")
-
-    if image is None:
-        image = _create_embedded_graphic(model, inside, _file_url_for_path(img_path), ctx=ctx)
+    # Embedded, never .uno:InsertGraphic: that command works in the view, so it ends the cell
+    # entry the user is typing (ScTabViewShell::ExecDrawIns in sc/source/ui/view/tabvwshb.cxx),
+    # and Draw/Impress ask "Confirm Linked Graphic" in a dialog first
+    # (FuInsertGraphic::DoExecute in sd/source/ui/func/fuinsert.cxx).
+    image = _create_embedded_graphic(model, inside, _file_url_for_path(img_path), ctx=ctx)
 
     # Draw pages and sheets record nothing for an embedded insert except the new Name, so the
     # whole build stays off the stack and one insert entry is added after it.
-    with UndoLock(model) if is_embedded else contextlib.nullcontext():
+    with UndoLock(model):
         _apply_graphic_properties(image, width=width, height=height, title=title, description=description, anchor_type=None)
-        if is_embedded:
-            draw_page.add(image)
+        draw_page.add(image)
         store_picture_names(model, [image])
         if calc_target is not None:
             sheet, cell = calc_target
@@ -750,12 +714,8 @@ def _insert_image_to_drawpage(
         else:
             pos = visual_helpers.position_on_draw_page(draw_page, width, height, x_mm, y_mm)
             if not visual_helpers.safe_try_method(image, "setPosition", pos):
-                log.debug(
-                    "_insert_image_to_drawpage: setPosition failed on %s graphic",
-                    "embedded" if is_embedded else "linked",
-                )
-    if is_embedded:
-        add_shape_insert_undo(model.getUndoManager(), _("WriterAgent: Insert image"), image)
+                log.debug("_insert_image_to_drawpage: setPosition failed")
+    add_shape_insert_undo(model.getUndoManager(), _("WriterAgent: Insert image"), image)
     return image
 
 
