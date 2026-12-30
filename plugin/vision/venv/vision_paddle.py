@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from html.parser import HTMLParser
 from typing import Any
 
+from plugin.scripting.venv.results import exc_message
 from plugin.vision.venv.vision_html_export import (
     block_to_html,
     blocks_from_vision_result,
@@ -358,7 +359,7 @@ def _engine_or_error(factory: Any, params: dict[str, Any], helper: str, fail_log
         if isinstance(exc, ValueError) and str(exc).startswith(_PADDLE_NO_MODEL_PREFIX):
             return None, _language_unsupported(requested or lang, helper)
         log.exception(fail_log)
-        return None, error_result("VISION_ERROR", str(exc), helper=helper)
+        return None, error_result("VISION_ERROR", exc_message(exc), helper=helper)
 
 
 def extract_text(image: Any, params: dict[str, Any]) -> dict[str, Any]:
@@ -373,7 +374,7 @@ def extract_text(image: Any, params: dict[str, Any]) -> dict[str, Any]:
         regions, texts = _parse_ocr_lines(raw_lines)
     except Exception as exc:
         log.exception("extract_text OCR failed")
-        return error_result("VISION_ERROR", str(exc), helper=helper)
+        return error_result("VISION_ERROR", exc_message(exc), helper=helper)
 
     try:
         html = html_from_paddle_regions(regions)
@@ -830,7 +831,7 @@ def extract_structure(image: Any, params: dict[str, Any]) -> dict[str, Any]:
         blocks, tables, text_parts = _parse_structure_output(raw_pages)
     except Exception as exc:
         log.exception("extract_structure failed")
-        return error_result("VISION_ERROR", str(exc), helper=helper)
+        return error_result("VISION_ERROR", exc_message(exc), helper=helper)
 
     full_text = "\n".join(text_parts)
     try:

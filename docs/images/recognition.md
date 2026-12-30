@@ -766,7 +766,7 @@ User-visible strings (gettext-ready). Host may raise [`ToolExecutionError`](../.
 ## 12. IPC and worker payload
 
 - Host packs `image` as **`bytes`** in worker `data=` alongside `spec` and `context` — see [§4.4](#44-host-image-wire-format).
-- Reuse [`run_code_in_user_venv`](../../plugin/scripting/venv_worker.py) Pickle5 path; separate session id `writeragent:vision`.
+- Reuse [`run_code_in_user_venv`](../../plugin/scripting/venv_worker.py) Pickle5 path in its own process (see Dedicated vision subprocess below).
 - No new protocol for MVP.
 - Return **JSON-serializable dict only** — not raw `ndarray`.
 
@@ -777,9 +777,9 @@ OCR uses **`WORKER_POOL_VISION`** — a warm venv child isolated from Calc `=PY(
 | Pool | Use |
 |------|-----|
 | `WORKER_POOL_DEFAULT` | Calc `=PY()`, chat `python_run_script` |
-| `WORKER_POOL_VISION` | `run_vision` (OCR, Preview, Run, chat `image_extract_structure`) |
+| `WORKER_POOL_VISION` | host `run_vision` (Preview, Run, Run Python Script vision scripts, chat `image_extract_structure`) |
 
-Same `scripting.python_venv_path`. The `"Shared Python process restarted (all workbooks)."` hint is appended only when `WORKER_POOL_DEFAULT` restarts.
+Same `scripting.python_venv_path`. A chat `python_run_script` script that imports and calls `run_vision` itself runs it in the script's process. The `"Shared Python process restarted (all workbooks)."` hint is appended only when `WORKER_POOL_DEFAULT` restarts.
 
 ---
 

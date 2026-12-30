@@ -47,6 +47,11 @@ def catch_helper_error(func: Callable[P, dict[str, Any]]) -> Callable[P, dict[st
     return wrapper
 
 
+def exc_message(exc: BaseException) -> str:
+    """Fall back to the exception class name when ``str(exc)`` is empty (e.g. MemoryError)."""
+    return str(exc) or type(exc).__name__
+
+
 def ok_result(helper: str, **payload: Any) -> dict[str, Any]:
     return {"status": "ok", "helper": helper, **payload}
 
