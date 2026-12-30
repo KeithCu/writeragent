@@ -26,7 +26,8 @@ Markers:
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 13 | 0 | 5 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 4 | 0 | 0 | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`) |
-| **Total** | **121** | **18** | **2** | **41** | **60** |
+| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 0 | 3 (`.xlsx`) |
+| **Total** | **124** | **18** | **2** | **41** | **63** |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 
@@ -74,7 +75,7 @@ All 40 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only s
 | Action | Check | Category | One-line reason |
 | --- | --- | --- | --- |
 | `write_over_2000_cells` | `undo` | Documented limit | Above 2,000 changed cells, `CellManipulator.commit` (`plugin/calc/manipulator.py`) intentionally chooses `setDataArray` for speed over the empty-cell undo quirk. |
-| `pivot_create_page_fields` | `save` | `.xlsx`-only | `page_filters` are dropped on `.xlsx` export/reload; set aside from native `.ods` behavior. |
+| `pivot_create_page_fields` | `save.xlsx` | `.xlsx`-only | LibreOffice does not keep a page filter's chosen value in `.xlsx`. |
 | `pivot_refresh` | `undo` | LibreOffice / upstream | `ScDBDocFunc::RefreshPivotTables` (`sc/source/ui/docshell/dbdocfun.cxx:1962`) is intentionally not undoable in Calc because it mutates the pivot cache. |
 | `sheet_delete` | `undo` | LibreOffice / upstream | `ScDocument::DeleteTab` removes pivot tables (`sc/source/core/data/document.cxx:688`), and `ScUndoDeleteTab::Undo` (`sc/source/ui/undo/undotab.cxx:384-455`) never restores `ScDPCollection`. |
 
@@ -135,6 +136,14 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | impress (1) | `image_alt_text` | `.pptx`-only | LibreOffice drops a picture's title from `.pptx` (board issue 129). |
 | impress (2) | `math_insert_latex`, `math_insert_mathml` | `.pptx`-only | LibreOffice opens a formula from `.pptx` as a picture (board issue 130). |
 | impress (1) | `shape_edit_flip` | `.pptx`-only | LibreOffice reattaches the connector of a flipped shape on the wrong side from `.pptx` (board issue 131). |
+
+### Calc version-gated `save.xlsx` entries (3, LO `< 26.8`)
+
+`_known_for_version` adds 3 entries for Calc on LibreOffice `< 26.8` (`shape_diagram_vertical_flow` is also affected, but already has a version-independent entry above):
+
+| Apps | Action(s) | Check | Category | One-line reason |
+| --- | --- | --- | --- | --- |
+| calc (3) | `shape_connect`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | `.xlsx`-only | LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in `.xlsx`. |
 
 ## `two_ways.py` — `KNOWN_FAILURES` (0 entries)
 
