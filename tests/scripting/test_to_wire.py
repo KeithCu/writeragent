@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import datetime
 import decimal
 import io
@@ -19,7 +20,7 @@ from plugin.scripting.payload_codec import (
     is_split_grid,
 )
 from plugin.scripting.venv.calc_functions_util import CalcErrorToken, CalcText
-from plugin.scripting.venv.to_wire import to_wire
+from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, to_wire
 from tests.scripting.sandbox_support import sandbox_run
 
 
@@ -136,7 +137,7 @@ def test_errors_and_depth_limits():
     class Unknown:
         pass
 
-    with pytest.raises(ValueError, match="cannot cross the LibreOffice pickle boundary"):
+    with pytest.raises(UnsupportedResultTypeError, match="A cell can't show .*Unknown"):
         to_wire(Unknown())
 
     # Deep nesting (> 64) raises
@@ -152,7 +153,7 @@ def test_errors_and_depth_limits():
     # Cycle raises
     cycle: list[Any] = []
     cycle.append(cycle)
-    with pytest.raises(ValueError, match="self-referential container"):
+    with pytest.raises(ValueError, match="contains itself"):
         to_wire(cycle)
 
     np = pytest.importorskip("numpy")
@@ -455,7 +456,7 @@ def test_calc_range_dict_is_walked_like_any_dict() -> None:
         "data": [],
     }
     cyclic["data"] = [[cyclic]]
-    with pytest.raises(ValueError, match="self-referential"):
+    with pytest.raises(ValueError, match="contains itself"):
         to_wire(cyclic)
 
     pd = pytest.importorskip("pandas")
@@ -607,3 +608,70 @@ def test_joined_result_reaches_host_as_plain_str() -> None:
     decoded = unpack_pickle_frame(pack_pickle_frame(reply)[4:])
     assert decoded["status"] == "ok"
     assert type(decoded["result"]) is str and decoded["result"] == "abx"
+
+
+@pytest.mark.parametrize(
+    ("make_value", "expected"),
+    [
+        pytest.param(lambda: range(4), [0, 1, 2, 3], id="range"),
+        pytest.param(lambda: collections.deque([1, 2, 3]), [1, 2, 3], id="deque"),
+        pytest.param(lambda: {"a": 1, "b": 2}.keys(), ["a", "b"], id="dict_keys"),
+        pytest.param(lambda: {"a": 1, "b": 2}.values(), [1, 2], id="dict_values"),
+        pytest.param(lambda: {"a": 1, "b": 2}.items(), [["a", 1], ["b", 2]], id="dict_items"),
+        pytest.param(lambda: map(lambda x: x * 2, [1, 2, 3]), [2, 4, 6], id="map"),
+        pytest.param(lambda: zip([1, 2], [3, 4]), [[1, 3], [2, 4]], id="zip"),
+        pytest.param(lambda: enumerate(["x", "y"]), [[0, "x"], [1, "y"]], id="enumerate"),
+        pytest.param(lambda: reversed([1, 2, 3]), [3, 2, 1], id="reversed"),
+        pytest.param(lambda: (x * 2 for x in range(3)), [0, 2, 4], id="generator"),
+    ],
+)
+def test_list_like_results_convert_to_lists(make_value: Any, expected: Any) -> None:
+    assert to_wire(make_value()) == expected
+
+
+@pytest.mark.parametrize(
+    ("make_value", "expected"),
+    [
+        pytest.param(lambda pd: pd.DataFrame({"a": [1, 2], "b": [3, 4]}).columns, ["a", "b"], id="columns"),
+        pytest.param(lambda pd: pd.DataFrame({"a": [1, 2], "b": [3, 4]}).index, [0, 1], id="index"),
+        pytest.param(lambda pd: pd.DataFrame({"a": ["x", "x", "y"]}).a.value_counts().index, ["x", "y"], id="value_counts_index"),
+        pytest.param(lambda pd: pd.MultiIndex.from_tuples([("a", 1), ("b", 2)]), [["a", 1], ["b", 2]], id="multiindex"),
+    ],
+)
+def test_pandas_index_results_convert_to_lists(make_value: Any, expected: Any) -> None:
+    pd = pytest.importorskip("pandas")
+    assert to_wire(make_value(pd)) == expected
+
+
+def test_list_like_inside_list_converts() -> None:
+    d = {"a": 1, "b": 2}
+    assert to_wire([d.keys(), zip([1, 2], [3, 4])]) == [["a", "b"], [[1, 3], [2, 4]]]
+
+
+def test_self_referential_deque_hits_depth_cap() -> None:
+    q: collections.deque[Any] = collections.deque()
+    q.append(q)
+    with pytest.raises(ValueError, match="too deeply nested"):
+        to_wire(q)
+
+
+def test_io_stream_is_not_consumed_as_iterator() -> None:
+    stream = io.StringIO("a\nb\n")
+    with pytest.raises(UnsupportedResultTypeError, match="A cell can't show .*StringIO"):
+        to_wire(stream)
+    assert stream.read() == "a\nb\n"
+
+
+def test_unsupported_result_type_error_names_type_plainly() -> None:
+    with pytest.raises(UnsupportedResultTypeError) as mod_exc:
+        to_wire(math)
+    assert str(mod_exc.value) == "A cell can't show a module. Return a number, text, list or table."
+
+    pd = pytest.importorskip("pandas")
+    grouped = pd.DataFrame({"a": [1, 1], "b": [2, 3]}).groupby("a")
+    with pytest.raises(UnsupportedResultTypeError) as grp_exc:
+        to_wire(grouped)
+    assert (
+        str(grp_exc.value)
+        == "A cell can't show a pandas DataFrameGroupBy. Return a number, text, list or table."
+    )
