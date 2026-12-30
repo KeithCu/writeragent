@@ -265,6 +265,42 @@ class RecordedHttpClient:
             self._seq += 1
             return f"{prefix}-{self._seq}"
 
+    def _send_json(
+        self,
+        path: str,
+        payload: bytes,
+        *,
+        timeout_sec: float,
+        req_id: str,
+    ) -> tuple[int, dict[str, Any] | None]:
+        del req_id
+        url = f"{self.base_url}{path}"
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json", "Connection": "close"},
+            method="POST",
+        )
+        # Allow slightly past timeout_sec + _REPLY_SLACK_SEC so a hung server produces a timed-out
+        # reply record that Check 5 reports instead of stalling the client thread forever.
+        socket_timeout = timeout_sec + _REPLY_SLACK_SEC + 2.0
+        try:
+            with urllib.request.urlopen(req, timeout=socket_timeout) as resp:
+                raw = resp.read()
+                status = int(resp.status)
+                parsed = json.loads(raw.decode("utf-8")) if raw else None
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            try:
+                raw = exc.read()
+                parsed = json.loads(raw.decode("utf-8")) if raw else {"error": str(exc)}
+            except Exception:
+                parsed = {"error": str(exc)}
+        except Exception as exc:
+            status = 0
+            parsed = {"error": str(exc)}
+        return status, parsed
+
     def post_json(
         self,
         route: str,
@@ -284,37 +320,12 @@ class RecordedHttpClient:
             body=body,
             timeout_sec=timeout_sec,
         )
-        url = f"{self.base_url}{route}"
+        path = route
         if workbook is not None:
-            url = f"{url}?session_id={urllib.parse.quote(workbook, safe='')}"
+            path = f"{path}?session_id={urllib.parse.quote(workbook, safe='')}"
         payload = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
-            method="POST",
-        )
         t0 = time.monotonic()
-        status = 0
-        parsed: dict[str, Any] | None = None
-        # Allow slightly past timeout_sec + _REPLY_SLACK_SEC so a hung server produces a timed-out
-        # reply record that Check 5 reports instead of stalling the client thread forever.
-        socket_timeout = timeout_sec + _REPLY_SLACK_SEC + 2.0
-        try:
-            with urllib.request.urlopen(req, timeout=socket_timeout) as resp:
-                raw = resp.read()
-                status = int(resp.status)
-                parsed = json.loads(raw.decode("utf-8")) if raw else None
-        except urllib.error.HTTPError as exc:
-            status = int(exc.code)
-            try:
-                raw = exc.read()
-                parsed = json.loads(raw.decode("utf-8")) if raw else {"error": str(exc)}
-            except Exception:
-                parsed = {"error": str(exc)}
-        except Exception as exc:
-            status = 0
-            parsed = {"error": str(exc)}
+        status, parsed = self._send_json(path, payload, timeout_sec=timeout_sec, req_id=rid)
         elapsed = round(time.monotonic() - t0, 6)
         reply_fields: dict[str, Any] = {
             "req_id": rid,

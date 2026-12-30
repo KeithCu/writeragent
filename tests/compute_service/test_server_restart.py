@@ -23,7 +23,6 @@ import sys
 import threading
 import time
 from typing import Any
-import urllib.parse
 
 import pytest
 
@@ -60,7 +59,13 @@ _SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGKILL)
 
 
 class _RestartHttpClient(RecordedHttpClient):
-    """HTTP client that distinguishes broken connections from truncated JSON or silence."""
+    """HTTP client that records exchanges via ``RecordedHttpClient`` and flags bad replies.
+
+    Connection errors, a missing ``Content-Length`` header, and a body cut short of its
+    ``Content-Length`` count as broken connections; empty bodies with ``Content-Length: 0``,
+    invalid JSON, non-object JSON, malformed HTTP replies, and silent timeouts are recorded
+    as protocol errors.
+    """
 
     def __init__(self, base_url: str, writer: RecordWriter) -> None:
         super().__init__(base_url, writer)
@@ -76,6 +81,57 @@ class _RestartHttpClient(RecordedHttpClient):
         with self._state_lock:
             self.protocol_errors.append(message)
 
+    def _send_json(
+        self,
+        path: str,
+        payload: bytes,
+        *,
+        timeout_sec: float,
+        req_id: str,
+    ) -> tuple[int, dict[str, Any] | None]:
+        route = path.split("?", 1)[0]
+        headers = {"Content-Type": "application/json", "Connection": "close"}
+        socket_timeout = timeout_sec + _REPLY_SLACK_SEC
+        t0 = time.monotonic()
+        conn = http.client.HTTPConnection(self._host, self._port, timeout=socket_timeout)
+        try:
+            conn.request("POST", path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            # ComputeServerHandler.cleanup_headers (compute_service/wsgi_server.py:154-159)
+            # asserts Content-Length on every reply, so its absence means the headers were cut.
+            if resp.getheader("Content-Length") is None:
+                return 0, {"error": "missing Content-Length header"}
+            raw = resp.read()
+            status = int(resp.status)
+        except (ConnectionError, http.client.IncompleteRead) as exc:
+            # IncompleteRead means TCP closed before Content-Length bytes arrived.
+            return 0, {"error": f"{type(exc).__name__}: {exc}"}
+        except TimeoutError as exc:
+            elapsed = round(time.monotonic() - t0, 6)
+            self._record_error(f"{req_id} {route}: silence / timed out after {elapsed:.2f}s (limit={socket_timeout:.1f}s)")
+            return 0, {"error": f"{type(exc).__name__}: {exc}"}
+        except http.client.HTTPException as exc:
+            self._record_error(f"{req_id} {route}: malformed HTTP response ({type(exc).__name__}: {exc})")
+            return 0, {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            conn.close()
+
+        if not raw:
+            msg = f"empty body on HTTP {status}"
+            self._record_error(f"{req_id} {route}: {msg}")
+            return status, {"error": msg}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            msg = f"invalid/truncated JSON on HTTP {status}: {exc}; prefix={raw[:120]!r}"
+            self._record_error(f"{req_id} {route}: {msg}")
+            return status, {"error": msg}
+        if not isinstance(parsed, dict):
+            msg = f"non-object JSON on HTTP {status}: {type(parsed).__name__}"
+            self._record_error(f"{req_id} {route}: {msg}")
+            return status, {"error": msg}
+        return status, parsed
+
     def post_json(
         self,
         route: str,
@@ -86,64 +142,26 @@ class _RestartHttpClient(RecordedHttpClient):
         req_id: str | None = None,
         dropped: bool = False,
     ) -> tuple[int, dict[str, Any] | None, float]:
-        del dropped
-        rid = req_id if req_id is not None else self.next_id("req")
-        if workbook is not None and route == "/v1/session/sync" and body.get("partial") is False:
-            with self._state_lock:
-                self.full_sync_count[workbook] += 1
-                if self._awaiting_full_resend.get(workbook):
-                    self.full_resend_after_unknown[workbook] += 1
-                    self._awaiting_full_resend[workbook] = False
-
-        path = route
-        if workbook is not None:
-            path = f"{path}?session_id={urllib.parse.quote(workbook, safe='')}"
-        payload = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Connection": "close"}
-        socket_timeout = timeout_sec + _REPLY_SLACK_SEC
-        t0 = time.monotonic()
-        conn = http.client.HTTPConnection(self._host, self._port, timeout=socket_timeout)
-        try:
-            conn.request("POST", path, body=payload, headers=headers)
-            resp = conn.getresponse()
-            raw = resp.read()
-            status = int(resp.status)
-        except (ConnectionError, http.client.IncompleteRead):
-            # IncompleteRead means TCP closed before Content-Length bytes arrived.
-            return 0, None, round(time.monotonic() - t0, 6)
-        except TimeoutError:
-            elapsed = round(time.monotonic() - t0, 6)
-            self._record_error(f"{rid} {route}: silence / timed out after {elapsed:.2f}s (limit={socket_timeout:.1f}s)")
-            return 0, None, elapsed
-        except http.client.HTTPException as exc:
-            elapsed = round(time.monotonic() - t0, 6)
-            self._record_error(f"{rid} {route}: malformed HTTP response ({type(exc).__name__}: {exc})")
-            return 0, None, elapsed
-        finally:
-            conn.close()
-
-        elapsed = round(time.monotonic() - t0, 6)
-        if not raw:
-            self._record_error(f"{rid} {route}: empty body on HTTP {status}")
-            return status, None, elapsed
-        try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            self._record_error(f"{rid} {route}: invalid/truncated JSON on HTTP {status}: {exc}; prefix={raw[:120]!r}")
-            return status, None, elapsed
-        if not isinstance(parsed, dict):
-            self._record_error(f"{rid} {route}: non-object JSON on HTTP {status}: {type(parsed).__name__}")
-            return status, None, elapsed
-
-        if (
-            workbook is not None
-            and route in ("/v1/session/sync", "/v1/session/results")
-            and status == 200
-            and parsed.get("status") == "unknown_session"
-        ):
-            with self._state_lock:
-                self.unknown_session_count[workbook] += 1
-                self._awaiting_full_resend[workbook] = True
+        status, parsed, elapsed = super().post_json(
+            route,
+            body,
+            workbook=workbook,
+            timeout_sec=timeout_sec,
+            req_id=req_id,
+            dropped=dropped,
+        )
+        if workbook is not None and status == 200 and isinstance(parsed, dict):
+            reply_status = parsed.get("status")
+            if route in ("/v1/session/sync", "/v1/session/results") and reply_status == "unknown_session":
+                with self._state_lock:
+                    self.unknown_session_count[workbook] += 1
+                    self._awaiting_full_resend[workbook] = True
+            elif route == "/v1/session/sync" and body.get("partial") is False and reply_status == "ok":
+                with self._state_lock:
+                    self.full_sync_count[workbook] += 1
+                    if self._awaiting_full_resend.get(workbook):
+                        self.full_resend_after_unknown[workbook] += 1
+                        self._awaiting_full_resend[workbook] = False
         return status, parsed, elapsed
 
 
@@ -161,11 +179,22 @@ def _build_restart_plan(rng: random.Random) -> list[tuple[float, signal.Signals,
     return plan
 
 
+def _signal_label(sig: signal.Signals, second_delay: float | None) -> str:
+    return sig.name if second_delay is None else f"{sig.name}+{sig.name}(+{second_delay:.3f}s)"
+
+
+def _allowed_exit_codes(sig: signal.Signals, second_delay: float | None) -> frozenset[int]:
+    if sig == signal.SIGKILL:
+        return frozenset({-signal.SIGKILL})
+    if second_delay is not None:
+        # A second SIGTERM arriving while the service is already exiting can terminate
+        # it with -SIGTERM instead of reaching _handle_shutdown (which calls os._exit(1)).
+        return frozenset({0, 1, -signal.SIGTERM})
+    return frozenset({0})
+
+
 def _format_plan(plan: list[tuple[float, signal.Signals, float | None]]) -> str:
-    parts: list[str] = []
-    for wait_sec, sig, second_delay in plan:
-        label = sig.name if second_delay is None else f"{sig.name}+{sig.name}(+{second_delay:.3f}s)"
-        parts.append(f"{label}@{wait_sec:.3f}s")
+    parts = [f"{_signal_label(sig, second_delay)}@{wait_sec:.3f}s" for wait_sec, sig, second_delay in plan]
     return "[" + ", ".join(parts) + "]"
 
 
@@ -239,6 +268,8 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
     load_threads: list[threading.Thread] = []
     client_errors: list[str] = []
     error_lock = threading.Lock()
+    quick_ok_count = 0
+    quick_lock = threading.Lock()
     all_seen_worker_pids: set[int] = set()
     http: _RestartHttpClient | None = None
 
@@ -275,15 +306,18 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
                 stop_event.wait(wb_rng.uniform(0.01, 0.06))
 
         def oneshot_loop(worker_idx: int) -> None:
+            nonlocal quick_ok_count
             assert http is not None
             shot_rng = random.Random(seed * 2003 + worker_idx + 1)
             seq = 0
             while not stop_event.is_set():
                 seq += 1
                 kind = shot_rng.choice(("quick", "sleep1", "endless"))
+                expected_sum: int | None = None
                 if kind == "quick":
                     a = shot_rng.randrange(1, 1000)
                     b = shot_rng.randrange(1, 1000)
+                    expected_sum = a + b
                     body: dict[str, Any] = {"code": f"result = {a} + {b}", "timeout_ms": 5000}
                     timeout_sec = 5.0
                 elif kind == "sleep1":
@@ -293,13 +327,19 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
                     body = {"code": _ENDLESS_CODE, "timeout_ms": 2000}
                     timeout_sec = 2.0
                 try:
-                    http.post_json(
+                    status, parsed, _elapsed = http.post_json(
                         "/v1/execute",
                         body,
                         workbook=None,
                         timeout_sec=timeout_sec,
                         req_id=f"oneshot-{worker_idx}-{seq}",
                     )
+                    if expected_sum is not None and status == 200 and isinstance(parsed, dict) and parsed.get("status") == "ok":
+                        assert parsed.get("result") == expected_sum, (
+                            f"oneshot-{worker_idx}-{seq}: got {parsed.get('result')!r}, expected {expected_sum}"
+                        )
+                        with quick_lock:
+                            quick_ok_count += 1
                 except Exception as exc:
                     _note_client_error(f"oneshot-{worker_idx}", exc)
                     return
@@ -320,17 +360,33 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
             proc = server.proc
             assert proc is not None, f"Restart {idx + 1}: server process handle is missing"
             old_pid = proc.pid
+            label = _signal_label(sig, second_delay)
+            assert proc.poll() is None, (
+                f"Restart {idx + 1} ({label}): service pid={old_pid} exited early with code {proc.returncode}"
+            )
             pids_before = set(formula_worker_pids(old_pid))
+            assert pids_before, f"Restart {idx + 1} ({label}): no formula worker pids found for service pid={old_pid}"
             all_seen_worker_pids.update(pids_before)
 
-            label = sig.name if second_delay is None else f"{sig.name}+{sig.name}(+{second_delay:.3f}s)"
-            # Check 1: service ends within 20 seconds of the signal.
+            writer.write(
+                "signal",
+                restart=idx + 1,
+                signal=label,
+                wait_sec=wait_sec,
+                pid=old_pid,
+                worker_pids=sorted(pids_before),
+            )
+            # Check 1: service ends within 20 seconds of the signal with the expected exit code.
             try:
                 _send_signal_and_wait(proc, sig, second_delay)
             except subprocess.TimeoutExpired as exc:
                 raise AssertionError(
                     f"Restart {idx + 1} ({label}): service pid={old_pid} did not exit within {_STOP_TIMEOUT_SEC:.1f}s"
                 ) from exc
+            allowed_codes = _allowed_exit_codes(sig, second_delay)
+            assert proc.returncode in allowed_codes, (
+                f"Restart {idx + 1} ({label}): unexpected exit code {proc.returncode}, allowed {sorted(allowed_codes)}"
+            )
             server.proc = None
 
             # Check 2: 5 seconds later none of its worker processes is left, after SIGKILL too.
@@ -349,6 +405,12 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
             assert restarted_url == base_url, (
                 f"Restart {idx + 1} ({label}): restarted on {restarted_url!r}, expected {base_url!r}"
             )
+            writer.write(
+                "restart",
+                restart=idx + 1,
+                url=restarted_url,
+                pid=server.proc.pid if server.proc is not None else None,
+            )
 
         stop_event.set()
         for t in load_threads:
@@ -359,6 +421,7 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
         assert not http.protocol_errors, (
             f"Check 4 failure(s) ({len(http.protocol_errors)}): {http.protocol_errors[:10]}"
         )
+        assert quick_ok_count > 0, "No quick one-shot cell was answered ok"
 
         # Check 5: each sheet goes quiet and equals a plain run; new service returns unknown_session
         # and the client sends the whole sheet.
@@ -384,8 +447,9 @@ def test_server_restart_under_load(tmp_path: Path) -> None:
         raise
     finally:
         stop_event.set()
+        # Stop the service before joining so threads blocked on a hung socket break immediately.
+        server.__exit__(None, None, None)
         for t in load_threads:
             t.join()
-        server.__exit__(None, None, None)
-        kill_live_pids(all_seen_worker_pids)
+        kill_live_pids(alive_formula_worker_pids(all_seen_worker_pids, -1))
         writer.close()
