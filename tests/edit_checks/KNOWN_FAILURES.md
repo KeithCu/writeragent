@@ -20,12 +20,13 @@ Markers:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `writer_actions.py` `KNOWN_FAILURES` | 65 | 1 | 1 | 23 | 40 (`.docx`) |
 | `calc_actions.py` `CALC_KNOWN_FAILURES` | 4 | 0 | 1 | 2 | 1 (`.xlsx`) |
+| `calc_random.py` `CALC_RANDOM_KNOWN_FAILURES` | 7 | 0 | 0 | 7 | 0 |
 | `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 |
 | `impress_actions.py` `DRAW_KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 13 | 0 | 5 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 4 | 0 | 0 | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`) |
-| **Total** | **114** | **18** | **2** | **34** | **60** |
+| **Total** | **121** | **18** | **2** | **41** | **60** |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 

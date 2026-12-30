@@ -143,7 +143,9 @@ def _snap_shapes(snap: Snap, reference: Snap) -> Snap:
 
 def _writer_snaps(states: list[Snap], initial: Snap, final: Snap, fmt: str) -> tuple[list[Snap], Snap, Snap]:
     # An edit can move a shape by no more than rounding does. Snapping the open and the saved
-    # copies alike keeps such a move from looking like one the saved file lost.
+    # copies alike keeps such a move from looking like one the saved file lost. A move this small
+    # is no longer checked for being lost on save, and a move close to _ROUNDING can still be
+    # reported wrongly if it is snapped in one pair and not the other.
     states = [*states[:-1], _snap_shapes(states[-1], states[0])]
     final = _snap_shapes(final, initial)
     # When the edit leaves shapes untouched, both saved copies went through the same .docx
