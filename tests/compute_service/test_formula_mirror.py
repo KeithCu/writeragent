@@ -2831,6 +2831,7 @@ def test_deleted_cells_waiting_result_is_not_given_to_the_cell_that_takes_its_pl
         _post_json(app, "/v1/session/sync", {"partial": True, "ops": [{"op": "delete", "cell": [0, 0, 0]}, {"op": "move", "from": [0, 1, 0], "to": [0, 0, 0]}]}, session_id=sid)
         _code, rep, _raw = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
         assert [r["result"] for r in rep["results"]] == []
+        assert mirror._sessions[sid].results_bytes == 0
         go_on.set()
         results, _last = _collect_until(app, sid, after=0, count=1, until_idle=True)
         assert [(r["cell"], r["result"]) for r in results] == [([0, 0, 0], "b")]
@@ -2846,7 +2847,7 @@ def test_results_come_in_parts_that_fit_the_clients_limit(monkeypatch: pytest.Mo
     sid = "parts"
     try:
         _post_json(app, "/v1/session/sync", {"cells": [[0, i, 0] for i in range(5)], "ops": [{"op": "set", "cell": [0, i, 0], "code": "abcde"[i]} for i in range(5)]}, session_id=sid)
-        wait_until(lambda: len(mirror._sessions[sid].results) == 5)
+        wait_until(lambda: mirror._sessions[sid].current is None)
         sizes, after = [], 0
         while True:
             _code, rep, _raw = _post_json(app, "/v1/session/results", {"after": after}, session_id=sid)
@@ -2855,7 +2856,25 @@ def test_results_come_in_parts_that_fit_the_clients_limit(monkeypatch: pytest.Mo
             sizes.append((len(rep["results"]), rep["running"]))
             after = rep["results"][-1]["seq"]
         assert [n for n, _running in sizes] == [2, 2, 1]
-        assert sizes[0][1] and sizes[1][1]
+        assert [running for _n, running in sizes] == [True, True, False]
         assert after == 5
+    finally:
+        mirror.shutdown()
+
+
+def test_reply_limit_counts_error_text_as_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(formula_mirror, "_MAX_REPLY_BYTES", 200)
+    # Each error is 40 bytes in UTF-8 but 122 bytes once escaped for the reply, so only one fits.
+    error = "é" * 20
+    mirror = _make_mirror(_FakePool(lambda **_kw: _err_env(error)), ComputeSettings(workers=1, results_poll_sec=0.2))
+    app = create_wsgi_app(ComputeSettings(workers=1), mirror=mirror)
+    sid = "escaped-errors"
+    try:
+        _post_json(app, "/v1/session/sync", {"cells": [[0, i, 0] for i in range(2)], "ops": [{"op": "set", "cell": [0, i, 0], "code": "a"} for i in range(2)]}, session_id=sid)
+        wait_until(lambda: mirror._sessions[sid].current is None)
+        _code, first, _raw = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
+        assert [r["cell"] for r in first["results"]] == [[0, 0, 0]]
+        _code, second, _raw = _post_json(app, "/v1/session/results", {"after": first["results"][0]["seq"]}, session_id=sid)
+        assert [(r["cell"], r["error"]) for r in second["results"]] == [([0, 1, 0], error)]
     finally:
         mirror.shutdown()

@@ -38,6 +38,7 @@ from compute_service.json_forward import (
     MoveCell,
     SetCell,
     SyncStatus,
+    dumps_response,
     scan_worker_result_json,
 )
 from plugin.framework.child_runtime import Deadline
@@ -172,7 +173,9 @@ def _result_entry_bytes(entry: CellResult, raw: bytes) -> int:
     total = len(raw)
     err = entry.get("error")
     if err:
-        total += len(err.encode("utf-8"))
+        # Count the error as the reply sends it. dumps_response escapes non-ASCII characters,
+        # which can make the sent text several times its UTF-8 length.
+        total += len(dumps_response(err))
     images = entry.get("images")
     if images:
         for img in images:
@@ -606,7 +609,8 @@ class GeometricSessionManager:
                         raws: list[bytes] = []
                         reply_bytes = 0
                         for entry, raw, nbytes in session.results:
-                            # The first result always goes out, so one larger than the limit cannot block the rest.
+                            # The first result always goes out, or one over this limit would never be sent.
+                            # One over coolwsd's own cap still blocks the results behind it.
                             if entries and reply_bytes + nbytes > _MAX_REPLY_BYTES:
                                 # More results wait. Reporting running keeps a client that stops polling
                                 # at running false coming back for them after the pass has ended.
