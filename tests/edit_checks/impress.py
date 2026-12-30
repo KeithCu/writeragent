@@ -29,6 +29,7 @@ from com.sun.star.awt import Point, Size
 from com.sun.star.beans import UnknownPropertyException
 
 from plugin.calc.charts import is_chart_clsid
+from plugin.doc.visual_helpers import clear_complex_color
 from plugin.draw import comments as _draw_comments
 from plugin.draw.bridge import DrawBridge, notes_text, set_notes_text
 from plugin.draw.layouts import apply_slide_layout, layout_id
@@ -1701,6 +1702,7 @@ def _add_connected_boxes_and_group(
     box_b.Name = box_names[1]
     box_b.setString(box_texts[1])
     box_b.setPropertyValue("FillColor", 0x669933)
+    clear_complex_color(box_b, "FillComplexColor")  # .pptx would save the old theme color instead
 
     conn = doc.createInstance("com.sun.star.drawing.ConnectorShape")
     page.add(conn)
