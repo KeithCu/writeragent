@@ -201,16 +201,15 @@ def write_player_scripts(bin_dir: str, python: str, run: str) -> None:
 
 def make_fake_venv(venv_dir: str, python: str) -> str:
     """Create a pip-less venv whose site-packages can import the pretend modules."""
-    import subprocess
+    # Host-only boundary: player scripts import voicebox without the repo root on sys.path.
+    from tests.harness.speech_orders import make_pth_venv
 
-    subprocess.check_call([python, "-m", "venv", "--without-pip", venv_dir])
-    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    site = os.path.join(venv_dir, "lib", ver, "site-packages")
-    exe = os.path.join(venv_dir, "bin", "python")
-    os.makedirs(site, exist_ok=True)
-    with open(os.path.join(site, "fake_speech.pth"), "w", encoding="utf-8") as handle:
-        handle.write(os.path.dirname(os.path.abspath(__file__)) + "\n")
-    return exe
+    return make_pth_venv(
+        venv_dir,
+        python,
+        "fake_speech.pth",
+        [os.path.dirname(os.path.abspath(__file__))],
+    )
 
 
 def read_log(run: str) -> list[dict[str, Any]]:
