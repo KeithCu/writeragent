@@ -21,10 +21,13 @@ Checks:
   recycling marks, sessions, or live workers remain, and all threads have ended.
 - Check 4: Without faults, the sheet becomes quiet within 4 virtual seconds after
   the last edit (catching missing wake-ups hidden behind the 5 s cell wait).
+
+Limit modes:
 - ``small_buffer``: the result buffer holds 1 to 4 results, so the client misses
   some, gets ``out_of_order`` and recovers by sending the whole sheet again.
 - ``refused``: one step in three is a sync the service must refuse. The client
-  ignores it, so anything it leaves behind fails the checks above.
+  ignores it, so leaked cells or a leaked init script fail the checks above.
+  A leaked ``run`` or ``reset`` does not change the values and goes unnoticed.
 
 Deliberate scenario limits (valid service behaviour left out on purpose):
 - ``waits_on`` only names cells above (``dep < pos``): when a later cell changes,
@@ -79,7 +82,7 @@ _REFUSED_MAX_CELLS = 12
 _REFUSED_MAX_BYTES = 2000
 # SheetClient only uses sheets 0 and 1, so no cell of its own ever sits here.
 _SPARE_PLACES: tuple[CellPos, ...] = tuple((2, row, 0) for row in range(_REFUSED_MAX_CELLS + 1))
-_REFUSED_KINDS = ("delete_missing", "move_missing", "too_many_bytes", "too_many_cells", "too_many_places", "move_onto_taken")
+_REFUSED_KINDS = ("delete_missing", "move_missing", "too_many_bytes", "too_many_cells", "too_many_places", "delete_move_delete_missing")
 
 PASS_MODE_CONFIGS: dict[str, dict[str, Any]] = {
     "healthy": {"mode": "healthy"},
@@ -125,14 +128,12 @@ def _send_refused(sched: Scheduler, run: OrderRun, manager: GeometricSessionMana
     """Send one sync that must be refused, past the client so its own picture of the sheet stays as it is."""
     with client.lock:
         positions = sorted(client.cells)
-        # "move_onto_taken" comes last because it needs three different cells.
-        n_kinds = len(_REFUSED_KINDS) if len(positions) >= 3 else len(_REFUSED_KINDS) - 1
-        kind = _REFUSED_KINDS[sched.choose(n_kinds, "refused_kind")]
+        kind = _REFUSED_KINDS[sched.choose(len(_REFUSED_KINDS), "refused_kind")]
         missing = _SPARE_PLACES[0]
         target = positions[sched.choose(len(positions), "refused_pos")]
         cell = client.cells[target]
 
-        def change(data: bytes | None = b'["refused"]') -> SetCell:
+        def change(data: bytes = b'["refused"]') -> SetCell:
             return SetCell(cell=target, code=f"{cell_var_name(cell.code)} = 'refused'", data_json=data, timeout_ms=None, waits_on=cell.deps, seen=client.after)
 
         partial = True
@@ -142,10 +143,10 @@ def _send_refused(sched: Scheduler, run: OrderRun, manager: GeometricSessionMana
             ops = (change(), DeleteCell(cell=missing))
         elif kind == "move_missing":
             ops = (change(), MoveCell(src=missing, dst=_SPARE_PLACES[1]))
-        elif kind == "move_onto_taken":
-            # The move onto an occupied cell is refused by itself (formula_mirror._stage_mirror),
-            # after the first delete has already been applied to the staged copy.
-            ops = (DeleteCell(cell=positions[0]), MoveCell(src=positions[-1], dst=positions[1]), DeleteCell(cell=missing))
+        elif kind == "delete_move_delete_missing":
+            # The first delete and the move onto the freed place are valid, so both are applied to the
+            # staged copy before the last op is refused. With a single cell the move is refused instead.
+            ops = (DeleteCell(cell=positions[0]), MoveCell(src=positions[-1], dst=positions[0]), DeleteCell(cell=missing))
         elif kind == "too_many_bytes":
             ops = (change(b'"' + b"x" * 2998 + b'"'),)
         elif kind == "too_many_cells":
@@ -352,6 +353,19 @@ def test_pass_orders_small_buffer() -> None:
     run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["small_buffer"]), _LIMIT_ORDERS)
 
 
+def test_small_buffer_loses_results() -> None:
+    """``small_buffer`` must drop results, or it only repeats the ``healthy`` mode."""
+    runs: list[OrderRun] = []
+
+    def scenario(run: OrderRun) -> None:
+        runs.append(run)
+        run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["small_buffer"])
+
+    # Not every order loses a result, so a single seed from WRITERAGENT_COMPUTE_SEED is not enough.
+    run_orders(scenario, 30, respect_env=False)
+    assert any("full_resend(poll:out_of_order" in event for run in runs for event in run.events)
+
+
 def test_pass_orders_refused() -> None:
     run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["refused"]), _LIMIT_ORDERS)
 
@@ -451,8 +465,9 @@ def test_planted_refused_sync_keeps_staged_cells() -> None:
         'if not ok:\n                return _sync_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session)',
         'if not ok:\n                session.cells = staged\n                return _sync_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session)',
     ):
-        # A leaked edit usually shows as a wrong value; a leaked delete can also leave a cell unanswered.
-        with pytest.raises(OrderFailure, match="value mismatch|not quiet within|missing an answer|ended with status"):
+        # A leaked move puts another cell's value in place, and a leaked edit shows as a wrong value.
+        # A leaked delete can also leave a cell unanswered.
+        with pytest.raises(OrderFailure, match="received value made by|value mismatch|not quiet within|missing an answer|ended with status"):
             run_orders(
                 lambda run: run_pass_order(random_chooser(run.seed), run, mode="refused"),
                 50,
