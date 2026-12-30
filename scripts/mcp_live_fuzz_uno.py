@@ -3,7 +3,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""UNO helper for ``mcp_live_fuzz``: create documents, dump them, undo, ping.
+"""UNO helper for ``mcp_live_fuzz`` and ``mcp_typing_check``: create documents, dump them, undo, ping.
 
 Runs under LibreOffice's own Python. The host fuzzer talks to this process
 with one JSON object per line on stdin and stdout. MCP agents never use this

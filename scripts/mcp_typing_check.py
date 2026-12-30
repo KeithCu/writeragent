@@ -101,19 +101,39 @@ def _tags(xml: str) -> Counter[str]:
     return Counter(tag.removesuffix("-start") for tag in tags if tag not in ("text:p", "text:s") and not tag.endswith("-end"))
 
 
+def _lines(xml: str) -> str:
+    xml = re.sub(r"<office:binary-data>.*?</office:binary-data>|<draw:object>.*?</draw:object>", "", xml, flags=re.S)
+    return re.sub(r"<[^>]*>", "", re.sub(r"</text:[ph]>", "\n", xml))
+
+
 def compare(expected: str, got: str, *, loose: bool = False) -> str:
     """The first differences between two documents, or an empty string."""
     if loose:
         word = "".join(WORD)
-        text = re.sub(r"<office:binary-data>.*?</office:binary-data>|<draw:object>.*?</draw:object>|<[^>]*>", "", got, flags=re.S)
-        if text.count(word) == 1 and _tags(expected) == _tags(got):
-            return ""
-        return "the user's word is not in it once" if text.count(word) != 1 else "other elements: %s" % (_tags(got) - _tags(expected))
+        exp_text = _lines(expected)
+        got_text = _lines(got)
+        if got_text.count(word) != 1:
+            return "the user's word is not in it once"
+        if "".join(exp_text.replace(word, "").split()) != "".join(got_text.replace(word, "").split()):
+            return "other text differs"
+        exp_tags, got_tags = _tags(expected), _tags(got)
+        parts = [label % dict(diff) for label, diff in (("missing %s", exp_tags - got_tags), ("extra %s", got_tags - exp_tags)) if diff]
+        if parts:
+            return "other elements: " + ", ".join(parts)
+        return ""
     if expected == got:
         return ""
     lines = difflib.unified_diff(expected.split("<"), got.split("<"), lineterm="", n=0)
     changes = [line[:160].rstrip() for line in lines if line[0] in "+-" and line[:3] not in ("+++", "---")]
     return " ".join(changes[:6])
+
+
+def known_reason(kind: str, tool: str, problem: str) -> str | None:
+    """The KNOWN reason for *problem*, or None if KNOWN does not cover it."""
+    mode, _sep, what = problem.partition(": ")
+    if what.startswith("answered ") or (mode.endswith("the user's document") and kind != "calc"):
+        return None
+    return KNOWN.get((kind, tool, mode.partition(",")[0]))
 
 
 class Checker:
@@ -126,6 +146,7 @@ class Checker:
         self.names: dict[str, str] = {}
         self.untouched = ""
         self.serial = 0
+        self.refused: list[str] = []
 
     def uno(self, op: str, **args: Any) -> dict[str, Any]:
         assert self.office.uno is not None
@@ -256,7 +277,7 @@ class Checker:
         if (call in EDITS[self.kind]) != (expected != self.untouched):
             return ["alone: %s" % (compare(self.untouched, expected) or "changed nothing")]
         problems: list[str] = []
-        loose = (self.kind, tool) in AT_CURSOR
+        self.refused = []
         for mode in modes:
             if mode == "cells" and tool in ("insert_structure", "delete_structure"):
                 # Nothing is typed yet, so the word rightly goes to the same address, not to the moved cell.
@@ -264,6 +285,8 @@ class Checker:
             answer, got, user_xml = self.while_typing(call, mode)
             # A refusal is a proper answer as long as nothing changed.
             refused = answer.get("code") == "USER_IS_TYPING"
+            if refused:
+                self.refused.append(mode)
             if not _is_ok(answer) and not refused:
                 problems.append("%s: answered %s" % (mode, json.dumps(answer)[:300]))
             want = self.untouched if refused else expected
@@ -271,6 +294,7 @@ class Checker:
             if undo_refused:
                 # The agent's edit before it stays, so only the user's word can be checked.
                 want = got
+            loose = (self.kind, tool) in AT_CURSOR and mode != "background" and not refused
             change = compare(want, got, loose=loose or undo_refused)
             if change:
                 problems.append("%s: %s" % (mode, change))
@@ -322,12 +346,14 @@ def _run_kind(args: argparse.Namespace) -> int:
                 problems = ["%s: %s" % (type(exc).__name__, exc)]
                 capture_screenshot(out_dir / ("%s-stopped.png" % tool))
                 start()
-            reasons = [KNOWN.get((kind, tool, problem.partition(":")[0].partition(",")[0])) for problem in problems]
+            reasons = [known_reason(kind, tool, problem) for problem in problems]
             word = "FAIL" if None in reasons else "known" if problems else "ok"
             failed += word == "FAIL"
             if word == "known":
                 problems.insert(0, " / ".join(sorted(set(filter(None, reasons)))))
             line = "%s %s %s (%.1fs)" % (word, kind, tool, time.monotonic() - began)
+            if checker.refused:
+                line += " refused: " + ", ".join(checker.refused)
             print("\n    ".join([line, json.dumps(call[1])[:200], *problems] if problems else [line]), flush=True)
     finally:
         office.stop()
@@ -349,6 +375,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.in_xvfb:
         return _run_kind(args)
+    kinds = [args.app] if args.app else list(KINDS)
+    if args.mode == "cells" and args.app != "calc":
+        parser.error("--mode cells requires --app calc")
+    if args.tool:
+        known_tools = {tool for kind in kinds for tool, _args in EDITS[kind] + KEEPS[kind]}
+        unknown = [name for name in args.tool.split(",") if name not in known_tools]
+        if unknown:
+            parser.error("unknown tool(s) for %s: %s" % (", ".join(kinds), ", ".join(unknown)))
     if sys.platform != "linux":
         print("mcp-typing-check: Linux only", file=sys.stderr)
         return 1
@@ -362,7 +396,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     runs = []
-    for kind in [args.app] if args.app else KINDS:
+    for kind in kinds:
         out_dir = Path(args.out_dir).resolve() / kind
         out_dir.mkdir(parents=True, exist_ok=True)
         profile = prepare_isolated_profile(out_dir / "home", REPO_ROOT)
@@ -373,7 +407,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         extra = ["--kind", kind, "--port", str(port), "--out-dir", str(out_dir), "--lo-python", lo_python]
         extra += ["--tool", args.tool, "--mode", args.mode]
         runs.append(subprocess.Popen(xvfb_reexec_argv(Path(__file__), extra), cwd=str(REPO_ROOT)))
-    return max(run.wait() for run in runs)
+    codes = [run.wait() for run in runs]
+    return 1 if any(codes) else 0
 
 
 if __name__ == "__main__":
