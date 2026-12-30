@@ -208,8 +208,8 @@ jobs:
   compute-fuzz:
     name: Compute Service Fuzz (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Compute fuzz (20m) + chat fuzz (20m) + mix (10m) + setup/upload headroom.
-    timeout-minutes: 55
+    # Compute fuzz (20m) + chat fuzz (20m) + mix (10m) + storm/restart (5m) + setup/upload headroom.
+    timeout-minutes: 60
 
     defaults:
       run:
@@ -285,6 +285,26 @@ jobs:
           if [ "$rc" -eq 0 ]; then
             rm -rf build/compute-mix
           fi
+          exit $rc
+
+      - name: Run compute-service storm and restart tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          seed="${{ github.run_number }}"
+          echo "compute storm/restart seed: $seed"
+          rc=0
+          WRITERAGENT_COMPUTE_SEED="$seed" .venv/bin/python -m pytest \
+            tests/compute_service/test_recalc_storm.py \
+            tests/compute_service/test_server_restart.py \
+            | tee "$RUNNER_TEMP/compute-real-tests-report.txt" || rc=$?
+          {
+            echo "### Compute service storm and restart (seed $seed)"
+            echo '```'
+            cat "$RUNNER_TEMP/compute-real-tests-report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
       - name: Upload compute-fuzz failures
