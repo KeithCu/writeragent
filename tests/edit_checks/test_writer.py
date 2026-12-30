@@ -640,18 +640,31 @@ def test_docx_save_compares_frame_and_shape_texts_together() -> None:
     before = sample_writer_snapshot()
     before["parts"] = {
         **before["parts"],
-        "frames": (("F1", {}, ({"text": "Frame text"},)),),
-        "shapes": ({"text": "Shape text"},),
+        "frames": (("F1", {}, ({"text": "Frame line one"}, {"text": "Frame line two"})),),
+        "shapes": ({"text": "Old shape"},),
     }
     after = copy.deepcopy(before)
-    saved_ok = copy.deepcopy(before)
+    after["parts"] = {**after["parts"], "shapes": ({"text": "New shape"},)}
+    saved_init = copy.deepcopy(before)
+    saved_init["parts"] = {
+        **saved_init["parts"],
+        "frames": (),
+        "shapes": ({"text": "Old shape"}, {"text": "Frame line one\nFrame line two"}),
+    }
+    saved_ok = copy.deepcopy(saved_init)
     saved_ok["parts"] = {
         **saved_ok["parts"],
-        "frames": (),
-        "shapes": ({"text": "Shape text"}, {"text": "Frame text"}),
+        "shapes": ({"text": "Frame line one\nFrame line two"}, {"text": "New shape"}),
     }
-    assert writer_save_differences([before, after], saved_ok, saved_ok, ".docx") == []
+    assert writer_save_differences([before, after], saved_init, saved_ok, ".docx") == []
 
-    saved_lost = copy.deepcopy(saved_ok)
-    saved_lost["parts"] = {**saved_lost["parts"], "shapes": ({"text": "Frame text"},)}
-    assert writer_save_differences([before, after], saved_ok, saved_lost, ".docx") != []
+    saved_frame_lost = copy.deepcopy(saved_ok)
+    saved_frame_lost["parts"] = {**saved_frame_lost["parts"], "shapes": ({"text": "New shape"},)}
+    assert writer_save_differences([before, after], saved_init, saved_frame_lost, ".docx") != []
+
+    saved_wrong_shape = copy.deepcopy(saved_ok)
+    saved_wrong_shape["parts"] = {
+        **saved_wrong_shape["parts"],
+        "shapes": ({"text": "Frame line one\nFrame line two"}, {"text": "Wrong shape"}),
+    }
+    assert writer_save_differences([before, after], saved_init, saved_wrong_shape, ".docx") != []

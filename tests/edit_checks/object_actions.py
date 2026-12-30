@@ -1666,6 +1666,9 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
             "shape_create_connector"
         ),
+        ("save", "LibreOffice drops the text of a frame inside a frame from .docx"): (
+            "frame_insert_in_frame"
+        ),
         ("save", ".docx stores the new control as a content control in the text, not as a control shape"): (
             "form_create_one"
         ),

@@ -54,6 +54,7 @@ def _pptx_shape(shape: Mapping[str, Any]) -> dict[str, Any]:
     if shape["type"] in _NO_FILL:
         out["fill"] = None
     if isinstance(out.get("rotation"), int):
+        # A line's angle is worked out from its end points, which .pptx rounds, so it comes back a few 1/100 degree off.
         out["rotation"] = round(out["rotation"], -1)
     if "text" in out:
         out["text"] = [_pptx_paragraph(par) for par in out["text"]]
@@ -88,11 +89,12 @@ def _xlsx_sheet(sheet: Mapping[str, Any]) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     shapes = []
     for shape in sheet["shapes"]:
+        shape = _custom_type(shape)
         kind = shape["type"].rpartition(".")[2]
         if not shape["name"]:
             counts[kind] += 1
             shape = {**shape, "name": f"{kind} {counts[kind]}"}
-        shapes.append(_custom_type(shape))
+        shapes.append(shape)
     return {**sheet, "shapes": shapes}
 
 
@@ -117,12 +119,28 @@ def _without_shape_anchors(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str
     ]
 
 
+def _shape_state(snap: Snap) -> tuple[int, list[list[tuple[Any, ...]]], list[Any]]:
+    """What changes when an edit adds, deletes, moves, or re-anchors a shape in a Writer snapshot."""
+    body = snap["body"]
+    runs = [
+        [tuple(run) for run in block.get("runs", ()) if tuple(run[:2]) == ("object", "shape")]
+        for block in body
+    ]
+    return len(snap["parts"]["shapes"]), runs, [block.get("anchored") for block in body]
+
+
 def _writer_snaps(states: list[Snap], initial: Snap, final: Snap, fmt: str) -> tuple[list[Snap], Snap, Snap]:
     before, after = initial["parts"]["shapes"], final["parts"]["shapes"]
-    if len(before) == len(after):
-        shapes = type(after)(_snap_geometry(new, old) for old, new in zip(before, after))
-        final = {**final, "parts": {**final["parts"], "shapes": shapes}}
-    if fmt == ".docx":
+    rest, shapes = list(before), []
+    for new in after:
+        same = next((old for old in rest if _snap_geometry(new, old) == old), None)
+        if same is not None:
+            rest.remove(same)
+        shapes.append(new if same is None else same)
+    final = {**final, "parts": {**final["parts"], "shapes": type(after)(sorted(shapes, key=repr))}}
+    # When the edit leaves shapes untouched, both saved copies went through the same .docx
+    # anchor conversion, so keeping the runs still catches a moved or re-anchored shape.
+    if fmt == ".docx" and _shape_state(states[0]) != _shape_state(states[-1]):
         states = [{**s, "body": _without_shape_anchors(s["body"])} for s in states]
         initial = {**initial, "body": _without_shape_anchors(initial["body"])}
         final = {**final, "body": _without_shape_anchors(final["body"])}
