@@ -21,6 +21,9 @@ Related: [compute service fuzzing](compute-fuzzing.md) explains the scheduler, t
 | Chat | Send, Stop, the tool loop, the drain | a history database that stops taking writes, tools that fail, odd tool calls | [`tests/chatbot/test_chat_failure_orders.py`](../../tests/chatbot/test_chat_failure_orders.py) |
 | Sub-agents | `run_smol_side_turn` in the five sidebar modes that use it | the model and three tools | [`tests/chatbot/test_sub_agent_orders.py`](../../tests/chatbot/test_sub_agent_orders.py) |
 | Agent backends | the sidebar's Send, Stop, Clear and close, `ACPBackend`, `ACPConnection` with its threads | the outside agent (Hermes, Claude Code and so on), its process and pipes, the permission box | [`tests/acp/test_acp_orders.py`](../../tests/acp/test_acp_orders.py) |
+| OCR | `run_vision`, the worker manager, the pipes, our HTML export (real `css-inline` and `latex2mathml`) | a small Docling package driven by JSON plans in picture bytes | [`tests/vision/test_ocr_orders.py`](../../tests/vision/test_ocr_orders.py) |
+
+200 random Docling-shaped HTML pages also go through `prepare_html_for_lo_import` in [`tests/vision/venv/test_ocr_random_pages.py`](../../tests/vision/venv/test_ocr_random_pages.py).
 
 One more part, the MCP port taken by another program while the server starts, stops and moves, was run once with a throwaway script.
 

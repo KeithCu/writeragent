@@ -9,8 +9,6 @@ from __future__ import annotations
 import json
 import os
 import site
-import subprocess
-import sys
 import time
 from typing import Any
 
@@ -82,13 +80,12 @@ def make_fake_venv(venv_dir: str, python: str) -> str:
     and ``onnxruntime`` resolve to the pretend modules while ``css_inline`` and
     ``latex2mathml`` stay the real packages from the test environment.
     """
-    subprocess.check_call([python, "-m", "venv", "--without-pip", venv_dir])
-    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    site_dir = os.path.join(venv_dir, "lib", ver, "site-packages")
-    exe = os.path.join(venv_dir, "bin", "python")
-    os.makedirs(site_dir, exist_ok=True)
-    paths = [os.path.dirname(os.path.abspath(__file__)), *site.getsitepackages()]
-    unique = list(dict.fromkeys(paths))
-    with open(os.path.join(site_dir, "fake_docling.pth"), "w", encoding="utf-8") as handle:
-        handle.write("\n".join(unique) + "\n")
-    return exe
+    # Host-only boundary: match voicebox so the module stays standalone in fake workers.
+    from tests.harness.speech_orders import make_pth_venv
+
+    return make_pth_venv(
+        venv_dir,
+        python,
+        "fake_docling.pth",
+        [os.path.dirname(os.path.abspath(__file__)), *site.getsitepackages()],
+    )

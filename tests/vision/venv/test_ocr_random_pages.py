@@ -22,6 +22,7 @@ _PAGE_COUNT = 200
 _WORD_RE = re.compile(r"w\d{3}x\d{4}")
 _BLOCK_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "td", "th", "pre", "caption"})
 _ODD_BITS = ("é", "ß", "Ω", "日本語", "—", "€", "“q”", "a&b", "x<y", "m>n")
+_CURRENCY_TRAPS = ("$12/m^2 to 15$", "$35,934.00", "$9.00 and $4.50")
 _TEX_SNIPPETS = (
     ("$$", "$$", r"\frac{w000x9001}{w000x9002}"),
     (r"\[", r"\]", r"\sum_{i=1}^{n} x_i"),
@@ -82,7 +83,7 @@ def _word_gen(page_idx: int):
     return _next
 
 
-def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]]]:
+def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]], list[str]]:
     rows = rng.randint(1, 5)
     cols = rng.randint(1, 5)
     used: set[tuple[int, int]] = set()
@@ -99,6 +100,8 @@ def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]]]:
 
     has_explicit_thead = rng.random() < 0.4
     has_tfoot = not has_explicit_thead and rows >= 2 and rng.random() < 0.2
+    tbody_open = False
+    literals: list[str] = []
 
     for r in range(rows):
         is_head = r == 0 and rng.random() < 0.7
@@ -106,9 +109,14 @@ def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]]]:
             parts.append("<thead>")
         elif r == 1 and has_explicit_thead:
             parts.append("<tbody>")
-        elif r == 0 and not has_explicit_thead and rng.random() < 0.5:
+            tbody_open = True
+        elif r == 0 and not has_explicit_thead and not (has_tfoot and r == rows - 1) and rng.random() < 0.5:
             parts.append("<tbody>")
+            tbody_open = True
         if has_tfoot and r == rows - 1:
+            if tbody_open:
+                parts.append("</tbody>")
+                tbody_open = False
             parts.append("<tfoot>")
 
         parts.append("<tr>")
@@ -136,7 +144,17 @@ def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]]]:
             tag = "th" if is_head else "td"
             cell_words = [next_word() for _ in range(rng.randint(1, 2))]
             expected_blocks.append(cell_words)
-            parts.append(f"<{tag}{attrs}>{html_module.escape(' '.join(cell_words))}</{tag}>")
+            cell_text = " ".join(cell_words)
+            roll = rng.random()
+            if roll < 0.15:
+                trap = rng.choice(_CURRENCY_TRAPS)
+                cell_text = f"{cell_text} {trap}"
+                literals.append(f"{cell_words[-1]} {trap}")
+            elif roll < 0.28:
+                odd = rng.choice(_ODD_BITS)
+                cell_text = f"{cell_text} {odd}"
+                literals.append(f"{cell_words[-1]} {odd}")
+            parts.append(f"<{tag}{attrs}>{html_module.escape(cell_text)}</{tag}>")
         parts.append("</tr>")
 
         if r == 0 and has_explicit_thead:
@@ -144,8 +162,10 @@ def _random_table(rng: random.Random, next_word) -> tuple[str, list[list[str]]]:
         if has_tfoot and r == rows - 1:
             parts.append("</tfoot>")
 
+    if tbody_open:
+        parts.append("</tbody>")
     parts.append("</table>")
-    return "".join(parts), expected_blocks
+    return "".join(parts), expected_blocks, literals
 
 
 def _random_paragraph(rng: random.Random, next_word) -> tuple[str, list[str], list[str]]:
@@ -173,7 +193,7 @@ def _random_paragraph(rng: random.Random, next_word) -> tuple[str, list[str], li
             w = next_word()
             odd = rng.choice(_ODD_BITS)
             words.append(w)
-            literals.append(odd)
+            literals.append(f"{w} {odd}")
             chunks.append(f"{w} {html_module.escape(odd)}")
         elif kind == "currency":
             amt = f"${rng.randint(1, 999)},{rng.randint(100, 999)}.{rng.randint(10, 99)}"
@@ -218,7 +238,16 @@ def _build_random_page(page_idx: int) -> tuple[str, list[list[str]], list[str]]:
             words = [next_word() for _ in range(rng.randint(1, 3))]
             attrs = ' style="color: #333;"' if rng.random() < 0.5 else ""
             expected_blocks.append(words)
-            body_parts.append(f"<h{level}{attrs}>{' '.join(words)}</h{level}>")
+            heading_text = " ".join(words)
+            if rng.random() < 0.25:
+                trap = rng.choice(_CURRENCY_TRAPS)
+                heading_text = f"{heading_text} {trap}"
+                literals.append(f"{words[-1]} {trap}")
+            elif rng.random() < 0.25:
+                odd = rng.choice(_ODD_BITS)
+                heading_text = f"{heading_text} {odd}"
+                literals.append(f"{words[-1]} {odd}")
+            body_parts.append(f"<h{level}{attrs}>{html_module.escape(heading_text)}</h{level}>")
         elif kind == "paragraph":
             frag, words, lits = _random_paragraph(rng, next_word)
             expected_blocks.append(words)
@@ -229,18 +258,30 @@ def _build_random_page(page_idx: int) -> tuple[str, list[list[str]], list[str]]:
             items: list[str] = []
             for _ in range(rng.randint(1, 4)):
                 words = [next_word() for _ in range(rng.randint(1, 3))]
+                item_text = " ".join(words)
+                if rng.random() < 0.25:
+                    trap = rng.choice(_CURRENCY_TRAPS)
+                    item_text = f"{item_text} {trap}"
+                    literals.append(f"{words[-1]} {trap}")
+                elif rng.random() < 0.25:
+                    odd = rng.choice(_ODD_BITS)
+                    item_text = f"{item_text} {odd}"
+                    literals.append(f"{words[-1]} {odd}")
                 if rng.random() < 0.3:
                     inner_words = [next_word()]
                     expected_blocks.append(inner_words)
                     expected_blocks.append(words)
-                    items.append(f"<li>{' '.join(words)}<ul><li>{' '.join(inner_words)}</li></ul></li>")
+                    items.append(
+                        f"<li>{html_module.escape(item_text)}<ul><li>{' '.join(inner_words)}</li></ul></li>"
+                    )
                 else:
                     expected_blocks.append(words)
-                    items.append(f"<li>{' '.join(words)}</li>")
+                    items.append(f"<li>{html_module.escape(item_text)}</li>")
             body_parts.append(f"<{tag}>{''.join(items)}</{tag}>")
         elif kind == "table":
-            frag, table_blocks = _random_table(rng, next_word)
+            frag, table_blocks, table_lits = _random_table(rng, next_word)
             expected_blocks.extend(table_blocks)
+            literals.extend(table_lits)
             body_parts.append(frag)
         else:
             w1, w2 = next_word(), next_word()
