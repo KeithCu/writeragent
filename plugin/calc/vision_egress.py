@@ -29,7 +29,8 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
     Output starts in the graphic's anchor column on its own sheet, at the first row
     wholly below the graphic. When any cell from there down holds content in those
     columns, or in the columns a merge there spans, output starts two rows below the
-    last such cell. Raises ToolExecutionError when that row is past the sheet's end.
+    last such cell, where a merged cell counts down to its bottom row. Raises
+    ToolExecutionError when that row is past the sheet's end.
     """
     # A kept shape or name resolves to that image's own cell anchor; only an empty name with no shape uses the selection.
     obj = find_image(doc, str(image_name or "").strip(), graphic)
@@ -65,7 +66,12 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
     # (ScCellRangesBase::queryContentCells, sc/source/ui/unoobj/cellsuno.cxx; ScMarkData::FillRangeListWithMarks).
     filled = area.queryContentCells(CELL_CONTENT_FLAGS).getRangeAddresses()
     if filled:
-        row = max(int(cells.EndRow) for cells in filled) + 2
+        # A merge's content is in its top cell, so output must clear the bottom row of every merge
+        # between the graphic and the lowest filled cell. Starting from *row* keeps output below the graphic.
+        lowest = max(row, *(int(cells.EndRow) for cells in filled))
+        block = sheet.createCursorByRange(sheet.getCellRangeByPosition(col, row, end_col, lowest))
+        block.collapseToMergedArea()
+        row = int(block.RangeAddress.EndRow) + 2
         if row > last_row:
             raise ToolExecutionError(_("There are no free rows below the image."))
 

@@ -297,6 +297,40 @@ def test_calc_ocr_insert_clears_merge_starting_left_of_output_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_calc_ocr_insert_clears_merge_reaching_below_image_uno(ctx, doc):
+    """OCR text goes below the filled merge that holds the image, whose text sits above the image's bottom."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 1, 1, (10, 20, 30), height=2000)
+    logo = sheet.getCellRangeByName("B2:C10")
+    logo.merge(True)
+    sheet.getCellRangeByName("B2").setString("Logo")
+
+    insert_vision_html_into_calc(doc, ctx, "<p>one</p><p>two</p>", graphic=shape)
+
+    assert _filled_cells(sheet) == {(1, 1): "Logo", (1, 11): "one", (1, 12): "two"}, _filled_cells(sheet)
+    assert logo.getIsMerged()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_insert_clears_tall_merge_beside_lower_cell_uno(ctx, doc):
+    """A two-column OCR table goes below a tall merge that reaches past a lower filled cell beside it."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 1, 1, (10, 20, 30), height=2000)
+    side = sheet.getCellRangeByName("B12:B30")
+    side.merge(True)
+    sheet.getCellRangeByName("B12").setString("Side")
+    sheet.getCellRangeByName("C20").setString("x")
+
+    insert_vision_html_into_calc(doc, ctx, "<table><tr><td>one</td><td>two</td></tr></table>", graphic=shape, columns=2)
+
+    # The anchor is B32; a leading table lands one row below it (_paste_footprint in rich_html.py).
+    assert _filled_cells(sheet) == {(1, 11): "Side", (2, 19): "x", (1, 32): "one", (2, 32): "two"}, _filled_cells(sheet)
+    assert side.getIsMerged()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_calc_ocr_insert_keeps_leading_equals_as_text_uno(ctx, doc):
     """OCR text that starts with "=" stays text in a paragraph and in a table cell."""
     sheet = doc.getSheets().getByIndex(0)

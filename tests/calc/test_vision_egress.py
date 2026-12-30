@@ -48,7 +48,7 @@ def _doc_and_shape(col, row, *, height=300, filled=()):
         cell(c1, r1)
         cell(c2, r2)
         found = [SimpleNamespace(EndRow=r) for c, r in filled if c1 <= c <= c2 and r1 <= r <= r2]
-        return MagicMock(**{"queryContentCells.return_value.getRangeAddresses.return_value": tuple(found)})
+        return MagicMock(RangeAddress=SimpleNamespace(EndRow=r2), **{"queryContentCells.return_value.getRangeAddresses.return_value": tuple(found)})
 
     sheet.getCellByPosition.side_effect = cell
     sheet.getCellRangeByPosition.side_effect = block
