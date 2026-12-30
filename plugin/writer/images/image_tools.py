@@ -47,10 +47,9 @@ log = logging.getLogger(__name__)
 GALLERY_NAME = "writeragent_images"
 # com.sun.star.graphic.GraphicType.EMPTY: a picture whose data was not loaded.
 GRAPHIC_EMPTY = 0
-# JPEG fallback quality passed as FilterData Quality (LibreOffice JpegWriter.cxx:124 defaults to 75).
+# JPEG fallback quality passed as FilterData Quality: LibreOffice's JpegWriter.cxx:124
+# defaults to 75; 85 kept OCR results clean in testing while staying far smaller than PNG.
 JPEG_EXPORT_QUALITY = 85
-# Original graphic MimeTypes both Docling (IMAGE_INPUT_FORMATS) and Paddle (Pillow) decode verbatim.
-_OCR_PASSTHROUGH_MIME_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 _STREAM_READ_CHUNK_BYTES = 65536
 
 
@@ -861,16 +860,52 @@ def replace_graphic_source(
     return True
 
 
+def _strip_jpeg_app1_app2(data: bytes) -> bytes | None:
+    """Drop APP1 (EXIF, XMP) and APP2 (multi-picture index, ICC) segments before SOS.
+
+    LibreOffice's ``JpegReader.cxx`` ignores EXIF resolution/orientation and MPF indices,
+    whereas Pillow and Docling honour them—shrinking high-EXIF-DPI scans before OCR,
+    rotating ``regions[].box`` out of the exported frame, or adding a truncated MPO page.
+    APP0 (JFIF density, which LibreOffice also uses) and APP14 (Adobe colour) stay intact,
+    as does everything from SOS (``0xDA``) onward. Returns ``None`` if the marker walk hits
+    anything unexpected so the caller falls back to PNG export.
+    """
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    out = [data[:2]]
+    pos = 2
+    end_pos = len(data)
+    while True:
+        if pos + 2 > end_pos or data[pos] != 0xFF:
+            return None
+        marker = data[pos + 1]
+        if marker == 0xFF:
+            return None
+        if marker == 0xDA:
+            out.append(data[pos:])
+            return b"".join(out)
+        if pos + 4 > end_pos:
+            return None
+        seg_len = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        seg_end = pos + 2 + seg_len
+        if seg_len < 2 or seg_end > end_pos:
+            return None
+        if marker not in (0xE1, 0xE2):
+            out.append(data[pos:seg_end])
+        pos = seg_end
+
+
 def _read_original_graphic_bytes(ctx: Any, sm: Any, graphic: Any, max_bytes: int | None) -> bytes | None:
-    """Return a graphic's original encoded bytes when its MimeType is accepted verbatim by OCR.
+    """Return an uncropped JPEG's original encoded bytes with APP1/APP2 metadata removed.
 
     Uses ``SvXMLGraphicImportExportHelper`` (``xmloff/source/core/xmlgrhlp.cxx``
     ``GraphicInputStream``): with an empty output mime type, ``createInputStream`` writes
-    the graphic's native ``GfxLink`` bytes without re-encoding. Returns ``None`` when the
-    format needs conversion, no stream is returned, or the stream exceeds *max_bytes*.
+    the graphic's native ``GfxLink`` bytes without re-encoding. Only ``image/jpeg`` is
+    passed through (PNG is lossless, so re-exporting avoids APNG and 16-bit greyscale
+    failures, and LibreOffice's ``supportNativeWebp()`` is test-only). Returns ``None``
+    when the graphic is not a native JPEG, exceeds *max_bytes*, or fails marker stripping.
     """
-    mime = visual_helpers.safe_get_property(graphic, "MimeType", "")
-    if mime not in _OCR_PASSTHROUGH_MIME_TYPES:
+    if visual_helpers.safe_get_property(graphic, "MimeType", "") != "image/jpeg":
         return None
     helper = sm.createInstanceWithArgumentsAndContext("com.sun.star.comp.Svx.GraphicExportHelper", (), ctx)
     if helper is None:
@@ -886,14 +921,15 @@ def _read_original_graphic_bytes(ctx: Any, sm: Any, graphic: Any, max_bytes: int
                 n_read, seq = stream.readBytes([], _STREAM_READ_CHUNK_BYTES)
                 if not n_read:
                     break
-                chunk = seq.value if hasattr(seq, "value") else bytes(seq)
+                chunk = seq.value
                 total += len(chunk)
                 if max_bytes is not None and total > max_bytes:
                     return None
                 chunks.append(chunk)
         finally:
             stream.closeInput()
-        return b"".join(chunks) or None
+        raw = b"".join(chunks)
+        return _strip_jpeg_app1_app2(raw) if raw else None
     finally:
         helper.dispose()
 
@@ -908,8 +944,7 @@ def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
         tmp_url = uno.systemPathToFileUrl(tmp_name)
         base_props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value=mime))
         if mime == "image/jpeg":
-            # FilterData must travel as a typed Any through uno.invoke; a plain tuple is
-            # silently dropped and JpegWriter.cxx:124 falls back to quality 75.
+            # FilterData must travel as a typed Any through uno.invoke; a plain tuple is dropped.
             filter_data = uno_any(
                 "[]com.sun.star.beans.PropertyValue",
                 (PropertyValue(Name="Quality", Value=JPEG_EXPORT_QUALITY),),
@@ -939,14 +974,13 @@ def export_graphic_object_to_bytes(
     """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to image bytes.
 
     With *visible_only*, a cropped picture is cut to its visible pixels first. An uncropped,
-    unflipped picture whose original ``MimeType`` is accepted verbatim by OCR (JPEG, PNG, or
-    WebP) returns its original encoded bytes unchanged when within *jpeg_fallback_max_bytes*.
-    Otherwise the graphic is stored as PNG (including when the crop cannot be measured, the
-    visible region is too large to bake, a Writer picture is flipped via
-    ``HoriMirroredOnEvenPages`` / ``HoriMirroredOnOddPages`` / ``VertMirrored``, or the
-    original bytes exceed the limit). When *jpeg_fallback_max_bytes* is set and the PNG
-    exceeds that size, the same graphic is stored again as JPEG at ``JPEG_EXPORT_QUALITY``
-    without re-cropping.
+    unflipped native JPEG returns its encoded bytes with APP1/APP2 metadata stripped when
+    within *jpeg_fallback_max_bytes*. Otherwise the graphic is stored as PNG (including when
+    the crop cannot be measured, the visible region is too large to bake, a Writer picture is
+    flipped via ``HoriMirroredOnEvenPages`` / ``HoriMirroredOnOddPages`` / ``VertMirrored``,
+    the original bytes exceed the limit, or the JPEG marker walk fails). When
+    *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
+    stored again as JPEG at ``JPEG_EXPORT_QUALITY`` without re-cropping.
     """
     graphic = visual_helpers.graphic_from_object(obj)
     if graphic is None:

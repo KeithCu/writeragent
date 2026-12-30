@@ -839,12 +839,16 @@ def test_export_graphic_object_retries_jpeg_once_without_rebaking():
     assert [(p.Name, p.Value) for p in jpeg_props["FilterData"][1]] == [("Quality", 85)]
 
 
+def _jpeg_seg(marker: int, payload: bytes) -> bytes:
+    return bytes((0xFF, marker)) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+
 def _fake_export_helper(payload: bytes) -> tuple[MagicMock, MagicMock]:
     remaining = [payload]
 
     def fake_read(_buf, size):
         if not remaining[0]:
-            return 0, b""
+            return 0, SimpleNamespace(value=b"")
         chunk, remaining[0] = remaining[0][:size], remaining[0][size:]
         return len(chunk), SimpleNamespace(value=chunk)
 
@@ -855,22 +859,15 @@ def _fake_export_helper(payload: bytes) -> tuple[MagicMock, MagicMock]:
     return helper, stream
 
 
-@pytest.mark.parametrize(
-    ("mime", "original_bytes"),
-    [
-        ("image/jpeg", b"\xff\xd8\xff\xe0orig-jpeg"),
-        ("image/png", b"\x89PNG\r\n\x1a\norig-png"),
-        ("image/webp", b"RIFF\x00\x00\x00\x00WEBP"),
-    ],
-)
-def test_export_graphic_object_passes_through_original_bytes(mime, original_bytes):
+def test_export_graphic_object_passes_through_original_bytes():
     from plugin.writer.images.image_tools import export_graphic_object_to_bytes
 
+    original_bytes = b"\xff\xd8" + _jpeg_seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00") + b"\xff\xdaorig-scan"
     graphic = MagicMock()
     graphic.getPropertyValue.side_effect = lambda name: {
         "SizePixel": SimpleNamespace(Width=40, Height=20),
         "Size100thMM": SimpleNamespace(Width=1000, Height=500),
-        "MimeType": mime,
+        "MimeType": "image/jpeg",
     }[name]
     obj = MagicMock()
     obj.getPropertyValue.side_effect = lambda name: {
@@ -890,6 +887,90 @@ def test_export_graphic_object_passes_through_original_bytes(mime, original_byte
     assert data == original_bytes
     mock_bake.assert_not_called()
     gp.storeGraphic.assert_not_called()
+    stream.closeInput.assert_called_once()
+    helper.dispose.assert_called_once()
+
+
+def test_export_graphic_object_strips_app1_and_app2_keeps_app0_app14_and_scan():
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    app0 = _jpeg_seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    app1 = _jpeg_seg(0xE1, b"Exif\x00\x00fake-exif-dpi-and-orient")
+    app2 = _jpeg_seg(0xE2, b"MPF\x00fake-mpo-index")
+    app14 = _jpeg_seg(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x00")
+    scan = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00scan-payload\xff\xd9"
+    raw = b"\xff\xd8" + app0 + app1 + app2 + app14 + scan
+
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=1000, Height=500),
+        "MimeType": "image/jpeg",
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=0, Top=0, Right=0, Bottom=0),
+        "ActualSize": SimpleNamespace(Width=1000, Height=500),
+    }.get(name, False)
+    gp = MagicMock()
+    helper, stream = _fake_export_helper(raw)
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+    ctx.ServiceManager.createInstanceWithArgumentsAndContext.return_value = helper
+
+    data = export_graphic_object_to_bytes(ctx, obj, visible_only=True, jpeg_fallback_max_bytes=1024)
+
+    assert data == b"\xff\xd8" + app0 + app14 + scan
+    gp.storeGraphic.assert_not_called()
+    stream.closeInput.assert_called_once()
+    helper.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "bad_jpeg",
+    [
+        pytest.param(b"\xff\xd8\x00\xe0\x00\x04xx\xff\xda", id="missing_0xff"),
+        pytest.param(b"\xff\xd8\xff\xff\xe0\x00\x04xx\xff\xda", id="fill_byte"),
+        pytest.param(b"\xff\xd8\xff\xe0\x00\x10short", id="truncated_segment"),
+        pytest.param(b"\xff\xd8" + _jpeg_seg(0xE0, b"JFIF"), id="missing_sos"),
+        pytest.param(b"\xff\xd8\xff\xe0\x00\x01\xff\xda", id="bad_length"),
+    ],
+)
+def test_export_graphic_object_malformed_jpeg_falls_through_to_png(bad_jpeg):
+    import urllib.request
+
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=1000, Height=500),
+        "MimeType": "image/jpeg",
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=0, Top=0, Right=0, Bottom=0),
+        "ActualSize": SimpleNamespace(Width=1000, Height=500),
+    }.get(name, False)
+    gp = MagicMock()
+
+    def fake_store(_stored_graphic, props):
+        path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
+        with open(path, "wb") as fh:
+            fh.write(b"png-fallback")
+
+    gp.storeGraphic.side_effect = fake_store
+    helper, stream = _fake_export_helper(bad_jpeg)
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+    ctx.ServiceManager.createInstanceWithArgumentsAndContext.return_value = helper
+
+    data = export_graphic_object_to_bytes(ctx, obj, visible_only=True, jpeg_fallback_max_bytes=1024)
+
+    assert data == b"png-fallback"
+    assert gp.storeGraphic.call_args.args[1][1].Value == "image/png"
     stream.closeInput.assert_called_once()
     helper.dispose.assert_called_once()
 
@@ -1015,9 +1096,10 @@ def test_export_graphic_object_flipped_or_unsupported_mime_skips_passthrough():
     assert data_flip == b"png-export"
     ctx_flip.ServiceManager.createInstanceWithArgumentsAndContext.assert_not_called()
 
-    data_svg, ctx_svg = _run(mime="image/svg+xml", flipped=False)
-    assert data_svg == b"png-export"
-    ctx_svg.ServiceManager.createInstanceWithArgumentsAndContext.assert_not_called()
+    for unsupported in ("image/png", "image/webp", "image/svg+xml"):
+        data_other, ctx_other = _run(mime=unsupported, flipped=False)
+        assert data_other == b"png-export"
+        ctx_other.ServiceManager.createInstanceWithArgumentsAndContext.assert_not_called()
 
 
 def test_export_graphic_object_bake_value_error_exports_full_graphic():

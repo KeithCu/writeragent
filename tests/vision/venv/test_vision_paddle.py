@@ -601,6 +601,14 @@ def test_decode_image_bytes_applies_images_scale():
     assert paddle_mod.decode_image_bytes(data, scale=0.5).shape == (5, 5, 3)
 
 
+def test_decode_image_bytes_accepts_truncated_jpeg():
+    img = Image.new("RGB", (20, 20), (64, 128, 192))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    truncated = buf.getvalue()[:-20]
+    assert paddle_mod.decode_image_bytes(truncated).shape == (20, 20, 3)
+
+
 @patch("plugin.vision.venv.vision_paddle.decode_image_bytes")
 @patch("plugin.vision.venv.vision_paddle._get_paddle_ocr")
 def test_extract_text_passes_images_scale(mock_get_engine, mock_decode):
