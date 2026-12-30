@@ -1046,8 +1046,61 @@ def test_export_graphic_object_cropped_bakes_instead_of_passthrough():
         "ActualSize": SimpleNamespace(Width=1000, Height=500),
     }.get(name, False)
     gp = MagicMock()
+    stored: list[tuple[Any, str]] = []
+    seen_props: list[tuple[Any, ...]] = []
 
-    def fake_store(_stored_graphic, props):
+    def fake_store(stored_graphic, props):
+        mime = props[1].Value
+        stored.append((stored_graphic, mime))
+        seen_props.append(props)
+        path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
+        with open(path, "wb") as fh:
+            fh.write(b"baked-jpeg" if mime == "image/jpeg" else b"baked-png")
+
+    gp.storeGraphic.side_effect = fake_store
+    ctx = MagicMock()
+    ctx.ServiceManager.createInstanceWithContext.return_value = gp
+
+    with (
+        patch("plugin.writer.images.image_tools.image_mark.bake", return_value=baked_graphic) as mock_bake,
+        patch("uno.invoke", side_effect=lambda target, method, args: getattr(target, method)(*args)),
+        patch("plugin.writer.images.image_tools.uno_any", side_effect=lambda type_name, value: (type_name, value)),
+    ):
+        data = export_graphic_object_to_bytes(ctx, obj, visible_only=True, jpeg_fallback_max_bytes=1024)
+
+    assert data == b"baked-jpeg"
+    mock_bake.assert_called_once()
+    ctx.ServiceManager.createInstanceWithArgumentsAndContext.assert_not_called()
+    assert stored == [(baked_graphic, "image/jpeg")]
+    jpeg_props = {p.Name: p.Value for p in seen_props[0]}
+    assert jpeg_props["FilterData"][0] == "[]com.sun.star.beans.PropertyValue"
+    assert [(p.Name, p.Value) for p in jpeg_props["FilterData"][1]] == [("Quality", 85)]
+
+
+def test_export_graphic_object_cropped_png_exports_png():
+    import urllib.request
+
+    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
+
+    graphic = MagicMock()
+    baked_graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda name: {
+        "SizePixel": SimpleNamespace(Width=40, Height=20),
+        "Size100thMM": SimpleNamespace(Width=1000, Height=500),
+        "MimeType": "image/png",
+    }[name]
+    obj = MagicMock()
+    obj.getPropertyValue.side_effect = lambda name: {
+        "Graphic": graphic,
+        "GraphicCrop": SimpleNamespace(Left=100, Top=0, Right=0, Bottom=0),
+        "ActualSize": SimpleNamespace(Width=1000, Height=500),
+    }.get(name, False)
+    gp = MagicMock()
+    stored: list[tuple[Any, str]] = []
+
+    def fake_store(stored_graphic, props):
+        mime = props[1].Value
+        stored.append((stored_graphic, mime))
         path = urllib.request.url2pathname(props[0].Value.removeprefix("file://"))
         with open(path, "wb") as fh:
             fh.write(b"baked-png")
@@ -1062,7 +1115,7 @@ def test_export_graphic_object_cropped_bakes_instead_of_passthrough():
     assert data == b"baked-png"
     mock_bake.assert_called_once()
     ctx.ServiceManager.createInstanceWithArgumentsAndContext.assert_not_called()
-    assert gp.storeGraphic.call_args.args[0] is baked_graphic
+    assert stored == [(baked_graphic, "image/png")]
 
 
 def test_export_graphic_object_flipped_or_unsupported_mime_skips_passthrough():
