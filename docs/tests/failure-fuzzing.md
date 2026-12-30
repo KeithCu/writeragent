@@ -159,4 +159,4 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - `[eng S few]` Look at where the keyboard focus goes when a new document opens beside a sidebar chat. After two chats it was sometimes in the chat's text, so typing went nowhere.
 - `[eng M few]` Combine failures: the network drops while a sub-agent runs and the chat is being compacted.
 - `[eng M few]` Put the MCP client and the model requests on the scheduler with a pretend socket. Then a seed repeats exactly, and thousands of orders fit into a minute.
-- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. OCR was tried this way ([OCR fuzzing](ocr-fuzzing.md)).
+- `[eng S few]` Kill the embeddings child too. It is a second worker with the same manager. OCR was tried this way.
