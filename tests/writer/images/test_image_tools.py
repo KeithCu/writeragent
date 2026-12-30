@@ -297,6 +297,23 @@ class TestWriterImageCursorConversion:
         assert res == "embedded_img"
         model.CurrentController.select.assert_not_called()
 
+    def test_insert_writer_graphic_embeds_when_controller_has_no_view_cursor(self):
+        # Print Preview's controller has no ViewCursor, so reading it raises AttributeError.
+        model = MagicMock()
+        model.CurrentController = MagicMock(spec=["select"])
+
+        with (
+            patch.object(image_tools, "_should_link_image_path", return_value=True),
+            patch.object(image_tools, "_dispatch_insert_linked_graphic") as dispatch,
+            patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value="embedded_img"),
+        ):
+            res = image_tools._insert_writer_graphic(
+                MagicMock(), model, "/home/user/file.png", 100, 200, "t", "d", text_cursor=MagicMock(),
+            )
+
+        dispatch.assert_not_called()
+        assert res == "embedded_img"
+
     def test_insert_writer_graphic_at_cursor_restores_selection(self):
         model, doc_text, _unused_cursor, view_cursor = self._make_writer_model(MagicMock())
         controller = model.CurrentController

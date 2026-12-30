@@ -513,12 +513,13 @@ def _insert_writer_graphic(
     text_container: Any = None,
 ) -> Any:
     controller = model.CurrentController
-    # The view cursor has no text position while the user edits a shape's text. The picture is
-    # embedded then, and the selection is not restored: SwXTextView::select of a shape ends
-    # that text edit (SdrEndTextEdit, sw/source/uibase/uno/unotxvw.cxx).
+    # The view cursor has no text position while the user edits a shape's text, and Print Preview
+    # has no view cursor at all. The picture is embedded then, and the selection is not restored:
+    # SwXTextView::select of a shape ends that text edit (SdrEndTextEdit,
+    # sw/source/uibase/uno/unotxvw.cxx).
     if _should_link_image_path(img_path) and (
         text_cursor is None
-        or best_effort(controller.ViewCursor.getStart, "_insert_writer_graphic: view cursor is not in text", default=None) is not None
+        or best_effort(lambda: controller.ViewCursor.getStart(), "_insert_writer_graphic: view cursor is not in text", default=None) is not None
     ):
         def _place() -> bool:
             if text_cursor is not None:
