@@ -902,3 +902,315 @@ def test_real_service_mix_10s_rough(tmp_path: Path) -> None:
     )
     assert summary.failures == [], format_summary(summary)
     assert set(summary.rough_per_kind) == set(ROUGH_KINDS)
+
+
+def _good_ocr_lines() -> list[dict[str, Any]]:
+    return [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 10.0, "workbooks": 1, "workers": 3, "worker_max_tasks": 50, "shared_session": "shared-0", "ocr": True},
+        {"t": 0.1, "kind": "proc", "phase": "start", "pid": 100, "workers": 3, "vision_workers": 1, "fds": 20, "threads": 14},
+        {"t": 0.2, "kind": "req", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "timeout_sec": 30.0, "body": {"partial": False, "cells": [], "ops": [], "init_script": None, "run": False, "reset": False}},
+        {"t": 0.22, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.02, "reply": {"status": "ok", "pass_id": 1, "started": False, "missing": []}},
+        {"t": 0.3, "kind": "req", "req_id": "ocr-0-1", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-0-1", "op": "work", "name": "pic-1", "timeout_ms": None}},
+        {"t": 0.35, "kind": "reply", "req_id": "ocr-0-1", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.05, "reply": {"id": "ocr-0-1", "status": "ok", "full_text": "hello pic-1"}},
+        {"t": 0.4, "kind": "req", "req_id": "ocr-0-2", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-0-2", "op": "big_text", "name": "pic-big", "timeout_ms": None, "big_bytes": 100}},
+        {"t": 0.45, "kind": "reply", "req_id": "ocr-0-2", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.05, "reply": {"id": "ocr-0-2", "status": "ok", "full_text": "pic-big " + ("x" * 100)}},
+        {"t": 0.5, "kind": "req", "req_id": "ocr-0-3", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-0-3", "op": "work", "name": "pic-busy", "timeout_ms": None}},
+        {"t": 0.51, "kind": "reply", "req_id": "ocr-0-3", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 0.01, "reply": {"id": "ocr-0-3", "status": "error", "code": "VISION_POOL_BUSY", "error": "All vision workers are currently busy."}},
+        {"t": 0.6, "kind": "req", "req_id": "ocr-0-4", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-0-4", "op": "raise_convert", "name": "pic-err", "timeout_ms": None}},
+        {"t": 0.62, "kind": "reply", "req_id": "ocr-0-4", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.02, "reply": {"id": "ocr-0-4", "status": "error", "error": "convert failed for pic-err"}},
+        {"t": 0.7, "kind": "req", "req_id": "ocr-0-5", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-0-5", "op": "work", "name": "pic-cut", "timeout_ms": None, "cut_after_sec": 0.05}},
+        {"t": 0.75, "kind": "reply", "req_id": "ocr-0-5", "workbook": None, "route": "/v1/vision", "status": 0, "duration_sec": 0.05, "reply": None, "cut": True},
+        {"t": 1.0, "kind": "req", "req_id": "ocr-final-0", "workbook": None, "route": "/v1/vision", "timeout_sec": 10.0, "final_plain": True, "body": {"id": "ocr-final-0", "op": "work", "name": "final-plain-0", "timeout_ms": 10000}},
+        {"t": 1.02, "kind": "reply", "req_id": "ocr-final-0", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.02, "reply": {"id": "ocr-final-0", "status": "ok", "full_text": "final-plain-0"}},
+        {"t": 1.1, "kind": "req", "req_id": "ocr-final-1", "workbook": None, "route": "/v1/vision", "timeout_sec": 10.0, "final_plain": True, "body": {"id": "ocr-final-1", "op": "work", "name": "final-plain-1", "timeout_ms": 10000}},
+        {"t": 1.12, "kind": "reply", "req_id": "ocr-final-1", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.02, "reply": {"id": "ocr-final-1", "status": "ok", "full_text": "final-plain-1"}},
+        {"t": 2.0, "kind": "proc", "phase": "idle", "pid": 100, "workers": 3, "vision_workers": 1, "fds": 21, "threads": 15},
+        {"t": 2.5, "kind": "proc", "phase": "stopped", "pid": 100, "workers": 0, "remaining_pids": [], "vision_workers": 0, "vision_remaining_pids": []},
+        {
+            "t": 2.6,
+            "kind": "ocr_log",
+            "events": [
+                {"event": "convert", "name": "pic-1"},
+                {"event": "convert", "name": "pic-big"},
+                {"event": "convert", "name": "pic-err"},
+                {"event": "convert", "name": "final-plain-0"},
+                {"event": "convert", "name": "final-plain-1"},
+            ],
+        },
+    ]
+
+
+def test_check_record_ocr_good_record_passes(tmp_path: Path) -> None:
+    assert check_record(_write_record(tmp_path, _good_ocr_lines())) == []
+
+
+def test_check_record_ocr_catches_bad_reply_text_id_and_empty_error(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("req_id") == "ocr-0-1" and line.get("kind") == "reply":
+            line["reply"]["full_text"] = "wrong text"
+        elif line.get("req_id") == "ocr-0-2" and line.get("kind") == "reply":
+            line["reply"]["id"] = "other-id"
+            line["reply"]["full_text"] = "pic-big short"
+        elif line.get("req_id") == "ocr-0-4" and line.get("kind") == "reply":
+            line["reply"]["error"] = "   "
+        elif line.get("req_id") == "ocr-final-1" and line.get("kind") == "reply":
+            line["reply"] = {"id": "ocr-final-1", "status": "error", "error": "boom"}
+    failures = check_record(_write_record(tmp_path, lines))
+    msgs = [f.message for f in failures if f.check == "check_vision_reply"]
+    assert any("lost its text" in m for m in msgs)
+    assert any("id mismatch" in m for m in msgs)
+    assert any("truncated" in m for m in msgs)
+    assert any("no error text" in m for m in msgs)
+    assert any("Final plain" in m for m in msgs)
+    assert any("final plain pictures" in m for m in msgs)
+
+
+def test_check_record_ocr_catches_slow_503_and_503_that_ran(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("req_id") == "ocr-0-3" and line.get("kind") == "reply":
+            line["duration_sec"] = 1.2
+        elif line.get("kind") == "ocr_log":
+            line["events"].append({"event": "convert", "name": "pic-busy"})
+    lines.extend(
+        [
+            {"t": 0.8, "kind": "req", "req_id": "ocr-lease-ok", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-lease-ok", "op": "work", "name": "pic-lease-ok", "timeout_ms": 1000}},
+            {"t": 1.801, "kind": "reply", "req_id": "ocr-lease-ok", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 1.001, "reply": {"id": "ocr-lease-ok", "status": "error", "code": "VISION_POOL_BUSY", "error": "All vision workers are currently busy and request timed out waiting for worker lease."}},
+            {"t": 0.85, "kind": "req", "req_id": "ocr-lease-slow", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-lease-slow", "op": "work", "name": "pic-lease-slow", "timeout_ms": 1000}},
+            {"t": 3.05, "kind": "reply", "req_id": "ocr-lease-slow", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 2.2, "reply": {"id": "ocr-lease-slow", "status": "error", "code": "VISION_POOL_BUSY", "error": "All vision workers are currently busy and request timed out waiting for worker lease."}},
+            {"t": 0.9, "kind": "req", "req_id": "ocr-spawn-ok", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-spawn-ok", "op": "work", "name": "pic-spawn-ok", "timeout_ms": 1000}},
+            {"t": 2.19, "kind": "reply", "req_id": "ocr-spawn-ok", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 1.29, "reply": {"id": "ocr-spawn-ok", "status": "error", "code": "WORKER_SPAWN_FAILED", "error": "Vision worker #1 could not be started."}},
+            {"t": 0.95, "kind": "req", "req_id": "ocr-pipe-slow", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-pipe-slow", "op": "work", "name": "pic-pipe-slow", "timeout_ms": 1000}},
+            {"t": 3.15, "kind": "reply", "req_id": "ocr-pipe-slow", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 2.2, "reply": {"id": "ocr-pipe-slow", "status": "error", "code": "WORKER_PIPE_BROKEN", "error": "Vision worker pipe broke."}},
+        ]
+    )
+    failures = check_record(_write_record(tmp_path, lines))
+    msgs = [f.message for f in failures if f.check == "check_vision_503"]
+    assert any("ocr-0-3" in m and "took 1.200s" in m for m in msgs)
+    assert any("actually ran" in m for m in msgs)
+    assert any("ocr-lease-slow" in m and "took 2.200s" in m for m in msgs)
+    assert not any("ocr-lease-ok" in m for m in msgs)
+    assert not any("ocr-spawn-ok" in m for m in msgs)
+    assert any("ocr-pipe-slow" in m and "took 2.200s" in m for m in msgs)
+
+
+def test_check_record_ocr_catches_missing_or_empty_ocr_log(tmp_path: Path) -> None:
+    no_log = [line for line in _good_ocr_lines() if line.get("kind") != "ocr_log"]
+    f_missing = check_record(_write_record(tmp_path, no_log, "no_log.jsonl"))
+    assert any(f.check == "check_vision_no_duplicate" and "no convert line" in f.message for f in f_missing)
+
+    empty_log = _good_ocr_lines()
+    for line in empty_log:
+        if line.get("kind") == "ocr_log":
+            line["events"] = []
+    f_empty = check_record(_write_record(tmp_path, empty_log, "empty_log.jsonl"))
+    assert any(f.check == "check_vision_no_duplicate" and "no convert line" in f.message for f in f_empty)
+
+
+def test_check_record_quiet_reset_failure(tmp_path: Path) -> None:
+    lines = _good_record_lines() + [
+        {"t": 1.0, "kind": "req", "req_id": "quiet-reset-1-wb-0-0", "workbook": "wb-0", "route": "/v1/session/reset", "timeout_sec": 30.0, "body": {"id": "quiet-reset-1-wb-0-0"}},
+        {"t": 1.01, "kind": "reply", "req_id": "quiet-reset-1-wb-0-0", "workbook": "wb-0", "route": "/v1/session/reset", "status": 503, "duration_sec": 0.01, "reply": {"status": "error", "code": "WORKER_POOL_BUSY", "error": "busy"}},
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_quiet_reset" and "quiet-reset-1-wb-0-0" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_cut_error(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("req_id") == "ocr-0-5" and line.get("kind") == "reply":
+            line["reply"] = {"error": "ConnectionRefusedError: refused"}
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_vision_cut" and "ocr-0-5" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_unexpected_error_codes(tmp_path: Path) -> None:
+    lines = _good_ocr_lines() + [
+        {"t": 0.8, "kind": "req", "req_id": "ocr-e-400", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-400", "op": "work", "name": "pic-e-400", "timeout_ms": None}},
+        {"t": 0.81, "kind": "reply", "req_id": "ocr-e-400", "workbook": None, "route": "/v1/vision", "status": 400, "duration_sec": 0.01, "reply": {"id": "ocr-e-400", "status": "error", "code": "BAD_REQUEST_BODY", "error": "bad"}},
+        {"t": 0.82, "kind": "req", "req_id": "ocr-e-501", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-501", "op": "work", "name": "pic-e-501", "timeout_ms": None}},
+        {"t": 0.83, "kind": "reply", "req_id": "ocr-e-501", "workbook": None, "route": "/v1/vision", "status": 501, "duration_sec": 0.01, "reply": {"id": "ocr-e-501", "status": "error", "code": "VISION_SERVICE_DISABLED", "error": "off"}},
+        {"t": 0.84, "kind": "req", "req_id": "ocr-e-int", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-int", "op": "work", "name": "pic-e-int", "timeout_ms": None}},
+        {"t": 0.85, "kind": "reply", "req_id": "ocr-e-int", "workbook": None, "route": "/v1/vision", "status": 500, "duration_sec": 0.01, "reply": {"id": "ocr-e-int", "status": "error", "code": "INTERNAL_ERROR", "error": "boom"}},
+        {"t": 0.86, "kind": "req", "req_id": "ocr-e-to", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-to", "op": "hang", "name": "pic-e-to", "timeout_ms": None}},
+        {"t": 0.87, "kind": "reply", "req_id": "ocr-e-to", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 3.0, "reply": {"id": "ocr-e-to", "status": "error", "code": "EXECUTION_TIMEOUT", "error": "timed out"}},
+        {"t": 0.88, "kind": "req", "req_id": "ocr-e-emp", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-emp", "op": "sigkill", "name": "pic-e-emp", "timeout_ms": None}},
+        {"t": 0.89, "kind": "reply", "req_id": "ocr-e-emp", "workbook": None, "route": "/v1/vision", "status": 500, "duration_sec": 0.1, "reply": {"id": "ocr-e-emp", "status": "error", "code": "EMPTY_RESPONSE", "error": "empty"}},
+        {"t": 0.9, "kind": "req", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-vis", "op": "raise_convert", "name": "pic-e-vis", "timeout_ms": None}},
+        {"t": 0.91, "kind": "reply", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-vis", "status": "error", "code": "VISION_ERROR", "error": "convert failed"}},
+        {"t": 0.92, "kind": "req", "req_id": "ocr-e-status", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-status", "op": "raise_convert", "name": "pic-e-status", "timeout_ms": None}},
+        {"t": 0.93, "kind": "reply", "req_id": "ocr-e-status", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-status", "status": "unknown", "error": "invalid status"}},
+        {"t": 0.94, "kind": "req", "req_id": "ocr-e-message", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-message", "op": "raise_convert", "name": "pic-e-message", "timeout_ms": None}},
+        {"t": 0.95, "kind": "reply", "req_id": "ocr-e-message", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-message", "status": "error", "message": "convert failed"}},
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    msgs = [f.message for f in failures if f.check == "check_vision_reply"]
+    assert any("ocr-e-400" in m for m in msgs)
+    assert any("ocr-e-501" in m for m in msgs)
+    assert any("ocr-e-int" in m for m in msgs)
+    assert any("ocr-e-status" in m for m in msgs)
+    assert any("ocr-e-message" in m and "no error text" in m for m in msgs)
+    assert not any("ocr-e-to" in m for m in msgs)
+    assert not any("ocr-e-emp" in m for m in msgs)
+    assert not any("ocr-e-vis" in m for m in msgs)
+
+
+def test_check_record_ocr_catches_duplicate_convert(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("kind") == "ocr_log":
+            line["events"].append({"event": "convert", "name": "pic-1"})
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_vision_no_duplicate" and "pic-1" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_slow_sync_under_ocr(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("req_id") == "s1" and line.get("kind") == "reply":
+            line["duration_sec"] = 1.5
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_vision_sync_latency" and "s1" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_vision_worker_left_after_stop(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("kind") == "proc" and line.get("phase") == "idle":
+            line["vision_workers"] = 2
+        elif line.get("kind") == "proc" and line.get("phase") == "stopped":
+            line["vision_workers"] = 1
+            line["vision_remaining_pids"] = [777]
+    failures = check_record(_write_record(tmp_path, lines))
+    c6 = [f for f in failures if f.check == "check6_nothing_left_over"]
+    assert any("Idle vision worker count grew" in f.message for f in c6)
+    assert any("Vision worker processes left after stop" in f.message for f in c6)
+
+
+def test_check_record_rough_ocr_allows_vision_400_with_id_and_rejects_501(tmp_path: Path) -> None:
+    ok_lines = _good_ocr_lines() + [
+        {
+            "t": 0.8,
+            "kind": "rough",
+            "thread": 0,
+            "action": "pipelined",
+            "complete": True,
+            "requests": [{"req_id": "v-ok", "route": "/v1/vision", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 400, "json_status": "error", "id": "v-ok", "body_len": 80, "error": None},
+            ],
+        },
+    ]
+    assert check_record(_write_record(tmp_path, ok_lines, "ok.jsonl")) == []
+
+    bad_lines = _good_ocr_lines() + [
+        {
+            "t": 0.8,
+            "kind": "rough",
+            "thread": 0,
+            "action": "pipelined",
+            "complete": True,
+            "requests": [{"req_id": "v-bad", "route": "/v1/vision", "expects_id": True}],
+            "replies": [
+                {"well_formed": True, "closed": False, "http_version": "HTTP/1.1", "status": 501, "json_status": "error", "id": None, "body_len": 80, "error": None},
+            ],
+        },
+    ]
+    failures = check_record(_write_record(tmp_path, bad_lines, "bad.jsonl"))
+    assert any(f.check == "check_rough_complete" and "id mismatch" in f.message for f in failures)
+
+
+def test_check_record_quiet_probe_catches_mismatch_before_repair(tmp_path: Path) -> None:
+    c0, c1, expected = _expected_two_cells(None)
+    v0_val = expected[(0, 0, 0)]
+    v1_val = expected[(0, 1, 0)]
+    lines: list[dict[str, Any]] = [
+        {"t": 0.0, "kind": "header", "seed": 7, "seconds": 10.0, "workbooks": 1, "workers": 2, "worker_max_tasks": 50, "shared_session": "shared-0"},
+        {
+            "t": 0.1,
+            "kind": "req",
+            "req_id": "s1",
+            "workbook": "wb-0",
+            "route": "/v1/session/sync",
+            "timeout_sec": 30.0,
+            "body": {
+                "partial": False,
+                "cells": [[0, 0, 0], [0, 1, 0]],
+                "ops": [
+                    {"op": "set", "cell": [0, 0, 0], "code": c0, "waits_on": [], "seen": 0},
+                    {"op": "set", "cell": [0, 1, 0], "code": c1, "data": [[v0_val]], "waits_on": [[0, 0, 0]], "seen": 0},
+                ],
+                "init_script": None,
+                "run": False,
+                "reset": False,
+            },
+        },
+        {"t": 0.11, "kind": "reply", "req_id": "s1", "workbook": "wb-0", "route": "/v1/session/sync", "status": 200, "duration_sec": 0.01, "reply": {"status": "ok", "pass_id": 1, "started": True, "missing": []}},
+        {"t": 0.2, "kind": "quiet_start", "quiet_id": 1, "workbook": "wb-0"},
+        {"t": 0.21, "kind": "req", "req_id": "p1", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 0}},
+        {
+            "t": 0.22,
+            "kind": "reply",
+            "req_id": "p1",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {
+                "status": "ok",
+                "pass_id": 1,
+                "running": False,
+                "results": [
+                    {"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": v0_val},
+                    {"seq": 2, "pass_id": 1, "cell": [0, 1, 0], "status": "ok", "result": "bad0000000000000"},
+                ],
+            },
+        },
+        {"t": 0.23, "kind": "quiet_probe_end", "quiet_id": 1, "probe": 0, "workbook": "wb-0", "quiet": True, "duration_sec": 0.03},
+        # Later recovery run repairs the sheet before quiet_end.
+        {"t": 0.24, "kind": "req", "req_id": "p2", "workbook": "wb-0", "route": "/v1/session/results", "timeout_sec": 25.0, "body": {"after": 2}},
+        {
+            "t": 0.25,
+            "kind": "reply",
+            "req_id": "p2",
+            "workbook": "wb-0",
+            "route": "/v1/session/results",
+            "status": 200,
+            "duration_sec": 0.01,
+            "reply": {
+                "status": "ok",
+                "pass_id": 2,
+                "running": False,
+                "results": [
+                    {"seq": 3, "pass_id": 2, "cell": [0, 0, 0], "status": "ok", "result": v0_val},
+                    {"seq": 4, "pass_id": 2, "cell": [0, 1, 0], "status": "ok", "result": v1_val},
+                ],
+            },
+        },
+        {"t": 0.26, "kind": "quiet_end", "quiet_id": 1, "workbook": "wb-0", "quiet": True},
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert len(failures) == 1
+    assert failures[0].check == "check1_plain_run"
+    assert "reset probe 0" in failures[0].message
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+@pytest.mark.timeout(120)
+def test_real_service_mix_10s_ocr(tmp_path: Path) -> None:
+    summary = run_mix(
+        seconds=10.0,
+        workbooks=4,
+        seed=7,
+        out_dir=tmp_path,
+        trouble_wait_sec=(0.4, 1.2),
+        ocr=True,
+    )
+    assert summary.failures == [], format_summary(summary)
+    assert summary.requests_per_route.get("/v1/vision", 0) > 0
+    assert summary.ocr_503_count >= 1
+    assert "kill_vision" in summary.trouble_per_kind
+    assert summary.vision_workers_after_stop == 0

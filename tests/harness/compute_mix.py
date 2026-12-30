@@ -12,8 +12,10 @@ Usage:
 Starts the real ``compute_service/server.py`` (3 workers, ``--worker-max-tasks 50``),
 drives workbook threads (:class:`SheetClient` over HTTP), one-shot and shared-session
 ``/v1/execute`` threads, a troublemaker thread (worker kills, cell timeouts, self-killing
-cells, ``/v1/session/reset``, client pauses), and ``HealthMonitor``; writes every request,
-reply, and trouble act to a JSONL record; and checks the six invariants purely from the record.
+cells, ``/v1/session/reset``, client pauses), optional ``--rough`` raw-socket threads,
+optional ``--ocr`` picture threads (against fake Docling), and ``HealthMonitor``; probes
+mid-pass resets before each quiet point's closing ``run: true``; writes every request,
+reply, and trouble act to a JSONL record; and checks the invariants purely from the record.
 """
 
 from __future__ import annotations
@@ -23,8 +25,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
+import signal
+import socket
+import sys
 import tempfile
 import threading
 import time
@@ -48,7 +54,7 @@ from compute_service.json_forward import (
     SetCell,
     dumps_response,
 )
-from compute_service.wsgi_server import listener_thread_count, results_poll_permits
+from compute_service.wsgi_server import listener_thread_count, results_poll_permits, vision_permits
 from plugin.framework.child_runtime import Deadline
 from scripts.benchmark_compute_service import (
     HEALTH_LIMIT_MS,
@@ -56,7 +62,10 @@ from scripts.benchmark_compute_service import (
     ManagedBenchmarkServer,
     _kill_formula_workers,
 )
-from tests.harness.compute_raw_client import ROUGH_KINDS, parse_base_url, run_rough_action
+from tests.compute_service.multipart_encode import encode_multipart_vision
+from tests.harness.compute_raw_client import ROUGH_KINDS, build_http_request, parse_base_url, run_rough_action
+from tests.harness.fake_docling import fake_docling_plan as fake_docling
+from tests.harness.fake_speech.voicebox import read_log
 from tests.harness.compute_sim import (
     ClientCell,
     DirectSheetTransport,
@@ -90,6 +99,36 @@ _SHARED_SESSION = "shared-0"
 _MAX_WORKBOOK_CELLS = 8
 _BLOCKING_SHARED_FIRST = 10
 _BLOCKING_SHARED_EVERY = 150
+_RESET_PROBES_PER_QUIET = 8
+_RESET_PROBE_MAX_WAIT_SEC = 0.008
+
+_OCR_WORKERS = 1
+_OCR_TIMEOUT_SEC = 3
+_OCR_MAX_TASKS = 7
+_OCR_THREADS = 12
+_OCR_BIG_TEXT_BYTES = 300 * 1024
+_OCR_503_LIMIT_SEC = 1.0
+_OCR_SYNC_LIMIT_SEC = 1.0
+_OCR_FINAL_PLAIN_COUNT = 2
+_FORMULA_WORKER_MARKER = b"formula_worker"
+_VISION_WORKER_MARKER = b"compute_service/vision.py"
+
+_OCR_OPS: tuple[tuple[str, int], ...] = (
+    ("work", 16),
+    ("slow", 14),
+    ("raise_convert", 2),
+    ("memory_error", 1),
+    ("sigsegv", 1),
+    ("sigkill", 1),
+    ("os_exit", 1),
+    ("hang", 2),
+    ("noisy", 3),
+    ("thread_print", 2),
+    ("big_text", 2),
+)
+_OCR_OP_NAMES = tuple(name for name, _ in _OCR_OPS)
+_OCR_OP_WEIGHTS = tuple(weight for _, weight in _OCR_OPS)
+_OCR_OK_OPS = frozenset({"work", "slow", "noisy", "thread_print", "big_text"})
 
 _TIMEOUT_CELL_CODE = "import time\ntime.sleep(5)\nresult = 1\n"
 # The cell sandbox blocks os._exit, os.kill, and os.abort, so raising SIGSEGV via
@@ -266,6 +305,7 @@ class RecordedHttpClient:
         self._lock = threading.Lock()
         self.route_counts: Counter[str] = Counter()
         self.http_503_count: int = 0
+        self.ocr_503_count: int = 0
         self._seq = 0
 
     def next_id(self, prefix: str) -> str:
@@ -273,20 +313,19 @@ class RecordedHttpClient:
             self._seq += 1
             return f"{prefix}-{self._seq}"
 
-    def _send_json(
+    def _send_raw(
         self,
         path: str,
         payload: bytes,
         *,
+        content_type: str,
         timeout_sec: float,
-        req_id: str,
     ) -> tuple[int, dict[str, Any] | None]:
-        del req_id
         url = f"{self.base_url}{path}"
         req = urllib.request.Request(
             url,
             data=payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
+            headers={"Content-Type": content_type, "Connection": "close"},
             method="POST",
         )
         # Allow slightly past timeout_sec + _REPLY_SLACK_SEC so a hung server produces a timed-out
@@ -333,7 +372,7 @@ class RecordedHttpClient:
             path = f"{path}?session_id={urllib.parse.quote(workbook, safe='')}"
         payload = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
         t0 = time.monotonic()
-        status, parsed = self._send_json(path, payload, timeout_sec=timeout_sec, req_id=rid)
+        status, parsed = self._send_raw(path, payload, content_type="application/json", timeout_sec=timeout_sec)
         elapsed = round(time.monotonic() - t0, 6)
         reply_fields: dict[str, Any] = {
             "req_id": rid,
@@ -351,6 +390,92 @@ class RecordedHttpClient:
             if status == 503:
                 self.http_503_count += 1
         return status, parsed, elapsed
+
+    def post_multipart(
+        self,
+        route: str,
+        content_type: str,
+        payload: bytes,
+        meta: dict[str, Any],
+        *,
+        timeout_sec: float,
+        req_id: str | None = None,
+        final_plain: bool = False,
+    ) -> tuple[int, dict[str, Any] | None, float]:
+        rid = req_id if req_id is not None else self.next_id("req")
+        req_fields: dict[str, Any] = {
+            "req_id": rid,
+            "workbook": None,
+            "route": route,
+            "body": meta,
+            "timeout_sec": timeout_sec,
+        }
+        if final_plain:
+            req_fields["final_plain"] = True
+        self._writer.write("req", **req_fields)
+        t0 = time.monotonic()
+        status, parsed = self._send_raw(route, payload, content_type=content_type, timeout_sec=timeout_sec)
+        elapsed = round(time.monotonic() - t0, 6)
+        self._writer.write(
+            "reply",
+            req_id=rid,
+            workbook=None,
+            route=route,
+            status=status,
+            reply=parsed,
+            duration_sec=elapsed,
+        )
+        with self._lock:
+            self.route_counts[route] += 1
+            if status == 503:
+                self.ocr_503_count += 1
+        return status, parsed, elapsed
+
+    def post_multipart_cut(
+        self,
+        route: str,
+        host: str,
+        port: int,
+        content_type: str,
+        payload: bytes,
+        meta: dict[str, Any],
+        *,
+        timeout_sec: float,
+        cut_after_sec: float,
+        stop_event: threading.Event,
+        req_id: str | None = None,
+    ) -> None:
+        rid = req_id if req_id is not None else self.next_id("req")
+        rec_meta = {**meta, "cut_after_sec": cut_after_sec}
+        self._writer.write("req", req_id=rid, workbook=None, route=route, body=rec_meta, timeout_sec=timeout_sec)
+        raw = build_http_request("POST", route, host, port, body=payload, content_type=content_type, connection="close")
+        t0 = time.monotonic()
+        cut_err: str | None = None
+        sock: socket.socket | None = None
+        try:
+            sock = socket.create_connection((host, port), timeout=5.0)
+            sock.sendall(raw)
+            stop_event.wait(cut_after_sec)
+        except OSError as exc:
+            cut_err = f"{type(exc).__name__}: {exc}"
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self._writer.write(
+            "reply",
+            req_id=rid,
+            workbook=None,
+            route=route,
+            status=0,
+            reply={"error": cut_err} if cut_err else None,
+            duration_sec=round(time.monotonic() - t0, 6),
+            cut=True,
+        )
+        with self._lock:
+            self.route_counts[route] += 1
 
 
 class HttpSheetTransport:
@@ -397,8 +522,8 @@ class HttpSheetTransport:
 # =============================================================================
 
 
-def formula_worker_pids(server_pid: int) -> list[int]:
-    """Return PIDs of live ``formula_worker`` children of *server_pid* via Linux ``/proc``."""
+def _worker_pids(server_pid: int, marker: bytes) -> list[int]:
+    """Return PIDs of live child processes of *server_pid* whose cmdline contains *marker*."""
     pids: list[int] = []
     proc_root = Path("/proc")
     if not proc_root.is_dir():
@@ -411,14 +536,14 @@ def formula_worker_pids(server_pid: int) -> list[int]:
             cmdline = (entry / "cmdline").read_bytes()
         except (OSError, ValueError, IndexError):
             continue
-        if ppid == server_pid and b"formula_worker" in cmdline:
+        if ppid == server_pid and marker in cmdline:
             pids.append(int(entry.name))
     return pids
 
 
-def alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
-    """Return live formula-worker PIDs that are still children of *server_pid* or reparented orphans from *candidate_pids*."""
-    found = set(formula_worker_pids(server_pid))
+def _alive_worker_pids(candidate_pids: set[int], server_pid: int, marker: bytes) -> list[int]:
+    """Return live worker PIDs matching *marker* that remain children of *server_pid* or orphans from *candidate_pids*."""
+    found = set(_worker_pids(server_pid, marker))
     for pid in candidate_pids:
         entry = Path(f"/proc/{pid}")
         if not entry.is_dir():
@@ -427,17 +552,58 @@ def alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list
             cmdline = (entry / "cmdline").read_bytes()
         except OSError:
             continue
-        if b"formula_worker" in cmdline:
+        if marker in cmdline:
             found.add(pid)
     return sorted(found)
 
 
-def _proc_snapshot(server_pid: int) -> tuple[dict[str, int], list[int]]:
-    """Read worker count, open fd count, and thread count for *server_pid* from ``/proc/<pid>``."""
+def formula_worker_pids(server_pid: int) -> list[int]:
+    """Return PIDs of live ``formula_worker`` children of *server_pid* via Linux ``/proc``."""
+    return _worker_pids(server_pid, _FORMULA_WORKER_MARKER)
+
+
+def vision_worker_pids(server_pid: int) -> list[int]:
+    """Return PIDs of live ``compute_service/vision.py`` children of *server_pid* via Linux ``/proc``."""
+    return _worker_pids(server_pid, _VISION_WORKER_MARKER)
+
+
+def alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
+    """Return live formula-worker PIDs that are still children of *server_pid* or reparented orphans from *candidate_pids*."""
+    return _alive_worker_pids(candidate_pids, server_pid, _FORMULA_WORKER_MARKER)
+
+
+def alive_vision_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
+    """Return live vision-worker PIDs that are still children of *server_pid* or reparented orphans from *candidate_pids*."""
+    return _alive_worker_pids(candidate_pids, server_pid, _VISION_WORKER_MARKER)
+
+
+def _kill_vision_workers(server_pid: int) -> None:
+    """SIGKILL the server's vision worker children (Linux /proc)."""
+    for pid in vision_worker_pids(server_pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.5)
+
+
+def _proc_snapshot(server_pid: int) -> tuple[dict[str, int], list[int], list[int]]:
+    """Read worker counts, open fd count, and thread count for *server_pid* from ``/proc/<pid>``."""
     worker_pids = formula_worker_pids(server_pid)
+    vis_pids = vision_worker_pids(server_pid)
     fds = len(list(Path(f"/proc/{server_pid}/fd").iterdir()))
     threads = len(list(Path(f"/proc/{server_pid}/task").iterdir()))
-    return {"pid": server_pid, "workers": len(worker_pids), "fds": fds, "threads": threads}, worker_pids
+    return (
+        {
+            "pid": server_pid,
+            "workers": len(worker_pids),
+            "vision_workers": len(vis_pids),
+            "fds": fds,
+            "threads": threads,
+        },
+        worker_pids,
+        vis_pids,
+    )
 
 
 # =============================================================================
@@ -475,6 +641,9 @@ class MixSummary:
     distinct_worker_pids: int
     failures: list[CheckFailure]
     rough_per_kind: dict[str, int] = field(default_factory=dict)
+    ocr_per_op: dict[str, int] = field(default_factory=dict)
+    ocr_503_count: int = 0
+    vision_workers_after_stop: int = 0
 
 
 class _MixCoordinator:
@@ -568,6 +737,7 @@ def run_mix(
     trouble_wait_sec: tuple[float, float] = (1.0, 5.0),
     rough: bool = False,
     rough_idle_wait_sec: float = _ROUGH_IDLE_WAIT_SEC,
+    ocr: bool = False,
 ) -> MixSummary:
     """Run the real-service random mix, write its JSONL record, check all invariants, and return a summary."""
     target_dir = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="compute-mix-"))
@@ -579,12 +749,16 @@ def run_mix(
     trouble_counts: Counter[str] = Counter()
     rough_counts: Counter[str] = Counter()
     rough_lock = threading.Lock()
+    ocr_counts: Counter[str] = Counter()
+    ocr_lock = threading.Lock()
     seen_worker_pids: set[int] = set()
+    seen_vision_pids: set[int] = set()
     pid_lock = threading.Lock()
     quiet_points_checked = 0
     proc_start: dict[str, int] = {}
     proc_idle: dict[str, int] = {}
     workers_after_stop = 0
+    vision_workers_after_stop = 0
     health_probes = 0
     health_max_ms = 0.0
     http: RecordedHttpClient | None = None
@@ -592,6 +766,10 @@ def run_mix(
     def _record_worker_pids(pids: list[int]) -> None:
         with pid_lock:
             seen_worker_pids.update(pids)
+
+    def _record_vision_pids(pids: list[int]) -> None:
+        with pid_lock:
+            seen_vision_pids.update(pids)
 
     writer.write(
         "header",
@@ -602,14 +780,33 @@ def run_mix(
         worker_max_tasks=_WORKER_MAX_TASKS,
         shared_session=_SHARED_SESSION,
         rough=rough,
+        ocr=ocr,
     )
 
     server = ManagedBenchmarkServer(workers=_WORKERS, worker_max_tasks=_WORKER_MAX_TASKS)
+    ocr_dir: Path | None = None
+    old_docling_env: str | None = None
+    if ocr:
+        ocr_dir = target_dir / "fake-docling"
+        ocr_dir.mkdir(parents=True, exist_ok=True)
+        # Drop any calls.log from an earlier run reusing --out so names like final-plain-0 do not collide.
+        (ocr_dir / "calls.log").unlink(missing_ok=True)
+        fake_venv_py = fake_docling.make_fake_venv(str(ocr_dir / "venv"), sys.executable)
+        server.cmd = [
+            fake_venv_py,
+            *server.cmd[1:],
+            "--ocr-workers", str(_OCR_WORKERS),
+            "--ocr-timeout", str(_OCR_TIMEOUT_SEC),
+            "--ocr-max-tasks", str(_OCR_MAX_TASKS),
+        ]  # fmt: skip
+        old_docling_env = os.environ.get(fake_docling.RUN_ENV)
+        os.environ[fake_docling.RUN_ENV] = str(ocr_dir)
     try:
         with server as base_url:
             assert server.proc is not None
             server_pid = server.proc.pid
             http = RecordedHttpClient(base_url, writer)
+            host, port = parse_base_url(base_url)
 
             # Initialize workbook clients and warm up the lazy HTTP listener pool + mirror runners
             # before taking the steady-state /proc baseline (http_server.py:RequestThreads grows
@@ -660,9 +857,13 @@ def run_mix(
             # With --rough, abandoned /v1/session/results long-polls stay in cond.wait() until
             # results_poll_sec expires, so warm to that cap to avoid reporting normal pool growth.
             # Stuck connections show up in the open-file count instead.
-            if rough:
-                pool_settings = ComputeSettings(workers=_WORKERS)
-                warmup_wave = listener_thread_count(pool_settings.threads) + results_poll_permits(pool_settings)
+            if rough or ocr:
+                pool_settings = ComputeSettings(workers=_WORKERS, ocr_workers=_OCR_WORKERS if ocr else 0)
+                warmup_wave = (
+                    listener_thread_count(pool_settings.threads)
+                    + results_poll_permits(pool_settings)
+                    + vision_permits(pool_settings)
+                )
                 warmup_timeout = 15.0
             else:
                 warmup_wave = workbooks + 6
@@ -682,8 +883,9 @@ def run_mix(
                 t.join()
 
             time.sleep(0.2)
-            proc_start, pids = _proc_snapshot(server_pid)
+            proc_start, pids, vis_pids = _proc_snapshot(server_pid)
             _record_worker_pids(pids)
+            _record_vision_pids(vis_pids)
             writer.write("proc", phase="start", **proc_start)
 
             health_monitor = HealthMonitor(base_url, interval_sec=0.1)
@@ -701,6 +903,7 @@ def run_mix(
                     return f"sh_{shared_counter}"
 
             def workbook_loop(wb: str) -> None:
+                assert http is not None
                 client = clients[wb]
                 rng = wb_rngs[wb]
                 with broken_lock:
@@ -712,16 +915,63 @@ def run_mix(
                         ok_quiet = False
                         if not broken:
                             deadline = time.monotonic() + _QUIET_LIMIT_SEC
-                            try:
-                                sent = client.send_late() and client.send_recovery_run()
+
+                            def _run_and_settle(
+                                send: Any,
+                                *,
+                                between: Any = None,
+                            ) -> bool:
+                                sent = bool(send())
                                 while not sent and time.monotonic() < deadline:
                                     time.sleep(0.1)
-                                    sent = client.send_late() and client.send_recovery_run()
-                                if sent:
-                                    while time.monotonic() < deadline:
-                                        if client.poll_once(drop_reply=False):
-                                            ok_quiet = True
+                                    sent = bool(send())
+                                if not sent:
+                                    return False
+                                if between is not None:
+                                    between()
+                                while time.monotonic() < deadline:
+                                    if client.poll_once(drop_reply=False):
+                                        return True
+                                return False
+
+                            try:
+                                late_ok = client.send_late()
+                                while not late_ok and time.monotonic() < deadline:
+                                    time.sleep(0.1)
+                                    late_ok = client.send_late()
+                                # Probe mid-pass resets before the closing run: true repairs anything.
+                                if late_ok:
+                                    for probe_idx in range(_RESET_PROBES_PER_QUIET):
+                                        probe_t0 = time.monotonic()
+
+                                        def _reset_mid_pass(idx: int = probe_idx) -> None:
+                                            delay = rng.uniform(0.0, _RESET_PROBE_MAX_WAIT_SEC)
+                                            if delay > 0:
+                                                time.sleep(delay)
+                                            reset_id = f"quiet-reset-{qp}-{wb}-{idx}"
+                                            http.post_json(
+                                                "/v1/session/reset",
+                                                {"id": reset_id},
+                                                workbook=wb,
+                                                timeout_sec=30.0,
+                                                req_id=reset_id,
+                                            )
+
+                                        probe_quiet = _run_and_settle(
+                                            client.send_recovery_run,
+                                            between=_reset_mid_pass,
+                                        )
+                                        writer.write(
+                                            "quiet_probe_end",
+                                            quiet_id=qp,
+                                            probe=probe_idx,
+                                            workbook=wb,
+                                            quiet=probe_quiet,
+                                            duration_sec=round(time.monotonic() - probe_t0, 6),
+                                        )
+                                        if not probe_quiet:
                                             break
+                                ok_quiet = _run_and_settle(lambda: client.send_late() and client.send_recovery_run())
                             except Exception as exc:
                                 writer.write("client_error", workbook=wb, error=f"{type(exc).__name__}: {exc}")
                                 broken = True
@@ -803,6 +1053,8 @@ def run_mix(
                 assert http is not None
                 rng = random.Random(seed * 4007 + 1)
                 all_actions = ("kill", "timeout", "self_kill", "reset", "pause")
+                if ocr:
+                    all_actions = (*all_actions, "kill_vision")
                 deck: list[str] = []
                 wait_lo, wait_hi = trouble_wait_sec
                 seq = 0
@@ -824,6 +1076,11 @@ def run_mix(
                         writer.write("trouble", action="kill", workbook=None, phase="start")
                         _kill_formula_workers(server_pid)
                         writer.write("trouble", action="kill", workbook=None, phase="done")
+                    elif action == "kill_vision":
+                        _record_vision_pids(vision_worker_pids(server_pid))
+                        writer.write("trouble", action="kill_vision", workbook=None, phase="start")
+                        _kill_vision_workers(server_pid)
+                        writer.write("trouble", action="kill_vision", workbook=None, phase="done")
                     elif action == "timeout":
                         timeout_ms = 1000 if rng.randrange(2) == 0 else 2000
                         timeout_sec = float(clamp_timeout_ms(timeout_ms, default=30, maximum=600))
@@ -864,7 +1121,6 @@ def run_mix(
             rough_stop = threading.Event()
             rough_threads: list[threading.Thread] = []
             if rough:
-                host, port = parse_base_url(base_url)
 
                 def rough_loop(worker_idx: int) -> None:
                     rng = random.Random(seed * 5003 + worker_idx + 1)
@@ -886,6 +1142,7 @@ def run_mix(
                                 session_prefix=prefix,
                                 seq=seq,
                                 large_pause_sec=0.001,
+                                ocr=ocr,
                             )
                         except Exception as exc:
                             writer.write(
@@ -905,6 +1162,66 @@ def run_mix(
                     for idx in range(2)
                 ]
 
+            ocr_stop = threading.Event()
+            ocr_threads: list[threading.Thread] = []
+            if ocr:
+
+                def ocr_loop(worker_idx: int) -> None:
+                    assert http is not None
+                    rng = random.Random(seed * 6007 + worker_idx + 1)
+                    seq = 0
+                    while not ocr_stop.is_set():
+                        seq += 1
+                        op = rng.choices(_OCR_OP_NAMES, weights=_OCR_OP_WEIGHTS, k=1)[0]
+                        name = f"s{seed}-ocr{worker_idx}-{seq}"
+                        rid = f"ocr-{worker_idx}-{seq}"
+                        plan: dict[str, Any] = {"op": op, "name": name}
+                        if op == "slow":
+                            plan["delay"] = round(rng.uniform(0.0, 1.5), 3)
+                        elif op == "big_text":
+                            plan["big_bytes"] = _OCR_BIG_TEXT_BYTES
+                        timeout_ms = 1000 if rng.randrange(4) == 0 else None
+                        timeout_sec = float(timeout_ms / 1000.0) if timeout_ms is not None else float(_OCR_TIMEOUT_SEC)
+                        meta: dict[str, Any] = {"id": rid, "helper": "extract_text"}
+                        if timeout_ms is not None:
+                            meta["timeout_ms"] = timeout_ms
+                        content_type, payload = encode_multipart_vision(meta, fake_docling.encode_plan(plan))
+                        rec_meta: dict[str, Any] = {"id": rid, "op": op, "name": name, "timeout_ms": timeout_ms}
+                        if op == "big_text":
+                            rec_meta["big_bytes"] = _OCR_BIG_TEXT_BYTES
+                        cut_after = rng.choice((0.05, 0.5)) if rng.randrange(5) == 0 else None
+                        with ocr_lock:
+                            ocr_counts[op] += 1
+                        if cut_after is not None:
+                            http.post_multipart_cut(
+                                "/v1/vision",
+                                host,
+                                port,
+                                content_type,
+                                payload,
+                                rec_meta,
+                                timeout_sec=timeout_sec,
+                                cut_after_sec=cut_after,
+                                stop_event=ocr_stop,
+                                req_id=rid,
+                            )
+                            continue
+                        status, _parsed, _elapsed = http.post_multipart(
+                            "/v1/vision",
+                            content_type,
+                            payload,
+                            rec_meta,
+                            timeout_sec=timeout_sec,
+                            req_id=rid,
+                        )
+                        if status == 503:
+                            ocr_stop.wait(rng.uniform(0.0, 0.5))
+
+                ocr_threads = [
+                    threading.Thread(target=ocr_loop, args=(idx,), name=f"mix-ocr-{idx}")
+                    for idx in range(_OCR_THREADS)
+                ]
+
             threads: list[threading.Thread] = [
                 *(threading.Thread(target=workbook_loop, args=(wb,), name=f"mix-{wb}") for wb in wb_ids),
                 threading.Thread(target=oneshot_loop, args=(0,), name="mix-oneshot-0"),
@@ -916,6 +1233,8 @@ def run_mix(
             for t in threads:
                 t.start()
             for t in rough_threads:
+                t.start()
+            for t in ocr_threads:
                 t.start()
 
             try:
@@ -932,17 +1251,21 @@ def run_mix(
                             time.sleep(sleep_for)
                         coord.run_quiet_point(final=False)
                         _record_worker_pids(formula_worker_pids(server_pid))
+                        _record_vision_pids(vision_worker_pids(server_pid))
                         quiet_points_checked += 1
                         next_quiet = time.monotonic() + _QUIET_INTERVAL_SEC
                     else:
                         time.sleep(max(0.0, mix_end - now))
                         break
                 rough_stop.set()
+                ocr_stop.set()
                 coord.run_quiet_point(final=True)
                 _record_worker_pids(formula_worker_pids(server_pid))
+                _record_vision_pids(vision_worker_pids(server_pid))
                 quiet_points_checked += 1
             finally:
                 rough_stop.set()
+                ocr_stop.set()
                 coord.stop_requested.set()
                 coord.quiet_requested.clear()
                 coord.quiet_go_event.set()
@@ -951,13 +1274,36 @@ def run_mix(
                     t.join()
                 for t in rough_threads:
                     t.join()
+                for t in ocr_threads:
+                    t.join()
 
             wait_sec = max(idle_wait_sec, rough_idle_wait_sec) if rough else idle_wait_sec
             if wait_sec > 0:
                 time.sleep(wait_sec)
-            proc_idle, idle_pids = _proc_snapshot(server_pid)
+            proc_idle, idle_pids, idle_vis_pids = _proc_snapshot(server_pid)
             _record_worker_pids(idle_pids)
+            _record_vision_pids(idle_vis_pids)
             writer.write("proc", phase="idle", **proc_idle)
+
+            if ocr:
+                # Cut pictures hold their vision permits until they finish or time out (up to 3 s),
+                # so send the final plain checks after the idle wait to avoid spurious 503s.
+                for idx in range(_OCR_FINAL_PLAIN_COUNT):
+                    name = f"final-plain-{idx}"
+                    rid = f"ocr-final-{idx}"
+                    meta = {"id": rid, "helper": "extract_text", "timeout_ms": 10000}
+                    content_type, payload = encode_multipart_vision(meta, fake_docling.encode_plan({"op": "work", "name": name}))
+                    http.post_multipart(
+                        "/v1/vision",
+                        content_type,
+                        payload,
+                        {"id": rid, "op": "work", "name": name, "timeout_ms": 10000},
+                        timeout_sec=10.0,
+                        req_id=rid,
+                        final_plain=True,
+                    )
+                # The final pictures may respawn a vision worker; record it so post-stop orphan checks see it.
+                _record_vision_pids(vision_worker_pids(server_pid))
 
             if rough:
                 barrier = threading.Barrier(_ROUGH_PROBE_COUNT)
@@ -1014,13 +1360,33 @@ def run_mix(
         reap_deadline = time.monotonic() + 2.0
         with pid_lock:
             candidates = set(seen_worker_pids)
+            vis_candidates = set(seen_vision_pids)
         remaining = alive_formula_worker_pids(candidates, server_pid)
-        while remaining and time.monotonic() < reap_deadline:
+        vis_remaining = alive_vision_worker_pids(vis_candidates, server_pid) if ocr else []
+        while (remaining or vis_remaining) and time.monotonic() < reap_deadline:
             time.sleep(0.05)
             remaining = alive_formula_worker_pids(candidates, server_pid)
+            vis_remaining = alive_vision_worker_pids(vis_candidates, server_pid) if ocr else []
         workers_after_stop = len(remaining)
-        writer.write("proc", phase="stopped", pid=server_pid, workers=workers_after_stop, remaining_pids=remaining)
+        vision_workers_after_stop = len(vis_remaining)
+        stopped_fields: dict[str, Any] = {
+            "phase": "stopped",
+            "pid": server_pid,
+            "workers": workers_after_stop,
+            "remaining_pids": remaining,
+        }
+        if ocr:
+            stopped_fields["vision_workers"] = vision_workers_after_stop
+            stopped_fields["vision_remaining_pids"] = vis_remaining
+        writer.write("proc", **stopped_fields)
+        if ocr and ocr_dir is not None:
+            writer.write("ocr_log", events=[row for row in read_log(str(ocr_dir)) if row.get("event") == "convert"])
     finally:
+        if ocr:
+            if old_docling_env is None:
+                os.environ.pop(fake_docling.RUN_ENV, None)
+            else:
+                os.environ[fake_docling.RUN_ENV] = old_docling_env
         writer.close()
 
     print(f"Checking record {record_path}...", flush=True)
@@ -1029,6 +1395,8 @@ def run_mix(
         distinct_pids = len(seen_worker_pids)
     with rough_lock:
         rough_snapshot = dict(sorted(rough_counts.items()))
+    with ocr_lock:
+        ocr_snapshot = dict(sorted(ocr_counts.items()))
     return MixSummary(
         seed=seed,
         seconds=seconds,
@@ -1046,6 +1414,9 @@ def run_mix(
         distinct_worker_pids=distinct_pids,
         failures=failures,
         rough_per_kind=rough_snapshot,
+        ocr_per_op=ocr_snapshot,
+        ocr_503_count=http.ocr_503_count if http is not None else 0,
+        vision_workers_after_stop=vision_workers_after_stop,
     )
 
 
@@ -1216,7 +1587,7 @@ def _check_503_never_ran(session_exec_calls: list[_SharedCall]) -> list[CheckFai
     return failures
 
 
-def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
+def _check_rough_records(records: list[dict[str, Any]], *, ocr: bool = False) -> list[CheckFailure]:
     """Check rough connection records and post-rough concurrent probe replies."""
     failures: list[CheckFailure] = []
     rough_recs = [r for r in records if r.get("kind") == "rough"]
@@ -1254,7 +1625,8 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
                     )
                     break
                 status = int(rep.get("status", 0))
-                if 400 <= status <= 499:
+                # With OCR on, the rough picture has no image part so /v1/vision answers 400 (or 503 when full) with the id.
+                if 400 <= status <= 499 and not (ocr and req.get("route") == "/v1/vision" and status == 400):
                     failures.append(
                         CheckFailure(
                             check="check_rough_complete",
@@ -1399,6 +1771,254 @@ def _check_rough_records(records: list[dict[str, Any]]) -> list[CheckFailure]:
     return failures
 
 
+def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -> list[CheckFailure]:
+    """Check /v1/vision replies, 503 timing/non-execution, duplicate converts, final plain pictures, and sync latency."""
+    failures: list[CheckFailure] = []
+    vision_reqs: dict[str, dict[str, Any]] = {}
+    vision_reps: list[dict[str, Any]] = []
+    convert_counts: Counter[str] = Counter()
+    has_ocr_log = False
+
+    for rec in records:
+        kind = rec.get("kind")
+        if kind == "req" and rec.get("route") == "/v1/vision":
+            vision_reqs[str(rec["req_id"])] = rec
+        elif kind == "reply" and rec.get("route") == "/v1/vision":
+            vision_reps.append(rec)
+        elif kind == "ocr_log":
+            has_ocr_log = True
+            for ev in rec.get("events") or ():
+                if ev.get("event") == "convert":
+                    convert_counts[str(ev.get("name") or "")] += 1
+
+    if not ocr and not vision_reqs and not vision_reps and not has_ocr_log:
+        return failures
+
+    dupes = {name: count for name, count in sorted(convert_counts.items()) if count > 1}
+    if dupes:
+        failures.append(
+            CheckFailure(
+                check="check_vision_no_duplicate",
+                workbook=None,
+                message=f"Picture ran more than once in OCR worker: {dupes}",
+                relevant_lines=[{"dupes": dupes}],
+            )
+        )
+
+    final_plain_ok = 0
+    for rep in vision_reps:
+        rid = str(rep["req_id"])
+        req = vision_reqs.get(rid)
+        rbody = rep.get("reply")
+        rel = [r for r in (req, rep) if r is not None]
+        if rep.get("cut"):
+            if isinstance(rbody, dict) and rbody.get("error"):
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_cut",
+                        workbook=None,
+                        message=f"Cut /v1/vision request {rid} failed to send: {rbody['error']!r}",
+                        relevant_lines=rel,
+                    )
+                )
+            continue
+        meta = (req.get("body") or {}) if req is not None else {}
+        name = str(meta.get("name") or "")
+        op = str(meta.get("op") or "")
+        big_bytes = int(meta.get("big_bytes") or 0)
+        final_plain = bool(req.get("final_plain")) if req is not None else False
+        status = int(rep.get("status", 0))
+        duration = float(rep.get("duration_sec", 0.0))
+        got_id = rbody.get("id") if isinstance(rbody, dict) else None
+        code = str(rbody.get("code") or "") if isinstance(rbody, dict) else ""
+
+        if got_id != rid:
+            failures.append(
+                CheckFailure(
+                    check="check_vision_reply",
+                    workbook=None,
+                    message=f"/v1/vision reply id mismatch for {rid}: got {got_id!r}",
+                    relevant_lines=rel,
+                )
+            )
+
+        if status == 503:
+            err_msg = str(rbody.get("error") or "") if isinstance(rbody, dict) else ""
+            # Permit rejections fail fast with timeout=0 (_gated); a request that holds one of the
+            # vision_permits waits up to its timeout_ms for a worker lease (VisionProcessPool.execute),
+            # where a spawn or pipe failure can also end with 503 after the wait.
+            is_post_permit_503 = (
+                err_msg == "All vision workers are currently busy and request timed out waiting for worker lease."
+                or code in (ec.WORKER_SPAWN_FAILED, ec.WORKER_PIPE_BROKEN)
+            )
+            req_timeout = float(req["timeout_sec"]) if req is not None else float(_OCR_TIMEOUT_SEC)
+            limit_503 = req_timeout + _OCR_503_LIMIT_SEC if is_post_permit_503 else _OCR_503_LIMIT_SEC
+            if duration > limit_503:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_503",
+                        workbook=None,
+                        message=f"/v1/vision 503 for {rid} took {duration:.3f}s > {limit_503:.1f}s",
+                        relevant_lines=rel,
+                    )
+                )
+            if name and convert_counts.get(name, 0) > 0:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_503",
+                        workbook=None,
+                        message=f"/v1/vision 503 picture {name!r} ({rid}) actually ran in worker",
+                        relevant_lines=rel,
+                    )
+                )
+
+        is_ok = status == 200 and isinstance(rbody, dict) and rbody.get("status") == "ok"
+        if is_ok:
+            full_text = str(rbody.get("full_text") or "")
+            if op and op not in _OCR_OK_OPS:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision fault op {op!r} ({rid}) unexpectedly succeeded",
+                        relevant_lines=rel,
+                    )
+                )
+            elif name and name not in full_text:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision reply for {rid} lost its text {name!r}",
+                        relevant_lines=rel,
+                    )
+                )
+            elif op == "big_text" and big_bytes and len(full_text) < big_bytes:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision big_text reply for {rid} truncated: {len(full_text)} < {big_bytes}",
+                        relevant_lines=rel,
+                    )
+                )
+            elif ocr and name and convert_counts.get(name, 0) == 0:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_no_duplicate",
+                        workbook=None,
+                        message=f"/v1/vision ok picture {name!r} ({rid}) has no convert line in ocr_log",
+                        relevant_lines=rel,
+                    )
+                )
+            elif final_plain and got_id == rid:
+                final_plain_ok += 1
+        else:
+            err_text = str((rbody.get("error") or "") if isinstance(rbody, dict) else "").strip()
+            if not err_text:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision error reply for {rid} (status={status}) had no error text",
+                        relevant_lines=rel,
+                    )
+                )
+            elif rbody.get("status") != "error" or 400 <= status <= 499 or status == 501 or code == ec.INTERNAL_ERROR:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision unexpected error for {rid}: status={status}, json_status={rbody.get('status')!r}, code={code!r}, error={err_text!r}",
+                        relevant_lines=rel,
+                    )
+                )
+            elif final_plain:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"Final plain /v1/vision picture {rid} failed: status={status}, error={err_text!r}",
+                        relevant_lines=rel,
+                    )
+                )
+
+    if ocr:
+        if final_plain_ok < _OCR_FINAL_PLAIN_COUNT:
+            failures.append(
+                CheckFailure(
+                    check="check_vision_reply",
+                    workbook=None,
+                    message=f"Expected {_OCR_FINAL_PLAIN_COUNT} final plain pictures to succeed, got {final_plain_ok}",
+                    relevant_lines=[],
+                )
+            )
+        for rec in records:
+            if rec.get("kind") == "reply" and rec.get("route") == "/v1/session/sync":
+                dur = float(rec.get("duration_sec", 0.0))
+                if dur > _OCR_SYNC_LIMIT_SEC:
+                    failures.append(
+                        CheckFailure(
+                            check="check_vision_sync_latency",
+                            workbook=rec.get("workbook") if isinstance(rec.get("workbook"), str) else None,
+                            message=(
+                                f"/v1/session/sync {rec.get('req_id')} took {dur:.3f}s > "
+                                f"{_OCR_SYNC_LIMIT_SEC:.1f}s while OCR was active"
+                            ),
+                            relevant_lines=[rec],
+                        )
+                    )
+
+    return failures
+
+
+def _check_quiet_match(
+    st: _WorkbookCheckState,
+    wb: str,
+    label: str,
+    *,
+    quiet: bool,
+    elapsed: float,
+) -> list[CheckFailure]:
+    if not quiet or elapsed > _QUIET_LIMIT_SEC:
+        return [
+            CheckFailure(
+                check="check2_answers_and_seq",
+                workbook=wb,
+                message=f"{label} did not settle within {_QUIET_LIMIT_SEC:.0f}s (quiet={quiet}, elapsed={elapsed:.3f}s)",
+                relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
+            )
+        ]
+    missing = [pos for pos in sorted(st.cells) if pos not in st.values]
+    if missing:
+        return [
+            CheckFailure(
+                check="check2_answers_and_seq",
+                workbook=wb,
+                message=f"{label} left cells missing an answer: {missing}",
+                relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
+            )
+        ]
+    expected = plain_run(
+        st.cells,
+        st.init_script,
+        eval_cell=eval_real_cell,
+        encode_data=encode_real_dep_data,
+    )
+    for pos in sorted(st.cells):
+        cell_status, got = st.values[pos]
+        if cell_status != "ok" or got != expected[pos]:
+            return [
+                CheckFailure(
+                    check="check1_plain_run",
+                    workbook=wb,
+                    message=f"{label} cell {pos} mismatch: status={cell_status!r}, got={got!r}, expected={expected[pos]!r}",
+                    relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
+                )
+            ]
+    return []
+
+
 def _check_proc_leftovers(proc_by_phase: dict[str, dict[str, Any]]) -> list[CheckFailure]:
     """Check 6: idle workers, open fds, and threads stay near start; zero workers remain after stop."""
     failures: list[CheckFailure] = []
@@ -1415,6 +2035,19 @@ def _check_proc_leftovers(proc_by_phase: dict[str, dict[str, Any]]) -> list[Chec
                     relevant_lines=[start_proc, idle_proc],
                 )
             )
+        if "vision_workers" in start_proc and "vision_workers" in idle_proc:
+            if int(idle_proc["vision_workers"]) > int(start_proc["vision_workers"]):
+                failures.append(
+                    CheckFailure(
+                        check="check6_nothing_left_over",
+                        workbook=None,
+                        message=(
+                            f"Idle vision worker count grew: "
+                            f"{idle_proc['vision_workers']} > baseline {start_proc['vision_workers']}"
+                        ),
+                        relevant_lines=[start_proc, idle_proc],
+                    )
+                )
         if int(idle_proc["fds"]) > int(start_proc["fds"]) + _PROC_SLACK:
             failures.append(
                 CheckFailure(
@@ -1442,6 +2075,18 @@ def _check_proc_leftovers(proc_by_phase: dict[str, dict[str, Any]]) -> list[Chec
                 relevant_lines=[stopped_proc],
             )
         )
+    if stopped_proc is not None and int(stopped_proc.get("vision_workers", 0)) > 0:
+        failures.append(
+            CheckFailure(
+                check="check6_nothing_left_over",
+                workbook=None,
+                message=(
+                    f"Vision worker processes left after stop: {stopped_proc['vision_workers']} "
+                    f"(pids={stopped_proc.get('vision_remaining_pids')})"
+                ),
+                relevant_lines=[stopped_proc],
+            )
+        )
     return failures
 
 
@@ -1456,8 +2101,10 @@ def check_record(path: Path | str) -> list[CheckFailure]:
 
     failures: list[CheckFailure] = []
     shared_session = _SHARED_SESSION
+    ocr = False
     if records and records[0].get("kind") == "header":
         shared_session = str(records[0].get("shared_session") or _SHARED_SESSION)
+        ocr = bool(records[0].get("ocr", False))
 
     open_reqs: dict[str, dict[str, Any]] = {}
     wb_states: dict[str, _WorkbookCheckState] = {}
@@ -1494,7 +2141,7 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             status = int(rec.get("status", 0))
             duration = float(rec["duration_sec"])
             limit = float(req["timeout_sec"]) if req is not None else 30.0
-            if status == 0 or duration > limit + _REPLY_SLACK_SEC:
+            if not rec.get("cut") and (status == 0 or duration > limit + _REPLY_SLACK_SEC):
                 failures.append(
                     CheckFailure(
                         check="check5_reply_timing",
@@ -1503,6 +2150,16 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                             f"Request {rid} on {route} missed reply deadline: "
                             f"status={status}, duration={duration:.3f}s, limit={limit + _REPLY_SLACK_SEC:.1f}s"
                         ),
+                        relevant_lines=[r for r in (req, rec) if r is not None],
+                    )
+                )
+
+            if route == "/v1/session/reset" and rid.startswith("quiet-reset-") and status != 200:
+                failures.append(
+                    CheckFailure(
+                        check="check_quiet_reset",
+                        workbook=wb if isinstance(wb, str) else None,
+                        message=f"Quiet-point reset {rid} returned status={status}",
                         relevant_lines=[r for r in (req, rec) if r is not None],
                     )
                 )
@@ -1640,6 +2297,22 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             st.remember(rec)
             st.quiet_starts[int(rec["quiet_id"])] = float(rec["t"])
 
+        elif kind == "quiet_probe_end":
+            wb = str(rec["workbook"])
+            qp = int(rec["quiet_id"])
+            probe = int(rec.get("probe", 0))
+            st = wb_states.setdefault(wb, _WorkbookCheckState())
+            st.remember(rec)
+            failures.extend(
+                _check_quiet_match(
+                    st,
+                    wb,
+                    f"Quiet point {qp} reset probe {probe}",
+                    quiet=bool(rec.get("quiet", True)),
+                    elapsed=float(rec.get("duration_sec", 0.0)),
+                )
+            )
+
         elif kind == "quiet_end":
             wb = str(rec["workbook"])
             qp = int(rec["quiet_id"])
@@ -1647,48 +2320,15 @@ def check_record(path: Path | str) -> list[CheckFailure]:
             st.remember(rec)
             start_t = st.quiet_starts.get(qp, float(rec["t"]))
             elapsed = float(rec["t"]) - start_t
-            if not rec.get("quiet", True) or elapsed > _QUIET_LIMIT_SEC:
-                failures.append(
-                    CheckFailure(
-                        check="check2_answers_and_seq",
-                        workbook=wb,
-                        message=f"Quiet point {qp} did not settle within {_QUIET_LIMIT_SEC:.0f}s (quiet={rec.get('quiet')}, elapsed={elapsed:.3f}s)",
-                        relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
-                    )
+            failures.extend(
+                _check_quiet_match(
+                    st,
+                    wb,
+                    f"Quiet point {qp}",
+                    quiet=bool(rec.get("quiet", True)),
+                    elapsed=elapsed,
                 )
-                continue
-            missing = [pos for pos in sorted(st.cells) if pos not in st.values]
-            if missing:
-                failures.append(
-                    CheckFailure(
-                        check="check2_answers_and_seq",
-                        workbook=wb,
-                        message=f"Quiet point {qp} left cells missing an answer: {missing}",
-                        relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
-                    )
-                )
-                continue
-            expected = plain_run(
-                st.cells,
-                st.init_script,
-                eval_cell=eval_real_cell,
-                encode_data=encode_real_dep_data,
             )
-            for pos in sorted(st.cells):
-                cell_status, got = st.values[pos]
-                if cell_status != "ok" or got != expected[pos]:
-                    failures.append(
-                        CheckFailure(
-                            check="check1_plain_run",
-                            workbook=wb,
-                            message=(
-                                f"Quiet point {qp} cell {pos} mismatch: "
-                                f"status={cell_status!r}, got={got!r}, expected={expected[pos]!r}"
-                            ),
-                            relevant_lines=list(st.recent_lines[-_MAX_FAILURE_LINES:]),
-                        )
-                    )
-                    break
 
         elif kind == "health":
             probes_total = int(rec.get("probes_total", 0))
@@ -1728,7 +2368,8 @@ def check_record(path: Path | str) -> list[CheckFailure]:
     failures.extend(_check_shared_names(session_exec_calls, shared_session, kill_windows))
     failures.extend(_check_503_never_ran(session_exec_calls))
     failures.extend(_check_proc_leftovers(proc_by_phase))
-    failures.extend(_check_rough_records(records))
+    failures.extend(_check_rough_records(records, ocr=ocr))
+    failures.extend(_check_vision_records(records, ocr=ocr))
     return failures
 
 
@@ -1760,13 +2401,20 @@ def format_summary(summary: MixSummary) -> str:
     if summary.rough_per_kind:
         rough_str = ", ".join(f"{k}={v}" for k, v in summary.rough_per_kind.items())
         lines.append(f"rough: {rough_str}")
+    if summary.ocr_per_op:
+        ocr_str = ", ".join(f"{k}={v}" for k, v in summary.ocr_per_op.items())
+        lines.append(f"ocr: {ocr_str} (ocr_503={summary.ocr_503_count})")
+    stopped_str = f"after_stop(w={summary.workers_after_stop}"
+    if summary.ocr_per_op:
+        stopped_str += f", vw={summary.vision_workers_after_stop}"
+    stopped_str += ")"
     lines.extend(
         [
             f"quiet_points: {summary.quiet_points_checked}  health: {summary.health_probes} probes (max {summary.health_max_ms:.1f}ms)",
             (
                 f"proc: start(w={summary.proc_start.get('workers')}, fd={summary.proc_start.get('fds')}, th={summary.proc_start.get('threads')}) "
                 f"idle(w={summary.proc_idle.get('workers')}, fd={summary.proc_idle.get('fds')}, th={summary.proc_idle.get('threads')}) "
-                f"after_stop(w={summary.workers_after_stop}) worker_pids_seen={summary.distinct_worker_pids}"
+                f"{stopped_str} worker_pids_seen={summary.distinct_worker_pids}"
             ),
             f"failures: {len(summary.failures)}",
         ]
@@ -1981,6 +2629,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workbooks", type=int, default=4, help="Number of concurrent workbook threads (default: 4)")
     parser.add_argument("--seed", type=int, default=7, help="RNG seed for the mix (default: 7)")
     parser.add_argument("--rough", action="store_true", help="Enable two rough client threads with slow and broken connections")
+    parser.add_argument("--ocr", action="store_true", help="Enable 12 OCR picture threads against fake Docling")
     parser.add_argument("--out", dest="out_dir", default=None, help="Output directory for record.jsonl")
     parser.add_argument("--replay", dest="replay_path", default=None, help="Path to a recorded JSONL file to replay")
     parser.add_argument("--workbook", default="0", help="Workbook index or session_id to replay (default: 0)")
@@ -2011,6 +2660,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         out_dir=args.out_dir,
         rough=args.rough,
+        ocr=args.ocr,
     )
     print(format_summary(summary))
     return 0 if not summary.failures else 1
