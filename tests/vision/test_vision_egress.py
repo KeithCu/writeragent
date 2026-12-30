@@ -105,7 +105,7 @@ def test_insert_vision_result_calc(mock_calc):
     ):
         insert_vision_result(ctx, doc, result)
 
-    mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name=None, graphic=None)
+    mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name=None, graphic=None, columns=1)
 
 
 @patch("plugin.writer.recorded_edit.review_recording_enabled", return_value=False)
@@ -274,7 +274,25 @@ def test_insert_vision_result_calc_passes_image_name(mock_calc):
         "plugin.framework.doc_type.is_calc", return_value=True
     ):
         insert_vision_result(ctx, doc, result, params={"image_name": "Photo1"})
-    mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name="Photo1", graphic=None)
+    mock_calc.assert_called_once_with(doc, ctx, "<p>hi</p>", image_name="Photo1", graphic=None, columns=1)
+
+
+@pytest.mark.parametrize(
+    "widest",
+    [
+        {"name": "t2", "columns": ["A", "B", "C"], "rows": []},
+        {"name": "t2", "columns": ["A"], "rows": [["1", "2", "3"]]},
+    ],
+)
+@patch("plugin.calc.vision_egress.insert_vision_html_into_calc")
+def test_insert_vision_result_calc_passes_widest_table(mock_calc, widest):
+    tables = [{"name": "t1", "columns": ["A", "B"], "rows": [["1", "2"]]}, widest, {"name": "t3"}]
+    result = {"status": "ok", "helper": "extract_structure", "html": "<table></table>", "tables": tables}
+    with patch("plugin.framework.doc_type.is_writer", return_value=False), patch(
+        "plugin.framework.doc_type.is_calc", return_value=True
+    ):
+        insert_vision_result(MagicMock(), MagicMock(), result)
+    assert mock_calc.call_args.kwargs["columns"] == 3
 
 
 def test_stale_insert_mode_in_writeragent_json_still_inserts_docling_html_in_calc(tmp_path):
@@ -316,7 +334,7 @@ def test_stale_insert_mode_in_writeragent_json_still_inserts_docling_html_in_cal
         reset_config_for_tests()
 
     assert outcome == ("image_deleted", False)
-    mock_calc.assert_called_once_with(doc, ctx, "<p>docling html</p>", image_name="Photo1", graphic=None)
+    mock_calc.assert_called_once_with(doc, ctx, "<p>docling html</p>", image_name="Photo1", graphic=None, columns=1)
     mock_delete.assert_called_once_with(ctx, doc, graphic)
 
 

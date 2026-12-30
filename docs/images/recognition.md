@@ -120,7 +120,7 @@ Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--an
 3. Open a Calc document with a cell-anchored embedded image
 4. Click the image so it is selected (export source)
 5. WriterAgent → Run Python Script… → Vision Helpers → [Vision] extract_text → Run
-6. OCR output is written as a multi-cell report starting one row below the image's anchor cell
+6. OCR output is written as a multi-cell report in free cells below the image's bottom edge
 ```
 
 First Docling/Paddle model download uses the long trusted worker budget (Docling path full long, paddle slightly lower at the vision-specific value); not the user `scripting.python_exec_timeout`. Subsequent runs reuse the warm worker.
@@ -134,7 +134,7 @@ First Docling/Paddle model download uses the long trusted worker budget (Docling
 | **Calc** | **1b** | Insert **`html`** (Docling HTML) into cell below graphic anchor via [`insert_vision_html_into_calc`](../../plugin/calc/vision_egress.py) |
 | **Draw / Impress** | **1b (return-only OCR)** | Chat tool + Run Python Script return text; text box insert near graphic → **Phase 1b.2** |
 
-**Selection vs output anchor:** On **Writer**, select one **image**, multi-select graphics, or a **text range containing images**; OCR runs per graphic and HTML is inserted **after each** graphic (host collapses the selection before insert so a range selection cannot replace intervening text). On **Calc**, the selected graphic's **anchor cell** defines the sheet insert row (one row below on the graphic's own sheet; the HTML path activates that sheet); the image must be cell-anchored (single graphic only).
+**Selection vs output anchor:** On **Writer**, select one **image**, multi-select graphics, or a **text range containing images**; OCR runs per graphic and HTML is inserted **after each** graphic (host collapses the selection before insert so a range selection cannot replace intervening text). On **Calc**, the selected graphic's **anchor cell** defines the sheet and column, and the insert starts in free cells below the graphic (see [§4b](#4b-phase-1b-calc-development-plan-shipped); the HTML path activates that sheet); the image must be cell-anchored (single graphic only).
 
 Errors surface in the Monaco status line / msgbox — see [§11](#11-selection-and-error-ux).
 
@@ -320,7 +320,9 @@ The host finds the graphic and exports its image bytes (visible crop; PNG, or JP
 | [`document_scripts.py`](../../plugin/scripting/document_scripts.py) | Vision Helpers picker gated on `supports_vision_manual` |
 | [`python_runner.py`](../../plugin/scripting/python_runner.py) | Vision fast path branches Writer vs Calc; generic venv fallback routes `is_vision_result` on Calc |
 
-**Output anchor:** selected graphic's **`Anchor` cell** → insert starts **one row below on the graphic's own sheet; the HTML path activates that sheet** (`NO_OUTPUT_ANCHOR` if not cell-anchored).
+**Output anchor:** selected graphic's **`Anchor` cell** → insert starts **in that column on the graphic's own sheet, at the first row whose top is at or below the graphic's bottom edge (from `BoundRect`, so rotation counts); the HTML path activates that sheet** (`NO_OUTPUT_ANCHOR` if not cell-anchored). When any cell from that row down holds a value, date, text or formula in the columns the output uses (widened to include every merged area those cells touch), the insert starts two rows below the last such cell, where a merged cell counts down to its bottom row. The number of columns is the widest entry in `result["tables"]`, at least 1. When that start row is past the last row of the sheet, the insert fails with an error saying there are no free rows below the image.
+
+**Leading `=`:** `insert_vision_html_into_calc` puts `&nbsp;` before an `=` that starts a cell or paragraph (`td`, `th`, `p`, `h1`–`h6`, `li`, `pre`, `code`, `div`, `caption`, `figcaption`, also after markup such as `<b>` or `<span>`), so Calc stores that text instead of a formula. Other values are read as in any pasted table (`00123` becomes `123`).
 
 ### Phase 1b.2 (next)
 
