@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import re
+import sys
+import types
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +24,7 @@ from plugin.vision.venv.vision_html_export import (
     promote_table_header_rows,
     tables_to_html,
 )
+from plugin.writer.math.html_math_segment import html_fragment_contains_mixed_math
 
 
 def test_prepare_html_for_lo_import_inlines():
@@ -42,9 +45,6 @@ def test_prepare_html_for_lo_import_real_css_inline():
 
 
 def test_prepare_html_for_lo_import_ignores_cssinliner_api(monkeypatch):
-    import sys
-    import types
-
     fake = types.ModuleType("css_inline")
 
     def _refuse(*args, **kwargs):
@@ -273,11 +273,17 @@ def test_convert_latex_delimiters_skips_currency_dollars():
 
 def test_convert_latex_delimiters_skips_shell_paths_keeps_inline_math():
     pytest.importorskip("latex2mathml")
-    assert convert_latex_delimiters_to_mathml("<p>PATH=$HOME_DIR/bin:$PATH</p>") == "<p>PATH=$HOME_DIR/bin:$PATH</p>"
+    shell_path = convert_latex_delimiters_to_mathml("<p>PATH=$HOME_DIR/bin:$PATH</p>")
+    assert shell_path == "<p>PATH=&#36;HOME_DIR/bin:$PATH</p>"
+    assert not html_fragment_contains_mixed_math(shell_path)
     assert convert_latex_delimiters_to_mathml("<p>cp $SRC_DIR/a $DST_DIR/b</p>") == "<p>cp $SRC_DIR/a $DST_DIR/b</p>"
     assert convert_latex_delimiters_to_mathml("<p>$ x^2$</p>") == "<p>$ x^2$</p>"
     assert convert_latex_delimiters_to_mathml("<p>$x^2 $</p>") == "<p>$x^2 $</p>"
-    assert convert_latex_delimiters_to_mathml("<p>$x^2$a $x^2$2 $x^2$_ $x^2${</p>") == "<p>$x^2$a $x^2$2 $x^2$_ $x^2${</p>"
+    assert convert_latex_delimiters_to_mathml("<p>$x^2$a $x^2$2 $x^2$_ $x^2${</p>") == "<p>&#36;x^2$a &#36;x^2$2 &#36;x^2$_ &#36;x^2${</p>"
+    cjk = convert_latex_delimiters_to_mathml("<p>设$x^2$为变量</p>")
+    assert "<math" in cjk
+    assert 'display="inline"' in cjk
+    assert "$" not in cjk
     out = convert_latex_delimiters_to_mathml("<p>so $x_{i}^2$ here</p>")
     assert "<math" in out
     assert 'display="inline"' in out

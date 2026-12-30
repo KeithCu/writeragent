@@ -210,16 +210,19 @@ def _convert_tex_in_text(text: str) -> str:
                 if close_at != -1 and close_at > i + 1:
                     inner = text[i + 1 : close_at]
                     unescaped = html_module.unescape(inner)
-                    blocked_after = close_at + 1 < n and (
-                        text[close_at + 1].isalnum() or text[close_at + 1] in "_{"
-                    )
                     if (
-                        not blocked_after
-                        and unescaped
+                        unescaped
                         and not unescaped[0].isspace()
                         and not unescaped[-1].isspace()
                         and ("\\" in unescaped or "^" in unescaped or re.search(r"_[{\\A-Za-z]", unescaped))
                     ):
+                        # Keep shell paths like PATH=$HOME_DIR/bin:$PATH as text.
+                        # The check is ASCII because shell variable names are ASCII,
+                        # and the dollar is escaped so Writer's import scan leaves it alone.
+                        if re.match(r"[A-Za-z0-9_{]", text[close_at + 1 :]):
+                            out.append("&#36;")
+                            i += 1
+                            continue
                         mathml = _latex_to_math_element(unescaped, display_block=False)
                         if mathml is not None:
                             out.append(mathml)
