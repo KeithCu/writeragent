@@ -935,6 +935,10 @@ def test_export_graphic_object_strips_app1_and_app2_keeps_app0_app14_and_scan():
         pytest.param(b"\xff\xd8\xff\xe0\x00\x10short", id="truncated_segment"),
         pytest.param(b"\xff\xd8" + _jpeg_seg(0xE0, b"JFIF"), id="missing_sos"),
         pytest.param(b"\xff\xd8\xff\xe0\x00\x01\xff\xda", id="bad_length"),
+        pytest.param(
+            b"\xff\xd8" + _jpeg_seg(0xE0, b"JFIF\x00\x01\x01\x01\x01\x2c\x00\x00\x00\x00") + b"\xff\xda",
+            id="jfif_one_zero_density",
+        ),
     ],
 )
 def test_export_graphic_object_malformed_jpeg_falls_through_to_png(bad_jpeg):

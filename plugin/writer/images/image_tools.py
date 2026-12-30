@@ -47,8 +47,9 @@ log = logging.getLogger(__name__)
 GALLERY_NAME = "writeragent_images"
 # com.sun.star.graphic.GraphicType.EMPTY: a picture whose data was not loaded.
 GRAPHIC_EMPTY = 0
-# JPEG fallback quality passed as FilterData Quality: LibreOffice's JpegWriter.cxx:124
-# defaults to 75; 85 kept OCR results clean in testing while staying far smaller than PNG.
+# JPEG fallback quality passed as FilterData Quality: 85 leaves less compression noise
+# around small text than LibreOffice's default of 75 (JpegWriter.cxx:124) and stays far
+# smaller than PNG.
 JPEG_EXPORT_QUALITY = 85
 _STREAM_READ_CHUNK_BYTES = 65536
 
@@ -867,8 +868,9 @@ def _strip_jpeg_app1_app2(data: bytes) -> bytes | None:
     whereas Pillow and Docling honour them—shrinking high-EXIF-DPI scans before OCR,
     rotating ``regions[].box`` out of the exported frame, or adding a truncated MPO page.
     APP0 (JFIF density, which LibreOffice also uses) and APP14 (Adobe colour) stay intact,
-    as does everything from SOS (``0xDA``) onward. Returns ``None`` if the marker walk hits
-    anything unexpected so the caller falls back to PNG export.
+    as does everything from SOS (``0xDA``) onward. Returns ``None`` if the JFIF header has
+    exactly one zero density value (LibreOffice ignores it; Docling rejects it) or if the
+    marker walk hits anything unexpected so the caller falls back to PNG export.
     """
     if len(data) < 4 or data[:2] != b"\xff\xd8":
         return None
@@ -889,6 +891,15 @@ def _strip_jpeg_app1_app2(data: bytes) -> bytes | None:
         seg_len = int.from_bytes(data[pos + 2 : pos + 4], "big")
         seg_end = pos + 2 + seg_len
         if seg_len < 2 or seg_end > end_pos:
+            return None
+        # LibreOffice ignores a JFIF resolution unless both values are non-zero (JpegReader.cxx),
+        # whereas Docling rejects one zero value with "Invalid image DPI metadata".
+        if (
+            marker == 0xE0
+            and seg_end >= pos + 16
+            and data[pos + 4 : pos + 9] == b"JFIF\0"
+            and (data[pos + 12 : pos + 14] == b"\0\0") != (data[pos + 14 : pos + 16] == b"\0\0")
+        ):
             return None
         if marker not in (0xE1, 0xE2):
             out.append(data[pos:seg_end])
