@@ -260,6 +260,43 @@ def test_calc_ocr_insert_clears_filled_cell_in_last_table_column_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc", reuse=False)
+def test_calc_ocr_insert_clears_rotated_image_uno(ctx, doc):
+    """OCR text goes below the painted outline of a wide image turned a quarter turn."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 3, 20, (10, 20, 30), height=1000)
+    shape.setSize(Size(8000, 1000))
+    shape.setPropertyValue("Anchor", sheet.getCellByPosition(3, 20))
+    shape.setPropertyValue("RotateAngle", 27000)
+    box = shape.getPropertyValue("BoundRect")
+    # BoundRect counts both end points, so its last painted unit is one above Y + Height.
+    bottom = box.Y + box.Height - 1
+
+    insert_vision_html_into_calc(doc, ctx, "<p>one</p>", graphic=shape)
+
+    added = _filled_cells(sheet)
+    assert list(added.values()) == ["one"], added
+    col, row = next(iter(added))
+    assert sheet.getCellByPosition(col, row).Position.Y >= bottom, (added, bottom)
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_calc_ocr_insert_clears_merge_starting_left_of_output_uno(ctx, doc):
+    """OCR text goes below a merged title whose first cell is left of the image's column."""
+    sheet = doc.getSheets().getByIndex(0)
+    shape = _add_calc_image(ctx, doc, sheet, 1, 1, (10, 20, 30), height=1200)
+    title = sheet.getCellRangeByName("A6:D6")
+    title.merge(True)
+    sheet.getCellRangeByName("A6").setString("Title")
+
+    insert_vision_html_into_calc(doc, ctx, "<p>one</p><p>two</p>", graphic=shape)
+
+    assert _filled_cells(sheet) == {(0, 5): "Title", (1, 7): "one", (1, 8): "two"}, _filled_cells(sheet)
+    assert title.getIsMerged()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
 def test_calc_ocr_insert_keeps_leading_equals_as_text_uno(ctx, doc):
     """OCR text that starts with "=" stays text in a paragraph and in a table cell."""
     sheet = doc.getSheets().getByIndex(0)

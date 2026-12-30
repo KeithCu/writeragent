@@ -19,7 +19,8 @@ from plugin.framework.i18n import _
 
 # An "=" that starts the text of a cell or paragraph. Whitespace and markup with no
 # text of its own (<b>, <strong>, <span>, <pre><code>) may stand before it.
-_LEADING_EQUALS_RE = re.compile(r"(<(?:td|th|p|h[1-6]|li|pre|code)(?:\s[^>]*)?>(?:\s+|</?[a-z][^<>]*>)*)=", re.IGNORECASE)
+# \s takes one character per repeat; a nested \s+ would backtrack exponentially on long indents.
+_LEADING_EQUALS_RE = re.compile(r"(<(?:td|th|p|h[1-6]|li|pre|code|div|caption|figcaption)(?:\s[^>]*)?>(?:\s|</?[a-z][^<>]*>)*)=", re.IGNORECASE)
 
 
 def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, graphic: Any | None = None, columns: int = 1) -> tuple[str, int, int]:
@@ -27,7 +28,8 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
 
     Output starts in the graphic's anchor column on its own sheet, at the first row
     wholly below the graphic. When any cell from there down holds content in those
-    columns, output starts two rows below the last such cell.
+    columns, or in the columns a merge there spans, output starts two rows below the
+    last such cell. Raises ToolExecutionError when that row is past the sheet's end.
     """
     # A kept shape or name resolves to that image's own cell anchor; only an empty name with no shape uses the selection.
     obj = find_image(doc, str(image_name or "").strip(), graphic)
@@ -43,19 +45,29 @@ def calc_output_anchor_from_graphic(doc: Any, *, image_name: str | None = None, 
         reraise_if_disposed(exc, object_type="calc")
         raise ToolExecutionError(_("Anchor the image to a cell, select it, then Run again."), code="NO_OUTPUT_ANCHOR") from None
 
-    # The anchor cell is at the graphic's top left, so rows right below it hide behind the graphic.
-    # Cell Position and shape geometry share 1/100 mm units (SC_WID_UNO_POS, sc/source/ui/unoobj/cellsuno.cxx).
+    # Rows right below the anchor cell hide behind the graphic. BoundRect is the painted outline after
+    # rotation, in the 1/100 mm units of cell Position (OWN_ATTR_BOUNDRECT, SvxShape::getPropertyValueImpl,
+    # svx/source/unodraw/unoshape.cxx; SC_WID_UNO_POS, sc/source/ui/unoobj/cellsuno.cxx). Its height counts
+    # both end points (tools::Rectangle::GetHeight), so - 1 keeps a row that starts exactly at the bottom edge.
     last_row = int(sheet.getRows().getCount()) - 1
-    bottom = obj.getPosition().Y + obj.getSize().Height
+    box = obj.BoundRect
+    bottom = box.Y + box.Height - 1
     while row < last_row and sheet.getCellByPosition(col, row).Position.Y < bottom:
         row += 1
 
+    end_col = min(col + columns - 1, int(sheet.getColumns().getCount()) - 1)
+    # A merged cell keeps its content in its top-left cell, which can lie left of or above this block.
+    # collapseToMergedArea grows the block to hold every merge it touches (ScCellCursorObj::collapseToMergedArea,
+    # sc/source/ui/unoobj/cursuno.cxx).
+    area = sheet.createCursorByRange(sheet.getCellRangeByPosition(col, row, end_col, last_row))
+    area.collapseToMergedArea()
     # queryContentCells returns several ranges ordered by column, so the lowest cell need not be in the last one
     # (ScCellRangesBase::queryContentCells, sc/source/ui/unoobj/cellsuno.cxx; ScMarkData::FillRangeListWithMarks).
-    end_col = min(col + columns - 1, int(sheet.getColumns().getCount()) - 1)
-    filled = sheet.getCellRangeByPosition(col, row, end_col, last_row).queryContentCells(CELL_CONTENT_FLAGS).getRangeAddresses()
+    filled = area.queryContentCells(CELL_CONTENT_FLAGS).getRangeAddresses()
     if filled:
-        row = min(max(int(cells.EndRow) for cells in filled) + 2, last_row)
+        row = max(int(cells.EndRow) for cells in filled) + 2
+        if row > last_row:
+            raise ToolExecutionError(_("There are no free rows below the image."))
 
     return sheet_name, col, row
 

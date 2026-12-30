@@ -30,7 +30,10 @@ _ROWS, _COLS, _ROW_HEIGHT = 100, 10, 500
 
 
 def _doc_and_shape(col, row, *, height=300, filled=()):
-    """A sheet with equal rows and a shape at the top of cell (col, row); *filled* lists (col, row) cells."""
+    """A sheet with equal rows and a shape at the top of cell (col, row); *filled* lists (col, row) cells.
+
+    The shape's BoundRect height counts both end points, as LibreOffice does.
+    """
     doc = MagicMock()
     sheet = doc.getSheets.return_value.getByIndex.return_value
     sheet.getName.return_value = "Sheet1"
@@ -49,14 +52,14 @@ def _doc_and_shape(col, row, *, height=300, filled=()):
 
     sheet.getCellByPosition.side_effect = cell
     sheet.getCellRangeByPosition.side_effect = block
+    sheet.createCursorByRange.side_effect = lambda area: area
     shape = MagicMock()
     shape.getPropertyValue.return_value.getCellAddress.return_value = MagicMock(Sheet=0, Column=col, Row=row)
-    shape.getPosition.return_value = SimpleNamespace(Y=row * _ROW_HEIGHT)
-    shape.getSize.return_value = SimpleNamespace(Height=height)
+    shape.BoundRect = SimpleNamespace(Y=row * _ROW_HEIGHT, Height=height + 1)
     return doc, shape
 
 
-def test_calc_output_anchor_from_graphic_returns_row_below():
+def test_calc_output_anchor_short_image_uses_next_row():
     doc, shape = _doc_and_shape(2, 4)
 
     with patch("plugin.doc.visual_helpers.selected_graphic_object", return_value=shape):
@@ -74,12 +77,18 @@ def test_calc_output_anchor_from_graphic_returns_row_below():
         (1200, 3, [(2, 20), (4, 9)], 22),
         (1200, 3, [(4, 9)], 11),
         (10**6, 1, (), _ROWS - 1),
-        (1200, 50, [(9, 98)], _ROWS - 1),
     ],
 )
 def test_calc_output_anchor_clears_shape_and_filled_cells(height, columns, filled, expected):
     doc, shape = _doc_and_shape(2, 4, height=height, filled=filled)
     assert calc_output_anchor_from_graphic(doc, graphic=shape, columns=columns) == ("Sheet1", 2, expected)
+
+
+def test_calc_output_anchor_refuses_when_no_free_rows():
+    # 50 columns run past the sheet's right edge; the filled cell sits in its last column.
+    doc, shape = _doc_and_shape(2, 4, height=1200, filled=[(9, 98)])
+    with pytest.raises(ToolExecutionError):
+        calc_output_anchor_from_graphic(doc, graphic=shape, columns=50)
 
 
 def test_calc_output_anchor_uses_named_graphic_not_selection():
@@ -127,6 +136,10 @@ def test_insert_html_passes_columns_to_placement():
         ("<h1>=1</h1><h6>=2</h6><li>=3</li>", "<h1>&nbsp;=1</h1><h6>&nbsp;=2</h6><li>&nbsp;=3</li>"),
         ("<pre><code>=1</code></pre><code>=2</code>", "<pre><code>&nbsp;=1</code></pre><code>&nbsp;=2</code>"),
         ('<p><b>=1</b></p><p><span class="x"><strong> =2</strong></span></p>', '<p><b>&nbsp;=1</b></p><p><span class="x"><strong> &nbsp;=2</strong></span></p>'),
+        ("<div>=1</div>", "<div>&nbsp;=1</div>"),
+        ("<table><caption>=1</caption></table>", "<table><caption>&nbsp;=1</caption></table>"),
+        ("<figure><figcaption>=1</figcaption></figure>", "<figure><figcaption>&nbsp;=1</figcaption></figure>"),
+        ("<pre><code>" + " " * 40 + "return x</code></pre>", "<pre><code>" + " " * 40 + "return x</code></pre>"),
         ('<p class="x">a = 1</p><p><b>b</b>=2</p><p>=3</p>', '<p class="x">a = 1</p><p><b>b</b>=2</p><p>&nbsp;=3</p>'),
     ],
 )

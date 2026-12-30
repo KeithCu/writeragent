@@ -347,7 +347,7 @@ def insert_vision_result(
         html = vision_html_from_result(result)
         log.debug("insert_vision_result: helper=%s calc=html", helper)
         # The widest table sets how many columns must be free. Body rows count too,
-        # because Paddle's _table_from_structure_res can return ragged rows.
+        # because Paddle can return rows wider than the header.
         columns = 1
         for table in result.get("tables") or ():
             for cells in (table.get("columns") or (), *(table.get("rows") or ())):
