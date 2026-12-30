@@ -2811,3 +2811,51 @@ def test_full_snapshot_drops_deleted_cell_changed_marker() -> None:
         release_q.set()
         release_p.set()
         mirror.shutdown()
+
+
+def test_deleted_cells_waiting_result_is_not_given_to_the_cell_that_takes_its_place() -> None:
+    go_on = threading.Event()
+
+    def exec_fn(**kw: Any) -> dict[str, Any]:
+        if kw["code"] == "b":
+            go_on.wait(10)
+        return _ok_env(kw["code"])
+
+    mirror = _make_mirror(_FakePool(exec_fn), ComputeSettings(workers=1, results_poll_sec=0.2))
+    app = create_wsgi_app(ComputeSettings(workers=1), mirror=mirror)
+    sid = "deleted-result"
+    try:
+        _post_json(app, "/v1/session/sync", {"cells": [[0, 0, 0], [0, 1, 0]], "ops": [{"op": "set", "cell": [0, 0, 0], "code": "a"}, {"op": "set", "cell": [0, 1, 0], "code": "b"}]}, session_id=sid)
+        _collect_until(app, sid, after=0, count=1)
+        # a's result is in, b still runs. Delete row 1: b moves up before the client has asked again.
+        _post_json(app, "/v1/session/sync", {"partial": True, "ops": [{"op": "delete", "cell": [0, 0, 0]}, {"op": "move", "from": [0, 1, 0], "to": [0, 0, 0]}]}, session_id=sid)
+        _code, rep, _raw = _post_json(app, "/v1/session/results", {"after": 0}, session_id=sid)
+        assert [r["result"] for r in rep["results"]] == []
+        go_on.set()
+        results, _last = _collect_until(app, sid, after=0, count=1, until_idle=True)
+        assert [(r["cell"], r["result"]) for r in results] == [([0, 0, 0], "b")]
+    finally:
+        go_on.set()
+        mirror.shutdown()
+
+
+def test_results_come_in_parts_that_fit_the_clients_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(formula_mirror, "_MAX_REPLY_BYTES", 250)
+    mirror = _make_mirror(_FakePool(lambda **kw: _ok_env(kw["code"] * 100)), ComputeSettings(workers=1, results_poll_sec=0.2))
+    app = create_wsgi_app(ComputeSettings(workers=1), mirror=mirror)
+    sid = "parts"
+    try:
+        _post_json(app, "/v1/session/sync", {"cells": [[0, i, 0] for i in range(5)], "ops": [{"op": "set", "cell": [0, i, 0], "code": "abcde"[i]} for i in range(5)]}, session_id=sid)
+        wait_until(lambda: len(mirror._sessions[sid].results) == 5)
+        sizes, after = [], 0
+        while True:
+            _code, rep, _raw = _post_json(app, "/v1/session/results", {"after": after}, session_id=sid)
+            if not rep["results"]:
+                break
+            sizes.append((len(rep["results"]), rep["running"]))
+            after = rep["results"][-1]["seq"]
+        assert [n for n, _running in sizes] == [2, 2, 1]
+        assert sizes[0][1] and sizes[1][1]
+        assert after == 5
+    finally:
+        mirror.shutdown()
