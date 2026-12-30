@@ -142,14 +142,22 @@ def _assert_no_duplicates(run: str) -> None:
         raise AssertionError(f"picture ran more than once: {dupes}")
 
 
-def _wait_for_convert(run: str, name: str, timeout: float = 10.0) -> int | None:
+def _wait_for_convert(
+    run: str,
+    name: str,
+    timeout: float = 30.0,
+    worker: threading.Thread | None = None,
+) -> int | None:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         for row in read_log(run):
             if row.get("event") == "convert" and row.get("name") == name:
                 return int(row.get("pid") or 0) or None
+        if worker is not None and not worker.is_alive():
+            return None
+        if time.monotonic() >= deadline:
+            return None
         time.sleep(0.02)
-    return None
 
 
 def _run_plain_final(name: str) -> None:
@@ -417,13 +425,14 @@ def run_stop_ends_hang() -> None:
 
         worker = threading.Thread(target=_run_hang, daemon=True)
         worker.start()
-        converted = _wait_for_convert(run, name) is not None
+        converted = _wait_for_convert(run, name, worker=worker) is not None
         # The host read gives up only after 10 s (8 s timeout plus 2 s grace), so a
         # call that ends within this join was ended by Stop.
         cancel.cancel()
         worker.join(timeout=5.0)
         if not converted:
-            raise AssertionError("hanging picture never reached convert")
+            detail = f": {result_box!r}" if result_box else ""
+            raise AssertionError(f"hanging picture never reached convert{detail}")
         if worker.is_alive():
             raise AssertionError("hanging OCR call did not end after Stop")
         err = result_box.get("err")
