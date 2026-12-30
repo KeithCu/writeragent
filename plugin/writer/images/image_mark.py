@@ -47,8 +47,8 @@ STYLES = ("highlight", "box", "underline")
 _COLORS = {"highlight": 0xFFEB3B, "box": 0xE00000, "underline": 0xE00000}
 # Printed width of box and underline strokes, so they look the same at any picture resolution.
 _STROKE_MM = 0.6
-# Scratch-page scale: 1 picture pixel = 10 (1/100 mm). Any scale works because the export sets
-# the pixel size; this one keeps a 3000 px scan at 30 cm, inside Draw's page limits.
+# Minimum scratch-page scale: 1 picture pixel = 10 (1/100 mm). Smaller regions scale up to
+# _MAX_PAGE_UNITS so LogicToPixel rounding in GraphicExporter keeps the leak to about one pixel.
 _UNITS_PER_PX = 10
 _MAX_PAGE_UNITS = 250_000  # 1/100 mm: below LibreOffice's 3000 mm (300_000) page maximum.
 MAX_BAKE_PIXELS: int = 40_000_000
@@ -208,11 +208,15 @@ def bake(ctx: Any, graphic: Any, region: Box, marks: list[tuple[Box, str, int]],
         raise ValueError(
             f"Region ({rw}x{rh} = {rw * rh} pixels) exceeds maximum bake limit of {MAX_BAKE_PIXELS} pixels."
         )
-    # A very wide or tall region would make a page over Draw's 3000 mm maximum, which LO clamps
-    # (silently clipping the far side); lower the scale instead, everything below scales by u.
-    u = min(_UNITS_PER_PX, _MAX_PAGE_UNITS // max(rw, rh))
-    if u < 1:
+    # GraphicExporter::CreatePageVDev (svx/source/unodraw/UnoGraphicExporter.cxx:313-325)
+    # scales by PixelWidth / LogicToPixel(page_size). Rounding on a small page leaks pixels
+    # past the right and bottom crop edges, while a page over Draw's 3000 mm maximum is
+    # clamped; scale up for small pictures and down for oversized regions, keeping the whole
+    # picture within _MAX_PAGE_UNITS whenever possible.
+    page_u = _MAX_PAGE_UNITS // max(rw, rh)
+    if page_u < 1:
         raise ValueError("Region (%dx%d px) is too large for LibreOffice's maximum page size." % (rw, rh))
+    u = min(page_u, max(_UNITS_PER_PX, _MAX_PAGE_UNITS // max(width_px, height_px)))
 
     desktop = smgr.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     draw = load_scratch_document(desktop, "private:factory/sdraw")

@@ -36,6 +36,7 @@ from plugin.doc.text_helpers import clone_text_range
 from plugin.framework.errors import ToolExecutionError, best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, get_ctx, uno_same
+from plugin.writer.images import image_mark
 from plugin.writer.record_changes import insert_recorded_content, is_recording_changes, record_changes
 
 if TYPE_CHECKING:
@@ -855,11 +856,43 @@ def replace_graphic_source(
     return True
 
 
+def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
+    # Windows cannot reopen a still-open NamedTemporaryFile (sharing /
+    # DeleteOnClose). mkstemp + unlink matches image_utils / payload_codec.
+    suffix = ".jpg" if mime == "image/jpeg" else ".png"
+    fd, tmp_name = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    try:
+        tmp_url = uno.systemPathToFileUrl(tmp_name)
+        props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value=mime))
+        gp.storeGraphic(graphic, props)
+        with open(tmp_name, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
 # or GraphicProvider is missing. The checks are explicit raises, not assert, because
 # python -O strips asserts and the failure would surface later as an unclear AttributeError.
-def export_graphic_object_to_bytes(ctx: Any, obj: Any) -> bytes | None:
-    """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to PNG bytes."""
+def export_graphic_object_to_bytes(
+    ctx: Any,
+    obj: Any,
+    visible_only: bool = False,
+    jpeg_fallback_max_bytes: int | None = None,
+) -> bytes | None:
+    """Export a graphic-bearing UNO object (GraphicObject or GraphicObjectShape) to image bytes.
+
+    With *visible_only*, a cropped picture is cut to its visible pixels first. The whole picture
+    is exported instead when the crop cannot be measured (a Calc, Draw or Impress picture whose
+    file has no physical size), the visible region is too large to bake, or a Writer picture is
+    flipped (``HoriMirroredOnEvenPages``, ``HoriMirroredOnOddPages``, or ``VertMirrored``).
+    When *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
+    stored again as JPEG without re-cropping.
+    """
     graphic = visual_helpers.graphic_from_object(obj)
     if graphic is None:
         return None
@@ -876,21 +909,23 @@ def export_graphic_object_to_bytes(ctx: Any, obj: Any) -> bytes | None:
     gp = sm.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
     if gp is None:
         raise RuntimeError("export_graphic_object_to_bytes: GraphicProvider is missing")
-    # Windows cannot reopen a still-open NamedTemporaryFile (sharing /
-    # DeleteOnClose). mkstemp + unlink matches image_utils / payload_codec.
-    fd, tmp_name = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
-    try:
-        tmp_url = uno.systemPathToFileUrl(tmp_name)
-        props = (PropertyValue(Name="URL", Value=tmp_url), PropertyValue(Name="MimeType", Value="image/png"))
-        gp.storeGraphic(graphic, props)
-        with open(tmp_name, "rb") as f:
-            return f.read()
-    finally:
+    if visible_only and not any(
+        bool(visual_helpers.safe_get_property(obj, prop, False))
+        for prop in ("HoriMirroredOnEvenPages", "HoriMirroredOnOddPages", "VertMirrored")
+    ):
+        crop = visual_helpers.safe_get_property(obj, "GraphicCrop")
+        actual_size = visual_helpers.safe_get_property(obj, "ActualSize")
         try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+            region = image_mark.visible_region(crop, actual_size, graphic)
+            width_px, height_px = visual_helpers.pixel_size(graphic)
+            if region != (0, 0, width_px, height_px):
+                graphic = image_mark.bake(ctx, graphic, region, [], 0)
+        except ValueError as exc:
+            log.debug("export_graphic_object_to_bytes: exporting full graphic (%s)", exc)
+    data = _store_graphic_to_bytes(gp, graphic, "image/png")
+    if jpeg_fallback_max_bytes is not None and data and len(data) > jpeg_fallback_max_bytes:
+        data = _store_graphic_to_bytes(gp, graphic, "image/jpeg")
+    return data
 
 
 def get_selected_image_base64(model: Any, ctx: Any = None) -> str | None:

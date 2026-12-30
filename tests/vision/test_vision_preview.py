@@ -576,7 +576,7 @@ def test_preview_exports_discovered_unnamed_shape_after_selection_changes():
     exported_objs: list[object] = []
     expected = PreviewImage(MagicMock(), 1600, 2000, "Done: 2 characters.")
 
-    def fake_export(_ctx, obj):
+    def fake_export(_ctx, obj, **_kwargs):
         exported_objs.append(obj)
         return b"\x89PNG\r\n\x1a\n"
 
