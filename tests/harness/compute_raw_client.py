@@ -300,6 +300,7 @@ def build_route_request(
     connection: str = "keep-alive",
     content_length_override: int | None = None,
     include_utf8: bool = False,
+    ocr: bool = False,
 ) -> tuple[bytes, str, bool]:
     """Build a raw HTTP/1.1 request for *route*.
 
@@ -369,7 +370,7 @@ def build_route_request(
         connection=connection,
     )
     # With ocr_workers=0 (default), /v1/vision replies 501 before reading the body or id.
-    return raw, encoded_id, route != "/v1/vision"
+    return raw, encoded_id, route != "/v1/vision" or ocr
 
 
 def _connect(host: str, port: int, timeout: float = 5.0) -> socket.socket:
@@ -400,6 +401,7 @@ def run_rough_action(
     burst_hold_sec: float = 1.0,
     poll_hold_sec: float = 0.15,
     reply_timeout_sec: float = 15.0,
+    ocr: bool = False,
 ) -> dict[str, Any]:
     """Execute one of the ten rough connection kinds and return a JSON-ready record dict."""
     base_id = f"{session_prefix}-{seq}"
@@ -415,7 +417,7 @@ def run_rough_action(
     if action == "fragmented":
         chosen_route = route or KEEPALIVE_ROUTES[rng.randrange(len(KEEPALIVE_ROUTES))]
         raw, req_id, expects_id = build_route_request(
-            host, port, chosen_route, f"{base_id}-frag", session_id, include_utf8=True, connection="close"
+            host, port, chosen_route, f"{base_id}-frag", session_id, include_utf8=True, connection="close", ocr=ocr
         )
         n_pieces = rng.randint(2, 20)
         rec["route"] = chosen_route
@@ -438,7 +440,7 @@ def run_rough_action(
         part = "headers" if rng.randrange(2) == 0 else "body"
         pool = ALL_ROUTES if part == "headers" else POST_ROUTES
         chosen_route = route if (route is not None and (part == "headers" or route != "/health")) else pool[rng.randrange(len(pool))]
-        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-trunc", session_id, connection="close")
+        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-trunc", session_id, connection="close", ocr=ocr)
         head, _sep, body = raw.partition(b"\r\n\r\n")
         if part == "headers":
             cut = max(1, len(head) // 2)
@@ -462,7 +464,7 @@ def run_rough_action(
 
     if action == "fire_and_close":
         chosen_route = route or ALL_ROUTES[rng.randrange(len(ALL_ROUTES))]
-        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-fire", session_id, connection="keep-alive")
+        raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-fire", session_id, connection="keep-alive", ocr=ocr)
         rec["route"] = chosen_route
         rec["session"] = None if chosen_route == "/v1/execute" else session_id
         rec["requests"] = [_req_entry(req_id, chosen_route, expects_id)]
@@ -498,8 +500,8 @@ def run_rough_action(
         r1 = route or KEEPALIVE_ROUTES[rng.randrange(len(KEEPALIVE_ROUTES))]
         r2 = ALL_ROUTES[rng.randrange(len(ALL_ROUTES))]
         tag = "pipe" if action == "pipelined" else "idle"
-        raw1, id1, exp1 = build_route_request(host, port, r1, f"{base_id}-{tag}-1", session_id, connection="keep-alive")
-        raw2, id2, exp2 = build_route_request(host, port, r2, f"{base_id}-{tag}-2", session_id, connection="close")
+        raw1, id1, exp1 = build_route_request(host, port, r1, f"{base_id}-{tag}-1", session_id, connection="keep-alive", ocr=ocr)
+        raw2, id2, exp2 = build_route_request(host, port, r2, f"{base_id}-{tag}-2", session_id, connection="close", ocr=ocr)
         wait_sec = rng.uniform(0.0, max_idle_wait_sec) if action == "idle_reuse" else 0.0
         rec["route"] = [r1, r2]
         rec["complete"] = True
@@ -555,7 +557,7 @@ def run_rough_action(
 
     if action == "bad_content_length":
         chosen_route = route if (route is not None and route != "/health") else POST_ROUTES[rng.randrange(len(POST_ROUTES))]
-        probe_raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-badcl", session_id, connection="close")
+        probe_raw, req_id, expects_id = build_route_request(host, port, chosen_route, f"{base_id}-badcl", session_id, connection="close", ocr=ocr)
         _head, _sep, body = probe_raw.partition(b"\r\n\r\n")
         mode = "larger" if rng.randrange(2) == 0 else "smaller"
         if mode == "larger":
@@ -566,7 +568,7 @@ def run_rough_action(
             declared = max(1, len(body) - delta)
             conn_hdr = "keep-alive"
         raw, _id2, _exp2 = build_route_request(
-            host, port, chosen_route, req_id, session_id, content_length_override=declared, connection=conn_hdr
+            host, port, chosen_route, req_id, session_id, content_length_override=declared, connection=conn_hdr, ocr=ocr
         )
         rec["route"] = chosen_route
         rec["session"] = None if chosen_route == "/v1/execute" else session_id
