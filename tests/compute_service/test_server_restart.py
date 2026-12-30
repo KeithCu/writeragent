@@ -119,17 +119,17 @@ class _RestartHttpClient(RecordedHttpClient):
         if not raw:
             msg = f"empty body on HTTP {status}"
             self._record_error(f"{req_id} {route}: {msg}")
-            return status, {"error": msg}
+            return 0, {"error": msg}
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             msg = f"invalid/truncated JSON on HTTP {status}: {exc}; prefix={raw[:120]!r}"
             self._record_error(f"{req_id} {route}: {msg}")
-            return status, {"error": msg}
+            return 0, {"error": msg}
         if not isinstance(parsed, dict):
             msg = f"non-object JSON on HTTP {status}: {type(parsed).__name__}"
             self._record_error(f"{req_id} {route}: {msg}")
-            return status, {"error": msg}
+            return 0, {"error": msg}
         return status, parsed
 
     def post_json(
