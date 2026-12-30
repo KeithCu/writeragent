@@ -1412,6 +1412,13 @@ def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, d
     kept = doc.getDrawPage().getByIndex(0)
     assert _anchor_para_text(kept) == "New2"
     assert (kept.getPosition().X, kept.getPosition().Y) == orig_pos
+    # Capturing and pasting a drawing shape must leave text selection mode usable afterwards.
+    post_sel = doc.getCurrentController().getSelection()
+    assert post_sel.supportsService("com.sun.star.text.TextRanges"), post_sel.getImplementationName()
+    _select(doc, 4, 0, 4, len("Tail"))
+    tail_sel = doc.getCurrentController().getSelection()
+    assert tail_sel.supportsService("com.sun.star.text.TextRanges"), tail_sel.getImplementationName()
+    assert tail_sel.getByIndex(0).getString() == "Tail"
 
     # 2. Recorded search replace over an AT_PARAGRAPH CustomShape keeps it on Accept All and restores on Reject All.
     for action in ("accept", "reject"):
@@ -1420,6 +1427,7 @@ def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, d
         seed_styled_body(doc, five)
         _add_at_para_object(doc, body_paragraphs(doc.getText())[2], "custom_tb", "RecTB")
         doc.setPropertyValue("RecordChanges", True)
+        _select(doc, 4, 0, 4, len("Tail"))
         try:
             wrote = get_tools().execute(
                 "apply_content",
@@ -1429,6 +1437,9 @@ def test_selection_and_recorded_search_keep_at_para_custom_shape_uno(ctx: Any, d
                 content="<p>New1</p><p>New2</p><p>New3</p>",
             )
             assert wrote.get("status") == "ok", (action, wrote)
+            rec_sel = doc.getCurrentController().getSelection()
+            assert rec_sel.supportsService("com.sun.star.text.TextRanges"), (action, rec_sel.getImplementationName())
+            assert rec_sel.getByIndex(0).getString() == "Tail", action
             if action == "accept":
                 accept_all_changes(doc, ctx)
                 assert body_texts(doc.getText()) == ["Intro", "New1", "New2", "New3", "Tail"]

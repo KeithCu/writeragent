@@ -36,7 +36,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import supports_service, uno_same
+from plugin.framework.uno_context import execute_dispatch, supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
 from .html_import_prep import strip_export_list_labels
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
@@ -910,9 +910,30 @@ def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
     return html
 
 
+def _leave_shape_selection(ctx: Any, controller: Any) -> None:
+    """Exit Writer's draw shell after capturing a drawing shape.
+
+    SwXTextView::select calls EnterStdMode rather than AssureStdMode
+    (sw/source/uibase/uno/unotxvw.cxx:164, wrtsh/select.cxx:572), so a text
+    selection cannot leave the draw shell that selecting a shape opens.
+    FN_ESCAPE clears the draw selection and calls AttrChangedNotify
+    (sw/source/uibase/uiview/view2.cxx:1242-1252). Pasting does not need this
+    because SwXTextView::insertTransferable calls EnterSelFrameMode when a
+    pasted object is selected (unotxvw.cxx:1728-1729), which EnterStdMode leaves.
+    """
+    # Public callers such as keep_placeholder_images default ctx to None.
+    if ctx is None:
+        return
+    sel = uno_read(controller.getSelection, None)
+    if sel is not None and supports_service(sel, "com.sun.star.drawing.ShapeCollection"):
+        execute_dispatch(ctx, controller, ".uno:Escape")
+
+
 def _frame_transferables(
     model: Any,
     targets: Sequence[tuple[Any, str, FrameKind]],
+    *,
+    ctx: Any,
 ) -> list[Any]:
     """Capture a UNO transferable for each ``(obj, name, kind)`` via the document controller.
 
@@ -932,6 +953,7 @@ def _frame_transferables(
                 return controller.getTransferable()
 
             transferables[idx] = uno_read(_grab, None)
+        _leave_shape_selection(ctx, controller)
     return transferables
 
 
@@ -977,6 +999,7 @@ def _capture_slot_frames(
     carried_ids: frozenset[str],
     kept: Sequence[KeptPlaceholder],
     has_shapes: bool,
+    ctx: Any,
 ) -> list[tuple[int, _KeptFrame]]:
     """Capture ``AT_PARAGRAPH`` text frames and drawing shapes anchored on each ``(slot, paragraph)``."""
     # SwXParagraph::createContentEnumeration lists FLY_AT_PARA objects only
@@ -1003,7 +1026,7 @@ def _capture_slot_frames(
     if not candidates:
         return []
     transferables = _frame_transferables(
-        model, [(obj, name, kind) for _slot, name, kind, obj in candidates]
+        model, [(obj, name, kind) for _slot, name, kind, obj in candidates], ctx=ctx
     )
     return [
         (
@@ -1029,6 +1052,8 @@ def _capture_unshown_frames(
     target_range: Any,
     kept: Sequence[KeptPlaceholder],
     content: str,
+    *,
+    ctx: Any,
 ) -> _UnshownFrames | None:
     """Capture AT_PARAGRAPH text frames and drawing shapes in *target_range* that *content* does not carry.
 
@@ -1060,6 +1085,7 @@ def _capture_unshown_frames(
         carried_ids=carried_ids,
         kept=kept,
         has_shapes=has_shapes,
+        ctx=ctx,
     )
     if not frames:
         return None
@@ -1100,6 +1126,8 @@ def _capture_recorded_unshown_frames(
     kept: Sequence[KeptPlaceholder],
     content: str,
     swapped: str,
+    *,
+    ctx: Any,
 ) -> tuple[str, list[_KeptFrame]]:
     """Inject write-side markers for uncarried AT_PARAGRAPH frames on recorded whole-covered paragraphs.
 
@@ -1146,6 +1174,7 @@ def _capture_recorded_unshown_frames(
         carried_ids=carried_ids,
         kept=kept,
         has_shapes=has_shapes,
+        ctx=ctx,
     )
     if not frames:
         return swapped, []
@@ -1385,7 +1414,7 @@ def _capture_frame_wrappers(
         swapped = _move_at_paragraph_markers(swapped, at_para_markers)
 
     transferables = _frame_transferables(
-        model, [(obj, name, kind) for _marker, name, kind, obj, _anchor, _in_range in pending]
+        model, [(obj, name, kind) for _marker, name, kind, obj, _anchor, _in_range in pending], ctx=ctx
     )
 
     kept_frames = [
@@ -1887,12 +1916,12 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
             rec_range = self._unshown_frames_range if self._unshown_frames_range is not None else self._target_range
             if rec_range is not None:
                 swapped, rec_frames = _capture_recorded_unshown_frames(
-                    self._model, rec_range, self._kept, self._content, swapped,
+                    self._model, rec_range, self._kept, self._content, swapped, ctx=self._ctx,
                 )
                 self._kept.extend(rec_frames)
         elif self._unshown_frames_range is not None:
             self._unshown = _capture_unshown_frames(
-                self._model, self._unshown_frames_range, self._kept, self._content,
+                self._model, self._unshown_frames_range, self._kept, self._content, ctx=self._ctx,
             )
         return swapped
 
