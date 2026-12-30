@@ -980,6 +980,7 @@ def test_add_and_duplicate_slide_keep_view_and_refuse_front_insert_while_editing
     pages.insertNewByIndex.return_value = created
     ctrl = MagicMock()
     ctrl.getFrame.return_value = object()
+    ctrl.getSelection.return_value = object()
     ctrl.getCurrentPage.return_value = existing
     ctx.doc.getDrawPages.return_value = pages
     ctx.doc.getCurrentController.return_value = ctrl
@@ -999,5 +1000,8 @@ def test_add_and_duplicate_slide_keep_view_and_refuse_front_insert_while_editing
 
     assert add_out["status"] == "ok"
     assert dup_out["status"] == "ok"
+    assert len(add_out["warnings"]) == 1
+    assert len(dup_out["warnings"]) == 2
+    assert dup_out["warnings"][0] == add_out["warnings"][0]
     ctrl.setCurrentPage.assert_not_called()
     dispatch_mock.assert_not_called()

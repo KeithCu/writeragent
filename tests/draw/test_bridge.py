@@ -2082,6 +2082,12 @@ def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() ->
         def getFrame(self) -> object:
             return object()
 
+        def getSelection(self) -> object:
+            return object()
+
+        def select(self, _selection: object) -> None:
+            pass
+
     ctrl = _EditingController(pages.pages[0])
     doc = _ViewDoc(pages, ctrl)
     bridge = DrawBridge(doc, ctx=object())
@@ -2098,7 +2104,8 @@ def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() ->
         assert bridge.insert_slide_with_undo(1, None) is None
         assert bridge.insert_slide_with_undo(0, None) is None
         assert bridge.duplicate_slide_with_undo(0) is None
-        assert bridge.assign_layout_with_undo(pages.pages[0], 0, 1) is False
+        assert bridge.assign_layout_with_undo(pages.pages[1], 1, 1) is False
+        dispatch_mock.assert_not_called()
 
         with pytest.raises(ToolExecutionError) as move_exc:
             bridge.move_slide(1, 0)
@@ -2108,10 +2115,42 @@ def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() ->
             bridge.create_slide(0, switch=False)
         assert front_exc.value.code == "USER_IS_TYPING"
 
+        # On the shown slide, .uno:AssignLayout still runs so page.Layout cannot delete an open placeholder.
+        def _apply_layout(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
+            if cmd == ".uno:AssignLayout":
+                pages.pages[0].Layout = 1
+
+        dispatch_mock.side_effect = _apply_layout
+        assert bridge.assign_layout_with_undo(pages.pages[0], 0, 1) is True
+
     assert pages.pages == orig_pages
-    dispatch_mock.assert_not_called()
+    dispatch_mock.assert_called_once()
+    assert dispatch_mock.call_args.args[2] == ".uno:AssignLayout"
     set_page_mock.assert_not_called()
     assert all(call.args[2] == ".uno:ChangeCaseToUpper" for call in query_mock.call_args_list)
+
+
+def test_user_edits_text_false_without_selection() -> None:
+    pages = _named_deck("A", "B")
+
+    class _NoSelectionController(_ViewController):
+        def getFrame(self) -> object:
+            return object()
+
+        def getSelection(self) -> None:
+            return None
+
+    doc = _ViewDoc(pages, _NoSelectionController(pages.pages[0]))
+    bridge = DrawBridge(doc, ctx=object())
+
+    with patch(
+        "plugin.draw.bridge.query_dispatch_state",
+        return_value=SimpleNamespace(IsEnabled=True),
+    ) as query_mock:
+        assert bridge.user_edits_text() is False
+
+    query_mock.assert_called_once()
+    assert query_mock.call_args.args[2] == ".uno:ChangeCaseToUpper"
 
 
 def test_move_shapes_primes_position_and_size_before_remove() -> None:
