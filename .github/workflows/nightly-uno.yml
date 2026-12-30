@@ -293,18 +293,24 @@ jobs:
         run: |
           set -o pipefail
           seed="${{ github.run_number }}"
-          echo "compute storm/restart seed: $seed"
+          echo "compute restart seed: $seed"
+          mkdir -p build
           rc=0
           WRITERAGENT_COMPUTE_SEED="$seed" .venv/bin/python -m pytest \
+            --basetemp=build/compute-real \
             tests/compute_service/test_recalc_storm.py \
             tests/compute_service/test_server_restart.py \
             | tee "$RUNNER_TEMP/compute-real-tests-report.txt" || rc=$?
           {
-            echo "### Compute service storm and restart (seed $seed)"
+            echo "### Compute service storm and restart (restart seed $seed)"
             echo '```'
             cat "$RUNNER_TEMP/compute-real-tests-report.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # Drop a passing run's restart record so it is not uploaded with another step's failure.
+          if [ "$rc" -eq 0 ]; then
+            rm -rf build/compute-real
+          fi
           exit $rc
 
       - name: Upload compute-fuzz failures
@@ -316,4 +322,5 @@ jobs:
             build/compute-fuzz/
             build/chat-fuzz/
             build/compute-mix/
+            build/compute-real/
           if-no-files-found: ignore
