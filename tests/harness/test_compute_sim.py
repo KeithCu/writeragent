@@ -17,7 +17,7 @@ from compute_service import error_codes as ec
 from compute_service import formula_mirror, formula_pool, worker_base
 from compute_service.config import ComputeSettings
 from compute_service.formula_pool import FormulaProcessPool
-from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest
+from compute_service.json_forward import CellsResultsReply, CellsResultsRequest, CellsSyncReply, CellsSyncRequest, MoveCell
 from plugin.framework import child_runtime
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
@@ -25,9 +25,11 @@ from tests.harness.compute_sim import (
     MADE_BY,
     RETIRE_AFTER_RUN,
     SOFT_EXECUTION_TIMEOUT,
+    ClientCell,
     DirectSheetTransport,
     FakeWorker,
     SheetClient,
+    cell_var_name,
     eval_fake_cell,
     simulated_service,
 )
@@ -420,3 +422,179 @@ def test_simulated_service_catches_wait_cell_timeout_with_code() -> None:
 
                 sched.spawn(driver, "driver")
                 sched.run()
+
+
+def test_made_by_skips_stale_reply_after_delete_and_refill() -> None:
+    old_digest = eval_fake_cell("v0 = 1", None, None, {})
+
+    class _DeleteRefillTransport:
+        def __init__(self) -> None:
+            self.client: SheetClient | None = None
+
+        def sync(self, _req: CellsSyncRequest) -> CellsSyncReply:
+            return {"status": "ok", "pass_id": 1, "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply:
+            del drop_reply
+            assert self.client is not None
+            self.client.delete_cell()
+            with self.client.lock:
+                self.client.cells[(0, 0, 0)] = ClientCell(code="v9 = 9", deps=())
+                self.client.sync_version += 1
+            entry = {"seq": 1, "pass_id": 1, "cell": [0, 0, 0], "status": "ok", "result": old_digest}
+            return cast("CellsResultsReply", {"status": "ok", "pass_id": 1, "running": True, "results": [entry]})
+
+    transport = _DeleteRefillTransport()
+    client = SheetClient(lambda _n, _k: 0, lambda: 0.0, transport, threading.Lock())
+    transport.client = client
+    client.start_chain_snapshot(2)
+    client.poll_once()
+    assert cell_var_name(client.cells[(0, 0, 0)].code) == "v9"
+    assert MADE_BY[old_digest] == "v0"
+
+
+def test_choose_zero_moves_delete_line_swap_and_batch() -> None:
+    class _CaptureTransport:
+        def __init__(self) -> None:
+            self.last_req: CellsSyncRequest | None = None
+
+        def sync(self, req: CellsSyncRequest) -> CellsSyncReply:
+            self.last_req = req
+            return {"status": "ok", "pass_id": 1, "started": True, "missing": []}
+
+        def results(self, _req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+            del drop_reply
+            return None
+
+    def _run_op(action: str) -> CellsSyncRequest:
+        transport = _CaptureTransport()
+        client = SheetClient(lambda _n, _k: 0, lambda: 0.0, transport, threading.Lock())
+        client.start_chain_snapshot(3)
+        transport.last_req = None
+        getattr(client, action)()
+        assert transport.last_req is not None
+        return transport.last_req
+
+    del_req = _run_op("delete_line")
+    assert [type(op).__name__ for op in del_req.ops] == ["DeleteCell", "MoveCell", "MoveCell", "SetCell"]
+
+    swap_req = _run_op("swap")
+    assert [type(op).__name__ for op in swap_req.ops] == ["MoveCell", "MoveCell", "SetCell"]
+    swap_moves = [(op.src, op.dst) for op in swap_req.ops if isinstance(op, MoveCell)]
+    assert swap_moves == [((0, 0, 0), (0, 1, 0)), ((0, 1, 0), (0, 0, 0))]
+
+    batch_req = _run_op("batch")
+    assert [type(op).__name__ for op in batch_req.ops] == ["DeleteCell", "DeleteCell", "MoveCell", "SetCell"]
+
+    move_req = _run_op("move_down")
+    move_ops = [op for op in move_req.ops if isinstance(op, MoveCell)]
+    assert [(op.src, op.dst) for op in move_ops] == [
+        ((0, 0, 0), (0, 1, 0)),
+        ((0, 1, 0), (0, 2, 0)),
+        ((0, 2, 0), (0, 3, 0)),
+    ]
+
+
+def test_apply_recorded_sync_preserves_announced_cells_across_move() -> None:
+    recorded_replies: list[tuple[bool, bool, list[str], str, list[list[int]]]] = []
+    bodies: list[dict[str, Any]] = [
+        {
+            "partial": False,
+            "cells": [[0, 0, 0], [0, 1, 0]],
+            "ops": [
+                {"op": "set", "cell": [0, 0, 0], "code": "v0 = 1", "waits_on": [], "seen": 0},
+                {"op": "set", "cell": [0, 1, 0], "code": "v1 = 2", "waits_on": [], "seen": 0},
+            ],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+        {
+            "partial": True,
+            "cells": [[0, 0, 0], [0, 1, 0], [0, 2, 0]],
+            "ops": [],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+        {
+            "partial": True,
+            "ops": [{"op": "move", "from": [0, 2, 0], "to": [0, 3, 0]}],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+        {
+            "partial": True,
+            "ops": [{"op": "set", "cell": [0, 3, 0], "code": "v2 = 3", "waits_on": [], "seen": 0}],
+            "init_script": None,
+            "run": False,
+            "reset": False,
+        },
+    ]
+
+    with Scheduler(random_chooser(0), max_steps=1000, max_virtual_sec=60.0) as sched:
+        with simulated_service(sched):
+            settings_obj = ComputeSettings(workers=1, results_poll_sec=0.05, idle_worker_ttl_sec=0)
+            pool = FormulaProcessPool(settings=settings_obj)
+            manager = formula_mirror.GeometricSessionManager(lambda: pool, settings_obj)
+            inner = DirectSheetTransport(manager, "wb")
+
+            class _SpyTransport:
+                def sync(self, req: CellsSyncRequest) -> CellsSyncReply | None:
+                    reply = inner.sync(req)
+                    assert reply is not None
+                    recorded_replies.append(
+                        (
+                            req.partial,
+                            req.cells is not None,
+                            [type(op).__name__ for op in req.ops],
+                            reply["status"],
+                            reply["missing"],
+                        )
+                    )
+                    return reply
+
+                def results(self, req: CellsResultsRequest, *, drop_reply: bool = False) -> CellsResultsReply | None:
+                    return inner.results(req, drop_reply=drop_reply)
+
+            client = SheetClient(
+                sched.choose,
+                lambda: sched.now,
+                _SpyTransport(),
+                sched.threading_facade().Lock(),
+            )
+
+            def driver() -> None:
+                try:
+                    for idx, body in enumerate(bodies):
+                        assert client.apply_recorded_sync(body) is True
+                        if idx == 1:
+                            assert (0, 2, 0) in client.cells
+                    # Verify drop_late removes announced cells if a replay stops before their code arrives.
+                    client.apply_recorded_sync(
+                        {
+                            "partial": True,
+                            "cells": [[0, 0, 0], [0, 1, 0], [0, 3, 0], [0, 4, 0]],
+                            "ops": [],
+                            "init_script": None,
+                            "run": False,
+                            "reset": False,
+                        }
+                    )
+                    assert (0, 4, 0) in client.cells
+                    client.drop_late()
+                    assert (0, 4, 0) not in client.cells
+                finally:
+                    manager.shutdown(wait=True, timeout=5.0)
+                    pool.shutdown()
+
+            sched.spawn(driver, "driver")
+            sched.run()
+
+    assert recorded_replies[:4] == [
+        (False, True, ["SetCell", "SetCell"], "ok", []),
+        (True, True, [], "ok", [[0, 2, 0]]),
+        (True, False, ["MoveCell"], "ok", [[0, 3, 0]]),
+        (True, False, ["SetCell"], "ok", []),
+    ]

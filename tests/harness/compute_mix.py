@@ -1906,6 +1906,8 @@ def _run_replay_once(
                 if poller_handle is not None:
                     poller_handle.join()
 
+                # A record cut off before send_late leaves announced cells with empty code.
+                client.drop_late()
                 client.check_matches_plain_run()
                 manager.shutdown(wait=True, timeout=5.0)
                 pool.shutdown()

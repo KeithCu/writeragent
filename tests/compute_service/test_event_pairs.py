@@ -626,6 +626,18 @@ def test_chain_goes_quiet_before_repeated_session_loss(name: str, monkeypatch: p
     run_orders(scenario, 10, respect_env=False)
 
 
+@pytest.mark.parametrize("second", ["timeout_kill", "timeout_no_kill"])
+def test_timeout_after_late_code_sends_late_code(second: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timeout waiting on an in-flight pass sends pending late code instead of stalling."""
+
+    def scenario(run: OrderRun) -> None:
+        picks = iter(("late_code", second))
+        monkeypatch.setitem(globals(), "_pick_chain_event", lambda _sched: EVENTS_BY_NAME[next(picks)])
+        run_event_chain(run, 2)
+
+    run_orders(scenario, 10, respect_env=False)
+
+
 def test_planted_no_restart_on_lost_namespace_pair() -> None:
     with planted(
         GeometricSessionManager,

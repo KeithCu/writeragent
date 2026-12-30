@@ -71,6 +71,7 @@ class EventEnv:
     main_faults: deque[tuple[int, str]] = field(default_factory=deque)
     targeted_faults: dict[str, str] = field(default_factory=dict)
     main_timeout_fired: bool = False
+    # True while idle_worker_evict holds client.lock longer than cell_wait_sec so the client cannot answer a waiting pass.
     client_paused: bool = False
     _next_ext: int = 1
 
@@ -258,8 +259,12 @@ def _trigger_main_timeout(env: EventEnv, fault_code: str, label: str) -> None:
     # calling run_all() unconditionally would cancel the in-flight pass and only ever fault cell 0.
     # The wait is a real poll, not a sleep: in a chain this thread is the only poller, and a pass
     # waiting for a dependent's resend (GeometricSessionManager._wait_cell_unlocked) only moves on
-    # when a poll applies its results and resends the dependents.
-    while armed() and env.is_pass_running():
+    # when a poll applies its results and resends the dependents. Send any code held in _late before
+    # each check so a pass waiting on a late cell finishes instead of stalling until the quiet limit.
+    while armed():
+        env.client.send_late()
+        if not env.is_pass_running():
+            break
         env.client.poll_once()
     if armed():
         env.client.run_all()
