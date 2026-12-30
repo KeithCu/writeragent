@@ -25,6 +25,7 @@ from com.sun.star.beans import UnknownPropertyException
 from plugin.calc.charts import is_chart_clsid
 from tests.edit_checks.core import App
 from tests.edit_checks.impress import read_chart, read_picture
+from tests.edit_checks.saved_shapes import match_saved_shapes
 from tests.writer.roundtrip import differences as roundtrip_differences
 from tests.writer.roundtrip import shape_entry
 
@@ -390,11 +391,6 @@ def _without_objects(snap: ObjSnap, doc_type: str) -> dict[str, Any]:
     return base
 
 
-def _without_controls(snap: dict[str, Any]) -> dict[str, Any]:
-    """An Impress snapshot without the form control shapes."""
-    return {**snap, "slides": [{**slide, "shapes": [s for s in slide["shapes"] if s["type"] != "ControlShape"]} for slide in snap["slides"]]}
-
-
 def object_app(base: App[Any, Any]) -> App[ObjSnap, Allow]:
     """The object-level adapter over one app's *base* adapter."""
     doc_type = base.doc_type
@@ -410,10 +406,7 @@ def object_app(base: App[Any, Any]) -> App[ObjSnap, Allow]:
     def save_differences(history: list[ObjSnap], initial: Any, final: Any, fmt: str = "") -> list[str]:
         # The app's own save check compares its whole snapshot, objects included.
         states = [{k: v for k, v in s.items() if not k.startswith("_")} for s in history]
-        if fmt == ".pptx":
-            # .pptx drops form controls, which would leave every later shape compared with its neighbour.
-            states = [_without_controls(s) for s in states]
-            initial, final = _without_controls(initial), _without_controls(final)
+        states, initial, final = match_saved_shapes(states, initial, final, fmt)
         return base.save_differences(states, initial, final, fmt)
 
     return replace(

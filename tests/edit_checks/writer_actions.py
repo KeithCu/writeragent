@@ -74,8 +74,6 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("remove the watermark", "undo"): "page_set_watermark leaves an empty undo list",
     ("remove the watermark", "save"): "LibreOffice swaps the stacking order of the logo and the caption frame when it reopens a .docx with a watermark, so removing the watermark changes the order read back",
     ("clean up heading bookmarks", "undo"): "by design: cleanup_mcp_bookmarks runs inside _untracked, which locks undo",
-    ("delete a comment thread by name", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks",
-    ("delete comments by author", "undo"): "undo of deleting a comment next to a threaded reply changes the text the reply's parent marks (only when the drawn author has a threaded reply beside another comment)",
     ("set the page size", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
     ("set the page margins", "save"): ".docx save moves the tab stops of the Footer left style away from where the open document has them",
     ("set the page columns", "save"): ".docx save after page_set_columns changes how a body table reads back",
@@ -99,6 +97,7 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("rename a bookmark", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
     ("create a section over a selection", "save"): ".docx save does not keep the new section (depends on the drawn paragraph)",
     ("create a section over a selection", "undo"): "undo of section_create loses the text a comment marks (depends on the drawn paragraph)",
+    ("create a section by locator", "undo"): "LibreOffice loses the text a comment marks when the section around it is undone (board issue 82; depends on the drawn paragraph)",
     ("create a section by locator", "save"): ".docx save does not keep the new section (depends on the drawn paragraph)",
     ("set section margins", "save"): ".docx save does not keep section margins",
     ("hide a section", "save"): ".docx save does not keep a hidden section",
@@ -109,17 +108,12 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("protect a section", "save"): ".docx save after section_set_protection adds an empty paragraph to an endnote",
     ("reply to a comment", "save"): ".docx save loses which comment a new reply answers",
     ("resolve a comment with a closing reply", "save"): ".docx save loses which comment the closing reply answers",
-    ("delete a comment thread by name", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply",
-    ("delete comments by author", "save"): ".docx save after deleting a comment next to a threaded reply adds an empty comment and unthreads the reply (only when the drawn author has a threaded reply beside another comment)",
     ("apply a character style", "save"): ".docx save drops the Strong Emphasis character style (depends on the drawn style)",
     ("change the watermark", "save"): ".docx save does not keep the changed watermark",
     ("update the indexes", "save"): ".docx save adds the link character style to a contents row after index_update_all",
     ("bookmark the caret", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
     ("bookmark a selection", "save"): ".docx save replaces the spaces in a bookmark name with underscores (only for a drawn name with spaces)",
     ("insert a contents row before", "save"): ".docx save drops the new contents row's link character style (depends on the drawn row)",
-    ("rewrite one paragraph", "landed"): (
-        "HTML carries only the RGB value, so rewriting a paragraph from its exported HTML turns a theme color into a fixed one"
-    ),
 }
 
 

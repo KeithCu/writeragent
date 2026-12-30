@@ -633,3 +633,25 @@ def test_table_snapshot_without_cell_content_keeps_formulas() -> None:
     # The property readers need real PyUNO types, and no property matters here.
     with patch("tests.writer.roundtrip._get", return_value=None):
         assert _table(table, state)["cells"][0][2]["formula"] == "=<B1>+<C1>"
+
+
+def test_docx_save_compares_frame_and_shape_texts_together() -> None:
+    """In .docx a frame reloads as a shape, so open frame and shape texts are compared with saved shapes."""
+    before = sample_writer_snapshot()
+    before["parts"] = {
+        **before["parts"],
+        "frames": (("F1", {}, ({"text": "Frame text"},)),),
+        "shapes": ({"text": "Shape text"},),
+    }
+    after = copy.deepcopy(before)
+    saved_ok = copy.deepcopy(before)
+    saved_ok["parts"] = {
+        **saved_ok["parts"],
+        "frames": (),
+        "shapes": ({"text": "Shape text"}, {"text": "Frame text"}),
+    }
+    assert writer_save_differences([before, after], saved_ok, saved_ok, ".docx") == []
+
+    saved_lost = copy.deepcopy(saved_ok)
+    saved_lost["parts"] = {**saved_lost["parts"], "shapes": ({"text": "Frame text"},)}
+    assert writer_save_differences([before, after], saved_ok, saved_lost, ".docx") != []

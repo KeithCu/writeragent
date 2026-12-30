@@ -2319,11 +2319,12 @@ def writer_save_differences(
             s_init = _save_notes(s_init)
             s_final = _save_notes(s_final)
         elif part_name == "frames" and frames_as_shapes:
-            # .docx reload turns a text frame into a CustomShape, so the frame text lives in shapes.
-            open_init_part = _frame_texts(open_0)
-            open_part = _frame_texts(open_final)
-            s_init = _shape_texts(initial_saved)
-            s_final = _shape_texts(final_saved)
+            # .docx reload turns a text frame into a CustomShape, so the frame text lives in shapes,
+            # beside the texts of the drawing shapes.
+            open_init_part = tuple(sorted((*_frame_texts(open_0), *_shape_texts(open_0))))
+            open_part = tuple(sorted((*_frame_texts(open_final), *_shape_texts(open_final))))
+            s_init = tuple(sorted(_shape_texts(initial_saved)))
+            s_final = tuple(sorted(_shape_texts(final_saved)))
         elif part_name == "shapes" and frames_as_shapes:
             # Take out the frame's converted shape and compare every remaining shape.
             open_init_part = open_0["parts"]["shapes"]
@@ -2464,11 +2465,11 @@ def _add_document_parts(doc: Any) -> None:
     _append_paragraph(text, "Reviewer thread sits on this sentence.")
     add_comment(doc, _find_phrase(doc, "thread sits"), "Bob", "Please confirm wording")
     parent = next(field for field in iter_annotations(doc) if field.getPropertyValue("Author") == "Bob")
-    # A range comment gets no Name of its own here, and the reply links to its parent by Name.
-    parent.setPropertyValue("Name", "BobNote")
+    # The reply links to its parent by Name. Keep the Name the comment has: its mark in the text
+    # is a bookmark of that name, and a renamed comment loses the mark in .docx.
     reply = doc.createInstance("com.sun.star.text.textfield.Annotation")
     reply.setPropertyValue("Name", "CarolReply")
-    reply.setPropertyValue("ParentName", "BobNote")
+    reply.setPropertyValue("ParentName", parent.getPropertyValue("Name"))
     reply.setPropertyValue("Author", "Carol")
     reply.setPropertyValue("Content", "Wording confirmed")
     anchor = parent.getAnchor()
