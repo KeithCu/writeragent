@@ -51,6 +51,7 @@ from plugin.framework.uno_context import (
     uno_index_of,
     uno_same,
 )
+from plugin.framework.uno_listeners import query_dispatch_state
 from plugin.framework.vcl_pumping import process_events_to_idle, vcl_pump_active
 
 if TYPE_CHECKING:
@@ -689,6 +690,7 @@ class DrawBridge:
             # insertNewByIndex(count) lands at the end (or the only slot).
             return pages.insertNewByIndex(count), count, False
         if index == 0:
+            self._refuse_while_user_edits_text()
             # InsertSdPage inserts after index 0 (lands at 1). Move it to index 0
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
@@ -784,6 +786,7 @@ class DrawBridge:
             return False
         if from_index == to_index:
             return True
+        self._refuse_while_user_edits_text()
         if self._try_native_move(from_index, to_index):
             return True
         self._check_fallback_movable(pages, from_index, to_index)
@@ -847,7 +850,7 @@ class DrawBridge:
             log.debug("move_slide undo action registration failed: %s", exc)
             return False
 
-    def _dispatch_target(self) -> tuple[Any, Any] | None:
+    def _dispatch_target(self, *, allow_during_text_edit: bool = False) -> tuple[Any, Any] | None:
         uno_ctx = self._uno_ctx()
         if uno_ctx is None:
             return None
@@ -856,7 +859,43 @@ class DrawBridge:
             return None
         if uno_read(lambda: controller.getFrame(), None) is None:
             return None
+        # Page commands close an open text edit; callers may opt in when the API fallback is unsafe.
+        if not allow_during_text_edit and self.user_edits_text():
+            return None
         return uno_ctx, controller
+
+    def user_edits_text(self) -> bool:
+        """True while a text box on the slide is open for typing.
+
+        The page commands (``.uno:InsertPage`` and its siblings) and switching slides close it, and
+        what the user types next is lost or lands in another shape. ``.uno:ChangeCaseToUpper``
+        (``SID_TRANSLITERATE_UPPER``) is disabled in ``DrawViewShell::GetCtrlState``
+        (``sd/source/ui/view/drviewsf.cxx``) whenever ``GetView()->GetTextEditOutliner()`` is null.
+        ``OutlineViewShell::GetCtrlState`` (``sd/source/ui/view/outlnvsh.cxx``) and
+        ``NotesPanelViewShell::GetCtrlState`` (``sd/source/ui/view/NotesPanelViewShell.cxx``)
+        never disable it, so also require a non-empty ``getSelection()`` (the edited shape is
+        selected, while Outline view and an unselected notes panel return ``None``).
+        """
+        uno_ctx = self._uno_ctx()
+        controller = uno_read(lambda: self.doc.getCurrentController(), None)
+        frame = uno_read(lambda: controller.getFrame(), None) if controller is not None else None
+        if uno_ctx is None or controller is None or frame is None:
+            return False
+        event = query_dispatch_state(uno_ctx, frame, ".uno:ChangeCaseToUpper")
+        if event is None or not event.IsEnabled:
+            return False
+        return uno_read(lambda: controller.getSelection(), None) is not None
+
+    def _refuse_while_user_edits_text(self) -> None:
+        """Raise for a slide move, which has no way that leaves the text box open."""
+        if self.user_edits_text():
+            raise ToolExecutionError(
+                _(
+                    "The user is typing in a text box. Nothing was changed; try again in a moment, "
+                    "or ask the user to click an empty part of the slide."
+                ),
+                code="USER_IS_TYPING",
+            )
 
     def _dispatch_new_page(self, anchor_index: int, command: str, args: tuple[Any, ...] = ()) -> Any | None:
         """Dispatch a slide-creating command after *anchor_index* and verify where the new page landed."""
@@ -973,7 +1012,10 @@ class DrawBridge:
         ``WhatLayout`` to ``ProcessModifyPageSlot``. Returns False when the dispatch is
         unavailable, the view does not show slides, or *page* did not take *layout*.
         """
-        target = self._dispatch_target()
+        # On the shown slide, page.Layout removes an empty placeholder even while open for typing;
+        # .uno:AssignLayout unmarks it first (sd/source/ui/view/ViewShellImplementation.cxx).
+        is_shown = uno_same(self._controller_page(), page)
+        target = self._dispatch_target(allow_during_text_edit=is_shown)
         if target is None:
             return False
         uno_ctx, controller = target

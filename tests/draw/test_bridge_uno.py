@@ -1104,3 +1104,24 @@ def test_impress_fallback_move_keeps_picture_hand_moved_title_and_auto_placehold
         assert _box(undone_pic_slide.getByIndex(1)) == ((3000, 7000), (4000, 3000))
         assert undone_pic_slide.getByIndex(1).getPropertyValue("IsPlaceholderDependent") is False
         assert pages.getByIndex(2).getByIndex(1).getPropertyValue("IsPlaceholderDependent") is True
+
+
+@native_test
+def test_user_edits_text_false_in_normal_and_outline_views(ctx):
+    """user_edits_text is False when nothing is open for typing in Normal or Outline view."""
+    from plugin.draw.bridge import _OUTLINE_VIEW_IMPL
+
+    with open_draw_doc(ctx, "impress") as doc:
+        ctrl = doc.getCurrentController()
+        bridge = DrawBridge(doc, ctx=ctx)
+        assert bridge.user_edits_text() is False
+
+        execute_dispatch(ctx, ctrl, ".uno:OutlineMode")
+        for _idx in range(5):
+            process_events_to_idle(ctx, rounds=1, force=True)
+            sub = ctrl.getPropertyValue("SubController")
+            if sub is not None and sub.getImplementationName() == _OUTLINE_VIEW_IMPL:
+                break
+        sub = ctrl.getPropertyValue("SubController")
+        assert sub is not None and sub.getImplementationName() == _OUTLINE_VIEW_IMPL
+        assert bridge.user_edits_text() is False

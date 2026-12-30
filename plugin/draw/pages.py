@@ -98,6 +98,14 @@ def inherit_master_from_neighbor(pages: Any, new_page: Any, insert_at: int) -> s
     return ""
 
 
+_SLIDE_TYPING_WARNING = N_(
+    "The user is typing in a text box, so the view was not switched and Ctrl+Z cannot take this back. Tell the user."
+)
+_SLIDE_DUPLICATE_TYPING_WARNING = N_(
+    "The copy may lack text still being typed in the text box."
+)
+
+
 class AddSlide(ToolBase):
     name: str | None = "slide_add"
     description: str = "Inserts a new slide (page) at the specified index. Impress defaults to the Title + Content ('text') layout. New slides inherit the deck's assigned master."
@@ -116,7 +124,8 @@ class AddSlide(ToolBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         page_idx = kwargs.get("page")
-        switch_view = kwargs["activate"]
+        editing = bridge.user_edits_text()
+        switch_view = kwargs["activate"] and not editing
 
         lid: int | None = None
         if is_impress(ctx.doc):
@@ -185,6 +194,8 @@ class AddSlide(ToolBase):
         if switch_view and not switched:
             result["view_switch_failed"] = True
         result["active_page_index"] = landed if switched else bridge.get_active_page_index()
+        if editing:
+            append_warnings(result, [str(_(_SLIDE_TYPING_WARNING))])
         return result
 
 
@@ -471,7 +482,8 @@ class DuplicateSlide(_SlideMutationTool):
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         source, _idx = bridge.resolve_page(page_idx)
         names = shape_names(source)
-        switch_view = kwargs["activate"]
+        editing = bridge.user_edits_text()
+        switch_view = kwargs["activate"] and not editing
         # One group, so the shape renames below undo together with the new slide.
         with UndoStepOrRollback(ctx.doc, _("WriterAgent: Duplicate slide")):
             new_page = bridge.duplicate_slide_with_undo(page_idx)
@@ -486,7 +498,13 @@ class DuplicateSlide(_SlideMutationTool):
                     _name_copied_shapes(ctx.doc, bridge.duplicate_slide(page_idx, switch=switch_view), names)
         # The copy sits right after the source, so with switch the active index is page_idx + 1; without it, read the controller.
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
-        return {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
+        result: dict[str, Any] = {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
+        if editing:
+            warnings = [str(_(_SLIDE_TYPING_WARNING))]
+            if active_idx == page_idx:
+                warnings.append(str(_(_SLIDE_DUPLICATE_TYPING_WARNING)))
+            append_warnings(result, warnings)
+        return result
 
 
 _SLIDE_MOVE_NO_UNDO_WARNING = N_(
