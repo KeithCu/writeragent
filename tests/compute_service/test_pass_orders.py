@@ -21,6 +21,10 @@ Checks:
   recycling marks, sessions, or live workers remain, and all threads have ended.
 - Check 4: Without faults, the sheet becomes quiet within 4 virtual seconds after
   the last edit (catching missing wake-ups hidden behind the 5 s cell wait).
+- ``small_buffer``: the result buffer holds 1 to 4 results, so the client misses
+  some, gets ``out_of_order`` and recovers by sending the whole sheet again.
+- ``refused``: one step in three is a sync the service must refuse. The client
+  ignores it, so anything it leaves behind fails the checks above.
 
 Deliberate scenario limits (valid service behaviour left out on purpose):
 - ``waits_on`` only names cells above (``dep < pos``): when a later cell changes,
@@ -43,14 +47,16 @@ import pytest
 
 from compute_service import error_codes as ec
 from compute_service.config import ComputeSettings
-from compute_service.formula_mirror import GeometricSessionManager
+from compute_service.formula_mirror import GeometricSessionManager, MirrorTooLargeError
 from compute_service.formula_pool import FormulaProcessPool
+from compute_service.json_forward import CellOp, CellPos, CellsSyncRequest, DeleteCell, MoveCell, SetCell
 from plugin.framework.child_runtime import Deadline
 from tests.harness.compute_sim import (
     DirectSheetTransport,
     FakeWorker,
     SheetClient,
     assert_clean_shutdown,
+    cell_var_name,
     simulated_service,
 )
 from tests.harness.order_runs import (
@@ -62,12 +68,18 @@ from tests.harness.order_runs import (
 from tests.harness.thread_scheduler import Scheduler, random_chooser
 from tests.harness.vhs_budget import vhs_max_examples
 
-RunMode = Literal["healthy", "other_wb", "other_crash", "external_reset", "own_faults"]
+RunMode = Literal["healthy", "other_wb", "other_crash", "external_reset", "own_faults", "small_buffer", "refused"]
 
 _MAIN_SESSION = "wb-main"
 _OTHER_SESSION = "wb-other"
 _STEP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.200)
 _DEFAULT_ORDERS = 130
+_LIMIT_ORDERS = 100
+_REFUSED_MAX_CELLS = 12
+_REFUSED_MAX_BYTES = 2000
+# SheetClient only uses sheets 0 and 1, so no cell of its own ever sits here.
+_SPARE_PLACES: tuple[CellPos, ...] = tuple((2, row, 0) for row in range(_REFUSED_MAX_CELLS + 1))
+_REFUSED_KINDS = ("delete_missing", "move_missing", "too_many_bytes", "too_many_cells", "too_many_places", "move_onto_taken")
 
 PASS_MODE_CONFIGS: dict[str, dict[str, Any]] = {
     "healthy": {"mode": "healthy"},
@@ -78,6 +90,9 @@ PASS_MODE_CONFIGS: dict[str, dict[str, Any]] = {
     "external_reset": {"mode": "external_reset"},
     "own_faults": {"mode": "own_faults"},
     "idle_eviction": {"mode": "healthy", "separate_poller": False, "mirror_idle_sec": 0.15},
+    # scripts/fuzz_orders.py forwards only a fixed set of keys, so these limits follow from "mode".
+    "small_buffer": {"mode": "small_buffer"},
+    "refused": {"mode": "refused"},
 }
 PASS_MODES: tuple[dict[str, Any], ...] = tuple(PASS_MODE_CONFIGS.values())
 
@@ -104,6 +119,59 @@ class _FaultSwitch:
             if self.scheduler.choose(4, "own_fault_now") == 0:
                 return ec.WORKER_CRASHED if self.scheduler.choose(2, "fault_kind") == 0 else ec.EXECUTION_TIMEOUT
         return None
+
+
+def _send_refused(sched: Scheduler, run: OrderRun, manager: GeometricSessionManager, client: SheetClient, step: int) -> None:
+    """Send one sync that must be refused, past the client so its own picture of the sheet stays as it is."""
+    with client.lock:
+        positions = sorted(client.cells)
+        # "move_onto_taken" comes last because it needs three different cells.
+        n_kinds = len(_REFUSED_KINDS) if len(positions) >= 3 else len(_REFUSED_KINDS) - 1
+        kind = _REFUSED_KINDS[sched.choose(n_kinds, "refused_kind")]
+        missing = _SPARE_PLACES[0]
+        target = positions[sched.choose(len(positions), "refused_pos")]
+        cell = client.cells[target]
+
+        def change(data: bytes | None = b'["refused"]') -> SetCell:
+            return SetCell(cell=target, code=f"{cell_var_name(cell.code)} = 'refused'", data_json=data, timeout_ms=None, waits_on=cell.deps, seen=client.after)
+
+        partial = True
+        cells: tuple[CellPos, ...] | None = None
+        ops: tuple[CellOp, ...]
+        if kind == "delete_missing":
+            ops = (change(), DeleteCell(cell=missing))
+        elif kind == "move_missing":
+            ops = (change(), MoveCell(src=missing, dst=_SPARE_PLACES[1]))
+        elif kind == "move_onto_taken":
+            # The move onto an occupied cell is refused by itself (formula_mirror._stage_mirror),
+            # after the first delete has already been applied to the staged copy.
+            ops = (DeleteCell(cell=positions[0]), MoveCell(src=positions[-1], dst=positions[1]), DeleteCell(cell=missing))
+        elif kind == "too_many_bytes":
+            ops = (change(b'"' + b"x" * 2998 + b'"'),)
+        elif kind == "too_many_cells":
+            partial = False
+            cells = (*positions, *_SPARE_PLACES)[: _REFUSED_MAX_CELLS + 1]
+            ops = tuple(SetCell(cell=pos, code=f"v_refused{idx} = 1", data_json=None, timeout_ms=None, waits_on=(), seen=0) for idx, pos in enumerate(cells))
+        else:
+            cells = (*positions, *_SPARE_PLACES)
+            ops = (change(),)
+
+        req = CellsSyncRequest(
+            req_id=f"refused-{step}",
+            partial=partial,
+            cells=cells,
+            ops=ops,
+            init_script=f"REFUSED = {step}",
+            run=True,
+            reset=sched.choose(2, "refused_reset") == 0,
+        )
+        try:
+            answer = manager.sync(_MAIN_SESSION, req, deadline=Deadline(5.0))["status"]
+        except MirrorTooLargeError:
+            answer = "MirrorTooLargeError"
+        run.record(f"t={sched.now:.3f} refused({kind}, reset={req.reset}) -> {answer}")
+        expected = "MirrorTooLargeError" if kind.startswith("too_many") else "out_of_order"
+        assert answer == expected, f"Sync {kind} should be refused with {expected}, got {answer}"
 
 
 def run_pass_order(
@@ -140,14 +208,20 @@ def run_pass_order(
             other_crashes_left=(1 if picked_mode == "other_crash" else 0),
         )
         run.record(f"config: mode={picked_mode} workers={picked_workers} separate_poller={use_poller}")
+        max_results = None
+        if picked_mode == "small_buffer":
+            max_results = 1 + sched.choose(4, "max_results")
+            run.record(f"config: max_results={max_results}")
 
         with simulated_service(sched, lambda wid: FakeWorker(sched, wid, fault_picker=fault_switch.pick)) as created_workers:
             settings_kwargs: dict[str, Any] = {"workers": picked_workers, "results_poll_sec": 0.05, "idle_worker_ttl_sec": 0}
             if mirror_idle_sec is not None:
                 settings_kwargs["mirror_idle_sec"] = mirror_idle_sec
+            if picked_mode == "refused":
+                settings_kwargs.update(max_mirror_cells=_REFUSED_MAX_CELLS, max_mirror_bytes=_REFUSED_MAX_BYTES)
             settings_obj = ComputeSettings(**settings_kwargs)
             pool = FormulaProcessPool(settings=settings_obj)
-            manager = GeometricSessionManager(lambda: pool, settings_obj)
+            manager = GeometricSessionManager(lambda: pool, settings_obj, max_results=max_results)
             client_lock = sched.threading_facade().Lock()
             transport = DirectSheetTransport(manager, _MAIN_SESSION)
             client = SheetClient(
@@ -157,6 +231,8 @@ def run_pass_order(
                 client_lock,
                 record=run.record,
                 faults_active=(picked_mode == "own_faults"),
+                # Only the refused syncs may go over the mirror's cell limit.
+                max_cells=_REFUSED_MAX_CELLS if picked_mode == "refused" else None,
             )
             fault_switch.editor_done = lambda: client.editor_done
 
@@ -196,11 +272,14 @@ def run_pass_order(
 
                 drawn_steps = 6 + sched.choose(7, "n_steps")
                 n_steps = drawn_steps if steps_override is None else steps_override
-                for _idx in range(n_steps):
+                for idx in range(n_steps):
                     delay = _STEP_DELAYS_SEC[sched.choose(len(_STEP_DELAYS_SEC), "step_delay")]
                     if delay > 0.0:
                         sched.sleep(delay)
-                    client.do_edit_step(allow_poll=not use_poller)
+                    if picked_mode == "refused" and sched.choose(3, "refuse_now") == 0:
+                        _send_refused(sched, run, manager, client, idx)
+                    else:
+                        client.do_edit_step(allow_poll=not use_poller)
 
                 client.send_late()
                 with client.lock:
@@ -267,6 +346,14 @@ def test_pass_orders_idle_eviction() -> None:
         lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["idle_eviction"]),
         30,
     )
+
+
+def test_pass_orders_small_buffer() -> None:
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["small_buffer"]), _LIMIT_ORDERS)
+
+
+def test_pass_orders_refused() -> None:
+    run_orders(lambda run: run_pass_order(random_chooser(run.seed), run, **PASS_MODE_CONFIGS["refused"]), _LIMIT_ORDERS)
 
 
 def test_same_seed_gives_identical_trace() -> None:
@@ -352,6 +439,22 @@ def test_planted_no_restart_on_lost_namespace() -> None:
         with pytest.raises(OrderFailure, match="value mismatch"):
             run_orders(
                 lambda run: run_pass_order(random_chooser(run.seed), run, mode="other_crash", workers=1),
+                50,
+                respect_env=False,
+            )
+
+
+def test_planted_refused_sync_keeps_staged_cells() -> None:
+    with planted(
+        GeometricSessionManager,
+        "sync",
+        'if not ok:\n                return _sync_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session)',
+        'if not ok:\n                session.cells = staged\n                return _sync_reply(req.req_id, "out_of_order", pass_id=_session_pass_id(session)',
+    ):
+        # A leaked edit usually shows as a wrong value; a leaked delete can also leave a cell unanswered.
+        with pytest.raises(OrderFailure, match="value mismatch|not quiet within|missing an answer|ended with status"):
+            run_orders(
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="refused"),
                 50,
                 respect_env=False,
             )
