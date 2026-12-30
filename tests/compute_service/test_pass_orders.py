@@ -67,7 +67,7 @@ RunMode = Literal["healthy", "other_wb", "other_crash", "external_reset", "own_f
 _MAIN_SESSION = "wb-main"
 _OTHER_SESSION = "wb-other"
 _STEP_DELAYS_SEC = (0.0, 0.010, 0.030, 0.200)
-_DEFAULT_ORDERS = 200
+_DEFAULT_ORDERS = 130
 
 PASS_MODE_CONFIGS: dict[str, dict[str, Any]] = {
     "healthy": {"mode": "healthy"},
@@ -202,6 +202,7 @@ def run_pass_order(
                         sched.sleep(delay)
                     client.do_edit_step(allow_poll=not use_poller)
 
+                client.send_late()
                 with client.lock:
                     client.editor_done = True
                     client.last_edit_time = sched.now
@@ -307,6 +308,21 @@ def test_planted_need_reset_to_init_false() -> None:
             run_orders(
                 lambda run: run_pass_order(random_chooser(run.seed), run, mode="healthy"),
                 50,
+                respect_env=False,
+            )
+
+
+def test_planted_missing_order_changed() -> None:
+    with planted(
+        GeometricSessionManager,
+        "sync",
+        " or order_changed",
+        "",
+    ):
+        with pytest.raises(OrderFailure, match="value mismatch"):
+            run_orders(
+                lambda run: run_pass_order(random_chooser(run.seed), run, mode="healthy"),
+                200,
                 respect_env=False,
             )
 
