@@ -15,7 +15,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
-from plugin.framework.constants import WORKER_POOL_DEFAULT, WORKER_POOL_EMBEDDINGS
+from plugin.framework.constants import WORKER_POOL_DEFAULT, WORKER_POOL_EMBEDDINGS, WORKER_POOL_VISION
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.scripting import host_tool_call
 from plugin.scripting.config_limits import WARM_WORKER_TIMEOUT_SEC
@@ -55,9 +55,9 @@ def _mgr_proc(mgr: PythonWorkerManager) -> Any:
         return None
     return child.managed.popen
 
-def _mock_mgr(*, stdout_bytes: bytes = b"") -> tuple[PythonWorkerManager, MagicMock]:
+def _mock_mgr(*, stdout_bytes: bytes = b"", pool: str = WORKER_POOL_DEFAULT) -> tuple[PythonWorkerManager, MagicMock]:
     """Create a PythonWorkerManager wired to a live mock Popen with BytesIO streams."""
-    mgr = PythonWorkerManager(sys.executable, {})
+    mgr = PythonWorkerManager(sys.executable, {}, pool=pool)
     proc = MagicMock()
     proc.poll.return_value = None
     proc.stdin = io.BytesIO()
@@ -688,6 +688,37 @@ def test_host_read_timeout_does_not_retry():
     assert mgr._write_frame_with_timeout.call_count == 1
     assert mgr._read_frame_bytes.call_count == 1
     assert mgr._terminate_worker.call_count == 1
+
+@pytest.mark.parametrize(
+    ('pool', 'expect_hint'),
+    [(WORKER_POOL_DEFAULT, True), (WORKER_POOL_VISION, False)],
+)
+def test_host_read_timeout_restart_hint_only_for_default_pool(pool: str, expect_hint: bool):
+    mgr, proc = _mock_mgr(pool=pool)
+    mgr._write_frame_with_timeout = MagicMock()
+    mgr._read_frame_bytes = MagicMock(side_effect=subprocess.TimeoutExpired(cmd=sys.executable, timeout=1))
+    mgr._terminate_worker = MagicMock()
+    result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
+    assert result['status'] == 'error'
+    assert ('all workbooks' in result['message']) is expect_hint
+
+
+@pytest.mark.parametrize(
+    ('pool', 'expect_hint'),
+    [(WORKER_POOL_DEFAULT, True), (WORKER_POOL_VISION, False)],
+)
+def test_ipc_and_id_mismatch_restart_hint_only_for_default_pool(pool: str, expect_hint: bool):
+    mgr, proc = _mock_mgr(pool=pool)
+    mgr._terminate_worker = MagicMock()
+    ipc_result = mgr._fail_ipc_no_replay(RuntimeError('broken pipe'))
+    assert ('all workbooks' in ipc_result['message']) is expect_hint
+
+    mgr._write_frame_with_timeout = MagicMock()
+    mgr._read_frame_bytes = MagicMock(return_value=pickle.dumps({'id': 'other', 'status': 'ok'}, protocol=5))
+    mismatch_result = _run_ipc_with_mock(mgr, ExecRequest(code='result = 1', timeout_sec=1), proc)
+    assert 'id mismatch' in mismatch_result['message']
+    assert ('all workbooks' in mismatch_result['message']) is expect_hint
+
 
 def test_partial_frame_timeout_does_not_replay():
     """Windows mid-frame stall must not resend the script.

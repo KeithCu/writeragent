@@ -143,7 +143,7 @@ For the Python editor UI (CodeMirror by default, Monaco optional), also install 
 | **Run Python Script…**                        | Writer / Calc / Draw menu | Python editor (CodeMirror by default, Monaco optional; **Run** / **Save** / script picker), or a plain multiline dialog if pywebview is missing |
 | **Edit Python in Cell…** / `=PY(code, data?)` | Calc                      | Python editor (CodeMirror by default, Monaco optional) when pywebview is available; otherwise a native dialog with the same Save / Data / **Save without =PY()** chrome. Dual save as `=PY("…")` or plain text for `=PY($A$1; …)` |
 | **Edit Initialization Script…**               | Calc (sidebar or editor)  | Workbook startup script; seeds helpers for every `=PY()` cell                                           |
-| Shared warm worker                            | All of the above          | One subprocess per venv path (`[venv_worker.py](plugin/scripting/venv_worker.py)`)                      |
+| Shared warm worker                            | All of the above          | One subprocess per pool and venv path (`[venv_worker.py](plugin/scripting/venv_worker.py)`)             |
 
 
 Scripts compute and return values. **Run Python Script…** (and chat `python_run_script`) can also call WriterAgent tools from the venv via `import writeragent as wa` (same Pickle5 pipe; host runs UNO). `=PY()` recalc does **not** — formula evaluation stays side-effect free.
@@ -324,7 +324,7 @@ The **AST sandbox** (`SandboxExecutor` + default-allow blocklist and `PUBLIC_PLU
 4. **Run Python Script templates** execute visible helper calls (e.g. `convert_quantity(data, "m/s", "km/h")`). The host injects `data` / `text` / `image` before execution; results use insert handlers in `[domain_registry.py](../plugin/scripting/domain_registry.py)`.
 5. **Bulk data** travels in the action `data` dict (Pickle5). Trusted code opens host-supplied paths (for example the per-folder `corpus.db`).
 
-**Embeddings worker pool:** Folder maintain, hybrid search, and grammar **Local (langdetect)** use `WORKER_POOL_EMBEDDINGS` — a second warm venv child isolated from Calc `=PY()` ([embeddings.md](embeddings.md#dedicated-embeddings-subprocess)). Registry / dispatch detail: [scripting-domain-debt-dev-plan.md](scripting-domain-debt-dev-plan.md).
+**Embeddings worker pool:** Folder maintain, hybrid search, and grammar **Local (langdetect)** use `WORKER_POOL_EMBEDDINGS` — a second warm venv child isolated from Calc `=PY()` ([embeddings.md](embeddings.md#dedicated-embeddings-subprocess)). OCR uses `WORKER_POOL_VISION` ([images/recognition.md](images/recognition.md#dedicated-vision-subprocess)). Registry / dispatch detail: [scripting-domain-debt-dev-plan.md](scripting-domain-debt-dev-plan.md).
 
 #### What not to do
 

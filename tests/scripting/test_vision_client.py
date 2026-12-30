@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.constants import WORKER_POOL_VISION
 from plugin.scripting.client import run_vision
 from plugin.scripting.config_limits import DOCLING_WORKER_TIMEOUT_SEC, VISION_WORKER_TIMEOUT_SEC
 
@@ -35,6 +36,7 @@ def test_run_vision_uses_docling_timeout_by_default(ctx):
 
     assert result["full_text"] == "hi"
     mock_run.assert_called_once()
+    assert mock_run.call_args.kwargs["worker_pool"] == WORKER_POOL_VISION
     assert mock_run.call_args.kwargs["timeout_sec"] == DOCLING_WORKER_TIMEOUT_SEC
     assert mock_run.call_args.kwargs["timeout_sec"] != VISION_WORKER_TIMEOUT_SEC
 

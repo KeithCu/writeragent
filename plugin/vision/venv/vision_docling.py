@@ -16,6 +16,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from plugin.scripting.venv.results import exc_message
 from plugin.vision.venv.vision_html_export import prepare_html_for_lo_import
 from plugin.vision.vision_common import (
     DOCLING_MIN_VERSION,
@@ -587,7 +588,7 @@ def _docling_error(exc: Exception, helper: str) -> dict[str, Any]:
     if isinstance(exc, ValueError):
         return error_result("INVALID_PARAM", str(exc), helper=helper)
     log.exception("Docling %s failed", helper)
-    return error_result("VISION_ERROR", str(exc), helper=helper)
+    return error_result("VISION_ERROR", exc_message(exc), helper=helper)
 
 
 def _run_docling_conversion(
