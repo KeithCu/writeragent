@@ -301,6 +301,17 @@ def test_resolve_vision_image_jpeg_passthrough_and_quality_85_uno(ctx: Any, doc:
         # First 4 zigzag luminance quantization values (IJG Annex K): quality 85 gives (5, 3, 4, 4); default 75 gives (8, 6, 6, 7).
         assert tuple(dqt_payload[1:5]) == (5, 3, 4, 4)
         assert tuple(dqt_payload[1:5]) != tuple(default_dqt[1:5])
+
+        crop = GraphicCrop()
+        crop.Right = obj.ActualSize.Width // 2
+        obj.setPropertyValue("GraphicCrop", crop)
+        doc.getCurrentController().select(obj)
+        _cropped_obj, cropped = resolve_vision_image(ctx, doc, "")
+        assert cropped[:2] == b"\xff\xd8"
+        cropped_dqt = next(payload for marker, payload in _jpeg_segments(cropped) if marker == 0xDB)
+        assert tuple(cropped_dqt[1:5]) == (5, 3, 4, 4)
+        cropped_size = graphic_from_bytes(ctx, cropped).SizePixel
+        assert (cropped_size.Width, cropped_size.Height) == (16, 35)
     finally:
         try:
             os.unlink(tmp_jpg)

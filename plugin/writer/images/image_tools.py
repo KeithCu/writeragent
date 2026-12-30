@@ -986,11 +986,13 @@ def export_graphic_object_to_bytes(
 
     With *visible_only*, a cropped picture is cut to its visible pixels first. An uncropped,
     unflipped native JPEG returns its encoded bytes with APP1/APP2 metadata stripped when
-    within *jpeg_fallback_max_bytes*. Otherwise the graphic is stored as PNG (including when
-    the crop cannot be measured, the visible region is too large to bake, a Writer picture is
-    flipped via ``HoriMirroredOnEvenPages`` / ``HoriMirroredOnOddPages`` / ``VertMirrored``,
-    the original bytes exceed the limit, or the JPEG marker walk fails). When
-    *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
+    within *jpeg_fallback_max_bytes*. When *jpeg_fallback_max_bytes* is set and a cropped,
+    unflipped native JPEG is baked, the baked graphic is stored as JPEG at
+    ``JPEG_EXPORT_QUALITY`` instead of PNG. Otherwise the graphic is stored as PNG
+    (including when the crop cannot be measured, the visible region is too large to bake, a
+    Writer picture is flipped via ``HoriMirroredOnEvenPages`` / ``HoriMirroredOnOddPages`` /
+    ``VertMirrored``, the original bytes exceed the limit, or the JPEG marker walk fails).
+    When *jpeg_fallback_max_bytes* is set and the PNG exceeds that size, the same graphic is
     stored again as JPEG at ``JPEG_EXPORT_QUALITY`` without re-cropping.
     """
     graphic = visual_helpers.graphic_from_object(obj)
@@ -1019,7 +1021,16 @@ def export_graphic_object_to_bytes(
             region = image_mark.visible_region(crop, actual_size, graphic)
             width_px, height_px = visual_helpers.pixel_size(graphic)
             if region != (0, 0, width_px, height_px):
+                # A JPEG source is already lossy, so a PNG of its decoded pixels is about
+                # three times larger and slower to write for little OCR benefit. Other
+                # sources stay PNG because JPEG would be their first lossy pass.
+                source_is_jpeg = (
+                    jpeg_fallback_max_bytes is not None
+                    and visual_helpers.safe_get_property(graphic, "MimeType", "") == "image/jpeg"
+                )
                 graphic = image_mark.bake(ctx, graphic, region, [], 0)
+                if source_is_jpeg:
+                    return _store_graphic_to_bytes(gp, graphic, "image/jpeg")
             else:
                 original = _read_original_graphic_bytes(ctx, sm, graphic, jpeg_fallback_max_bytes)
                 if original is not None:
