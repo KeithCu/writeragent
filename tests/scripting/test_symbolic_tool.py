@@ -341,6 +341,7 @@ def test_symbolic_math_calc_refuses_while_user_types(mock_run, mock_main_thread,
     result = _tool().execute_safe(writer_ctx, helper="latex_to_math_object", params={"latex": "x^2"})
     assert result["status"] == "error"
     assert result["code"] == "USER_IS_TYPING"
+    mock_run.assert_called_once()
     mock_refuse.assert_called_once_with(writer_ctx.ctx, writer_ctx.doc)
     mock_insert.assert_not_called()
 
