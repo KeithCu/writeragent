@@ -63,7 +63,7 @@ Markers:
 
 ### `.docx`-only entries (40, set aside — `.odt` is native)
 
-All 40 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only save/reload differences (none cite `.odt`):
+All 40 `save.docx` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only save/reload differences (none cite `.odt`):
 - **Page / watermark / style (10):** `apply Text body to the whole document`, `remove the watermark`, `set the page size`, `set the page margins`, `set the page columns`, `add a watermark`, `change the watermark`, `insert a page break with a page style`, `stop sharing a header or footer`, `apply a character style`.
 - **Footnotes / endnotes (4):** `add a footnote with its own label`, `add an endnote with its own label`, `give a footnote a label`, `give an endnote a label`.
 - **Indexes / TOC / bookmarks (15):** `create a toc index`, `create an alphabetical index`, `create an illustration index`, `create a table index`, `create an object index`, `create a user index`, `create a bibliography index`, `create an index in place of text`, `add a bibliography index mark`, `change a contents row's link`, `update the indexes`, `insert a contents row before`, `rename a bookmark`, `bookmark the caret`, `bookmark a selection`.
@@ -121,6 +121,8 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | calc (1) | `chart_delete` | `undo` | LibreOffice / upstream | `ScChartsObj::removeByName` (`sc/source/ui/unoobj/chartuno.cxx:269-285`) drops the chart listener and only records `SdrUndoDelObj`. |
 
 ### `save` entries (23)
+
+The check is the format in the category column, such as `save.docx`; `shape_create_connector` is listed under each app's own format (`save.odt`, `save.ods`, `save.odp`, `save.odg`).
 
 | Apps | Action(s) | Category | One-line reason |
 | --- | --- | --- | --- |
