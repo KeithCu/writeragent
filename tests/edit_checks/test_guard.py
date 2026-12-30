@@ -12,8 +12,11 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from plugin.app import get_tools
+from plugin.framework.doc_type import uno_service_for_distinct_label
 from plugin.framework.tool import ToolBase, ToolRegistry
 from tests.edit_checks.core import Action, Call
+from tests.edit_checks.impress_actions import ALL_DRAW_ACTIONS, ALL_IMPRESS_ACTIONS
+from tests.edit_checks.object_actions import OBJECT_ACTIONS
 from tests.edit_checks.runner import registered_suites
 from tests.edit_checks.writer import REFUSED_CALL, sample_writer_snapshot_for
 
@@ -115,12 +118,11 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("calc", "shape_ungroup"): "covered by object_actions",
     ("calc", "shape_upsert"): "covered by object_actions",
     ("calc", "shape_upsert_many"): "covered by object_actions",
-    # --- Draw tools without actions in the Draw catalog ---------------------
+    # --- Draw tools: registered_suites() has no Draw suite, so covered tools are listed here too ---
     ("draw", "apply_ppt_master_native_enhance"): "to do",
     ("draw", "apply_ppt_master_template_fill"): "to do",
     ("draw", "chart_delete"): "covered by object_actions",
     ("draw", "chart_upsert"): "covered by object_actions",
-    ("draw", "design_apply"): "to do",
     ("draw", "document_set_properties"): "covered by object_actions",
     ("draw", "export_presentation_project"): (
         "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
@@ -136,9 +138,8 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "image_replace"): "covered by object_actions",
     ("draw", "image_set_properties"): "covered by object_actions",
     ("draw", "math_insert"): "covered by object_actions",
-    ("draw", "page_comment_add"): "to do",
-    ("draw", "page_comment_delete"): "to do",
-    ("draw", "placeholder_set_text"): "to do",
+    ("draw", "page_comment_add"): "covered by impress_actions",
+    ("draw", "page_comment_delete"): "covered by impress_actions",
     ("draw", "shape_align"): "covered by object_actions",
     ("draw", "shape_connect"): "covered by object_actions",
     ("draw", "shape_create_diagram"): "covered by object_actions",
@@ -150,26 +151,22 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("draw", "shape_ungroup"): "covered by object_actions",
     ("draw", "shape_upsert"): "covered by object_actions",
     ("draw", "shape_upsert_many"): "covered by object_actions",
-    ("draw", "slide_add"): "to do",
-    ("draw", "slide_delete"): "to do",
-    ("draw", "slide_duplicate"): "to do",
-    ("draw", "slide_move"): "to do",
-    ("draw", "slide_rename"): "to do",
-    ("draw", "slide_set_header_footer"): "to do",
-    ("draw", "slide_set_layout"): "to do",
+    ("draw", "slide_add"): "covered by impress_actions",
+    ("draw", "slide_delete"): "covered by impress_actions",
+    ("draw", "slide_duplicate"): "covered by impress_actions",
+    ("draw", "slide_move"): "covered by impress_actions",
+    ("draw", "slide_rename"): "covered by impress_actions",
     ("draw", "slide_set_master"): "to do",
-    ("draw", "slide_set_notes"): "to do",
-    ("draw", "slide_set_transition"): "to do",
     ("draw", "table_delete"): "to do",
-    ("draw", "table_insert"): "to do",
-    ("draw", "table_manage_structure"): "to do",
-    ("draw", "table_set_cell"): "to do",
-    # --- Impress tools without actions in the Impress catalog ----------
-    ("impress", "apply_ppt_master_native_enhance"): "to do",
-    ("impress", "apply_ppt_master_template_fill"): "to do",
+    ("draw", "table_insert"): "covered by impress_actions",
+    ("draw", "table_manage_structure"): "covered by impress_actions",
+    ("draw", "table_set_cell"): "covered by impress_actions",
+    # --- Impress tools: registered_suites() has no Impress suite, so covered tools are listed here too ---
+    ("impress", "apply_ppt_master_native_enhance"): "covered by impress_actions",
+    ("impress", "apply_ppt_master_template_fill"): "covered by impress_actions",
     ("impress", "chart_delete"): "covered by object_actions",
     ("impress", "chart_upsert"): "covered by object_actions",
-    ("impress", "design_apply"): "to do",
+    ("impress", "design_apply"): "covered by impress_actions",
     ("impress", "document_set_properties"): "covered by object_actions",
     ("impress", "export_presentation_project"): (
         "requires the external PPT-Master data package (PPT_MASTER_DATA_ROOT), "
@@ -185,9 +182,9 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("impress", "image_replace"): "covered by object_actions",
     ("impress", "image_set_properties"): "covered by object_actions",
     ("impress", "math_insert"): "covered by object_actions",
-    ("impress", "page_comment_add"): "to do",
-    ("impress", "page_comment_delete"): "to do",
-    ("impress", "placeholder_set_text"): "to do",
+    ("impress", "page_comment_add"): "covered by impress_actions",
+    ("impress", "page_comment_delete"): "covered by impress_actions",
+    ("impress", "placeholder_set_text"): "covered by impress_actions",
     ("impress", "shape_align"): "covered by object_actions",
     ("impress", "shape_connect"): "covered by object_actions",
     ("impress", "shape_create_diagram"): "covered by object_actions",
@@ -199,26 +196,35 @@ LEFT_OUT: dict[LeftOutKey, str] = {
     ("impress", "shape_ungroup"): "covered by object_actions",
     ("impress", "shape_upsert"): "covered by object_actions",
     ("impress", "shape_upsert_many"): "covered by object_actions",
-    ("impress", "slide_add"): "to do",
-    ("impress", "slide_delete"): "to do",
-    ("impress", "slide_duplicate"): "to do",
-    ("impress", "slide_move"): "to do",
-    ("impress", "slide_rename"): "to do",
-    ("impress", "slide_set_header_footer"): "to do",
-    ("impress", "slide_set_layout"): "to do",
-    ("impress", "slide_set_master"): "to do",
-    ("impress", "slide_set_notes"): "to do",
-    ("impress", "slide_set_transition"): "to do",
+    ("impress", "slide_add"): "covered by impress_actions",
+    ("impress", "slide_delete"): "covered by impress_actions",
+    ("impress", "slide_duplicate"): "covered by impress_actions",
+    ("impress", "slide_move"): "covered by impress_actions",
+    ("impress", "slide_rename"): "covered by impress_actions",
+    ("impress", "slide_set_header_footer"): "covered by impress_actions",
+    ("impress", "slide_set_layout"): "covered by impress_actions",
+    ("impress", "slide_set_master"): "covered by impress_actions",
+    ("impress", "slide_set_notes"): "covered by impress_actions",
+    ("impress", "slide_set_transition"): "covered by impress_actions",
     ("impress", "table_delete"): "to do",
-    ("impress", "table_insert"): "to do",
-    ("impress", "table_manage_structure"): "to do",
-    ("impress", "table_set_cell"): "to do",
+    ("impress", "table_insert"): "covered by impress_actions",
+    ("impress", "table_manage_structure"): "covered by impress_actions",
+    ("impress", "table_set_cell"): "covered by impress_actions",
 }
 
 
 def _tools_for_doc_type(registry: ToolRegistry, doc_type: str) -> dict[str, ToolBase]:
     """Collect every tool registered for *doc_type* across all tiers."""
-    return {tool.name: tool for tool in registry.get_tools(doc_type=doc_type, exclude_tiers=()) if tool.name}
+    # The plain "draw" doc_type label denotes the Draw/Impress family and includes Impress-only tools.
+    return {
+        tool.name: tool
+        for tool in registry.get_tools(
+            doc_type=doc_type,
+            exclude_tiers=(),
+            uno_services_supported=uno_service_for_distinct_label(doc_type),
+        )
+        if tool.name
+    }
 
 
 def _checked_enums_in_schema(schema: Any, prefix: str = "") -> list[tuple[str, tuple[Any, ...], Any]]:
@@ -488,3 +494,31 @@ def test_edit_checks_guard_fails_for_stale_action_and_left_out_entries() -> None
     findings_left_out = check_guard(registry, actions_by_app, sample_snaps, stale_left_out)
     assert any("deleted_tool_abc" in msg for msg in findings_left_out), findings_left_out
     assert any("'nowhere'" in msg for msg in findings_left_out), findings_left_out
+
+
+def test_edit_checks_guard_left_out_labels_match_unregistered_action_lists() -> None:
+    """LEFT_OUT coverage labels stay consistent with impress_actions and object_actions."""
+    impress_tools = {
+        "draw": {a.tool for a in ALL_DRAW_ACTIONS},
+        "impress": {a.tool for a in ALL_IMPRESS_ACTIONS},
+    }
+    object_tools = {app: {a.tool for a in actions} for app, actions in OBJECT_ACTIONS.items()}
+
+    mismatches: list[str] = []
+    for key, reason in LEFT_OUT.items():
+        if len(key) != 2 or key[0] == "*":
+            continue
+        app, tool = key
+        in_impress = tool in impress_tools.get(app, ())
+        in_object = tool in object_tools.get(app, ())
+        if reason == "covered by impress_actions" and not in_impress:
+            mismatches.append(f"{key!r} says 'covered by impress_actions' but has no action in impress_actions")
+        elif reason == "covered by object_actions" and not in_object:
+            mismatches.append(f"{key!r} says 'covered by object_actions' but has no action in object_actions")
+        elif reason == "to do" and (in_impress or in_object):
+            mismatches.append(
+                f"{key!r} says 'to do' but has an action "
+                f"(impress_actions={in_impress}, object_actions={in_object})"
+            )
+
+    assert not mismatches, "Stale or false LEFT_OUT labels:\n" + "\n".join(sorted(mismatches))
