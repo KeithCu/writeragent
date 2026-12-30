@@ -265,6 +265,42 @@ class RecordedHttpClient:
             self._seq += 1
             return f"{prefix}-{self._seq}"
 
+    def _send_json(
+        self,
+        path: str,
+        payload: bytes,
+        *,
+        timeout_sec: float,
+        req_id: str,
+    ) -> tuple[int, dict[str, Any] | None]:
+        del req_id
+        url = f"{self.base_url}{path}"
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json", "Connection": "close"},
+            method="POST",
+        )
+        # Allow slightly past timeout_sec + _REPLY_SLACK_SEC so a hung server produces a timed-out
+        # reply record that Check 5 reports instead of stalling the client thread forever.
+        socket_timeout = timeout_sec + _REPLY_SLACK_SEC + 2.0
+        try:
+            with urllib.request.urlopen(req, timeout=socket_timeout) as resp:
+                raw = resp.read()
+                status = int(resp.status)
+                parsed = json.loads(raw.decode("utf-8")) if raw else None
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            try:
+                raw = exc.read()
+                parsed = json.loads(raw.decode("utf-8")) if raw else {"error": str(exc)}
+            except Exception:
+                parsed = {"error": str(exc)}
+        except Exception as exc:
+            status = 0
+            parsed = {"error": str(exc)}
+        return status, parsed
+
     def post_json(
         self,
         route: str,
@@ -284,37 +320,12 @@ class RecordedHttpClient:
             body=body,
             timeout_sec=timeout_sec,
         )
-        url = f"{self.base_url}{route}"
+        path = route
         if workbook is not None:
-            url = f"{url}?session_id={urllib.parse.quote(workbook, safe='')}"
+            path = f"{path}?session_id={urllib.parse.quote(workbook, safe='')}"
         payload = json.dumps(body, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={"Content-Type": "application/json", "Connection": "close"},
-            method="POST",
-        )
         t0 = time.monotonic()
-        status = 0
-        parsed: dict[str, Any] | None = None
-        # Allow slightly past timeout_sec + _REPLY_SLACK_SEC so a hung server produces a timed-out
-        # reply record that Check 5 reports instead of stalling the client thread forever.
-        socket_timeout = timeout_sec + _REPLY_SLACK_SEC + 2.0
-        try:
-            with urllib.request.urlopen(req, timeout=socket_timeout) as resp:
-                raw = resp.read()
-                status = int(resp.status)
-                parsed = json.loads(raw.decode("utf-8")) if raw else None
-        except urllib.error.HTTPError as exc:
-            status = int(exc.code)
-            try:
-                raw = exc.read()
-                parsed = json.loads(raw.decode("utf-8")) if raw else {"error": str(exc)}
-            except Exception:
-                parsed = {"error": str(exc)}
-        except Exception as exc:
-            status = 0
-            parsed = {"error": str(exc)}
+        status, parsed = self._send_json(path, payload, timeout_sec=timeout_sec, req_id=rid)
         elapsed = round(time.monotonic() - t0, 6)
         reply_fields: dict[str, Any] = {
             "req_id": rid,
@@ -378,7 +389,7 @@ class HttpSheetTransport:
 # =============================================================================
 
 
-def _formula_worker_pids(server_pid: int) -> list[int]:
+def formula_worker_pids(server_pid: int) -> list[int]:
     """Return PIDs of live ``formula_worker`` children of *server_pid* via Linux ``/proc``."""
     pids: list[int] = []
     proc_root = Path("/proc")
@@ -397,9 +408,9 @@ def _formula_worker_pids(server_pid: int) -> list[int]:
     return pids
 
 
-def _alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
+def alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> list[int]:
     """Return live formula-worker PIDs that are still children of *server_pid* or reparented orphans from *candidate_pids*."""
-    found = set(_formula_worker_pids(server_pid))
+    found = set(formula_worker_pids(server_pid))
     for pid in candidate_pids:
         entry = Path(f"/proc/{pid}")
         if not entry.is_dir():
@@ -415,7 +426,7 @@ def _alive_formula_worker_pids(candidate_pids: set[int], server_pid: int) -> lis
 
 def _proc_snapshot(server_pid: int) -> tuple[dict[str, int], list[int]]:
     """Read worker count, open fd count, and thread count for *server_pid* from ``/proc/<pid>``."""
-    worker_pids = _formula_worker_pids(server_pid)
+    worker_pids = formula_worker_pids(server_pid)
     fds = len(list(Path(f"/proc/{server_pid}/fd").iterdir()))
     threads = len(list(Path(f"/proc/{server_pid}/task").iterdir()))
     return {"pid": server_pid, "workers": len(worker_pids), "fds": fds, "threads": threads}, worker_pids
@@ -801,7 +812,7 @@ def run_mix(
                     action = deck.pop()
                     trouble_counts[action] += 1
                     if action == "kill":
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         writer.write("trouble", action="kill", workbook=None, phase="start")
                         _kill_formula_workers(server_pid)
                         writer.write("trouble", action="kill", workbook=None, phase="done")
@@ -817,7 +828,7 @@ def run_mix(
                             req_id=f"trouble-timeout-{seq}",
                         )
                     elif action == "self_kill":
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         writer.write("trouble", action="self_kill", workbook=None)
                         http.post_json(
                             "/v1/execute",
@@ -912,7 +923,7 @@ def run_mix(
                         if sleep_for > 0:
                             time.sleep(sleep_for)
                         coord.run_quiet_point(final=False)
-                        _record_worker_pids(_formula_worker_pids(server_pid))
+                        _record_worker_pids(formula_worker_pids(server_pid))
                         quiet_points_checked += 1
                         next_quiet = time.monotonic() + _QUIET_INTERVAL_SEC
                     else:
@@ -920,7 +931,7 @@ def run_mix(
                         break
                 rough_stop.set()
                 coord.run_quiet_point(final=True)
-                _record_worker_pids(_formula_worker_pids(server_pid))
+                _record_worker_pids(formula_worker_pids(server_pid))
                 quiet_points_checked += 1
             finally:
                 rough_stop.set()
@@ -995,10 +1006,10 @@ def run_mix(
         reap_deadline = time.monotonic() + 2.0
         with pid_lock:
             candidates = set(seen_worker_pids)
-        remaining = _alive_formula_worker_pids(candidates, server_pid)
+        remaining = alive_formula_worker_pids(candidates, server_pid)
         while remaining and time.monotonic() < reap_deadline:
             time.sleep(0.05)
-            remaining = _alive_formula_worker_pids(candidates, server_pid)
+            remaining = alive_formula_worker_pids(candidates, server_pid)
         workers_after_stop = len(remaining)
         writer.write("proc", phase="stopped", pid=server_pid, workers=workers_after_stop, remaining_pids=remaining)
     finally:
