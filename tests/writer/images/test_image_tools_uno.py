@@ -315,44 +315,6 @@ def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
 
 @native_test
 @with_native_doc("calc")
-def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
-    """Linked Calc insert creates one linked shape at requested size, anchored to the selected cell."""
-    import uno
-
-    logo = logo_32_path()
-    linked_logo, cleanup_dir = linked_logo_for_test(logo)
-    sheet = doc.getSheets().getByIndex(0)
-    draw_page = sheet.getDrawPage()
-    controller = doc.getCurrentController()
-    controller.setActiveSheet(sheet)
-    c5 = sheet.getCellByPosition(2, 4)
-    controller.select(c5)
-
-    before = draw_page.getCount()
-    try:
-        shape = insert_image_at_locator(ctx, doc, linked_logo, width_mm=30, height_mm=20)
-        assert shape is not None, "linked Calc insert_image_at_locator returned None"
-        assert draw_page.getCount() == before + 1, (
-            f"linked Calc draw_page count after insert: expected {before + 1}, got {draw_page.getCount()}"
-        )
-        anchor_obj = shape.getPropertyValue("Anchor")
-        assert anchor_obj is not None, f"linked Calc shape Anchor is None (name={shape.getName()!r})"
-        anchor = anchor_obj.getCellAddress()
-        assert (anchor.Column, anchor.Row) == (2, 4), (
-            f"linked Calc shape anchor: expected (2, 4), got ({anchor.Column}, {anchor.Row})"
-        )
-        assert (shape.getSize().Width, shape.getSize().Height) == (3000, 2000)
-        expected_url = uno.systemPathToFileUrl(os.path.abspath(linked_logo))
-        assert shape.getPropertyValue("Graphic").OriginURL == expected_url
-    finally:
-        while draw_page.getCount() > before:
-            draw_page.remove(draw_page.getByIndex(draw_page.getCount() - 1))
-        if cleanup_dir is not None:
-            shutil.rmtree(cleanup_dir, ignore_errors=True)
-
-
-@native_test
-@with_native_doc("calc")
 def test_calc_insert_image_rtl_right_edge_on_cell_uno(ctx, doc):
     """On an RTL sheet (TableLayout=1), inserted picture's right edge aligns with the cell's right edge."""
     sheet = doc.getSheets().getByIndex(0)

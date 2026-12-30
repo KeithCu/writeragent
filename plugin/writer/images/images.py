@@ -65,6 +65,7 @@ from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
+from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import (
@@ -703,7 +704,10 @@ class ImageList(ToolWriterImageBase):
                                     ctrl = doc.getCurrentController()
                                     vc = ctrl.getViewCursor() if ctrl is not None else None
                                     if vc is not None:
-                                        _unused_cursor, saved_vc = cursor_for_writer_view(vc)
+                                        # The copy keeps both ends of the user's selection, which
+                                        # gotoRange(saved, False) puts back (SwXTextViewCursor::gotoRange
+                                        # in sw/source/uibase/uno/unotxvw.cxx).
+                                        saved_vc = clone_text_range(vc)
                                 except Exception as exc:
                                     reraise_if_disposed(exc)
                                     saved_vc = None

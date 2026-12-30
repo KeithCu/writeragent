@@ -1605,6 +1605,36 @@ def test_image_list_at_page_zero_not_reported_as_page():
     vc.gotoRange.assert_not_called()
 
 
+class _FakeTextRange:
+    """Text range or cursor over the offsets ``start`` to ``end`` of one fake text."""
+
+    def __init__(self, text, start, end):
+        self.text = text
+        self.start = start
+        self.end = end
+
+    def getText(self):
+        return self.text
+
+    def getStart(self):
+        return _FakeTextRange(self.text, self.start, self.start)
+
+    def getEnd(self):
+        return _FakeTextRange(self.text, self.end, self.end)
+
+    def gotoRange(self, rng, expand):
+        self.start = min(self.start, rng.start) if expand else rng.start
+        self.end = max(self.end, rng.end) if expand else rng.end
+
+    def getPage(self):
+        return 2 if self.start == 50 else 1
+
+
+class _FakeText:
+    def createTextCursorByRange(self, rng):
+        return _FakeTextRange(self, rng.start, rng.end)
+
+
 def test_image_list_paragraph_anchor_restores_cloned_cursor():
 
     ctx = TestingFactory.create_context(doc_type="writer")
@@ -1614,14 +1644,10 @@ def test_image_list_paragraph_anchor_restores_cloned_cursor():
     graphic = MagicMock()
     graphic.getSize.return_value = MagicMock(Width=1000, Height=1000)
     graphic.getPropertyValue.side_effect = lambda name: para_anchor_type if name == "AnchorType" else MagicMock()
-    anchor = MagicMock()
-    start_pos = MagicMock()
-    anchor.getStart.return_value = start_pos
-    graphic.getAnchor.return_value = anchor
+    text = _FakeText()
+    graphic.getAnchor.return_value = _FakeTextRange(text, 50, 50)
 
-    saved_cursor = MagicMock()
-    vc = MagicMock()
-    vc.getPage.return_value = 2
+    vc = _FakeTextRange(text, 6, 10)
     controller = MagicMock()
     controller.getViewCursor.return_value = vc
     ctx.doc.getCurrentController = MagicMock(return_value=controller)
@@ -1629,14 +1655,13 @@ def test_image_list_paragraph_anchor_restores_cloned_cursor():
     with (
         patch("plugin.doc.visual_helpers.get_visual_doc_type", return_value="writer"),
         patch("plugin.doc.visual_helpers.list_graphic_objects", return_value=[GraphicEntry(("ParaPic", graphic))]),
-        patch("plugin.writer.images.images.cursor_for_writer_view", return_value=(MagicMock(), saved_cursor)),
     ):
         res = ImageList().execute(ctx)
 
     assert res["status"] == "ok"
+    # The fake view cursor reports page 2 only at the picture's anchor.
     assert res["images"][0]["page"] == 1
-    vc.gotoRange.assert_any_call(start_pos, False)
-    assert vc.gotoRange.call_args_list[-1] == ((saved_cursor, False),)
+    assert (vc.start, vc.end) == (6, 10)
 
 
 def test_image_list_cursor_save_fails_skips_gotorange_and_page():
@@ -1651,6 +1676,8 @@ def test_image_list_cursor_save_fails_skips_gotorange_and_page():
     graphic.getAnchor.return_value = anchor
 
     vc = MagicMock()
+    vc.getPage.return_value = 2
+    vc.getText.return_value.createTextCursorByRange.side_effect = RuntimeError("cannot clone")
     controller = MagicMock()
     controller.getViewCursor.return_value = vc
     ctx.doc.getCurrentController = MagicMock(return_value=controller)
@@ -1658,7 +1685,6 @@ def test_image_list_cursor_save_fails_skips_gotorange_and_page():
     with (
         patch("plugin.doc.visual_helpers.get_visual_doc_type", return_value="writer"),
         patch("plugin.doc.visual_helpers.list_graphic_objects", return_value=[GraphicEntry(("Pic", graphic))]),
-        patch("plugin.writer.images.images.cursor_for_writer_view", side_effect=RuntimeError("cannot clone")),
     ):
         res = ImageList().execute(ctx)
 
@@ -1679,7 +1705,6 @@ def test_image_list_page_zero_omitted():
     anchor.getStart.return_value = MagicMock()
     graphic.getAnchor.return_value = anchor
 
-    saved_cursor = MagicMock()
     vc = MagicMock()
     vc.getPage.return_value = 0
     controller = MagicMock()
@@ -1689,12 +1714,12 @@ def test_image_list_page_zero_omitted():
     with (
         patch("plugin.doc.visual_helpers.get_visual_doc_type", return_value="writer"),
         patch("plugin.doc.visual_helpers.list_graphic_objects", return_value=[GraphicEntry(("Pic", graphic))]),
-        patch("plugin.writer.images.images.cursor_for_writer_view", return_value=(MagicMock(), saved_cursor)),
     ):
         res = ImageList().execute(ctx)
 
     assert res["status"] == "ok"
     assert len(res["images"]) == 1
+    vc.getPage.assert_called_once()
     assert "page" not in res["images"][0]
 
 
