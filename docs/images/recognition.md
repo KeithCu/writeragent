@@ -92,7 +92,7 @@ Mirror [**Analysis Helpers**](../calc/analysis-tools.md#1b-run-python-script--an
 | **Entry** | **WriterAgent → Run Python Script…** (already on menu for Writer/Calc/Draw/Impress) |
 | **Picker section** | **Vision Helpers →** e.g. `[Vision] extract_text`, `[Vision] extract_structure`, … |
 | **Templates** | [`vision_templates.py`](../../plugin/vision/vision_templates.py) calling `run_vision(...)`; kwargs include optional **`image_name`** (from `image_list`) |
-| **Input** | User **selects an embedded graphic**, or sets **`image_name`** in params; host exports PNG bytes |
+| **Input** | User **selects an embedded graphic**, or sets **`image_name`** in params; host exports image bytes (visible crop; PNG, or JPEG if PNG exceeds 15 MiB) |
 | **Run** | Fast path in `execute_and_insert_result` → `run_trusted_vision` → [`run_vision`](../../plugin/scripting/client.py) |
 | **App scope** | **Writer, Calc, Draw, Impress** — Vision Helpers when [`supports_vision_manual`](../../plugin/vision/vision_runner.py); Draw/Impress OCR is return-only (no insert). Text-box egress → **Phase 1b.2** |
 
@@ -277,12 +277,12 @@ Worker `data=` dict passed to the fixed stub:
 ```python
 payload = {
     "spec": {"helper": "extract_text", "params": {}},
-    "image": png_bytes,  # raw bytes, NOT base64
+    "image": image_bytes,  # raw bytes, NOT base64
     "context": {"source": "selection"},
 }
 ```
 
-The host finds the graphic and exports its PNG bytes in [`resolve_vision_image`](../../plugin/vision/vision_runner.py) (`image_name`, or the selected graphic when it is empty). Its errors are in the [§10](#10-extract_text-result-json-normative) table.
+The host finds the graphic and exports its image bytes (visible crop; PNG, or JPEG if PNG exceeds 15 MiB) in [`resolve_vision_image`](../../plugin/vision/vision_runner.py) (`image_name`, or the selected graphic when it is empty). Its errors are in the [§10](#10-extract_text-result-json-normative) table.
 
 ### 4.5 PaddleOCR in `vision.py`
 
@@ -593,7 +593,7 @@ from writeragent.vision import run_vision
 result = run_vision("extract_text", image)
 ```
 
-With an empty `image_name` (default when calling with a string helper), Run exports the currently selected Writer or Calc embedded graphic as PNG bytes into the sandbox variable `image` before execution. To override params or target a specific named graphic, pass a dictionary spec: `run_vision({"helper": "extract_text", "params": {"image_name": "Photo1"}}, image)`.
+With an empty `image_name` (default when calling with a string helper), Run exports the currently selected Writer or Calc embedded graphic as image bytes (visible crop; PNG, or JPEG if PNG exceeds 15 MiB) into the sandbox variable `image` before execution. To override params or target a specific named graphic, pass a dictionary spec: `run_vision({"helper": "extract_text", "params": {"image_name": "Photo1"}}, image)`.
 
 In the user venv, AliasImporter maps `writeragent.vision` to [`plugin/vision/__init__.py`](../../plugin/vision/__init__.py), which re-exports `run_vision` from [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py). Calc and Writer `image_name` Run paths execute that import. Writer selection OCR does not; it calls [`plugin.scripting.client.run_vision`](../../plugin/scripting/client.py).
 
@@ -637,7 +637,7 @@ def is_vision_result(value: Any) -> bool:
 |-------|----------|-------|
 | `html` | **Yes** on success | **Document insert uses this** — Docling/Paddle HTML through **`prepare_html_for_lo_import`**: `css-inline` → heading/body/table/MathML augment → single-wrap StarWriter insert ([`vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py)) |
 | `full_text` | Yes (may be `""`) | Plain reading-order text for metrics / debugging; not inserted into documents |
-| `regions` | Yes (may be `[]`) | `box`: `[x, y, w, h]` pixels, PNG space, origin top-left |
+| `regions` | Yes (may be `[]`) | `box`: `[x, y, w, h]` pixels of the exported image (the visible crop), origin top-left |
 | `regions[].confidence` | Per line | Float 0–1 |
 | `metrics.line_count` | Recommended | Lines in `full_text` |
 | `metrics.mean_confidence` | Recommended | Mean of region confidences |
@@ -661,7 +661,7 @@ def is_vision_result(value: Any) -> bool:
 
 Host multi-image OCR (`run_and_insert_vision_for_selection`) records per-image/insert `ToolExecutionError` and OCR error results in `failures` and keeps going: images after the failure are still OCR'd and inserted, and the run then returns `status: error` built from the first failure. A worker-level `ToolExecutionError` (`"worker" in exc.details`, such as `VENV_TIMEOUT` or `IPC` failure) or an unexpected per-image exception stops the loop (or raises if no image completed) so finished images stay reported; if `cancel` is set when a worker error arrives, it returns the stopped result without recording a failure. Earlier images stay inserted. The error dict also has `partial` (true when at least one image succeeded), `inserted`, `images_processed`, `image_names` (successes only), `failed_image`, `failed_images`, and `individual_results`. `deleted_images` and `kept_images_delete_not_trackable` (names) are on ok, error, and stopped results, only when at least one image was deleted or kept because the delete could not be tracked. The LLM tool copies `partial`, `images_processed`, `image_names`, `failed_image`, `failed_images`, `inserted`, `deleted_images`, and `kept_images_delete_not_trackable` (when present) into `details`. When an earlier image's Writer insert was recorded as a tracked change, the error and cancelled (`USER_STOPPED`) results carry `recorded: true`; the tool removes it from `vision_result` and calls `flag_tracked`, so the error has top-level `tracked: true` and `pending_review: true` (plus `review_mode` in Record/Wait) and the do-not-resolve note in `message`. A document closed during selection discovery, while a named image is looked up, or while any image is exported (including kept Calc, Draw, and Impress shapes) ends the run with `DocumentDisposedError`, in the batch and in Preview, and returns no partial result.
 
-Host `run_trusted_vision` rejects a helper outside `HELPER_NAMES` with `VISION_ERROR` before export. Images larger than `VISION_IMAGE_MAX_BYTES` (15 MiB, under the 16 MiB pickle frame cap) return `IMAGE_TOO_LARGE` and are not sent. PDF bytes do not fall back to Paddle.
+Host `run_trusted_vision` rejects a helper outside `HELPER_NAMES` with `VISION_ERROR` before export. `resolve_vision_image` exports only the visible crop (falling back to the whole picture for a Calc, Draw or Impress picture whose file has no physical size, a region too large to bake, or a flipped Writer picture), tries PNG first, retries once as JPEG when PNG exceeds `VISION_IMAGE_MAX_BYTES` (15 MiB, under the 16 MiB pickle frame cap), and returns `IMAGE_TOO_LARGE` without sending if it is still over the limit. PDF bytes do not fall back to Paddle.
 
 Calc insert uses the shape kept at discovery when discovery found one, else `image_name`. An unknown name is `IMAGE_NOT_FOUND`, not a write under the current selection.
 
@@ -678,8 +678,8 @@ Calc insert uses the shape kept at discovery when discovery found one, else `ima
 |--------|------|
 | `NO_IMAGE_SELECTED` | Host: no image in the selection, or the selected image has no image data |
 | `IMAGE_NOT_FOUND` | Host: `image_name` not found via `get_graphic_object_by_name`, or the named image has no image data |
-| `IMAGE_EXPORT_FAILED` | Host: LibreOffice could not write the image as PNG |
-| `IMAGE_TOO_LARGE` | PNG bytes exceed `VISION_IMAGE_MAX_BYTES` |
+| `IMAGE_EXPORT_FAILED` | Host: LibreOffice could not crop or export the image |
+| `IMAGE_TOO_LARGE` | Exported PNG and JPEG fallback bytes both exceed `VISION_IMAGE_MAX_BYTES` |
 | `DOCUMENT_DISPOSED` | Host: the document closed during discovery, a named lookup, export or insert (raised as `DocumentDisposedError`; `execute_safe` reports this code for the LLM tool) |
 | `NO_OUTPUT_ANCHOR` | Calc: selected graphic has no resolvable cell **Anchor** |
 | `INVALID_PARAM` | Worker: a setting Docling rejects (its `ValueError`s, an unsupported `rapidocr_model_size` for the language); no Paddle fallback. An unknown `engine` is normally rejected on the host as `VISION_ERROR` |

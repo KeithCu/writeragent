@@ -94,9 +94,9 @@ def test_draw_vision_unnamed_keeps_discovered_shape_across_selection_change_uno(
         real_export = vr.export_graphic_object_to_bytes
         exported_objs: list[Any] = []
 
-        def wrapped_export(c: Any, obj: Any) -> bytes:
+        def wrapped_export(c: Any, obj: Any, *args: Any, **kwargs: Any) -> bytes:
             exported_objs.append(obj)
-            return real_export(c, obj)
+            return real_export(c, obj, *args, **kwargs)
 
         def fake_run_vision(_ctx: Any, _spec: dict[str, Any], _png: bytes, context: dict[str, Any] | None = None, cancel: Any = None):
             del context, cancel
