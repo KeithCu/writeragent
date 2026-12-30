@@ -131,6 +131,8 @@ def compare(expected: str, got: str, *, loose: bool = False) -> str:
 def known_reason(kind: str, tool: str, problem: str) -> str | None:
     """The KNOWN reason for *problem*, or None if KNOWN does not cover it."""
     mode, _sep, what = problem.partition(": ")
+    # Only Calc's Undo and Redo are known to change the document in front, and
+    # no KNOWN reason is about a tool that answers with an error.
     if what.startswith("answered ") or (mode.endswith("the user's document") and kind != "calc"):
         return None
     return KNOWN.get((kind, tool, mode.partition(",")[0]))
@@ -270,6 +272,7 @@ class Checker:
 
     def check(self, call: Call, modes: Sequence[str]) -> list[str]:
         """The problems of one call, one line for each way it went wrong."""
+        self.refused = []
         tool = call[0]
         answer, expected = self.alone(call)
         if not _is_ok(answer):
@@ -277,7 +280,6 @@ class Checker:
         if (call in EDITS[self.kind]) != (expected != self.untouched):
             return ["alone: %s" % (compare(self.untouched, expected) or "changed nothing")]
         problems: list[str] = []
-        self.refused = []
         for mode in modes:
             if mode == "cells" and tool in ("insert_structure", "delete_structure"):
                 # Nothing is typed yet, so the word rightly goes to the same address, not to the moved cell.
@@ -294,6 +296,8 @@ class Checker:
             if undo_refused:
                 # The agent's edit before it stays, so only the user's word can be checked.
                 want = got
+            # In the background nobody types in the call's document, and a
+            # refused call inserted nothing, so both must match exactly.
             loose = (self.kind, tool) in AT_CURSOR and mode != "background" and not refused
             change = compare(want, got, loose=loose or undo_refused)
             if change:

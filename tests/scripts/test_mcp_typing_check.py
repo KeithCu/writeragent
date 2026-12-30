@@ -33,9 +33,9 @@ def test_loose_compare_allows_another_place_but_no_broken_word() -> None:
     assert compare(before, "<text:p>qxu<x/></text:p><text:p>hotel text</text:p>", loose=True) == "the user's word is not in it once"
     assert compare(before, "<text:p>%s</text:p><text:p>%s</text:p><x/><text:p>hotel text</text:p>" % (_WORD, _WORD), loose=True) == "the user's word is not in it once"
     extra = compare(before, "<text:p>%s<x/><x/></text:p><text:p>hotel text</text:p>" % _WORD, loose=True)
-    assert "extra" in extra and "x" in extra
+    assert extra == "other elements: extra {'x': 1}"
     missing = compare(before, "<text:p>%s</text:p><text:p>hotel text</text:p>" % _WORD, loose=True)
-    assert "missing" in missing and "x" in missing
+    assert missing == "other elements: missing {'x': 1}"
 
 
 def test_background_is_compared_exactly_for_cursor_tools(monkeypatch: Any) -> None:
@@ -52,6 +52,24 @@ def test_background_is_compared_exactly_for_cursor_tools(monkeypatch: Any) -> No
     monkeypatch.setattr(checker, "uno", lambda _op, **_args: {"ok": True})
     problems = checker.check(call, ["background"])
     assert any(problem.startswith("background:") for problem in problems)
+    assert checker.refused == []
+
+
+def test_a_refused_undo_is_checked_and_not_reported_for_the_next_call(monkeypatch: Any) -> None:
+    monkeypatch.setattr(mtc, "capture_screenshot", lambda _dest: None)
+    call = next(item for item in KEEPS["calc"] if item[0] == "document_undo")
+    whole = "<text:p>%s</text:p>" % _WORD
+    checker = Checker.__new__(Checker)
+    checker.kind = "calc"
+    checker.untouched = whole
+    checker.out_dir = Path(".")
+    monkeypatch.setattr(checker, "alone", lambda _call: ({"status": "ok"}, whole))
+    monkeypatch.setattr(checker, "while_typing", lambda _call, _mode: ({"status": "error", "code": "USER_IS_TYPING"}, "<text:p>qxu</text:p>", whole))
+    monkeypatch.setattr(checker, "uno", lambda _op, **_args: {"ok": True})
+    assert checker.check(call, ["cursor"]) == ["cursor: the user's word is not in it once"]
+    assert checker.refused == ["cursor"]
+    monkeypatch.setattr(checker, "alone", lambda _call: ({"status": "error"}, whole))
+    checker.check(call, ["cursor"])
     assert checker.refused == []
 
 
