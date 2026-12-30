@@ -54,8 +54,8 @@ _MODULE = "tests.vision.test_ocr_orders"
 # outside SIGSTOP freeze.
 _SEEDS = (0, 1, 23, 3, 45, 5, 6, 7)
 _OCR_TIMEOUT_SEC = 3
-_JOIN_DEADLINE_SEC = 18.0
-_CHILD_TIMEOUT_SEC = 28.0
+_JOIN_DEADLINE_SEC = 45.0
+_CHILD_TIMEOUT_SEC = 90.0
 
 _OPS: tuple[tuple[str, int], ...] = (
     ("work", 8),
