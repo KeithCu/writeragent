@@ -979,6 +979,10 @@ def test_check_record_ocr_catches_slow_503_and_503_that_ran(tmp_path: Path) -> N
             {"t": 1.801, "kind": "reply", "req_id": "ocr-lease-ok", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 1.001, "reply": {"id": "ocr-lease-ok", "status": "error", "code": "VISION_POOL_BUSY", "error": "All vision workers are currently busy and request timed out waiting for worker lease."}},
             {"t": 0.85, "kind": "req", "req_id": "ocr-lease-slow", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-lease-slow", "op": "work", "name": "pic-lease-slow", "timeout_ms": 1000}},
             {"t": 3.05, "kind": "reply", "req_id": "ocr-lease-slow", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 2.2, "reply": {"id": "ocr-lease-slow", "status": "error", "code": "VISION_POOL_BUSY", "error": "All vision workers are currently busy and request timed out waiting for worker lease."}},
+            {"t": 0.9, "kind": "req", "req_id": "ocr-spawn-ok", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-spawn-ok", "op": "work", "name": "pic-spawn-ok", "timeout_ms": 1000}},
+            {"t": 2.19, "kind": "reply", "req_id": "ocr-spawn-ok", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 1.29, "reply": {"id": "ocr-spawn-ok", "status": "error", "code": "WORKER_SPAWN_FAILED", "error": "Vision worker #1 could not be started."}},
+            {"t": 0.95, "kind": "req", "req_id": "ocr-pipe-slow", "workbook": None, "route": "/v1/vision", "timeout_sec": 1.0, "body": {"id": "ocr-pipe-slow", "op": "work", "name": "pic-pipe-slow", "timeout_ms": 1000}},
+            {"t": 3.15, "kind": "reply", "req_id": "ocr-pipe-slow", "workbook": None, "route": "/v1/vision", "status": 503, "duration_sec": 2.2, "reply": {"id": "ocr-pipe-slow", "status": "error", "code": "WORKER_PIPE_BROKEN", "error": "Vision worker pipe broke."}},
         ]
     )
     failures = check_record(_write_record(tmp_path, lines))
@@ -987,6 +991,64 @@ def test_check_record_ocr_catches_slow_503_and_503_that_ran(tmp_path: Path) -> N
     assert any("actually ran" in m for m in msgs)
     assert any("ocr-lease-slow" in m and "took 2.200s" in m for m in msgs)
     assert not any("ocr-lease-ok" in m for m in msgs)
+    assert not any("ocr-spawn-ok" in m for m in msgs)
+    assert any("ocr-pipe-slow" in m and "took 2.200s" in m for m in msgs)
+
+
+def test_check_record_ocr_catches_missing_or_empty_ocr_log(tmp_path: Path) -> None:
+    no_log = [line for line in _good_ocr_lines() if line.get("kind") != "ocr_log"]
+    f_missing = check_record(_write_record(tmp_path, no_log, "no_log.jsonl"))
+    assert any(f.check == "check_vision_no_duplicate" and "no convert line" in f.message for f in f_missing)
+
+    empty_log = _good_ocr_lines()
+    for line in empty_log:
+        if line.get("kind") == "ocr_log":
+            line["events"] = []
+    f_empty = check_record(_write_record(tmp_path, empty_log, "empty_log.jsonl"))
+    assert any(f.check == "check_vision_no_duplicate" and "no convert line" in f.message for f in f_empty)
+
+
+def test_check_record_quiet_reset_failure(tmp_path: Path) -> None:
+    lines = _good_record_lines() + [
+        {"t": 1.0, "kind": "req", "req_id": "quiet-reset-1-wb-0-0", "workbook": "wb-0", "route": "/v1/session/reset", "timeout_sec": 30.0, "body": {"id": "quiet-reset-1-wb-0-0"}},
+        {"t": 1.01, "kind": "reply", "req_id": "quiet-reset-1-wb-0-0", "workbook": "wb-0", "route": "/v1/session/reset", "status": 503, "duration_sec": 0.01, "reply": {"status": "error", "code": "WORKER_POOL_BUSY", "error": "busy"}},
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_quiet_reset" and "quiet-reset-1-wb-0-0" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_cut_error(tmp_path: Path) -> None:
+    lines = _good_ocr_lines()
+    for line in lines:
+        if line.get("req_id") == "ocr-0-5" and line.get("kind") == "reply":
+            line["reply"] = {"error": "ConnectionRefusedError: refused"}
+    failures = check_record(_write_record(tmp_path, lines))
+    assert any(f.check == "check_vision_cut" and "ocr-0-5" in f.message for f in failures)
+
+
+def test_check_record_ocr_catches_unexpected_error_codes(tmp_path: Path) -> None:
+    lines = _good_ocr_lines() + [
+        {"t": 0.8, "kind": "req", "req_id": "ocr-e-400", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-400", "op": "work", "name": "pic-e-400", "timeout_ms": None}},
+        {"t": 0.81, "kind": "reply", "req_id": "ocr-e-400", "workbook": None, "route": "/v1/vision", "status": 400, "duration_sec": 0.01, "reply": {"id": "ocr-e-400", "status": "error", "code": "BAD_REQUEST_BODY", "error": "bad"}},
+        {"t": 0.82, "kind": "req", "req_id": "ocr-e-501", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-501", "op": "work", "name": "pic-e-501", "timeout_ms": None}},
+        {"t": 0.83, "kind": "reply", "req_id": "ocr-e-501", "workbook": None, "route": "/v1/vision", "status": 501, "duration_sec": 0.01, "reply": {"id": "ocr-e-501", "status": "error", "code": "VISION_SERVICE_DISABLED", "error": "off"}},
+        {"t": 0.84, "kind": "req", "req_id": "ocr-e-int", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-int", "op": "work", "name": "pic-e-int", "timeout_ms": None}},
+        {"t": 0.85, "kind": "reply", "req_id": "ocr-e-int", "workbook": None, "route": "/v1/vision", "status": 500, "duration_sec": 0.01, "reply": {"id": "ocr-e-int", "status": "error", "code": "INTERNAL_ERROR", "error": "boom"}},
+        {"t": 0.86, "kind": "req", "req_id": "ocr-e-to", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-to", "op": "hang", "name": "pic-e-to", "timeout_ms": None}},
+        {"t": 0.87, "kind": "reply", "req_id": "ocr-e-to", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 3.0, "reply": {"id": "ocr-e-to", "status": "error", "code": "EXECUTION_TIMEOUT", "error": "timed out"}},
+        {"t": 0.88, "kind": "req", "req_id": "ocr-e-emp", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-emp", "op": "sigkill", "name": "pic-e-emp", "timeout_ms": None}},
+        {"t": 0.89, "kind": "reply", "req_id": "ocr-e-emp", "workbook": None, "route": "/v1/vision", "status": 500, "duration_sec": 0.1, "reply": {"id": "ocr-e-emp", "status": "error", "code": "EMPTY_RESPONSE", "error": "empty"}},
+        {"t": 0.9, "kind": "req", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "timeout_sec": 3.0, "body": {"id": "ocr-e-vis", "op": "raise_convert", "name": "pic-e-vis", "timeout_ms": None}},
+        {"t": 0.91, "kind": "reply", "req_id": "ocr-e-vis", "workbook": None, "route": "/v1/vision", "status": 200, "duration_sec": 0.1, "reply": {"id": "ocr-e-vis", "status": "error", "code": "VISION_ERROR", "error": "convert failed"}},
+    ]
+    failures = check_record(_write_record(tmp_path, lines))
+    msgs = [f.message for f in failures if f.check == "check_vision_reply"]
+    assert any("ocr-e-400" in m for m in msgs)
+    assert any("ocr-e-501" in m for m in msgs)
+    assert any("ocr-e-int" in m for m in msgs)
+    assert not any("ocr-e-to" in m for m in msgs)
+    assert not any("ocr-e-emp" in m for m in msgs)
+    assert not any("ocr-e-vis" in m for m in msgs)
 
 
 def test_check_record_ocr_catches_duplicate_convert(tmp_path: Path) -> None:

@@ -370,6 +370,8 @@ def build_route_request(
         connection=connection,
     )
     # With ocr_workers=0 (default), /v1/vision replies 501 before reading the body or id.
+    # With OCR on, the body is read and the rough picture has no image part, so the service
+    # replies 400 (or 503 when full) with the id.
     return raw, encoded_id, route != "/v1/vision" or ocr
 
 

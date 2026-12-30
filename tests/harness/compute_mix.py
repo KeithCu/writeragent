@@ -12,8 +12,10 @@ Usage:
 Starts the real ``compute_service/server.py`` (3 workers, ``--worker-max-tasks 50``),
 drives workbook threads (:class:`SheetClient` over HTTP), one-shot and shared-session
 ``/v1/execute`` threads, a troublemaker thread (worker kills, cell timeouts, self-killing
-cells, ``/v1/session/reset``, client pauses), and ``HealthMonitor``; writes every request,
-reply, and trouble act to a JSONL record; and checks the six invariants purely from the record.
+cells, ``/v1/session/reset``, client pauses), optional ``--rough`` raw-socket threads,
+optional ``--ocr`` picture threads (against fake Docling), and ``HealthMonitor``; probes
+mid-pass resets before each quiet point's closing ``run: true``; writes every request,
+reply, and trouble act to a JSONL record; and checks the invariants purely from the record.
 """
 
 from __future__ import annotations
@@ -429,6 +431,52 @@ class RecordedHttpClient:
                 self.ocr_503_count += 1
         return status, parsed, elapsed
 
+    def post_multipart_cut(
+        self,
+        route: str,
+        host: str,
+        port: int,
+        content_type: str,
+        payload: bytes,
+        meta: dict[str, Any],
+        *,
+        timeout_sec: float,
+        cut_after_sec: float,
+        stop_event: threading.Event,
+        req_id: str | None = None,
+    ) -> None:
+        rid = req_id if req_id is not None else self.next_id("req")
+        rec_meta = {**meta, "cut_after_sec": cut_after_sec}
+        self._writer.write("req", req_id=rid, workbook=None, route=route, body=rec_meta, timeout_sec=timeout_sec)
+        raw = build_http_request("POST", route, host, port, body=payload, content_type=content_type, connection="close")
+        t0 = time.monotonic()
+        cut_err: str | None = None
+        sock: socket.socket | None = None
+        try:
+            sock = socket.create_connection((host, port), timeout=5.0)
+            sock.sendall(raw)
+            stop_event.wait(cut_after_sec)
+        except OSError as exc:
+            cut_err = f"{type(exc).__name__}: {exc}"
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self._writer.write(
+            "reply",
+            req_id=rid,
+            workbook=None,
+            route=route,
+            status=0,
+            reply={"error": cut_err} if cut_err else None,
+            duration_sec=round(time.monotonic() - t0, 6),
+            cut=True,
+        )
+        with self._lock:
+            self.route_counts[route] += 1
+
 
 class HttpSheetTransport:
     """HTTP transport for :class:`SheetClient` recording every sync and results call."""
@@ -741,6 +789,8 @@ def run_mix(
     if ocr:
         ocr_dir = target_dir / "fake-docling"
         ocr_dir.mkdir(parents=True, exist_ok=True)
+        # Drop any calls.log from an earlier run reusing --out so names like final-plain-0 do not collide.
+        (ocr_dir / "calls.log").unlink(missing_ok=True)
         fake_venv_py = fake_docling.make_fake_venv(str(ocr_dir / "venv"), sys.executable)
         server.cmd = [
             fake_venv_py,
@@ -865,6 +915,25 @@ def run_mix(
                         ok_quiet = False
                         if not broken:
                             deadline = time.monotonic() + _QUIET_LIMIT_SEC
+
+                            def _run_and_settle(
+                                send: Any,
+                                *,
+                                between: Any = None,
+                            ) -> bool:
+                                sent = bool(send())
+                                while not sent and time.monotonic() < deadline:
+                                    time.sleep(0.1)
+                                    sent = bool(send())
+                                if not sent:
+                                    return False
+                                if between is not None:
+                                    between()
+                                while time.monotonic() < deadline:
+                                    if client.poll_once(drop_reply=False):
+                                        return True
+                                return False
+
                             try:
                                 late_ok = client.send_late()
                                 while not late_ok and time.monotonic() < deadline:
@@ -874,36 +943,24 @@ def run_mix(
                                 if late_ok:
                                     for probe_idx in range(_RESET_PROBES_PER_QUIET):
                                         probe_t0 = time.monotonic()
-                                        probe_sent = client.send_recovery_run()
-                                        while not probe_sent and time.monotonic() < deadline:
-                                            time.sleep(0.1)
-                                            probe_sent = client.send_recovery_run()
-                                        if not probe_sent:
-                                            writer.write(
-                                                "quiet_probe_end",
-                                                quiet_id=qp,
-                                                probe=probe_idx,
+
+                                        def _reset_mid_pass(idx: int = probe_idx) -> None:
+                                            delay = rng.uniform(0.0, _RESET_PROBE_MAX_WAIT_SEC)
+                                            if delay > 0:
+                                                time.sleep(delay)
+                                            reset_id = f"quiet-reset-{qp}-{wb}-{idx}"
+                                            http.post_json(
+                                                "/v1/session/reset",
+                                                {"id": reset_id},
                                                 workbook=wb,
-                                                quiet=False,
-                                                duration_sec=round(time.monotonic() - probe_t0, 6),
+                                                timeout_sec=30.0,
+                                                req_id=reset_id,
                                             )
-                                            break
-                                        delay = rng.uniform(0.0, _RESET_PROBE_MAX_WAIT_SEC)
-                                        if delay > 0:
-                                            time.sleep(delay)
-                                        reset_id = f"quiet-reset-{qp}-{wb}-{probe_idx}"
-                                        http.post_json(
-                                            "/v1/session/reset",
-                                            {"id": reset_id},
-                                            workbook=wb,
-                                            timeout_sec=30.0,
-                                            req_id=reset_id,
+
+                                        probe_quiet = _run_and_settle(
+                                            client.send_recovery_run,
+                                            between=_reset_mid_pass,
                                         )
-                                        probe_quiet = False
-                                        while time.monotonic() < deadline:
-                                            if client.poll_once(drop_reply=False):
-                                                probe_quiet = True
-                                                break
                                         writer.write(
                                             "quiet_probe_end",
                                             quiet_id=qp,
@@ -914,15 +971,7 @@ def run_mix(
                                         )
                                         if not probe_quiet:
                                             break
-                                sent = late_ok and client.send_recovery_run()
-                                while not sent and time.monotonic() < deadline:
-                                    time.sleep(0.1)
-                                    sent = client.send_late() and client.send_recovery_run()
-                                if sent:
-                                    while time.monotonic() < deadline:
-                                        if client.poll_once(drop_reply=False):
-                                            ok_quiet = True
-                                            break
+                                ok_quiet = _run_and_settle(lambda: client.send_late() and client.send_recovery_run())
                             except Exception as exc:
                                 writer.write("client_error", workbook=wb, error=f"{type(exc).__name__}: {exc}")
                                 broken = True
@@ -1144,36 +1193,18 @@ def run_mix(
                         with ocr_lock:
                             ocr_counts[op] += 1
                         if cut_after is not None:
-                            rec_meta["cut_after_sec"] = cut_after
-                            writer.write("req", req_id=rid, workbook=None, route="/v1/vision", body=rec_meta, timeout_sec=timeout_sec)
-                            raw = build_http_request("POST", "/v1/vision", host, port, body=payload, content_type=content_type, connection="close")
-                            t0 = time.monotonic()
-                            cut_err: str | None = None
-                            sock: socket.socket | None = None
-                            try:
-                                sock = socket.create_connection((host, port), timeout=5.0)
-                                sock.sendall(raw)
-                                ocr_stop.wait(cut_after)
-                            except OSError as exc:
-                                cut_err = f"{type(exc).__name__}: {exc}"
-                            finally:
-                                if sock is not None:
-                                    try:
-                                        sock.close()
-                                    except OSError:
-                                        pass
-                            reply_fields: dict[str, Any] = {
-                                "req_id": rid,
-                                "workbook": None,
-                                "route": "/v1/vision",
-                                "status": 0,
-                                "reply": {"error": cut_err} if cut_err else None,
-                                "duration_sec": round(time.monotonic() - t0, 6),
-                                "cut": True,
-                            }
-                            writer.write("reply", **reply_fields)
-                            with http._lock:
-                                http.route_counts["/v1/vision"] += 1
+                            http.post_multipart_cut(
+                                "/v1/vision",
+                                host,
+                                port,
+                                content_type,
+                                payload,
+                                rec_meta,
+                                timeout_sec=timeout_sec,
+                                cut_after_sec=cut_after,
+                                stop_event=ocr_stop,
+                                req_id=rid,
+                            )
                             continue
                         status, _parsed, _elapsed = http.post_multipart(
                             "/v1/vision",
@@ -1246,7 +1277,17 @@ def run_mix(
                 for t in ocr_threads:
                     t.join()
 
+            wait_sec = max(idle_wait_sec, rough_idle_wait_sec) if rough else idle_wait_sec
+            if wait_sec > 0:
+                time.sleep(wait_sec)
+            proc_idle, idle_pids, idle_vis_pids = _proc_snapshot(server_pid)
+            _record_worker_pids(idle_pids)
+            _record_vision_pids(idle_vis_pids)
+            writer.write("proc", phase="idle", **proc_idle)
+
             if ocr:
+                # Cut pictures hold their vision permits until they finish or time out (up to 3 s),
+                # so send the final plain checks after the idle wait to avoid spurious 503s.
                 for idx in range(_OCR_FINAL_PLAIN_COUNT):
                     name = f"final-plain-{idx}"
                     rid = f"ocr-final-{idx}"
@@ -1261,14 +1302,8 @@ def run_mix(
                         req_id=rid,
                         final_plain=True,
                     )
-
-            wait_sec = max(idle_wait_sec, rough_idle_wait_sec) if rough else idle_wait_sec
-            if wait_sec > 0:
-                time.sleep(wait_sec)
-            proc_idle, idle_pids, idle_vis_pids = _proc_snapshot(server_pid)
-            _record_worker_pids(idle_pids)
-            _record_vision_pids(idle_vis_pids)
-            writer.write("proc", phase="idle", **proc_idle)
+                # The final pictures may respawn a vision worker; record it so post-stop orphan checks see it.
+                _record_vision_pids(vision_worker_pids(server_pid))
 
             if rough:
                 barrier = threading.Barrier(_ROUGH_PROBE_COUNT)
@@ -1590,6 +1625,7 @@ def _check_rough_records(records: list[dict[str, Any]], *, ocr: bool = False) ->
                     )
                     break
                 status = int(rep.get("status", 0))
+                # With OCR on, the rough picture has no image part so /v1/vision answers 400 (or 503 when full) with the id.
                 if 400 <= status <= 499 and not (ocr and req.get("route") == "/v1/vision" and status == 400):
                     failures.append(
                         CheckFailure(
@@ -1771,10 +1807,21 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
 
     final_plain_ok = 0
     for rep in vision_reps:
-        if rep.get("cut"):
-            continue
         rid = str(rep["req_id"])
         req = vision_reqs.get(rid)
+        rbody = rep.get("reply")
+        rel = [r for r in (req, rep) if r is not None]
+        if rep.get("cut"):
+            if isinstance(rbody, dict) and rbody.get("error"):
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_cut",
+                        workbook=None,
+                        message=f"Cut /v1/vision request {rid} failed to send: {rbody['error']!r}",
+                        relevant_lines=rel,
+                    )
+                )
+            continue
         meta = (req.get("body") or {}) if req is not None else {}
         name = str(meta.get("name") or "")
         op = str(meta.get("op") or "")
@@ -1782,9 +1829,8 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
         final_plain = bool(req.get("final_plain")) if req is not None else False
         status = int(rep.get("status", 0))
         duration = float(rep.get("duration_sec", 0.0))
-        rbody = rep.get("reply")
         got_id = rbody.get("id") if isinstance(rbody, dict) else None
-        rel = [r for r in (req, rep) if r is not None]
+        code = str(rbody.get("code") or "") if isinstance(rbody, dict) else ""
 
         if got_id != rid:
             failures.append(
@@ -1798,11 +1844,15 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
 
         if status == 503:
             err_msg = str(rbody.get("error") or "") if isinstance(rbody, dict) else ""
-            # Permit rejections fail fast with timeout=0 (server.py:854); a request that holds
-            # one of the vision_permits waits up to its timeout_ms for a worker lease (vision.py:98).
-            is_lease_timeout = err_msg == "All vision workers are currently busy and request timed out waiting for worker lease."
+            # Permit rejections fail fast with timeout=0 (_gated); a request that holds one of the
+            # vision_permits waits up to its timeout_ms for a worker lease (VisionProcessPool.execute),
+            # where a spawn or pipe failure can also end with 503 after the wait.
+            is_post_permit_503 = (
+                err_msg == "All vision workers are currently busy and request timed out waiting for worker lease."
+                or code in (ec.WORKER_SPAWN_FAILED, ec.WORKER_PIPE_BROKEN)
+            )
             req_timeout = float(req["timeout_sec"]) if req is not None else float(_OCR_TIMEOUT_SEC)
-            limit_503 = req_timeout + _OCR_503_LIMIT_SEC if is_lease_timeout else _OCR_503_LIMIT_SEC
+            limit_503 = req_timeout + _OCR_503_LIMIT_SEC if is_post_permit_503 else _OCR_503_LIMIT_SEC
             if duration > limit_503:
                 failures.append(
                     CheckFailure(
@@ -1852,6 +1902,15 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
                         relevant_lines=rel,
                     )
                 )
+            elif ocr and name and convert_counts.get(name, 0) == 0:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_no_duplicate",
+                        workbook=None,
+                        message=f"/v1/vision ok picture {name!r} ({rid}) has no convert line in ocr_log",
+                        relevant_lines=rel,
+                    )
+                )
             elif final_plain and got_id == rid:
                 final_plain_ok += 1
         else:
@@ -1862,6 +1921,15 @@ def _check_vision_records(records: list[dict[str, Any]], *, ocr: bool = False) -
                         check="check_vision_reply",
                         workbook=None,
                         message=f"/v1/vision error reply for {rid} (status={status}) had no error text",
+                        relevant_lines=rel,
+                    )
+                )
+            elif 400 <= status <= 499 or status == 501 or code == ec.INTERNAL_ERROR:
+                failures.append(
+                    CheckFailure(
+                        check="check_vision_reply",
+                        workbook=None,
+                        message=f"/v1/vision unexpected error for {rid}: status={status}, code={code!r}, error={err_text!r}",
                         relevant_lines=rel,
                     )
                 )
@@ -2082,6 +2150,16 @@ def check_record(path: Path | str) -> list[CheckFailure]:
                             f"Request {rid} on {route} missed reply deadline: "
                             f"status={status}, duration={duration:.3f}s, limit={limit + _REPLY_SLACK_SEC:.1f}s"
                         ),
+                        relevant_lines=[r for r in (req, rec) if r is not None],
+                    )
+                )
+
+            if route == "/v1/session/reset" and rid.startswith("quiet-reset-") and status != 200:
+                failures.append(
+                    CheckFailure(
+                        check="check_quiet_reset",
+                        workbook=wb if isinstance(wb, str) else None,
+                        message=f"Quiet-point reset {rid} returned status={status}",
                         relevant_lines=[r for r in (req, rec) if r is not None],
                     )
                 )
