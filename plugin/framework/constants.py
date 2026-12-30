@@ -86,6 +86,8 @@ WORKER_POOL_DEFAULT = "default"
 WORKER_POOL_EMBEDDINGS = "embeddings"
 # Settings → Python probes. A timeout must not kill the formula worker.
 WORKER_POOL_DIAGNOSTICS = "diagnostics"
+# OCR / vision runs. Slow or stopped OCR must not block =PY() or clear its variables.
+WORKER_POOL_VISION = "vision"
 
 # Where the Tesseract OCR program is looked for, in order. "tesseract" is looked up on PATH; the
 # absolute paths are the default install folders that a GUI-started LibreOffice usually lacks on

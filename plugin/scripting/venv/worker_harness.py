@@ -57,7 +57,7 @@ install_alias_authorizer()
 
 from plugin.scripting.host_tool_call import ROLE_WORKER, set_process_role
 from plugin.scripting.trusted_action_registry import get_trusted_action_wiring
-from plugin.scripting.venv.results import error_result
+from plugin.scripting.venv.results import error_result, exc_message
 from plugin.scripting.venv.script_runner import RUNNER
 
 log = logging.getLogger("worker_harness")
@@ -108,7 +108,7 @@ def _handle_trusted_action(
             result = wiring.dispatch(data, heartbeat_fn=heartbeat_fn)
             resp = {"status": "ok", "result": result}
     except Exception as exc:
-        resp = error_result(message=str(exc), with_traceback=True)
+        resp = error_result(message=exc_message(exc), with_traceback=True)
 
     if emit_result_frame:
         assert stdout is not None
@@ -132,7 +132,7 @@ def _action_ppt_master_turn(request: dict[str, Any]) -> dict[str, Any]:
         result = run_turn(data)
         return {"status": "ok", "result": result}
     except Exception as exc:
-        return error_result(message=str(exc), with_traceback=True)
+        return error_result(message=exc_message(exc), with_traceback=True)
 
 
 def _action_execute(request: dict[str, Any]) -> dict[str, Any]:
@@ -287,7 +287,7 @@ def main() -> None:
             response = error_result(code="USER_STOPPED", message=str(e) or "Stopped by user.")
         except IpcPayloadSizeError as e:
             log.exception("IPC payload size error handling request id=%s", req_id)
-            response = error_result(message=str(e), with_traceback=True)
+            response = error_result(message=exc_message(e), with_traceback=True)
         except IpcFrameError as e:
             # Genuine read-side desync (e.g. from exchange_tool_call reading host replies).
             # Do not write an error frame to a corrupted stream.
@@ -295,7 +295,7 @@ def main() -> None:
             break
         except Exception as e:
             log.exception("Exception handling request id=%s", req_id)
-            response = error_result(message=str(e), with_traceback=True)
+            response = error_result(message=exc_message(e), with_traceback=True)
         except BaseException as e:
             # SystemExit and KeyboardInterrupt are BaseException. After
             # EXEC_STARTED a process death with no terminal frame is not
@@ -303,7 +303,7 @@ def main() -> None:
             # The sandbox returns these as an error dict; this writes that
             # frame when they escape _handle_request, then reads the next request.
             log.exception("BaseException handling request id=%s", req_id)
-            response = error_result(message=str(e), with_traceback=True)
+            response = error_result(message=exc_message(e), with_traceback=True)
 
         if response is None:
             continue

@@ -13,6 +13,7 @@ import importlib
 import logging
 from typing import Any
 
+from plugin.scripting.venv.results import exc_message
 from plugin.vision.vision_common import (
     HELPER_NAMES,
     LOAD_MODELS_HELPER,
@@ -139,4 +140,4 @@ def run_vision(
         return error_result("VISION_ERROR", str(exc), helper=helper, details=details)
     except Exception as exc:
         log.exception("Vision helper %s failed", helper)
-        return error_result("VISION_ERROR", str(exc), helper=helper)
+        return error_result("VISION_ERROR", exc_message(exc), helper=helper)

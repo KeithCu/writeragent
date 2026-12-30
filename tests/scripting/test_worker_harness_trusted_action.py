@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from io import BytesIO
 import os
 from unittest.mock import patch
@@ -177,6 +178,68 @@ def test_handle_request_trusted_action_heartbeat_exception_writes_error_frame(mo
     assert frame["status"] == "error"
     assert "Index corrupt" in frame["message"]
     assert "traceback" in frame
+
+
+@patch(
+    "plugin.scripting.venv.trusted_dispatch.dispatch_spec_domain",
+    side_effect=MemoryError(),
+)
+def test_handle_request_trusted_action_empty_exception_uses_type_name(mock_dispatch) -> None:
+    res = _handle_request(
+        {
+            "action": "run_trusted_action",
+            "data": {"domain": "analysis", "helper": "describe_data", "params": {}},
+        }
+    )
+    assert res is not None
+    assert res["status"] == "error"
+    assert "MemoryError" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("target_path", "engine", "helper", "extra_patch"),
+    [
+        ("plugin.vision.venv.vision._run_backend", "docling", "extract_structure", None),
+        ("plugin.vision.venv.vision_docling._run_docling_conversion", "docling", "extract_structure", None),
+        ("plugin.vision.venv.vision_paddle._get_pp_structure", "paddle", "extract_structure", None),
+        (
+            "plugin.vision.venv.vision_paddle._decode_image",
+            "paddle",
+            "extract_structure",
+            "plugin.vision.venv.vision_paddle._get_pp_structure",
+        ),
+        (
+            "plugin.vision.venv.vision_paddle._decode_image",
+            "paddle",
+            "extract_text",
+            "plugin.vision.venv.vision_paddle._get_paddle_ocr",
+        ),
+    ],
+    ids=["dispatcher", "docling", "paddle_ctor", "paddle_structure_run", "paddle_text_run"],
+)
+def test_vision_empty_exception_uses_type_name(
+    target_path: str,
+    engine: str,
+    helper: str,
+    extra_patch: str | None,
+) -> None:
+    req = {
+        "action": "run_trusted_action",
+        "data": {
+            "domain": "vision",
+            "helper": helper,
+            "params": {"engine": engine},
+            "image": b"\x89PNG\r\n\x1a\n",
+        },
+    }
+    with contextlib.ExitStack() as stack:
+        if extra_patch is not None:
+            stack.enter_context(patch(extra_patch, return_value=object()))
+        stack.enter_context(patch(target_path, side_effect=MemoryError()))
+        res = _handle_request(req)
+    assert res is not None
+    assert res["result"]["status"] == "error"
+    assert "MemoryError" in res["result"]["message"]
 
 
 @patch("plugin.scripting.venv.worker_harness._action_execute", return_value={"status": "ok", "result": 1})
