@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import TYPE_CHECKING, Any, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -50,6 +50,7 @@ from compute_service.wsgi_server import (
     listener_thread_count,
     request_conn,
     results_poll_permits,
+    vision_permits,
 )
 from plugin.framework.child_runtime import Deadline
 from plugin.framework.http_server import parse_content_length
@@ -668,7 +669,7 @@ class _Route:
     other_error: str = ""
     busy_code: str = ec.WORKER_POOL_BUSY
     busy_message: str = "All compute workers are currently busy."
-    use_poll_semaphore: bool = False
+    permit_pool: Literal["main", "poll", "vision"] = "main"
     start_within_half_budget: bool = False
 
 
@@ -851,8 +852,8 @@ def _gated(
             if wait_sec < 0.0:
                 return _error(_start, ec.QUEUE_TIMEOUT, "Too little of the request's time was left to start the cell.", req_id=req_id, extra_headers=[("Retry-After", "1")])
 
-        # A results poll that finds every poll permit taken answers 503 at once instead of holding a listener thread.
-        if not semaphore.acquire(timeout=0 if route.use_poll_semaphore else wait_sec):
+        # Poll and vision requests fail fast with 503 instead of holding a listener thread.
+        if not semaphore.acquire(timeout=wait_sec if route.permit_pool == "main" else 0):
             return _error(_start, route.busy_code, route.busy_message, req_id=req_id, extra_headers=[("Retry-After", "1")])
         acquired = True
 
@@ -1080,6 +1081,7 @@ def create_wsgi_app(
     reset_fn: ResetFn | None = None,
     semaphore: _PermitGate | None = None,
     poll_semaphore: _PermitGate | None = None,
+    vision_semaphore: _PermitGate | None = None,
     mirror: GeometricSessionManager | None = None,
 ) -> Callable[[dict[str, Any], Any], list[bytes]]:
     """Build a WSGI app bound to *settings* (and optional test hooks).
@@ -1089,19 +1091,25 @@ def create_wsgi_app(
     ``warm_child``, ``managed_subprocess``). Each execute and reset resolves
     the current pool.
 
-    Execute (isolated or sticky), session reset, vision, and ``/v1/session/sync``
+    Execute (isolated or sticky), session reset, and ``/v1/session/sync``
     share one semaphore of ``admission_permits``; ``GET /health`` has a thread
     of its own, so it answers while all listeners wait. Long-polling ``/v1/session/results``
-    uses its own ``poll_semaphore`` (default ``results_poll_permits``) so
-    waiting polls never starve syncs or executes. Execute and vision wait until
-    the clamped ``timeout_ms`` (the pool default when it is omitted); session
-    reset has no ``timeout_ms`` and waits until ``max_timeout_sec``. The pools
-    queue for their own workers past the permit. Header and body reads occupy a
-    listener before the permit. ``semaphore`` and ``poll_semaphore`` override
+    uses its own ``poll_semaphore`` (default ``results_poll_permits``) and
+    ``/v1/vision`` uses its own ``vision_semaphore`` (default ``vision_permits``)
+    so waiting polls or OCR requests never starve formula routes. Execute waits
+    until the clamped ``timeout_ms`` (the pool default when it is omitted);
+    session reset has no ``timeout_ms`` and waits until ``max_timeout_sec``.
+    Poll and vision fail fast with 503 when their permits are full; a vision
+    request that acquires a permit still waits for its worker under its
+    clamped ``timeout_ms``. Header and body reads occupy a listener before the
+    permit. ``semaphore``, ``poll_semaphore``, and ``vision_semaphore`` override
     the gates in tests.
     """
-    permits: _PermitGate = semaphore if semaphore is not None else _ArrivalOrderSemaphore(admission_permits(settings))
-    poll_permits: _PermitGate = poll_semaphore if poll_semaphore is not None else _ArrivalOrderSemaphore(results_poll_permits(settings))
+    permit_gates: dict[str, _PermitGate] = {
+        "main": semaphore if semaphore is not None else _ArrivalOrderSemaphore(admission_permits(settings)),
+        "poll": poll_semaphore if poll_semaphore is not None else _ArrivalOrderSemaphore(results_poll_permits(settings)),
+        "vision": vision_semaphore if vision_semaphore is not None else _ArrivalOrderSemaphore(vision_permits(settings)),
+    }
     mirror_lock = threading.Lock()
     resolved_mirror: GeometricSessionManager | None = mirror
 
@@ -1154,6 +1162,7 @@ def create_wsgi_app(
             other_error="Invalid vision body",
             busy_code=ec.VISION_POOL_BUSY,
             busy_message="All vision workers are currently busy.",
+            permit_pool="vision",
         ),
         "/v1/session/sync": _Route(
             _admit_cells,
@@ -1166,7 +1175,7 @@ def create_wsgi_app(
             partial(_handle_cells_results, get_mirror=_get_mirror),
             default_timeout_sec=settings.results_poll_sec,
             parse=parse_cells_results,
-            use_poll_semaphore=True,
+            permit_pool="poll",
         ),
     }
 
@@ -1187,8 +1196,7 @@ def create_wsgi_app(
         if method != "POST":
             return _plain_reply(environ, start_response, "405 Method Not Allowed", b"Method Not Allowed", allow="POST")
 
-        sem = poll_permits if route.use_poll_semaphore else permits
-        return _gated(environ, start_response, settings, sem, route)
+        return _gated(environ, start_response, settings, permit_gates[route.permit_pool], route)
 
     return wsgi_app
 
@@ -1212,7 +1220,7 @@ def run_server(settings: ComputeSettings) -> None:
         if settings.ocr_workers > 0:
             _vision().get_vision_pool(settings)
 
-        listener_threads = listener_thread_count(settings.threads) + results_poll_permits(settings)
+        listener_threads = listener_thread_count(settings.threads) + results_poll_permits(settings) + vision_permits(settings)
         try:
             server = WSGIDualStackServer(settings.host, settings.port, listener_threads=listener_threads)
         except OSError as exc:

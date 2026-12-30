@@ -1899,17 +1899,130 @@ class TestSessionResetHttp:
         assert status.startswith("503")
         assert parsed.get("code") == "WORKER_POOL_BUSY"
 
-    def test_vision_admission_waits_for_request_timeout(self) -> None:
-        sem = _RecordingSemaphore(0)
+    def test_vision_admission_fails_fast_on_own_semaphore(self) -> None:
+        main_sem = _RecordingSemaphore(1)
+        vision_sem = _RecordingSemaphore(0)
 
         settings = ComputeSettings(ocr_timeout_sec=1, max_timeout_sec=30, ocr_workers=1)
-        app = create_wsgi_app(settings, semaphore=sem)
-        status, _headers, parsed = _wsgi_vision_post(app, {"id": "vslow", "timeout_ms": 1500}, b"abcd")
-        assert len(sem.recorded_timeouts) == 1
-        assert sem.recorded_timeouts[0] is not None and 1.7 <= sem.recorded_timeouts[0] <= 2.1
+        app = create_wsgi_app(settings, semaphore=main_sem, vision_semaphore=vision_sem)
+        status, headers, parsed = _wsgi_vision_post(app, {"id": "vslow", "timeout_ms": 5000}, b"abcd")
+        assert vision_sem.recorded_timeouts == [0]
+        assert main_sem.recorded_timeouts == []
         assert status.startswith("503")
+        assert ("Retry-After", "1") in headers
         assert parsed.get("code") == "VISION_POOL_BUSY"
         assert parsed.get("id") == "vslow"
+
+    def test_vision_permits_isolate_execute_and_fail_fast(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from compute_service.wsgi_server import vision_permits
+
+        settings = ComputeSettings(workers=4, ocr_workers=1, ocr_timeout_sec=60)
+        assert vision_permits(settings) == 2
+
+        entered_lock = threading.Lock()
+        entered = 0
+        all_entered = threading.Event()
+        release_vision = threading.Event()
+
+        class _BlockingVisionPool:
+            def execute(self, **kwargs: Any) -> dict[str, Any]:
+                nonlocal entered
+                with entered_lock:
+                    entered += 1
+                    if entered == 2:
+                        all_entered.set()
+                assert release_vision.wait(timeout=5.0)
+                return {"status": "ok", "helper": kwargs["helper"], "full_text": "done"}
+
+        monkeypatch.setattr("compute_service.vision.get_vision_pool", lambda _s: _BlockingVisionPool())
+        app = create_wsgi_app(settings, execute_fn=lambda **_kw: {"status": "ok", "result_json": b'{"status":"ok","result":42}'})
+
+        results: list[tuple[str, dict[str, Any]]] = []
+
+        def run_vision(idx: int) -> None:
+            status, _headers, parsed = _wsgi_vision_post(app, {"id": f"v{idx}", "timeout_ms": 60000}, b"img")
+            results.append((status, parsed))
+
+        threads = [threading.Thread(target=run_vision, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        try:
+            assert all_entered.wait(timeout=5.0)
+
+            exec_status, _exec_headers, exec_body = _wsgi_post(app, json.dumps({"id": "c1", "code": "result = 42"}).encode("utf-8"), path="/v1/execute")
+            assert exec_status.startswith("200")
+            assert exec_body["result"] == 42
+
+            busy_status, busy_headers, busy_body = _wsgi_vision_post(app, {"id": "v2", "timeout_ms": 60000}, b"img")
+            assert busy_status.startswith("503")
+            assert ("Retry-After", "1") in busy_headers
+            assert busy_body.get("code") == "VISION_POOL_BUSY"
+            assert busy_body.get("id") == "v2"
+        finally:
+            release_vision.set()
+            for t in threads:
+                t.join(timeout=5.0)
+        assert all(not t.is_alive() for t in threads)
+        assert len(results) == 2
+        assert all(status.startswith("200") for status, _ in results)
+
+    def test_vision_releases_permit_after_answer_error_and_cut_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from compute_service.server import _ArrivalOrderSemaphore
+
+        vision_sem = _ArrivalOrderSemaphore(1)
+        settings = ComputeSettings(workers=1, ocr_workers=1, ocr_timeout_sec=10)
+        mode = "ok"
+
+        class _StubVisionPool:
+            def execute(self, **kwargs: Any) -> dict[str, Any]:
+                if mode == "error":
+                    raise RuntimeError("boom")
+                return {"status": "ok", "helper": kwargs["helper"], "full_text": "hi"}
+
+        monkeypatch.setattr("compute_service.vision.get_vision_pool", lambda _s: _StubVisionPool())
+        app = create_wsgi_app(settings, vision_semaphore=vision_sem)
+
+        def assert_permit_free() -> None:
+            assert vision_sem.acquire(timeout=0)
+            vision_sem.release()
+
+        # Answer
+        status, _headers, parsed = _wsgi_vision_post(app, {"id": "ok-1"}, b"img")
+        assert status.startswith("200") and parsed["status"] == "ok"
+        assert_permit_free()
+
+        # Error from vision pool
+        mode = "error"
+        status, _headers, parsed = _wsgi_vision_post(app, {"id": "err-1"}, b"img")
+        assert status.startswith("500") and parsed["code"] == "INTERNAL_ERROR"
+        assert_permit_free()
+
+        # Cut connection while sending response under the held permit
+        mode = "ok"
+        ct, body = encode_multipart_vision({"id": "cut-resp"}, b"img")
+        env = {"PATH_INFO": "/v1/vision", "REQUEST_METHOD": "POST", "QUERY_STRING": "", "CONTENT_TYPE": ct, "CONTENT_LENGTH": str(len(body)), "HTTP_HOST": "127.0.0.1", "wsgi.input": io.BytesIO(body)}
+
+        def broken_start_response(_status: str, _headers: list) -> None:
+            raise BrokenPipeError("client disconnected")
+
+        assert app(env, broken_start_response) == []
+        assert request_conn(env).close_connection is True
+        assert_permit_free()
+
+        # Cut connection while reading request body (before permit)
+        class _CutStream:
+            def read(self, _n: int = -1) -> bytes:
+                raise ConnectionResetError("connection reset")
+
+        statuses: list[str] = []
+        cut_env = {"PATH_INFO": "/v1/vision", "REQUEST_METHOD": "POST", "QUERY_STRING": "", "CONTENT_TYPE": ct, "CONTENT_LENGTH": str(len(body)), "HTTP_HOST": "127.0.0.1", "wsgi.input": _CutStream()}
+        b"".join(app(cut_env, lambda s, _h: statuses.append(s)))
+        assert statuses[0].startswith("400")
+        assert_permit_free()
+
+        # Final request still runs with the permit free
+        status, _headers, parsed = _wsgi_vision_post(app, {"id": "ok-2"}, b"img")
+        assert status.startswith("200") and parsed["status"] == "ok"
 
     def test_unknown_mode_is_ignored(self) -> None:
         seen: dict[str, Any] = {}
@@ -2148,6 +2261,43 @@ def test_admission_permits_leave_two_listeners() -> None:
     wide = ComputeSettings(workers=6, ocr_workers=2)
     assert listener_thread_count(wide.threads) == 12
     assert admission_permits(wide) == 10
+
+
+def test_zero_ocr_workers_keeps_listeners_and_permits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from compute_service.server import admission_permits, listener_thread_count, results_poll_permits, run_server
+    from compute_service.wsgi_server import vision_permits
+
+    no_ocr = ComputeSettings(workers=2, ocr_workers=0)
+    assert vision_permits(no_ocr) == 0
+    assert listener_thread_count(no_ocr.threads) == 8
+    assert admission_permits(no_ocr) == 6
+    assert results_poll_permits(no_ocr) == 32
+
+    seen_listeners: list[int] = []
+    monkeypatch.setattr("compute_service.server.setup_logging", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("compute_service.server.check_dependencies", lambda _pool: None)
+    monkeypatch.setattr("compute_service.formula_pool.get_formula_pool", lambda _settings: MagicMock())
+    monkeypatch.setattr("compute_service.formula_pool.shutdown_formula_pool", MagicMock())
+    monkeypatch.setattr("compute_service.vision.get_vision_pool", lambda _settings: MagicMock())
+    monkeypatch.setattr("compute_service.vision.shutdown_vision_pool", MagicMock())
+
+    def record_server(_host: str, _port: int, *, listener_threads: int) -> None:
+        seen_listeners.append(listener_threads)
+        raise OSError(98, "stop after recording")
+
+    monkeypatch.setattr("compute_service.server.WSGIDualStackServer", record_server)
+
+    with pytest.raises(OSError):
+        run_server(no_ocr)
+    with_ocr = ComputeSettings(workers=4, ocr_workers=1)
+    assert vision_permits(with_ocr) == 2
+    with pytest.raises(OSError):
+        run_server(with_ocr)
+
+    assert seen_listeners == [
+        listener_thread_count(no_ocr.threads) + results_poll_permits(no_ocr),
+        listener_thread_count(with_ocr.threads) + results_poll_permits(with_ocr) + 2,
+    ]
 
 
 @pytest.mark.parametrize(

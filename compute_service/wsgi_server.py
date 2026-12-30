@@ -73,7 +73,7 @@ def listener_thread_count(threads: int) -> int:
 
 
 def admission_permits(settings: ComputeSettings) -> int:
-    """Permits shared by execute, session reset and vision.
+    """Permits shared by execute, session reset, and session sync.
 
     Two fewer than the base listeners, so a request can still be read or
     refused while every permit is held. ``GET /health`` has a thread of its own.
@@ -84,6 +84,14 @@ def admission_permits(settings: ComputeSettings) -> int:
 def results_poll_permits(settings: ComputeSettings) -> int:
     """Dedicated concurrency permits for long-polling ``/v1/session/results``."""
     return max(32, settings.workers * 16)
+
+
+def vision_permits(settings: ComputeSettings) -> int:
+    """Dedicated concurrency permits for ``/v1/vision`` (one per OCR worker plus one queued).
+
+    Returns 0 when OCR workers are disabled so no extra listener threads are added.
+    """
+    return settings.ocr_workers * 2
 
 
 # =============================================================================
