@@ -41,7 +41,7 @@ Whether the checks can be trusted is tested too. `planted(...)` puts a mistake b
 
 ### The real service
 
-The real mix can't choose the order, so it writes down everything that happened and checks the record afterwards. A random troublemaker kills workers, runs cells that hang, resets sessions and pauses clients. Every ten seconds it stops, and each sheet must equal a plain run. It also checks that `/health` stays quick, and that processes, threads and open files go back to where they were. `--rough` adds clients that send slowly, stop halfway, hang up early or say nothing.
+The real mix can't choose the order, so it writes down everything that happened and checks the record afterwards. A random troublemaker kills workers, runs cells that hang, resets sessions and pauses clients. Every ten seconds it stops, and each sheet must equal a plain run; the sheets are also compared after a reset in the middle of a recalculation, before the closing run repairs anything. It also checks that `/health` stays quick, and that processes, threads and open files go back to where they were. `--rough` adds clients that send slowly, stop halfway, hang up early or say nothing. `--ocr` adds clients that send pictures to the OCR workers, using a fake Docling.
 
 When it fails, `--replay` runs one workbook's requests from the record on the scheduler, in up to 500 orders, to find one that repeats.
 
@@ -61,6 +61,7 @@ The storm asks a different question: does the service cope when far more cells w
 | One failure from it again | `make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
+| … with pictures | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --ocr --out DIR` |
 | Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
 | Server restart, by hand | `python -m pytest tests/compute_service/test_server_restart.py`. `WRITERAGENT_COMPUTE_SEED=<seed>` picks the signal schedule. |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
@@ -130,7 +131,7 @@ What a storm still does:
 ## What isn't covered
 
 - **The process itself, on the scheduler.** Starting, reading from and killing a Python process are pretend there. Only the real mix has them, in whatever order they happen.
-- **OCR workers.** They have a pool of their own, built on the same base class as the one for cells. The pool orders drive the one for cells. What was tried with pictures is in [OCR fuzzing](ocr-fuzzing.md).
+- **OCR workers.** They have a pool of their own, built on the same base class as the one for cells. The pool orders still drive only the pool for cells; the real mix covers OCR workers with `--ocr`. What was tried with pictures is in [OCR fuzzing](ocr-fuzzing.md).
 - **Cells that read a cell below them.** The clients only read upward.
 - **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
@@ -142,9 +143,8 @@ What a storm still does:
 
 - `[eng S many]` Give the sheet client in the repository what made the richer one faster at finding things: 3 to 8 cells at the start, anything from few to many reads, whole rows deleted, sorted rows and several changes in one request.
 - `[eng S few]` Check that no wait for a cell runs into its limit while the client answers quickly. That catches needless waits directly.
-- `[eng S few]` In the real mix, compare the sheets without `run: true` after a stretch that only had resets. Now the recalculation repairs a sheet that went wrong before anyone looks.
 - `[eng M few]` Bring the scheduler run of the real worker handling into the repository.
-- `[eng M few]` Give OCR workers a share of the pool orders and the real mix.
+- `[eng M few]` Give OCR workers a share of the pool orders.
 - `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
 - `[eng M few]` A run of many hours that watches memory.
 - `[eng S few]` Run the recalculation storm in the nightly workflow.
