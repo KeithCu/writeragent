@@ -164,7 +164,7 @@ The five checks see whether an edit broke something, not whether the result is w
 
 1. Write an `Action` in the module of its area (below). Take the target from the snapshot, with the generator it is given.
 2. Say in `allowed` what may change, as narrowly as you can, and in `landed` how to see it.
-3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md). `--app calc-random --each` does not treat a passing random draw as `XPASS`, because that draw may miss a known Undo bug.
+3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. A save failure is listed under the format that fails, such as `save.docx`, so that it cannot hide a loss in the other format. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md). `--app calc-random --each` does not treat a passing random draw as `XPASS`, because that draw may miss a known Undo bug.
 4. A new check needs a planted fault that it catches, in the app's `*_faults.py`.
 
 When a failure is LibreOffice's doing, allow exactly that in the comparison, and write the reason and the place in its source in a comment there. Those comments are the list of what each check allows: [`writer.py`](../../tests/edit_checks/writer.py), [`calc.py`](../../tests/edit_checks/calc.py) and [`impress.py`](../../tests/edit_checks/impress.py).

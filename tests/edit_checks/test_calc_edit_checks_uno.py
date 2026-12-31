@@ -10,7 +10,7 @@ import copy
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from plugin.testing_runner import native_test
@@ -51,7 +51,17 @@ from tests.edit_checks.calc_faults import (
     clean_calc_char_color_clears_theme,
     fault_calc_char_color_leaves_theme,
 )
-from tests.edit_checks.core import Action, CheckName, Failure, apply_setup, check_edits, classify_known_failures, edit_rng, run_with_fault
+from tests.edit_checks.core import (
+    Action,
+    CheckName,
+    Failure,
+    apply_setup,
+    check_edits,
+    classify_known_failures,
+    edit_rng,
+    run_with_fault,
+    split_by_format,
+)
 
 _SEED = 7
 _BASELINE_CACHE: dict[int, tuple[dict[str, Any], dict[str, list[str]]]] = {}
@@ -86,7 +96,7 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
         "by_sheet.Costs.cells.",
         "by_sheet.Costs.row_heights:",
     ),
-    ("pivot_create_page_fields", "save"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
+    ("pivot_create_page_fields", "save.xlsx"): ("[.xlsx] by_sheet.Summary.pivots.SalesPagePivot.",),
     ("pivot_refresh", "undo"): ("undo list is empty after edit",),
     ("sheet_delete", "undo"): (
         "undoing step",
@@ -100,11 +110,12 @@ _KNOWN_FAILURE_LINES: dict[tuple[str, CheckName], tuple[str, ...]] = {
 def _unexpected_known_lines(failures: Sequence[Failure]) -> list[str]:
     """Lines of known failures that differ from the recorded diagnostics."""
     return [
-        f"{failure.action} [{failure.check}]: {line}"
+        f"{failure.action} [{check}]: {line}"
         for failure in failures
-        if (failure.action, failure.check) in KNOWN_FAILURES
-        for line in failure.details.splitlines()
-        if not line.startswith(_KNOWN_FAILURE_LINES.get((failure.action, failure.check), ()))
+        for check, details in split_by_format(failure.check, failure.details).items()
+        if (failure.action, check) in KNOWN_FAILURES
+        for line in details.splitlines()
+        if not line.startswith(_KNOWN_FAILURE_LINES.get((failure.action, cast("CheckName", check)), ()))
     ]
 
 

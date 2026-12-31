@@ -2000,7 +2000,7 @@ ALL_CALC_ACTIONS: tuple[Action[CalcSnap, Allowed], ...] = CALC_ACTIONS + CALC_EX
 # Shared by the native UNO test and runner.py; any entry that starts passing fails until removed.
 CALC_KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("write_over_2000_cells", "undo"): "write_range over 2,000 cells uses setDataArray, whose undo does not clear previously-empty cells",
-    ("pivot_create_page_fields", "save"): "pivot_table_create page_filters are dropped on .xlsx export/reload",
+    ("pivot_create_page_fields", "save.xlsx"): "LibreOffice does not keep a page filter's chosen value in .xlsx",
     ("pivot_refresh", "undo"): "pivot_table_refresh records no undo step",
     ("sheet_delete", "undo"): "sheet_delete undo restores the sheet without its pivot table",
 }

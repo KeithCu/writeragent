@@ -150,7 +150,7 @@ def test_writer_fresh_doc_style_actions_uno(ctx: Any) -> None:
 @native_test(timeout=300)
 def test_writer_part_actions_uno(ctx: Any) -> None:
     """One action for each page, note, section and comment tool passes the checks or stands in KNOWN_FAILURES."""
-    known = {key: why for key, why in KNOWN_FAILURES.items() if key[1] != "save"}
+    known = {key: why for key, why in KNOWN_FAILURES.items() if not key[1].startswith("save")}
     all_failures: list[Failure] = []
     ran_names: list[str] = []
     skipped_actions: list[str] = []

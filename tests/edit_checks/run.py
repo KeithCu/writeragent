@@ -69,6 +69,7 @@ from tests.edit_checks.core import (  # noqa: E402
     apply_setup,
     check_edits,
     classify_known_failures,
+    split_by_format,
 )
 from tests.edit_checks.impress_actions import DRAW_TARGET, IMPRESS_TARGET  # noqa: E402
 from tests.edit_checks.inproc_worker import IMPL_NAME as INPROC_IMPL_NAME  # noqa: E402
@@ -493,12 +494,12 @@ def partition_sequences(sequences: Sequence[list[str]], workers: int) -> list[li
     return [[list(seq) for seq in bucket] for bucket in _partition_round_robin(sequences, workers)]
 
 
-def _is_known_failure(
+def _is_known_check(
     record: SequenceRecord,
     fail: Mapping[str, Any],
+    check: str,
     known: Mapping[tuple[str, CheckName], str],
 ) -> bool:
-    check = str(fail["check"])
     if check not in _CHECK_NAMES:
         return False
     check_name = cast("CheckName", check)
@@ -536,10 +537,12 @@ def filter_known_failures(
         kept: list[dict[str, Any]] = []
         rec_omitted = 0
         for fail in rec.failures:
-            if _is_known_failure(rec, fail, rec_known):
+            by_check = split_by_format(str(fail["check"]), str(fail["details"]))
+            parts = [text for check, text in by_check.items() if not _is_known_check(rec, fail, check, rec_known)]
+            if len(parts) < len(by_check):
                 rec_omitted += 1
-            else:
-                kept.append(fail)
+            if parts:
+                kept.append(fail if len(parts) == len(by_check) else {**fail, "details": "\n".join(parts)})
         omitted += rec_omitted
         filtered.append(replace(rec, failures=kept, omitted_known=rec.omitted_known + rec_omitted))
     return filtered, omitted
@@ -553,7 +556,7 @@ def known_table_for_each(
     """For calc-random ``--each``, keep only known keys that this draw actually hit."""
     if app_name != "calc-random":
         return known
-    observed_keys = {(fail.action, fail.check) for fail in observed}
+    observed_keys = {(fail.action, check) for fail in observed for check in split_by_format(fail.check, fail.details)}
     return {key: why for key, why in known.items() if key in observed_keys}
 
 
@@ -3685,7 +3688,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     expected_count = len(sequences) * (len(recipes) if recipes is not None else 1)
     if args.each and not args.known:
-        ran_names = [rec.names[0] for rec in records if rec.names and not rec.not_run and not rec.skipped]
+        # An edit whose LibreOffice hung or exited was not checked, so its known failures did not pass.
+        ran_names = [
+            rec.names[0]
+            for rec in records
+            if rec.names and not rec.not_run and not rec.skipped and not any(f["check"] in ("timeout", "worker") for f in rec.failures)
+        ]
         observed = [
             Failure(fail["check"], fail["action"], fail["details"])  # type: ignore[arg-type]
             for rec in records
@@ -3694,7 +3702,9 @@ def main(argv: list[str] | None = None) -> int:
         lo_ver = next((rec.lo_version for rec in records if rec.lo_version), ())
         known_table = known_table_for_each(app_name, target.known_for_version(lo_ver), observed)
         classify_problems = classify_known_failures(ran_names, observed, known_table)
-        known = sum(1 for rec in records for fail in rec.failures if (fail["action"], fail["check"]) in known_table)
+        known = sum(
+            (fail.action, check) in known_table for fail in observed for check in split_by_format(fail.check, fail.details)
+        )
         if classify_problems:
             print("Known-failure classification:")
             for item in classify_problems:

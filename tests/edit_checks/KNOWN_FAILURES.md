@@ -26,7 +26,8 @@ Markers:
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 13 | 0 | 5 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 4 | 0 | 0 | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`) |
-| **Total** | **121** | **18** | **2** | **41** | **60** |
+| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 0 | 3 (`.xlsx`) |
+| **Total** | **124** | **18** | **2** | **41** | **63** |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 
@@ -62,7 +63,7 @@ Markers:
 
 ### `.docx`-only entries (40, set aside — `.odt` is native)
 
-All 40 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only save/reload differences (none cite `.odt`):
+All 40 `save.docx` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only save/reload differences (none cite `.odt`):
 - **Page / watermark / style (10):** `apply Text body to the whole document`, `remove the watermark`, `set the page size`, `set the page margins`, `set the page columns`, `add a watermark`, `change the watermark`, `insert a page break with a page style`, `stop sharing a header or footer`, `apply a character style`.
 - **Footnotes / endnotes (4):** `add a footnote with its own label`, `add an endnote with its own label`, `give a footnote a label`, `give an endnote a label`.
 - **Indexes / TOC / bookmarks (15):** `create a toc index`, `create an alphabetical index`, `create an illustration index`, `create a table index`, `create an object index`, `create a user index`, `create a bibliography index`, `create an index in place of text`, `add a bibliography index mark`, `change a contents row's link`, `update the indexes`, `insert a contents row before`, `rename a bookmark`, `bookmark the caret`, `bookmark a selection`.
@@ -74,7 +75,7 @@ All 40 `save` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only s
 | Action | Check | Category | One-line reason |
 | --- | --- | --- | --- |
 | `write_over_2000_cells` | `undo` | Documented limit | Above 2,000 changed cells, `CellManipulator.commit` (`plugin/calc/manipulator.py`) intentionally chooses `setDataArray` for speed over the empty-cell undo quirk. |
-| `pivot_create_page_fields` | `save` | `.xlsx`-only | `page_filters` are dropped on `.xlsx` export/reload; set aside from native `.ods` behavior. |
+| `pivot_create_page_fields` | `save.xlsx` | `.xlsx`-only | LibreOffice does not keep a page filter's chosen value in `.xlsx`. |
 | `pivot_refresh` | `undo` | LibreOffice / upstream | `ScDBDocFunc::RefreshPivotTables` (`sc/source/ui/docshell/dbdocfun.cxx:1962`) is intentionally not undoable in Calc because it mutates the pivot cache. |
 | `sheet_delete` | `undo` | LibreOffice / upstream | `ScDocument::DeleteTab` removes pivot tables (`sc/source/core/data/document.cxx:688`), and `ScUndoDeleteTab::Undo` (`sc/source/ui/undo/undotab.cxx:384-455`) never restores `ScDPCollection`. |
 
@@ -121,6 +122,8 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 
 ### `save` entries (23)
 
+The check is the format in the category column, such as `save.docx`; `shape_create_connector` is listed under each app's own format (`save.odt`, `save.ods`, `save.odp`, `save.odg`).
+
 | Apps | Action(s) | Category | One-line reason |
 | --- | --- | --- | --- |
 | writer, calc, impress, draw (4) | `shape_create_connector` | Product bug | Same cause as `shape_create_connector` `landed`: `_execute_upsert_shape` (`plugin/draw/shapes.py`) creates a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving zero geometry so ODF import drops it (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx:1913-1934`). |
@@ -135,6 +138,14 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | impress (1) | `image_alt_text` | `.pptx`-only | LibreOffice drops a picture's title from `.pptx` (board issue 129). |
 | impress (2) | `math_insert_latex`, `math_insert_mathml` | `.pptx`-only | LibreOffice opens a formula from `.pptx` as a picture (board issue 130). |
 | impress (1) | `shape_edit_flip` | `.pptx`-only | LibreOffice reattaches the connector of a flipped shape on the wrong side from `.pptx` (board issue 131). |
+
+### Calc version-gated `save.xlsx` entries (3, LO `< 26.8`)
+
+`_known_for_version` adds 3 entries for Calc on LibreOffice `< 26.8` (`shape_diagram_vertical_flow` is also affected, but already has a version-independent entry above):
+
+| Apps | Action(s) | Check | Category | One-line reason |
+| --- | --- | --- | --- | --- |
+| calc (3) | `shape_connect`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | `.xlsx`-only | LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in `.xlsx`. |
 
 ## `two_ways.py` — `KNOWN_FAILURES` (0 entries)
 
