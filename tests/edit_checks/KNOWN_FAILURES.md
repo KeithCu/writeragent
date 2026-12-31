@@ -5,33 +5,43 @@ Classification of every entry in the `KNOWN_FAILURES` tables in `tests/edit_chec
 Categories:
 - **Product bug**: WriterAgent behavior under `plugin/` to fix.
 - **Documented limit**: intentional behavior or trade-off already documented in code/design.
-- **LibreOffice / upstream**: LibreOffice core or UNO behavior (file and function cited where verified).
-- **`.docx`-only**: `.docx` save/reload difference only; set aside because `.odt` is the native format.
-- **`.xlsx`-only**: `.xlsx` save/reload difference only; set aside because `.ods` is the native format.
-- **`.pptx`-only**: `.pptx` save/reload difference only; set aside because `.odp` is the native format.
+- **LibreOffice / upstream**: LibreOffice core or UNO behavior (file and function cited where verified). "Board issue" numbers are in the private board repo.
+- **Format limit**: the file format has no place for what the edit wrote.
+- **Harmless**: the document or file holds the right result, and something the reader does not see reads back differently after reopening or undo.
+
+A `save` entry names the format that fails, as in `save.docx`, and an entry for one format does not hide a failure in another. The native formats (`.odt`, `.ods`, `.odp`, `.odg`) and the Office formats (`.docx`, `.xlsx`, `.pptx`) count the same: a WriterAgent bug in either one gets fixed.
 
 Markers:
 - **(not verified)**: the failing step happens inside LibreOffice after a single plain UNO call, but the exact LibreOffice function or mismatch has not been traced yet.
-- **(cause not traced)**: the failing edit is a WriterAgent tool whose defect has not been traced yet.
+- **(cause not traced)**: what makes the edit fail has not been traced yet.
 
 ## Summary
 
-| Table | Total | Product bug | Documented limit | LibreOffice / upstream | `.docx`-only / `.xlsx`-only / `.pptx`-only |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `writer_actions.py` `KNOWN_FAILURES` | 65 | 1 | 1 | 23 | 40 (`.docx`) |
-| `calc_actions.py` `CALC_KNOWN_FAILURES` | 4 | 0 | 1 | 2 | 1 (`.xlsx`) |
-| `calc_random.py` `CALC_RANDOM_KNOWN_FAILURES` | 7 | 0 | 0 | 7 | 0 |
-| `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 |
-| `impress_actions.py` `DRAW_KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
-| `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 |
-| `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 13 | 0 | 5 | 0 |
-| `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 4 | 0 | 0 | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`) |
-| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 0 | 3 (`.xlsx`) |
-| **Total** | **124** | **18** | **2** | **41** | **63** |
+| Table | Total | Product bug | Documented limit | LibreOffice / upstream | Format limit | Harmless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `writer_actions.py` `KNOWN_FAILURES` (non-`save`) | 25 | 1 | 1 | 23 | 0 | 0 |
+| `writer_actions.py` `KNOWN_FAILURES` (`save`) | 40 | 0 | 0 | 18 | 12 | 10 |
+| `calc_actions.py` `CALC_KNOWN_FAILURES` | 4 | 0 | 1 | 3 | 0 | 0 |
+| `calc_random.py` `CALC_RANDOM_KNOWN_FAILURES` | 7 | 0 | 0 | 7 | 0 | 0 |
+| `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 | 0 |
+| `impress_actions.py` `DRAW_KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
+| `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
+| `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 11 | 0 | 5 | 0 | 2 |
+| `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 9 | 0 | 11 | 3 | 0 |
+| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 3 | 0 | 0 |
+| **Total** | **124** | **21** | **2** | **74** | **15** | **12** |
+
+`save` entries by format:
+
+| Table | Native | Office |
+| --- | ---: | ---: |
+| `writer_actions.py` | 0 | 40 (`.docx`) |
+| `calc_actions.py` | 0 | 1 (`.xlsx`) |
+| `object_actions.py` | 4 (one each) | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`), and 3 more `.xlsx` before LibreOffice 26.8 |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 
-### Non-`.docx` entries (25)
+### Non-`save` entries (25)
 
 | Action | Check | Category | One-line reason |
 | --- | --- | --- | --- |
@@ -58,24 +68,37 @@ Markers:
 | `change the watermark` | `undo` | LibreOffice / upstream | Same `DelAllUndoObj()` behavior on page-style write (i64460). |
 | `remove the watermark` | `undo` | LibreOffice / upstream | Same `DelAllUndoObj()` behavior on page-style write (i64460). |
 | `clean up heading bookmarks` | `undo` | Documented limit | By design: `cleanup_mcp_bookmarks` (`plugin/writer/specialized/bookmarks.py`) runs inside `_untracked`, which locks undo. |
-| `create a section over a selection` | `undo` | LibreOffice / upstream (not verified) | `SectionCreate.execute` (`plugin/writer/specialized/sections.py`) makes one plain `insertTextContent(cursor, section, True)` call inside `_commit`; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
-| `create a section by locator` | `undo` | LibreOffice / upstream (not verified) | LibreOffice loses the text a comment marks when the section around it is undone (board issue 82; depends on the drawn paragraph). |
+| `create a section over a selection`, `create a section by locator` | `undo` | LibreOffice / upstream | Undo of an inserted section deletes the bookmarks and comment ranges inside it (board issue 82). Depends on the drawn paragraph. |
 
-### `.docx`-only entries (40, set aside — `.odt` is native)
+### `save` entries (40, all `.docx`)
 
-All 40 `save.docx` entries in `writer_actions.KNOWN_FAILURES` describe `.docx`-only save/reload differences (none cite `.odt`):
-- **Page / watermark / style (10):** `apply Text body to the whole document`, `remove the watermark`, `set the page size`, `set the page margins`, `set the page columns`, `add a watermark`, `change the watermark`, `insert a page break with a page style`, `stop sharing a header or footer`, `apply a character style`.
-- **Footnotes / endnotes (4):** `add a footnote with its own label`, `add an endnote with its own label`, `give a footnote a label`, `give an endnote a label`.
-- **Indexes / TOC / bookmarks (15):** `create a toc index`, `create an alphabetical index`, `create an illustration index`, `create a table index`, `create an object index`, `create a user index`, `create a bibliography index`, `create an index in place of text`, `add a bibliography index mark`, `change a contents row's link`, `update the indexes`, `insert a contents row before`, `rename a bookmark`, `bookmark the caret`, `bookmark a selection`.
-- **Sections (9):** `create a section over a selection`, `create a section by locator`, `set section margins`, `hide a section`, `hide a section on a condition`, `rename a section`, `remove a section password`, `set a section password`, `protect a section`.
-- **Comments (2):** `reply to a comment`, `resolve a comment with a closing reply`.
+| Actions | Category | One-line reason |
+| --- | --- | --- |
+| `add a footnote with its own label`, `add an endnote with its own label`, `give a footnote a label`, `give an endnote a label` | LibreOffice / upstream | A note's own label is repeated in the text on every save (board issue 126). |
+| `protect a section`, `set a section password` | LibreOffice / upstream | A protected section adds an empty paragraph to every note (board issue 127). |
+| `create an alphabetical index`, `create an illustration index`, `create a table index`, `create an object index`, `create a user index`, `create a bibliography index`, `create an index in place of text` | LibreOffice / upstream | An index without entries becomes plain text (board issue 132). |
+| `add a bibliography index mark` | LibreOffice / upstream | The mark becomes plain text (board issue 25). |
+| `reply to a comment`, `resolve a comment with a closing reply` | LibreOffice / upstream | A reply loses which comment it answers (board issue 27). |
+| `insert a page break with a page style` | LibreOffice / upstream (cause not traced) | One section fewer is read back after the new page break. Depends on the drawn paragraph and style. |
+| `set section margins` | LibreOffice / upstream | A section's margins are written to `.docx` (`MSWordExportBase::SectionProperties`, `sw/source/filter/ww8/wrtw8sty.cxx`) but are not read back (`SectionPropertyMap::ApplySectionProperties`, `sw/source/writerfilter/dmapper/PropertyMap.cxx`). |
+| `create a section over a selection`, `create a section by locator`, `rename a section`, `hide a section`, `hide a section on a condition`, `remove a section password` | Format limit | A `.docx` section has no name, hidden state, condition or password. |
+| `rename a bookmark`, `bookmark the caret`, `bookmark a selection` | Format limit | Bookmark names have no spaces and at most 40 characters. Depends on the drawn name. |
+| `stop sharing a header or footer` | Format limit | One "different odd and even pages" setting covers headers and footers together. |
+| `apply a character style` | Format limit | A run holds one character style, and a linked word already has the link's. Depends on the drawn word. |
+| `set the page columns` | Format limit | `.docx` has one set of columns per section: the page's columns come back on text sections (`SectionPropertyMap::CloseSectionGroup`, `sw/source/writerfilter/dmapper/PropertyMap.cxx`), and a section already there keeps only its own (`MSWordExportBase::SectionProperties`, `sw/source/filter/ww8/wrtw8sty.cxx`). |
+| `set the page size` | Harmless | The tab stops of unused header, footer and index styles move, and unused page styles get the new size. A page side over about 1155 mm is cut to that on export (`DocxAttributeOutput::FormatFrameSize`, `sw/source/filter/ww8/docxattributeoutput.cxx`); the check does not report this. |
+| `set the page margins` | Harmless | The tab stops of unused header, footer and index styles move. |
+| `add a watermark`, `change the watermark` | Harmless | The watermark is saved right; its text and the unused Endnote page style read back differently. |
+| `remove the watermark` | Harmless | The logo and the caption frame swap their stacking order when a `.docx` with a watermark is reopened. |
+| `apply Text body to the whole document`, `change a contents row's link` | Harmless | The `_toc` bookmark of a heading that is no longer a heading or a link target is left out. After the first edit, a link to that heading already leads nowhere in the open document. |
+| `create a toc index`, `update the indexes`, `insert a contents row before` | Harmless | Contents rows get another link character style. The last one depends on the drawn row. |
 
 ## `calc_actions.py` — `CALC_KNOWN_FAILURES` (4 entries)
 
 | Action | Check | Category | One-line reason |
 | --- | --- | --- | --- |
 | `write_over_2000_cells` | `undo` | Documented limit | Above 2,000 changed cells, `CellManipulator.commit` (`plugin/calc/manipulator.py`) intentionally chooses `setDataArray` for speed over the empty-cell undo quirk. |
-| `pivot_create_page_fields` | `save.xlsx` | `.xlsx`-only | LibreOffice does not keep a page filter's chosen value in `.xlsx`. |
+| `pivot_create_page_fields` | `save.xlsx` | LibreOffice / upstream (not verified) | The chosen value of a page filter is not kept in `.xlsx`. |
 | `pivot_refresh` | `undo` | LibreOffice / upstream | `ScDBDocFunc::RefreshPivotTables` (`sc/source/ui/docshell/dbdocfun.cxx:1962`) is intentionally not undoable in Calc because it mutates the pivot cache. |
 | `sheet_delete` | `undo` | LibreOffice / upstream | `ScDocument::DeleteTab` removes pivot tables (`sc/source/core/data/document.cxx:688`), and `ScUndoDeleteTab::Undo` (`sc/source/ui/undo/undotab.cxx:384-455`) never restores `ScDPCollection`. |
 
@@ -114,7 +137,7 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | writer (1) | `shape_group` | `landed` | Product bug (cause not traced) | Writer `shape_group` does not leave the expected group/member state after grouping. |
 | writer (2) | `image_anchor`, `image_alignment` | `neighbours` | Product bug | Re-anchoring via `AnchorType` in `ImageSetProperties.execute` (`plugin/writer/images/images.py`) triggers a LibreOffice stacking reorder to the top; LibreOffice function not yet identified; fix is restoring `ZOrder` in `ImageSetProperties.execute`. |
 | writer, calc, impress, draw (4) | `shape_many_fail` | `refused` | Product bug | `UpsertShapesMany.execute` (`plugin/draw/shapes.py`) forwards `res["code"]`, which is generic `TOOL_EXECUTION_ERROR` instead of a specific missing-shape code. |
-| writer (2) | `shape_edit_end_points`, `shape_edit_flip` | `undo` | Product bug | `_execute_upsert_shape` writes geometry under `UndoLock` and records its own undo step via `_record_shape_edit_undo` (`plugin/draw/shapes.py`), yet undo does not restore the prior state. |
+| writer (2) | `shape_edit_end_points`, `shape_edit_flip` | `undo` | Harmless | Undo brings back the same angle written as a negative number, and a size that is off by 2/100 mm. |
 | writer (1) | `chart_delete` | `undo` | LibreOffice / upstream (not verified) | `WriterEmbeds.remove` (`plugin/calc/charts.py`) calls `dispose()` once; LibreOffice records the delete (`SwXFrame::dispose`, `sw/source/core/unocore/unoframe.cxx:2608-2634` -> `DocumentLayoutManager::DelLayoutFormat`, `sw/source/core/doc/DocumentLayoutManager.cxx:193-242`, or `DeleteAttributes` for as-character frames); what undo fails to restore is not traced. |
 | writer (1) | `image_delete` | `undo` | LibreOffice / upstream (not verified) | `delete_graphic` (`plugin/doc/visual_helpers.py`) calls `dispose()` once; LibreOffice records the delete via the same `SwXFrame::dispose` path; what undo fails to restore is not traced. |
 | writer (2) | `image_anchor`, `image_alignment` | `undo` | LibreOffice / upstream (not verified) | `ImageSetProperties.execute` (`plugin/writer/images/images.py`) writes `AnchorType`/`HoriOrient` with one `setPropertyValue` each and `picture_undo_names` (`plugin/writer/images/image_tools.py`) records only `GraphicCrop` for a Writer picture frame; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
@@ -122,30 +145,29 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 
 ### `save` entries (23)
 
-The check is the format in the category column, such as `save.docx`; `shape_create_connector` is listed under each app's own format (`save.odt`, `save.ods`, `save.odp`, `save.odg`).
-
-| Apps | Action(s) | Category | One-line reason |
-| --- | --- | --- | --- |
-| writer, calc, impress, draw (4) | `shape_create_connector` | Product bug | Same cause as `shape_create_connector` `landed`: `_execute_upsert_shape` (`plugin/draw/shapes.py`) creates a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving zero geometry so ODF import drops it (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx:1913-1934`). |
-| writer (1) | `frame_insert_in_frame` | `.docx`-only | LibreOffice drops the text of a frame inside a frame from `.docx`. |
-| writer (1) | `form_create_one` | `.docx`-only | `.docx` stores the new control as a content control in the text, not as a control shape. |
-| calc (3) | `shape_diagram_horizontal_flow`, `shape_diagram_vertical_flow`, `shape_diagram_grid` | `.xlsx`-only | The connector loops around two shapes that stand close together, and `.xlsx` has another loop. |
-| calc (5) | `form_create_one`, `form_create_many`, `form_edit_rename`, `form_edit_place_size`, `form_delete` | `.xlsx`-only | LibreOffice drops most form controls from `.xlsx` (board issue 128). |
-| calc (1) | `chart_create` | `.xlsx`-only | LibreOffice drops the chart's name from `.xlsx` (board issue 21). |
-| calc (1) | `shape_edit_rotate_about_point` | `.xlsx`-only | Turning about a point leaves the shape above row 1, where `.xlsx` has no cell to anchor it. |
-| impress (2) | `shape_diagram_horizontal_flow`, `shape_diagram_grid` | `.pptx`-only | The connector loops around two shapes that stand close together, and `.pptx` has another loop. |
-| impress (1) | `chart_titles` | `.pptx`-only | `.pptx` has one chart title, so the subtitle joins it. |
-| impress (1) | `image_alt_text` | `.pptx`-only | LibreOffice drops a picture's title from `.pptx` (board issue 129). |
-| impress (2) | `math_insert_latex`, `math_insert_mathml` | `.pptx`-only | LibreOffice opens a formula from `.pptx` as a picture (board issue 130). |
-| impress (1) | `shape_edit_flip` | `.pptx`-only | LibreOffice reattaches the connector of a flipped shape on the wrong side from `.pptx` (board issue 131). |
+| App | Action(s) | Check | Category | One-line reason |
+| --- | --- | --- | --- | --- |
+| writer, calc, impress, draw (4) | `shape_create_connector` | `save.odt`, `save.ods`, `save.odp`, `save.odg` | Product bug | Same cause as its `landed` entry: LibreOffice drops a connector of zero size when it opens the file (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx`). |
+| calc (3), impress (2) | `shape_diagram_horizontal_flow`, `shape_diagram_grid`, and in Calc `shape_diagram_vertical_flow` | `save.xlsx`, `save.pptx` | Product bug | Outside Writer the connector loops around two shapes that stand closer than twice its node distance, and the reopened Office file has another loop. |
+| writer (1) | `frame_insert_in_frame` | `save.docx` | LibreOffice / upstream | A frame anchored to another frame (`AT_FRAME`) is dropped on export, because only frames anchored in a paragraph are collected (`sw::util::GetFramesInNode`, `sw/source/filter/ww8/writerhelper.cxx`, called from `SwWW8AttrIter::SwWW8AttrIter`). |
+| writer (1) | `form_create_one` | `save.docx` | Format limit | The new control is stored as a content control in the text, not as a control shape. |
+| calc (5) | `form_create_one`, `form_create_many`, `form_edit_rename`, `form_edit_place_size`, `form_delete` | `save.xlsx` | LibreOffice / upstream | Most form controls are dropped (board issue 128). |
+| calc (1) | `chart_create` | `save.xlsx` | LibreOffice / upstream | The chart's name is dropped (board issue 21). |
+| calc (1) | `shape_edit_rotate_about_point` | `save.xlsx` | Format limit | Turning about a point leaves the shape above row 1, where there is no cell to anchor it. |
+| impress (1) | `chart_titles` | `save.pptx` | Format limit | A chart has one title, so the subtitle joins it. |
+| impress (1) | `image_alt_text` | `save.pptx` | LibreOffice / upstream | A picture's title is dropped (board issue 129). |
+| impress (2) | `math_insert_latex`, `math_insert_mathml` | `save.pptx` | LibreOffice / upstream | A formula comes back as a picture (board issue 130). |
+| impress (1) | `shape_edit_flip` | `save.pptx` | LibreOffice / upstream | The connector of a flipped shape comes back attached on the wrong side (board issue 131). |
 
 ### Calc version-gated `save.xlsx` entries (3, LO `< 26.8`)
 
-`_known_for_version` adds 3 entries for Calc on LibreOffice `< 26.8` (`shape_diagram_vertical_flow` is also affected, but already has a version-independent entry above):
+`_known_for_version` adds 3 entries in Calc on LibreOffice `< 26.8`. `shape_diagram_vertical_flow` is affected too, but already has an entry for every version above.
 
-| Apps | Action(s) | Check | Category | One-line reason |
+| App | Action(s) | Check | Category | One-line reason |
 | --- | --- | --- | --- | --- |
-| calc (3) | `shape_connect`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | `.xlsx`-only | LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in `.xlsx`. |
+| calc (3) | `shape_connect`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | LibreOffice / upstream (not verified) | The width and height of a shape turned by 90 degrees are swapped. |
+
+[`saved_shapes.py`](saved_shapes.py) lists what LibreOffice changes about an untouched shape when it saves and reopens a file. The save check leaves those changes out, so they need no entries here.
 
 ## `two_ways.py` — `KNOWN_FAILURES` (0 entries)
 

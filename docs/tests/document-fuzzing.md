@@ -55,7 +55,7 @@ Useful with all of them: `--workers 4`, `--known` (leave out known failures), `-
 
 The checks run inside LibreOffice, which is [many times faster](document-fuzzing-speed.md) than over its connection. A crash or a hang costs that one chain, and the next runs in a new LibreOffice. `--urp` goes over the connection instead, for bugs that only happen there; add it to a replay command when the failing run used it.
 
-**Where it runs by itself.** The `*_uno.py` suites here take about 25 minutes, so they run in the [nightly workflow](../../.github/workflows/nightly-uno.yml), not on pull requests. The plain unit tests beside them run on every pull request. The long runs are started by hand.
+**Where it runs by itself.** The `*_uno.py` suites here run in the [nightly workflow](../../.github/workflows/nightly-uno.yml), not on pull requests, because they take too long. They include every object edit alone in all four apps, saved and reopened in the native and the Office format. The plain unit tests beside them run on every pull request. The long runs are started by hand.
 
 ## What was run
 
@@ -158,13 +158,13 @@ The five checks see whether an edit broke something, not whether the result is w
 
 ### Objects
 
-[`object_actions.py`](../../tests/edit_checks/object_actions.py) edits shapes, pictures, charts, frames, form fields, formulas and document properties, each written once for all four apps. [`object_snapshot.py`](../../tests/edit_checks/object_snapshot.py) reads every object on top of the app's own snapshot, so an edit can name the one property it may change. Chart edits hang over the connection, so run them without `--urp`.
+[`object_actions.py`](../../tests/edit_checks/object_actions.py) edits shapes, pictures, charts, frames, form fields, formulas and document properties, each written once for all four apps. [`object_snapshot.py`](../../tests/edit_checks/object_snapshot.py) reads every object on top of the app's own snapshot, so an edit can name the one property it may change. [`saved_shapes.py`](../../tests/edit_checks/saved_shapes.py) leaves out what LibreOffice changes about an untouched shape on saving. Chart edits hang over the connection, so run them without `--urp`.
 
 ## Adding an edit
 
 1. Write an `Action` in the module of its area (below). Take the target from the snapshot, with the generator it is given.
 2. Say in `allowed` what may change, as narrowly as you can, and in `landed` how to see it.
-3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. A save failure is listed under the format that fails, such as `save.docx`, so that it cannot hide a loss in the other format. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md). `--app calc-random --each` does not treat a passing random draw as `XPASS`, because that draw may miss a known Undo bug.
+3. A tool that is left out on purpose goes into `LEFT_OUT` with its reason. An edit that fails today goes into the app's known failures with its reason; it is reported as `XPASS`, and has to be removed, once it passes. A known save failure names its format, such as `save.docx`, so a new failure in the other format still shows. The sorted classification of those tables lives in [`KNOWN_FAILURES.md`](../../tests/edit_checks/KNOWN_FAILURES.md). `--app calc-random --each` does not treat a passing random draw as `XPASS`, because that draw may miss a known Undo bug.
 4. A new check needs a planted fault that it catches, in the app's `*_faults.py`.
 
 When a failure is LibreOffice's doing, allow exactly that in the comparison, and write the reason and the place in its source in a comment there. Those comments are the list of what each check allows: [`writer.py`](../../tests/edit_checks/writer.py), [`calc.py`](../../tests/edit_checks/calc.py) and [`impress.py`](../../tests/edit_checks/impress.py).
