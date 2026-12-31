@@ -129,7 +129,6 @@ def test_status_bar_grammar_status_always_posts_to_main_thread() -> None:
         patch("plugin.writer.locale.grammar_obs.is_libreharper", return_value=True),
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
         patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None) as mock_post,
     ):
         sink.start("Hello world.", result="Starting Harper…")
@@ -489,7 +488,7 @@ def test_routine_libreharper_status_does_not_call_slice_preview_debug() -> None:
     mock_preview.assert_not_called()
 
 
-def test_status_bar_grammar_status_posts_paint_and_repaint() -> None:
+def test_status_bar_grammar_status_posts_only_the_paint() -> None:
     sink = go.StatusBarGrammarStatus()
     with (
         patch("plugin.writer.locale.grammar_obs.is_libreharper", return_value=True),
@@ -498,9 +497,9 @@ def test_status_bar_grammar_status_posts_paint_and_repaint() -> None:
     ):
         sink.request("Some text.", result="Downloading harper-ls v2.7.0…")
 
-    # Second post is the VCL idle _pump so setText paints while worker is blocked in harper-ls.
-    assert mock_post.call_count == 2
-    assert mock_post.call_args_list[0].args[0] == sink._paint_opening
+    # Only the paint: a posted processEventsToIdle can hang LibreOffice while another thread closes a document.
+    mock_post.assert_called_once()
+    assert mock_post.call_args.args[0] == sink._paint_opening
     mock_execute.assert_not_called()
 
 
@@ -798,8 +797,6 @@ def test_status_bar_routine_done_ends_queued_opening_paint() -> None:
         patch("plugin.writer.locale.grammar_obs.is_libreharper", return_value=True),
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: queued.append((fn, args)),
@@ -839,8 +836,6 @@ def test_writer_agent_done_ends_failure_whose_paint_is_queued() -> None:
         patch("plugin.writer.locale.grammar_obs.get_event_bus", return_value=mock_bus),
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: queued.append((fn, args)),
@@ -872,8 +867,6 @@ def test_writer_agent_engine_setting_change_ends_failed_bar(changed_key: str) ->
     with (
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
@@ -903,8 +896,6 @@ def test_writer_agent_late_failure_after_grammar_off_not_shown() -> None:
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
         patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=False),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
@@ -935,8 +926,6 @@ def test_writer_agent_chat_model_or_endpoint_change_ends_failed_llm_bar(changed_
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
         patch.object(grammar_settings, "provider", return_value="llm"),
         patch.object(config, "get_config", return_value=""),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
@@ -964,8 +953,6 @@ def test_writer_agent_chat_model_or_endpoint_change_keeps_failed_harper_bar() ->
         patch("plugin.writer.locale.grammar_obs.get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
         patch.object(grammar_settings, "provider", return_value="harper"),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch(
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
@@ -1270,8 +1257,6 @@ def test_writeragent_bar_with_sidebar(monkeypatch: pytest.MonkeyPatch) -> None:
         patch.object(go, "get_ctx", return_value=MagicMock()),
         patch.object(go, "resolve_status_bar_frame", return_value=mock_frame),
         patch.object(go, "desktop_create_is_unsafe", return_value=False),
-        patch.object(go, "pump_main_thread_work_queue"),
-        patch.object(go, "process_events_to_idle"),
         patch("plugin.writer.locale.grammar_settings.is_grammar_enabled", return_value=True),
         patch(
             "plugin.framework.queue_executor.main.post",

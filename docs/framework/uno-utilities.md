@@ -53,7 +53,7 @@ Module: [`plugin/framework/vcl_pumping.py`](../../plugin/framework/vcl_pumping.p
 | Symbol | Purpose |
 |--------|---------|
 | `process_events_to_idle` | Drain VCL via the approved toolkit pump (skips when a chat/MCP drain owner is active). |
-| `wait_while_pumping` | Secondary wait loop: PE2I (`force=False`) on the VCL thread, else **post** PE2I to main (Writer linguistic `Dummy-*` waiters). Drain-owner waits stay on `pump_ui_idle` / `run_blocking_in_thread`. |
+| `wait_while_pumping` | Secondary wait loop: PE2I (`force=False`) on the VCL thread; any other thread (Writer linguistic `Dummy-*` waiters) only waits. Drain-owner waits stay on `pump_ui_idle` / `run_blocking_in_thread`. |
 | `focus_preserved` | Restore an explicit control after RichTextControl steals focus. No process-wide pin. |
 
 `get_toolkit` / `get_ctx` are also the drain chokepoint for [`plugin/framework/async_stream.py`](../../plugin/framework/async_stream.py). Thread-affinity wrappers live in [`plugin/framework/thread_guard.py`](../../plugin/framework/thread_guard.py) (`guard_uno`, `main_thread_only`) — see [uno-thread-safety.md](uno-thread-safety.md).

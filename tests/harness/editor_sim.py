@@ -1089,7 +1089,6 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
     orig_poke = MainThread.poke
     orig_main_dict = dict(main.__dict__)
     orig_vcl_lock = vcl_pumping._vcl_pump_lock
-    orig_sec_lock = vcl_pumping._secondary_idle_lock
     orig_editor = editor_host._PERSISTENT_EDITOR
     patches: list[Any] = []
     created: EditorWorld | None = None
@@ -1211,9 +1210,7 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
             with patched(sched, patch_modules, passthrough_threading=True, patch_queue=True):
                 tf = sched.threading_facade(passthrough=True)
                 vcl_pumping._vcl_pump_lock = tf.Lock()
-                vcl_pumping._secondary_idle_lock = tf.Lock()
                 vcl_pumping._vcl_pump_depth = 0
-                vcl_pumping._secondary_idle_in_flight = False
                 main.__init__(None)
                 MainThread.install(Policy.production, designated=None, poke=None)
                 for item in patches:
@@ -1264,7 +1261,6 @@ def world_cm(seed: int, run: OrderRun, *, scenario: str, replacements: dict[str,
         main.__dict__.update(orig_main_dict)
         MainThread.install(orig_policy, designated=orig_designated, poke=orig_poke)
         vcl_pumping._vcl_pump_lock = orig_vcl_lock
-        vcl_pumping._secondary_idle_lock = orig_sec_lock
 
 
 def run_editor_order(run: OrderRun, scenario: str, *, replacements: dict[str, list[list[str]]] | None = None) -> list[tuple[float, str, str]]:
