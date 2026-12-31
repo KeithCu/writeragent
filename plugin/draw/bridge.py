@@ -38,7 +38,7 @@ from plugin.framework.errors import (
     uno_read,
     uno_write,
 )
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
 from plugin.framework.uno_context import (
@@ -58,6 +58,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 log = logging.getLogger(__name__)
+
+SLIDE_TYPING_WARNING = N_(
+    "The user is typing in a text box, so the view was not switched and Ctrl+Z cannot take this back. Tell the user."
+)
 
 
 class PageExchangeRollbackError(RuntimeError):
@@ -690,7 +694,6 @@ class DrawBridge:
             # insertNewByIndex(count) lands at the end (or the only slot).
             return pages.insertNewByIndex(count), count, False
         if index == 0:
-            self._refuse_while_user_edits_text()
             # InsertSdPage inserts after index 0 (lands at 1). Move it to index 0
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
@@ -786,7 +789,6 @@ class DrawBridge:
             return False
         if from_index == to_index:
             return True
-        self._refuse_while_user_edits_text()
         if self._try_native_move(from_index, to_index):
             return True
         self._check_fallback_movable(pages, from_index, to_index)
@@ -885,17 +887,6 @@ class DrawBridge:
         if event is None or not event.IsEnabled:
             return False
         return uno_read(lambda: controller.getSelection(), None) is not None
-
-    def _refuse_while_user_edits_text(self) -> None:
-        """Raise for a slide move, which has no way that leaves the text box open."""
-        if self.user_edits_text():
-            raise ToolExecutionError(
-                _(
-                    "The user is typing in a text box. Nothing was changed; try again in a moment, "
-                    "or ask the user to click an empty part of the slide."
-                ),
-                code="USER_IS_TYPING",
-            )
 
     def _dispatch_new_page(self, anchor_index: int, command: str, args: tuple[Any, ...] = ()) -> Any | None:
         """Dispatch a slide-creating command after *anchor_index* and verify where the new page landed."""

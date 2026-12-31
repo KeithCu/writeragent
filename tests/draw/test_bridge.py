@@ -2072,11 +2072,8 @@ def test_move_slide_native_groups_undo_and_front_insert_locks_undo() -> None:
     assert um.locked == 0
 
 
-def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() -> None:
-    from plugin.framework.errors import ToolExecutionError
-
+def test_user_edits_text_skips_dispatches_and_uses_fallback() -> None:
     pages = _named_deck("A", "B", "C")
-    orig_pages = list(pages.pages)
 
     class _EditingController(_ViewController):
         def getFrame(self) -> object:
@@ -2107,13 +2104,10 @@ def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() ->
         assert bridge.assign_layout_with_undo(pages.pages[1], 1, 1) is False
         dispatch_mock.assert_not_called()
 
-        with pytest.raises(ToolExecutionError) as move_exc:
-            bridge.move_slide(1, 0)
-        assert move_exc.value.code == "USER_IS_TYPING"
-
-        with pytest.raises(ToolExecutionError) as front_exc:
-            bridge.create_slide(0, switch=False)
-        assert front_exc.value.code == "USER_IS_TYPING"
+        # move_slide skips .uno:MovePage* and runs via the fallback exchange.
+        assert bridge.move_slide(1, 2) is True
+        assert [p.Name for p in pages.pages] == ["A", "C", "B"]
+        set_page_mock.assert_not_called()
 
         # On the shown slide, .uno:AssignLayout still runs so page.Layout cannot delete an open placeholder.
         def _apply_layout(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
@@ -2122,11 +2116,18 @@ def test_user_edits_text_skips_dispatches_and_refuses_move_and_front_insert() ->
 
         dispatch_mock.side_effect = _apply_layout
         assert bridge.assign_layout_with_undo(pages.pages[0], 0, 1) is True
+        dispatch_mock.assert_called_once()
+        assert dispatch_mock.call_args.args[2] == ".uno:AssignLayout"
 
-    assert pages.pages == orig_pages
-    dispatch_mock.assert_called_once()
-    assert dispatch_mock.call_args.args[2] == ".uno:AssignLayout"
-    set_page_mock.assert_not_called()
+        # create_slide(0) skips .uno:MovePage* and places the new blank page at index 0 via fallback.
+        dispatch_mock.reset_mock()
+        new_page, landed = bridge.create_slide(0, switch=False)
+        assert landed == 0
+        assert new_page is pages.pages[0]
+        assert [p.Name for p in pages.pages] == ["", "A", "C", "B"]
+        assert ctrl.getCurrentPage() is pages.pages[1]
+        dispatch_mock.assert_not_called()
+
     assert all(call.args[2] == ".uno:ChangeCaseToUpper" for call in query_mock.call_args_list)
 
 
