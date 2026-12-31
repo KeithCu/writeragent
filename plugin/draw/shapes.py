@@ -278,6 +278,13 @@ def _resync_live_connector(doc: Any, find_conn: Callable[[], Any | None]) -> Non
         _sync_writer_connector(doc, conn, restyle=False)
 
 
+def _rect_gaps(start_rect: Any, end_rect: Any) -> tuple[int, int]:
+    """Horizontal and vertical gaps between two rectangles (negative when they overlap)."""
+    h_gap = max(int(end_rect.X) - (int(start_rect.X) + int(start_rect.Width)), int(start_rect.X) - (int(end_rect.X) + int(end_rect.Width)))
+    v_gap = max(int(end_rect.Y) - (int(start_rect.Y) + int(start_rect.Height)), int(start_rect.Y) - (int(end_rect.Y) + int(end_rect.Height)))
+    return h_gap, v_gap
+
+
 def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end_shape: Any) -> None:
     """Shrink Writer's 5 mm connector node margin when the gap between shapes is narrower.
 
@@ -292,10 +299,7 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
     later move can narrow the gap below twice the distance, and it records each
     value it lowers so that Undo restores it.
     """
-    s_fr = start_shape.getPropertyValue("FrameRect")
-    e_fr = end_shape.getPropertyValue("FrameRect")
-    h_gap = max(int(e_fr.X) - (int(s_fr.X) + int(s_fr.Width)), int(s_fr.X) - (int(e_fr.X) + int(e_fr.Width)))
-    v_gap = max(int(e_fr.Y) - (int(s_fr.Y) + int(s_fr.Height)), int(s_fr.Y) - (int(e_fr.Y) + int(e_fr.Height)))
+    h_gap, v_gap = _rect_gaps(start_shape.getPropertyValue("FrameRect"), end_shape.getPropertyValue("FrameRect"))
     find_conn: Callable[[], Any | None] | None = None
     for gap, props in (
         (h_gap, ("EdgeNode1HorzDist", "EdgeNode2HorzDist")),
@@ -318,14 +322,27 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
                 )
 
 
+def _shape_bound_or_frame_rect(shape: Any) -> Any:
+    """Painted box for gap checks on Calc, Draw and Impress shapes.
+
+    Reads ``BoundRect`` because it is the painted box (handling rotated shapes), and form controls,
+    media shapes and tables outside Writer have no ``FrameRect``. While ``ControllerLock`` holds
+    the model lock, ``SdrObject::RecalcBoundRect`` (``svx/source/svdraw/svdobj.cxx:1040-1044``)
+    returns early and leaves newly created shapes with an empty ``BoundRect``, so fall back to
+    ``FrameRect`` (``GetSnapRect()``, ``svx/source/unodraw/unoshape.cxx:2620``).
+    """
+    rect = shape.getPropertyValue("BoundRect")
+    if int(rect.Width) <= 0 and int(rect.Height) <= 0:
+        return shape.getPropertyValue("FrameRect")
+    return rect
+
+
 def _shrink_node_distance(conn: Any, start_shape: Any, end_shape: Any) -> None:
     """Calc, Draw and Impress: keep an automatic route from looping around two shapes that stand close together.
 
     Same cause as in :func:`_clamp_writer_connector_node_dist`; here the distances are in 1/100 mm.
     """
-    (s_pos, s_size), (e_pos, e_size) = ((s.getPosition(), s.getSize()) for s in (start_shape, end_shape))
-    h_gap = max(e_pos.X - (s_pos.X + s_size.Width), s_pos.X - (e_pos.X + e_size.Width))
-    v_gap = max(e_pos.Y - (s_pos.Y + s_size.Height), s_pos.Y - (e_pos.Y + e_size.Height))
+    h_gap, v_gap = _rect_gaps(_shape_bound_or_frame_rect(start_shape), _shape_bound_or_frame_rect(end_shape))
     for gap, props in ((h_gap, ("EdgeNode1HorzDist", "EdgeNode2HorzDist")), (v_gap, ("EdgeNode1VertDist", "EdgeNode2VertDist"))):
         for prop in props:
             if 0 < gap // 3 < int(conn.getPropertyValue(prop)):
@@ -1468,8 +1485,8 @@ class UpsertShape(_AnyDocumentShapeTool):
             "shape_type": {"type": "string", "description": _CREATE_SHAPE_SHAPE_TYPE_DESC + " (required only for action='create')"},
             "x": {"type": "integer", "description": "X position, 1/100 mm (required for action='create' unless points is passed)"},
             "y": {"type": "integer", "description": "Y position, 1/100 mm (required for action='create' unless points is passed)"},
-            "width": {"type": "integer", "description": "Width, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point)"},
-            "height": {"type": "integer", "description": "Height, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point)"},
+            "width": {"type": "integer", "description": "Width, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines and connectors x,y is the start point)"},
+            "height": {"type": "integer", "description": "Height, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines and connectors x,y is the start point)"},
             "points": {
                 "type": "array",
                 "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
@@ -1987,8 +2004,10 @@ def _run_upsert_shape(
             if points is not None:
                 _write_points(shape, points, doc=ctx.doc)
             elif uno_type.endswith("ConnectorShape"):
-                # setPosition and setSize leave a new connector at zero size, and LibreOffice drops
-                # such a connector when it opens the saved .odt, .ods, .odp or .odg.
+                # setPosition and setSize leave a new connector at zero size
+                # (SdrEdgeObj::NbcSetSnapRect, svx/source/svdraw/svdoedge.cxx), and LibreOffice drops
+                # empty connectors when opening saved .odt, .ods, .odp or .odg files
+                # (SdXMLConnectorShapeContext::startFastElement, xmloff/source/draw/ximpshap.cxx).
                 shape.setPropertyValue("StartPosition", Point(kwargs["x"], kwargs["y"]))
                 shape.setPropertyValue("EndPosition", Point(kwargs["x"] + kwargs["width"], kwargs["y"] + kwargs["height"]))
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs

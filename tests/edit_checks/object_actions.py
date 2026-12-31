@@ -1713,7 +1713,7 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
 }
 
 # Edits that leave a shape or connector standing upright.
-_CALC_BEFORE_26_8 = "shape_create_connector shape_connect shape_diagram_vertical_flow shape_diagram_custom shape_edit_rotate"
+_CALC_BEFORE_26_8 = "shape_create_connector shape_connect shape_diagram_vertical_flow shape_edit_rotate"
 
 
 def _known_for_version(app_name: str, lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:

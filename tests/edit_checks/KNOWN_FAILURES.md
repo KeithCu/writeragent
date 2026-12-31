@@ -28,8 +28,8 @@ Markers:
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 14 | 7 | 0 | 5 | 0 | 2 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 14 | 0 | 0 | 11 | 3 | 0 |
-| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 5 | 0 | 0 | 5 | 0 | 0 |
-| **Total** | **113** | **8** | **2** | **76** | **15** | **12** |
+| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 4 | 0 | 0 | 4 | 0 | 0 |
+| **Total** | **112** | **8** | **2** | **75** | **15** | **12** |
 
 `save` entries by format:
 
@@ -37,7 +37,7 @@ Markers:
 | --- | ---: | ---: |
 | `writer_actions.py` | 0 | 40 (`.docx`) |
 | `calc_actions.py` | 0 | 1 (`.xlsx`) |
-| `object_actions.py` | 0 | 14 (2 `.docx`, 7 `.xlsx`, 5 `.pptx`), and 5 more `.xlsx` before LibreOffice 26.8 |
+| `object_actions.py` | 0 | 14 (2 `.docx`, 7 `.xlsx`, 5 `.pptx`), and 4 more `.xlsx` before LibreOffice 26.8 |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 
@@ -156,13 +156,13 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | impress (2) | `math_insert_latex`, `math_insert_mathml` | `save.pptx` | LibreOffice / upstream | A formula comes back as a picture (board issue 130). |
 | impress (1) | `shape_edit_flip` | `save.pptx` | LibreOffice / upstream | The connector of a flipped shape comes back attached on the wrong side (board issue 131). |
 
-### Calc version-gated `save.xlsx` entries (5, LO `< 26.8`)
+### Calc version-gated `save.xlsx` entries (4, LO `< 26.8`)
 
-`_known_for_version` adds 5 entries in Calc on LibreOffice `< 26.8`.
+`_known_for_version` adds 4 entries in Calc on LibreOffice `< 26.8`.
 
 | App | Action(s) | Check | Category | One-line reason |
 | --- | --- | --- | --- | --- |
-| calc (5) | `shape_create_connector`, `shape_connect`, `shape_diagram_vertical_flow`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | LibreOffice / upstream (not verified) | The width and height of a shape turned by 90 degrees are swapped. |
+| calc (4) | `shape_create_connector`, `shape_connect`, `shape_diagram_vertical_flow`, `shape_edit_rotate` | `save.xlsx` | LibreOffice / upstream (not verified) | The width and height of a shape turned by 90 degrees are swapped. |
 
 [`saved_shapes.py`](saved_shapes.py) lists what LibreOffice changes about an untouched shape when it saves and reopens a file. The save check leaves those changes out, so they need no entries here.
 
