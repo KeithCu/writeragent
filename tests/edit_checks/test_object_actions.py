@@ -131,6 +131,6 @@ def test_calc_object_known_failures_for_version_include_rotated_shape_bugs_befor
     target = OBJECT_TARGETS["calc"]
     old_known = target.known_for_version((26, 2))
     new_known = target.known_for_version((26, 8))
-    for name in ("shape_connect", "shape_diagram_custom", "shape_edit_rotate"):
+    for name in ("shape_create_connector", "shape_connect", "shape_diagram_vertical_flow", "shape_edit_rotate"):
         assert (name, "save.xlsx") in old_known
         assert (name, "save.xlsx") not in new_known

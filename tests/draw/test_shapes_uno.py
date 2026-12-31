@@ -1375,6 +1375,64 @@ def test_shape_connect_glue_sides_uno(ctx):
 
 
 @native_test
+def test_new_connector_has_its_size_uno(ctx):
+    """LibreOffice drops a connector of zero size when it opens the saved .odg, .odp, .ods or .odt."""
+    for doc_type in ("draw", "impress", "calc", "writer"):
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+            page = DrawBridge(doc).get_pages().getByIndex(0)
+            for name, width, height in (("Down", 4000, 1000), ("Back", -2000, -1000)):
+                res = UpsertShape().execute(
+                    tctx, action="create", shape_type="connector", name=name, page=0, x=5000, y=5000, width=width, height=height
+                )
+                assert res["status"] == "ok", res
+                conn = settled_shape(page, res["index"])
+                start, end = conn.getPropertyValue("StartPosition"), conn.getPropertyValue("EndPosition")
+                moved = (end.X - start.X, end.Y - start.Y)
+                assert all(abs(got - want) <= 2 for got, want in zip(moved, (width, height))), f"{doc_type} {name}: {moved}"
+
+
+@native_test
+def test_diagram_connector_runs_straight_between_close_boxes_uno(ctx):
+    for doc_type in ("draw", "calc"):
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+            nodes = [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}]
+            res = CreateDiagram().execute(tctx, nodes=nodes, connections=[{"from": "a", "to": "b"}], layout="horizontal_flow")
+            assert res["status"] == "ok", res
+            conn = settled_shape(DrawBridge(doc).get_pages().getByIndex(0), res["connections"][0]["index"])
+            route = [(p.X, p.Y) for poly in conn.getPropertyValue("PolyPolygonBezier").Coordinates for p in poly]
+            assert route and max(y for _x, y in route) - min(y for _x, y in route) <= 2, f"{doc_type}: route loops: {route}"
+
+
+@native_test
+def test_connector_runs_straight_between_close_rotated_boxes_uno(ctx):
+    for doc_type in ("draw", "calc"):
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+            page = DrawBridge(doc).get_pages().getByIndex(0)
+            for name, x in (("R1", 2000), ("R2", 6800)):
+                res = UpsertShape().execute(
+                    tctx, action="create", shape_type="rectangle", name=name, page=0, x=x, y=10000, width=1000, height=4000, rotation_angle=90
+                )
+                assert res["status"] == "ok", res
+            res = ConnectShapes().execute(tctx, start="R1", end="R2", page=0)
+            assert res["status"] == "ok", res
+            conn = settled_shape(page, res["index"])
+            route = [(p.X, p.Y) for poly in conn.getPropertyValue("PolyPolygonBezier").Coordinates for p in poly]
+            assert route and max(y for _x, y in route) - min(y for _x, y in route) <= 2, f"{doc_type}: route loops: {route}"
+            if doc_type == "draw":
+                table = doc.createInstance("com.sun.star.drawing.TableShape")
+                page.add(table)
+                table.setPosition(Point(10100, 11250))
+                table.setSize(Size(3000, 1500))
+                table.Name = "Tbl"
+                # TableShape has no FrameRect in Draw; BoundRect keeps shape_connect working.
+                res = ConnectShapes().execute(tctx, start="R2", end="Tbl", page=0)
+                assert res["status"] == "ok", res
+
+
+@native_test
 @with_native_doc("draw")
 def test_shape_connect_arrowhead_uno(ctx, doc):
     from plugin.draw.shapes import ConnectShapes

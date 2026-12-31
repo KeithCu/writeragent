@@ -30,6 +30,7 @@ from plugin.draw.shapes import (
     _apply_shape_properties,
     _clamp_shape_text_autogrow,
     _failed_props_warning,
+    _shrink_node_distance,
     _try_writer_anchor_shape_before_add,
     _try_writer_invalidate_and_pump,
 )
@@ -1836,7 +1837,15 @@ def test_shape_connect_prepare_keeps_arrowhead_params():
     assert not prep.ignored
 
 
+def _box(x: int, y: int = 0) -> MagicMock:
+    box = MagicMock()
+    rect = SimpleNamespace(X=x, Y=y, Width=4000, Height=2000)
+    box.getPropertyValue.side_effect = lambda prop: rect if prop == "BoundRect" else (_ for _ in ()).throw(KeyError(prop))
+    return box
+
+
 _NO_NODE_DIST = {"EdgeNode1HorzDist": 0, "EdgeNode1VertDist": 0, "EdgeNode2HorzDist": 0, "EdgeNode2VertDist": 0}
+_SHRUNK_HORZ_DIST = {"EdgeNode1HorzDist": 266, "EdgeNode2HorzDist": 266}
 
 
 @pytest.mark.parametrize(
@@ -1845,16 +1854,17 @@ _NO_NODE_DIST = {"EdgeNode1HorzDist": 0, "EdgeNode1VertDist": 0, "EdgeNode2HorzD
         ({"start_side": "bottom", "end_side": "top"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 0, **_NO_NODE_DIST}),
         ({"start_side": "right", "end_side": "left"}, {"StartGluePointIndex": 1, "EndGluePointIndex": 3, **_NO_NODE_DIST}),
         ({"start_side": "bottom", "end_side": "bottom"}, {"StartGluePointIndex": 2, "EndGluePointIndex": 2}),
-        ({"start_side": "right"}, {"StartGluePointIndex": 1}),
-        ({"end_side": "left"}, {"EndGluePointIndex": 3}),
-        ({"LineStyle": "DASH"}, {"LineStyle": "DASH", "LineDash": 200}),
-        ({"LineStyle": "SOLID"}, {"LineStyle": "SOLID"}),
-        ({}, {}),
+        ({"start_side": "right"}, {"StartGluePointIndex": 1, **_SHRUNK_HORZ_DIST}),
+        ({"end_side": "left"}, {"EndGluePointIndex": 3, **_SHRUNK_HORZ_DIST}),
+        ({"LineStyle": "DASH"}, {"LineStyle": "DASH", "LineDash": 200, **_SHRUNK_HORZ_DIST}),
+        ({"LineStyle": "SOLID"}, {"LineStyle": "SOLID", **_SHRUNK_HORZ_DIST}),
+        ({}, _SHRUNK_HORZ_DIST),
     ],
 )
 def test_shape_connect_glue_sides_and_line_style(extra, expected):
-    ends = [MagicMock(), MagicMock()]
+    ends = [_box(0), _box(4800)]
     conn = MagicMock()
+    conn.getPropertyValue.return_value = 500
     page = MagicMock()
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
         "plugin.draw.shapes.create_shape", return_value=conn
@@ -1879,6 +1889,40 @@ def test_shape_connect_glue_sides_and_line_style(extra, expected):
     for glue_prop in ("StartGluePointIndex", "EndGluePointIndex"):
         if glue_prop in names:
             assert names.index(glue_prop) > names.index("EndShape")
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "expected"),
+    [
+        (4800, 0, {"EdgeNode1HorzDist": 266, "EdgeNode2HorzDist": 266}),
+        (-4800, 0, {"EdgeNode1HorzDist": 266, "EdgeNode2HorzDist": 266}),
+        (0, 2800, {"EdgeNode1VertDist": 266, "EdgeNode2VertDist": 266}),
+        (0, -2800, {"EdgeNode1VertDist": 266, "EdgeNode2VertDist": 266}),
+        (5600, 0, {}),
+        (4000, 0, {}),
+        (1000, 0, {}),
+    ],
+)
+def test_shrink_node_distance_only_across_a_narrow_gap(x, y, expected):
+    conn = MagicMock()
+    conn.getPropertyValue.return_value = 500
+    _shrink_node_distance(conn, _box(0), _box(x, y))
+    written = dict(call.args for call in conn.setPropertyValue.call_args_list)
+    assert written == expected
+
+
+def test_shrink_node_distance_falls_back_to_frame_rect_when_bound_rect_is_empty():
+    def _locked_box(x: int) -> MagicMock:
+        box = MagicMock()
+        empty = SimpleNamespace(X=0, Y=0, Width=0, Height=0)
+        frame = SimpleNamespace(X=x, Y=0, Width=4000, Height=2000)
+        box.getPropertyValue.side_effect = lambda prop: empty if prop == "BoundRect" else frame if prop == "FrameRect" else (_ for _ in ()).throw(KeyError(prop))
+        return box
+
+    conn = MagicMock()
+    conn.getPropertyValue.return_value = 500
+    _shrink_node_distance(conn, _locked_box(0), _locked_box(4800))
+    assert dict(call.args for call in conn.setPropertyValue.call_args_list) == _SHRUNK_HORZ_DIST
 
 
 def test_apply_shape_properties_zero_black_and_empty_omitted():
