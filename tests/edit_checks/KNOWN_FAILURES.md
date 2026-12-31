@@ -7,7 +7,7 @@ Categories:
 - **Documented limit**: intentional behavior or trade-off already documented in code/design.
 - **LibreOffice / upstream**: LibreOffice core or UNO behavior (file and function cited where verified). "Board issue" numbers are in the private board repo.
 - **Format limit**: the file format has no place for what the edit wrote.
-- **Harmless**: the file holds the edit, and something the reader does not see reads back differently after reopening.
+- **Harmless**: the document or file holds the right result, and something the reader does not see reads back differently after reopening or undo.
 
 A `save` entry names the format that fails, as in `save.docx`, and an entry for one format does not hide a failure in another. The native formats (`.odt`, `.ods`, `.odp`, `.odg`) and the Office formats (`.docx`, `.xlsx`, `.pptx`) count the same: a WriterAgent bug in either one gets fixed.
 
@@ -20,7 +20,7 @@ Markers:
 | Table | Total | Product bug | Documented limit | LibreOffice / upstream | Format limit | Harmless |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `writer_actions.py` `KNOWN_FAILURES` (non-`save`) | 25 | 1 | 1 | 23 | 0 | 0 |
-| `writer_actions.py` `KNOWN_FAILURES` (`save`) | 40 | 0 | 0 | 17 | 13 | 10 |
+| `writer_actions.py` `KNOWN_FAILURES` (`save`) | 40 | 0 | 0 | 18 | 12 | 10 |
 | `calc_actions.py` `CALC_KNOWN_FAILURES` | 4 | 0 | 1 | 3 | 0 | 0 |
 | `calc_random.py` `CALC_RANDOM_KNOWN_FAILURES` | 7 | 0 | 0 | 7 | 0 | 0 |
 | `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 | 0 |
@@ -29,7 +29,7 @@ Markers:
 | `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 11 | 0 | 5 | 0 | 2 |
 | `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 9 | 0 | 11 | 3 | 0 |
 | `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 3 | 0 | 0 |
-| **Total** | **124** | **21** | **2** | **73** | **16** | **12** |
+| **Total** | **124** | **21** | **2** | **74** | **15** | **12** |
 
 `save` entries by format:
 
@@ -80,15 +80,17 @@ Markers:
 | `add a bibliography index mark` | LibreOffice / upstream | The mark becomes plain text (board issue 25). |
 | `reply to a comment`, `resolve a comment with a closing reply` | LibreOffice / upstream | A reply loses which comment it answers (board issue 27). |
 | `insert a page break with a page style` | LibreOffice / upstream (cause not traced) | One section fewer is read back after the new page break. Depends on the drawn paragraph and style. |
-| `create a section over a selection`, `create a section by locator`, `rename a section`, `set section margins`, `hide a section`, `hide a section on a condition`, `remove a section password` | Format limit | A `.docx` section has no name, margins of its own, hidden state, condition or password. |
+| `set section margins` | LibreOffice / upstream | A section's margins are written to `.docx` (`MSWordExportBase::SectionProperties`, `sw/source/filter/ww8/wrtw8sty.cxx`) but are not read back (`SectionPropertyMap::ApplySectionProperties`, `sw/source/writerfilter/dmapper/PropertyMap.cxx`). |
+| `create a section over a selection`, `create a section by locator`, `rename a section`, `hide a section`, `hide a section on a condition`, `remove a section password` | Format limit | A `.docx` section has no name, hidden state, condition or password. |
 | `rename a bookmark`, `bookmark the caret`, `bookmark a selection` | Format limit | Bookmark names have no spaces and at most 40 characters. Depends on the drawn name. |
 | `stop sharing a header or footer` | Format limit | One "different odd and even pages" setting covers headers and footers together. |
 | `apply a character style` | Format limit | A run holds one character style, and a linked word already has the link's. Depends on the drawn word. |
 | `set the page columns` | Format limit | `.docx` has one set of columns per section: the page's columns come back on text sections (`SectionPropertyMap::CloseSectionGroup`, `sw/source/writerfilter/dmapper/PropertyMap.cxx`), and a section already there keeps only its own (`MSWordExportBase::SectionProperties`, `sw/source/filter/ww8/wrtw8sty.cxx`). |
-| `set the page size`, `set the page margins` | Harmless | The tab stops of unused header and footer styles move. |
+| `set the page size` | Harmless | The tab stops of unused header, footer and index styles move, and unused page styles get the new size. A page side over about 1155 mm is cut to that on export (`DocxAttributeOutput::FormatFrameSize`, `sw/source/filter/ww8/docxattributeoutput.cxx`); the check does not report this. |
+| `set the page margins` | Harmless | The tab stops of unused header, footer and index styles move. |
 | `add a watermark`, `change the watermark` | Harmless | The watermark is saved right; its text and the unused Endnote page style read back differently. |
 | `remove the watermark` | Harmless | The logo and the caption frame swap their stacking order when a `.docx` with a watermark is reopened. |
-| `apply Text body to the whole document`, `change a contents row's link` | Harmless | The `_toc` bookmark of a heading that is no longer a heading or a link target is left out. |
+| `apply Text body to the whole document`, `change a contents row's link` | Harmless | The `_toc` bookmark of a heading that is no longer a heading or a link target is left out. After the first edit, a link to that heading already leads nowhere in the open document. |
 | `create a toc index`, `update the indexes`, `insert a contents row before` | Harmless | Contents rows get another link character style. The last one depends on the drawn row. |
 
 ## `calc_actions.py` — `CALC_KNOWN_FAILURES` (4 entries)
