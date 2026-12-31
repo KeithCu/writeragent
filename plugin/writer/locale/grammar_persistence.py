@@ -687,8 +687,8 @@ class DocumentPersistence:
     def clear_and_persist(self) -> None:
         """Drop L2 sentence rows and persist (Recheck). Keep ignore rules.
 
-        Writes an empty udprop blob, or removes the property with Harper when
-        there are no ignored rules.
+        Writes a udprop blob without sentence rows, or removes the property
+        with Harper when there are no ignored rules.
         """
         self.clear()
         self._persist_to_udprops()
