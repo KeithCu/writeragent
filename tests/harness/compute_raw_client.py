@@ -587,10 +587,37 @@ def run_rough_action(
             reply = read_raw_reply(reader, timeout=reply_timeout_sec)
             rec["replies"] = [reply.to_record()]
             if mode == "smaller" and not reply.closed:
-                # Extra body bytes stayed on the kept-alive socket; the server normally keeps
-                # the connection open waiting for more bytes, so a timeout means no stray reply.
-                extra = read_raw_reply(reader, timeout=0.5)
-                if not (extra.closed or extra.timed_out):
+                # Leftover JSON has no line break and stays quiet while the server waits for
+                # more bytes. Leftover multipart text has line breaks, so stdlib
+                # http/server.py parse_request rejects it while request_version is still
+                # "HTTP/0.9"; send_response_only then omits the status line and headers and
+                # sends a bare HTML 400 page before closing.
+                reader.sock.settimeout(0.5)
+                extra: RawReply | None
+                try:
+                    head = reader.f.peek(16)
+                except TimeoutError:
+                    # A socket file fails every read after a timeout with OSError, so stop
+                    # here instead of falling through to read_raw_reply.
+                    extra = None
+                except OSError as exc:
+                    extra = RawReply(closed=True, error=f"{type(exc).__name__}: {exc}")
+                else:
+                    if head.startswith(b"<!DOCTYPE HTML>"):
+                        try:
+                            page = reader.f.read()
+                        except TimeoutError as exc:
+                            extra = RawReply(well_formed=False, error=f"{type(exc).__name__}: {exc}")
+                        except OSError as exc:
+                            extra = RawReply(closed=True, error=f"{type(exc).__name__}: {exc}")
+                        else:
+                            if b"Error code: 400" in page:
+                                extra = RawReply(closed=True, error="HTML 400 error page")
+                            else:
+                                extra = RawReply(well_formed=False, error="unexpected HTML error page")
+                    else:
+                        extra = read_raw_reply(reader, timeout=0.5)
+                if extra is not None and not (extra.closed or extra.timed_out):
                     rec["replies"].append(extra.to_record())
         except OSError as exc:
             rec["replies"] = [RawReply(closed=True, error=f"{type(exc).__name__}: {exc}").to_record()]

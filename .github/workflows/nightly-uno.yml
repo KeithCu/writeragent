@@ -266,7 +266,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
-      - name: Run compute-service mix (3 min, rough)
+      - name: Run compute-service mix (3 min, rough and pictures)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
@@ -322,5 +322,6 @@ jobs:
             build/compute-fuzz/
             build/chat-fuzz/
             build/compute-mix/
+            !build/compute-mix/fake-docling/venv/
             build/compute-real/
           if-no-files-found: ignore
