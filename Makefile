@@ -281,7 +281,7 @@ help:
 	@echo "  make vhs                    Hypothesis serialization fuzz with verbose output (Hypothesis step of slowtests)"
 	@echo "  make compute-fuzz           Multi-process compute-service concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
 	@echo "  make chat-fuzz              Multi-process chat-order concurrency fuzz (MINUTES=480, JOBS=N, REPLAY=path)"
-	@echo "  make compute-mix            Real compute-service mixed workload with --rough (SECONDS=30, WORKBOOKS=4, SEED=7, OUT_DIR=build/compute-mix)"
+	@echo "  make compute-mix            Real compute-service mixed workload with --rough --ocr (SECONDS=30, WORKBOOKS=4, SEED=7, OUT_DIR=build/compute-mix)"
 	@echo "  make verify                 Pytest formal-verification suite (-k verification)"
 	@echo "  make crosshair-check        CrossHair check on payload_codec.py (long; not in make test)"
 	@echo "  make crosshair-cover        CrossHair cover on payload_codec.py (long; not in make test)"
@@ -953,7 +953,7 @@ compute-mix: SEED ?= 7
 compute-mix: OUT_DIR ?= build/compute-mix
 compute-mix:
 	$(NICE) "$(PYTHON)" -m tests.harness.compute_mix \
-		--seconds "$(SECONDS)" --workbooks "$(WORKBOOKS)" --seed "$(SEED)" --rough --out "$(OUT_DIR)"
+		--seconds "$(SECONDS)" --workbooks "$(WORKBOOKS)" --seed "$(SEED)" --rough --ocr --out "$(OUT_DIR)"
 
 test-visible: _check-lo-python
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE

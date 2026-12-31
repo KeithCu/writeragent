@@ -82,6 +82,7 @@ def _rough_server(
     header_timeout_sec: float = 0.5,
     read_timeout_sec: float = 1.0,
     poll_sec: float = 0.4,
+    ocr_workers: int = 0,
 ) -> Iterator[tuple[WSGIDualStackServer, int, _StubMirror, threading.Event]]:
     monkeypatch.setattr(cs_http, "_HEADER_READ_TIMEOUT_SEC", header_timeout_sec)
     monkeypatch.setattr(cs_http, "REQUEST_READ_TIMEOUT_SEC", read_timeout_sec)
@@ -104,7 +105,12 @@ def _rough_server(
         del session_id, kwargs
         return {"status": "ok"}
 
-    settings = ComputeSettings(log_level="WARNING", api_key="", results_poll_sec=poll_sec)
+    settings = ComputeSettings(
+        log_level="WARNING",
+        api_key="",
+        results_poll_sec=poll_sec,
+        ocr_workers=ocr_workers,
+    )
     app = create_wsgi_app(
         settings,
         execute_fn=_exec,
@@ -244,3 +250,70 @@ def test_bad_content_length_quiet_follow_up_passes(
     assert rec["cl_mode"] == "smaller"
     assert len(rec["replies"]) == 1
     assert _check_one_rough_record(tmp_path, rec) == []
+
+
+def test_bad_content_length_vision_smaller_html_400_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Leftover multipart bytes on /v1/vision trigger stdlib's bare HTML 400 and close."""
+    with _rough_server(monkeypatch, ocr_workers=1) as (_server, port, _mirror, _rst_started):
+        rec = run_rough_action(
+            "bad_content_length",
+            "127.0.0.1",
+            port,
+            random.Random(0),
+            session_prefix="test-vision-badcl",
+            seq=1,
+            route="/v1/vision",
+            ocr=True,
+            reply_timeout_sec=3.0,
+        )
+    assert rec["cl_mode"] == "smaller"
+    assert _check_one_rough_record(tmp_path, rec) == []
+
+
+def test_bad_content_length_follow_up_200_fails_check(tmp_path: Path) -> None:
+    """A stray HTTP/1.1 200 after a 400 on the same connection still fails check_rough_incomplete."""
+    body = b'{"status":"ok","id":"stray"}'
+    response = (
+        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+        + (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        + body
+    )
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+
+        def _serve_once() -> None:
+            conn, _addr = listener.accept()
+            with conn:
+                conn.settimeout(1.0)
+                conn.recv(4096)
+                conn.sendall(response)
+                conn.shutdown(socket.SHUT_WR)
+                while conn.recv(4096):
+                    pass
+
+        worker = threading.Thread(target=_serve_once, daemon=True)
+        worker.start()
+        try:
+            rec = run_rough_action(
+                "bad_content_length",
+                "127.0.0.1",
+                port,
+                random.Random(0),
+                session_prefix="test-followup-200",
+                seq=1,
+                route="/v1/execute",
+                reply_timeout_sec=3.0,
+            )
+        finally:
+            worker.join(timeout=3.0)
+    assert rec["cl_mode"] == "smaller"
+    failures = _check_one_rough_record(tmp_path, rec)
+    assert any(f.check == "check_rough_incomplete" for f in failures)

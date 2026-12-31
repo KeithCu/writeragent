@@ -62,7 +62,7 @@ The storm asks a different question: does the service cope when far more cells w
 | Everything on the scheduler, for as long as you like | `make compute-fuzz` (8 hours), `MINUTES=15`, `JOBS=2` |
 | One failure from it again | `make compute-fuzz REPLAY=build/compute-fuzz/pool-orders-81723.json` |
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
-| … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
+| … with broken connections and pictures | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough --ocr` (leave out `--ocr` for broken connections only) |
 | … with pictures | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --ocr --out DIR` |
 | Recalculation storm | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
 | Server restart | `python -m pytest tests/compute_service/test_server_restart.py`. `WRITERAGENT_COMPUTE_SEED=<seed>` picks the signal schedule. |
@@ -78,7 +78,7 @@ Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, 
 
 `make chat-fuzz` uses the same runner. Commands, seeds and known failures for those orders are in [chat and script editor fuzzing](chat-and-editor-fuzzing.md) and, for the MCP orders, [process and network failure fuzzing](failure-fuzzing.md). A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 100 to 200 orders of most scenarios, each event pair at one step, and the random results without the server. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, a few minutes of the real mix with broken connections, the recalculation storm and the restart test. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix and of the restart test is the run number. The random results test against the real server runs only by hand.
+**Where it runs by itself.** Every pull request runs 100 to 200 orders of most scenarios, each event pair at one step, and the random results without the server. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, a few minutes of the real mix with broken connections and pictures, the recalculation storm and the restart test. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix and of the restart test is the run number. The random results test against the real server runs only by hand.
 
 ## What was run
 
