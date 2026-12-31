@@ -600,50 +600,55 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
     b3 = sheet.getCellByPosition(1, 2)
     f9 = sheet.getCellByPosition(5, 8)
 
-    try:
-        b3.setFormula(formula)
-        _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
-        assert draw_page.getCount() == 1
+    with _autocalc_off(doc):
+        try:
+            b3.setFormula(formula)
+            _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
+            assert draw_page.getCount() == 1
 
-        controller.select(b3)
-        dispatcher.executeDispatch(frame, ".uno:Cut", "", 0, ())
-        controller.select(f9)
-        dispatcher.executeDispatch(frame, ".uno:Paste", "", 0, ())
+            controller.select(b3)
+            dispatcher.executeDispatch(frame, ".uno:Cut", "", 0, ())
+            controller.select(f9)
+            dispatcher.executeDispatch(frame, ".uno:Paste", "", 0, ())
 
-        _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
-        assert draw_page.getCount() == 1
-        assert len(_anchored_plot_slots(sheet, f9)) == 1
+            _place_plot(payload, code=code, doc=doc, image_index=0, image_count=1)
+            assert draw_page.getCount() == 1
+            assert len(_anchored_plot_slots(sheet, f9)) == 1
 
-        with tempfile.TemporaryDirectory(prefix="wa-plot-xlsx-") as tmpdir:
-            xlsx_path = os.path.join(tmpdir, "plot_beside.xlsx")
-            xlsx_url = uno.systemPathToFileUrl(xlsx_path)
-            save_prop = PropertyValue()
-            save_prop.Name = "FilterName"
-            save_prop.Value = "Calc MS Excel 2007 XML"
-            doc.storeToURL(xlsx_url, (save_prop,))
+            with tempfile.TemporaryDirectory(prefix="wa-plot-xlsx-") as tmpdir:
+                xlsx_path = os.path.join(tmpdir, "plot_beside.xlsx")
+                xlsx_url = uno.systemPathToFileUrl(xlsx_path)
+                save_prop = PropertyValue()
+                save_prop.Name = "FilterName"
+                save_prop.Value = "Calc MS Excel 2007 XML"
+                doc.storeToURL(xlsx_url, (save_prop,))
+                # XLSX export evaluates the dirty =PY() cell off-main and queues a
+                # deferred non-image clear (deferred_results._settle); clearing F9
+                # now keeps that settle from removing shapes during finally cleanup.
+                f9.setFormula("")
 
-            desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-            hidden_prop = PropertyValue()
-            hidden_prop.Name = "Hidden"
-            hidden_prop.Value = True
-            reloaded = desktop.loadComponentFromURL(xlsx_url, "_blank", 0, (hidden_prop,))
-            reloaded_sheet = None
-            reloaded_f9 = None
-            try:
-                reloaded_sheet = reloaded.getSheets().getByIndex(0)
-                reloaded_f9 = reloaded_sheet.getCellByPosition(5, 8)
-                assert len(_anchored_plot_slots(reloaded_sheet, reloaded_f9)) == 1
-            finally:
-                reloaded_f9 = None
+                desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+                hidden_prop = PropertyValue()
+                hidden_prop.Name = "Hidden"
+                hidden_prop.Value = True
+                reloaded = desktop.loadComponentFromURL(xlsx_url, "_blank", 0, (hidden_prop,))
                 reloaded_sheet = None
-                TestingFactory.close_doc(reloaded)
-                reloaded = None
-    finally:
-        for cell in (b3, f9):
-            cell.setFormula("")
-        while draw_page.getCount():
-            draw_page.remove(draw_page.getByIndex(0))
-        um.clear()
+                reloaded_f9 = None
+                try:
+                    reloaded_sheet = reloaded.getSheets().getByIndex(0)
+                    reloaded_f9 = reloaded_sheet.getCellByPosition(5, 8)
+                    assert len(_anchored_plot_slots(reloaded_sheet, reloaded_f9)) == 1
+                finally:
+                    reloaded_f9 = None
+                    reloaded_sheet = None
+                    TestingFactory.close_doc(reloaded)
+                    reloaded = None
+        finally:
+            for cell in (sheet.getCellByPosition(1, 2), sheet.getCellByPosition(5, 8)):
+                cell.setFormula("")
+            while draw_page.getCount():
+                draw_page.remove(draw_page.getByIndex(0))
+            um.clear()
 
 
 @native_test
