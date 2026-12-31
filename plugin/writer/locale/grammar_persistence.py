@@ -16,6 +16,9 @@ be garbage-collected.
 L2 rows are keyed by CharLocale and sentence fingerprint (schema v4). v2 and v3
 blobs have no locale; those rows load under a legacy bucket and adopt the first
 locale that reads them. Other locales miss. Unknown schema versions are cleared.
+
+Harper documents get no L2 rows on save, only the document's ignored rules, and no
+property at all when there are none (see ``_ROWS_NOT_SAVED``).
 """
 
 from __future__ import annotations
@@ -56,6 +59,11 @@ _V2_LLM_PENDING = "llm"
 # The first locale-specific read adopts the row; other locales miss.
 _LEGACY_LOCALE = ""
 
+
+# Checkers whose sentence rows stay out of the saved document. Harper runs on this
+# computer, so checking the text again costs no request and no money, while saved
+# rows (suggested words, rule texts) would reach everyone who gets the file.
+_ROWS_NOT_SAVED = frozenset({"harper"})
 
 # Storage key mapping for error objects to reduce JSON footprint.
 _ERROR_KEY_MAP = {
@@ -551,8 +559,9 @@ class DocumentPersistence:
                     return
                 model_id = self._session_identity or self._blob_identity or current
                 ignored_rules_list = list(self._ignored_rules)
+                save_rows = model_id not in _ROWS_NOT_SAVED
                 locales_out: dict[str, dict[str, Any]] = {}
-                for locale, fp in self._session_accessed:
+                for locale, fp in self._session_accessed if save_rows else ():
                     # A legacy row without a CharLocale is not written back: it would be read under every locale.
                     if not locale:
                         continue
@@ -567,6 +576,12 @@ class DocumentPersistence:
                         bucket["good"].append(fp)
                     else:
                         bucket["bad"][fp] = list(errs)
+
+            if not save_rows and not ignored_rules_list:
+                # Nothing to keep. Removing the property also cleans a document
+                # that already carries rows from an earlier save.
+                udprops.remove_document_property(model, GRAMMAR_DOC_CACHE_UDPROP)
+                return
 
             for bucket in locales_out.values():
                 for fp, errs in bucket["bad"].items():

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from plugin.writer.locale.grammar_persistence import GRAMMAR_CACHE_VERSION
+from plugin.writer.locale.grammar_persistence import GRAMMAR_CACHE_VERSION, GRAMMAR_DOC_CACHE_UDPROP
 
 _TEST_IDENT = "llm:test"
 
@@ -146,6 +146,52 @@ class TestGrammarPersistence:
         assert "fp1" in en.get("bad", {})
         assert "fp2" in en.get("good", [])
         assert en["bad"]["fp1"][0]["s"] == 0
+
+    def _save(self, identity: str, *, cached: dict | None = None, ignore: str | None = None) -> dict[str, str]:
+        """Check two sentences as *identity*, save, and return the document's properties."""
+        from plugin.writer.locale.grammar_persistence import DocumentPersistence
+
+        props: dict[str, str] = {}
+        if cached is not None:
+            props[GRAMMAR_DOC_CACHE_UDPROP] = json.dumps(cached)
+        with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=identity), \
+             patch("plugin.doc.udprops.get_document_property", side_effect=lambda _m, name, default=None: props.get(name, default)), \
+             patch("plugin.doc.udprops.set_document_property", side_effect=lambda _m, name, value: props.__setitem__(name, value)), \
+             patch("plugin.doc.udprops.remove_document_property", side_effect=lambda _m, name: props.pop(name, None)):
+            dp = DocumentPersistence("doc-save", model=MagicMock())
+            dp.ensure_identity(identity)
+            dp.put("fp_bad", "en-US", [{"n_error_start": 0, "n_error_length": 1, "suggestions": ["secret"]}])
+            dp.put("fp_good", "en-US", [])
+            if ignore is not None:
+                dp.add_ignored_rule(ignore)
+            dp._persist_to_udprops()
+        return props
+
+    def test_harper_save_leaves_no_property(self) -> None:
+        """Harper results must not travel with the file when no rule is ignored."""
+        assert self._save("harper") == {}
+
+    def test_harper_save_removes_rows_of_an_earlier_save(self) -> None:
+        """Saving again cleans a document that already carries Harper rows."""
+        old = {
+            "version": 4,
+            "model": "harper",
+            "locales": {"en-US": {"good": ["fp_old"], "bad": {"fp_old_bad": [{"s": 0, "l": 1, "g": ["old"]}]}}},
+            "ignored_rules": [],
+        }
+        assert self._save("harper", cached=old) == {}
+
+    def test_harper_save_keeps_only_ignored_rules(self) -> None:
+        """The user's ignored rules stay with the document, the sentence rows do not."""
+        written = json.loads(self._save("harper", ignore="harper||AnA")[GRAMMAR_DOC_CACHE_UDPROP])
+        assert written["ignored_rules"] == ["harper||AnA"]
+        assert written["locales"] == {}
+
+    @pytest.mark.parametrize("identity", [_TEST_IDENT, "languagetool", "vale"])
+    def test_other_checkers_still_save_rows(self, identity: str) -> None:
+        written = json.loads(self._save(identity)[GRAMMAR_DOC_CACHE_UDPROP])
+        assert set(written["locales"]["en-US"]["bad"]) == {"fp_bad"}
+        assert written["locales"]["en-US"]["good"] == ["fp_good"]
 
     @pytest.mark.parametrize("event_name", ["OnSave", "OnCopyTo"])
     def test_document_event_save_triggers_persist(self, event_name: str) -> None:
