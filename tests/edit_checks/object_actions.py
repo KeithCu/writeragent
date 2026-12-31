@@ -1652,9 +1652,6 @@ def _known(groups: dict[tuple[CheckName, str], str]) -> dict[tuple[str, CheckNam
 # Edits that fail a check today. Classified in tests/edit_checks/KNOWN_FAILURES.md.
 KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
     "writer": _known({
-        ("landed", "a new connector gets no width or height"): (
-            "shape_create_connector"
-        ),
         ("landed", "the edit does not leave the asked-for result"): (
             "shape_group"
         ),
@@ -1663,9 +1660,6 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
-        ),
-        ("save.odt", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odt"): (
-            "shape_create_connector"
         ),
         ("save.docx", "LibreOffice drops the text of a frame inside a frame from .docx"): (
             "frame_insert_in_frame"
@@ -1678,17 +1672,8 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
     }),
     "calc": _known({
-        ("landed", "a new connector gets no width or height"): (
-            "shape_create_connector"
-        ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
-        ),
-        ("save.ods", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .ods"): (
-            "shape_create_connector"
-        ),
-        ("save.xlsx", "the connector loops around two shapes that stand close together, and .xlsx has another loop"): (
-            "shape_diagram_horizontal_flow shape_diagram_vertical_flow shape_diagram_grid"
         ),
         ("save.xlsx", "LibreOffice drops most form controls from .xlsx (board issue 128)"): (
             "form_create_one form_create_many form_edit_rename form_edit_place_size form_delete"
@@ -1704,17 +1689,8 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
     }),
     "impress": _known({
-        ("landed", "a new connector gets no width or height"): (
-            "shape_create_connector"
-        ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
-        ),
-        ("save.odp", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odp"): (
-            "shape_create_connector"
-        ),
-        ("save.pptx", "the connector loops around two shapes that stand close together, and .pptx has another loop"): (
-            "shape_diagram_horizontal_flow shape_diagram_grid"
         ),
         ("save.pptx", ".pptx has one chart title, so the subtitle joins it"): (
             "chart_titles"
@@ -1730,21 +1706,14 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ),
     }),
     "draw": _known({
-        ("landed", "a new connector gets no width or height"): (
-            "shape_create_connector"
-        ),
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
-        ),
-        ("save.odg", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odg"): (
-            "shape_create_connector"
         ),
     }),
 }
 
-# Edits that leave a shape or connector standing upright (shape_diagram_vertical_flow is also
-# affected, but already has a version-independent connector-loop entry above).
-_CALC_BEFORE_26_8 = "shape_connect shape_diagram_custom shape_edit_rotate"
+# Edits that leave a shape or connector standing upright.
+_CALC_BEFORE_26_8 = "shape_create_connector shape_connect shape_diagram_vertical_flow shape_edit_rotate"
 
 
 def _known_for_version(app_name: str, lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
