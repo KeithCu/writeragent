@@ -1375,6 +1375,37 @@ def test_shape_connect_glue_sides_uno(ctx):
 
 
 @native_test
+def test_new_connector_has_its_size_uno(ctx):
+    """LibreOffice drops a connector of zero size when it opens the saved .odg, .odp, .ods or .odt."""
+    for doc_type in ("draw", "impress", "calc", "writer"):
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+            page = DrawBridge(doc).get_pages().getByIndex(0)
+            for name, width, height in (("Down", 4000, 1000), ("Back", -2000, -1000)):
+                res = UpsertShape().execute(
+                    tctx, action="create", shape_type="connector", name=name, page=0, x=5000, y=5000, width=width, height=height
+                )
+                assert res["status"] == "ok", res
+                conn = settled_shape(page, res["index"])
+                start, end = conn.getPropertyValue("StartPosition"), conn.getPropertyValue("EndPosition")
+                moved = (end.X - start.X, end.Y - start.Y)
+                assert all(abs(got - want) <= 2 for got, want in zip(moved, (width, height))), f"{doc_type} {name}: {moved}"
+
+
+@native_test
+def test_diagram_connector_runs_straight_between_close_boxes_uno(ctx):
+    for doc_type in ("draw", "calc"):
+        with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
+            tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+            nodes = [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}]
+            res = CreateDiagram().execute(tctx, nodes=nodes, connections=[{"from": "a", "to": "b"}], layout="horizontal_flow")
+            assert res["status"] == "ok", res
+            conn = settled_shape(DrawBridge(doc).get_pages().getByIndex(0), res["connections"][0]["index"])
+            route = [(p.X, p.Y) for poly in conn.getPropertyValue("PolyPolygonBezier").Coordinates for p in poly]
+            assert route and max(y for _x, y in route) - min(y for _x, y in route) <= 2, f"{doc_type}: route loops: {route}"
+
+
+@native_test
 @with_native_doc("draw")
 def test_shape_connect_arrowhead_uno(ctx, doc):
     from plugin.draw.shapes import ConnectShapes

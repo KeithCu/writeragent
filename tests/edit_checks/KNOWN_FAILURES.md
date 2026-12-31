@@ -26,10 +26,10 @@ Markers:
 | `impress_actions.py` `IMPRESS_KNOWN_FAILURES` (LO `< 26.8` gated) | 4 | 0 | 0 | 4 | 0 | 0 |
 | `impress_actions.py` `DRAW_KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
 | `two_ways.py` `KNOWN_FAILURES` | 0 | 0 | 0 | 0 | 0 | 0 |
-| `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 18 | 11 | 0 | 5 | 0 | 2 |
-| `object_actions.py` `KNOWN_FAILURES` (`save`) | 23 | 9 | 0 | 11 | 3 | 0 |
-| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 3 | 0 | 0 | 3 | 0 | 0 |
-| **Total** | **124** | **21** | **2** | **74** | **15** | **12** |
+| `object_actions.py` `KNOWN_FAILURES` (non-`save`) | 14 | 7 | 0 | 5 | 0 | 2 |
+| `object_actions.py` `KNOWN_FAILURES` (`save`) | 14 | 0 | 0 | 11 | 3 | 0 |
+| `object_actions.py` `_known_for_version` (Calc, LO `< 26.8`) | 5 | 0 | 0 | 5 | 0 | 0 |
+| **Total** | **113** | **8** | **2** | **76** | **15** | **12** |
 
 `save` entries by format:
 
@@ -37,7 +37,7 @@ Markers:
 | --- | ---: | ---: |
 | `writer_actions.py` | 0 | 40 (`.docx`) |
 | `calc_actions.py` | 0 | 1 (`.xlsx`) |
-| `object_actions.py` | 4 (one each) | 19 (2 `.docx`, 10 `.xlsx`, 7 `.pptx`), and 3 more `.xlsx` before LibreOffice 26.8 |
+| `object_actions.py` | 0 | 14 (2 `.docx`, 7 `.xlsx`, 5 `.pptx`), and 5 more `.xlsx` before LibreOffice 26.8 |
 
 ## `writer_actions.py` — `KNOWN_FAILURES` (65 entries)
 
@@ -125,15 +125,14 @@ Markers:
 | `slide_move_earlier` | `neighbours` | LibreOffice / upstream | Same `SdrObject::MakeNameUnique` rename bug during `SdrModel::MovePage` on LO `< 26.8`. |
 | `slide_move_earlier` | `undo` | LibreOffice / upstream | Same `SdrObject::MakeNameUnique` rename bug leaves shapes renamed after undo on LO `< 26.8`. |
 
-## `object_actions.py` — `KNOWN_FAILURES` (41 entries)
+## `object_actions.py` — `KNOWN_FAILURES` (28 entries)
 
 Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` (`plugin/draw/shapes.py`) wraps grouping in `UndoStepOrRollback` and currently fails `landed` in Writer instead.
 
-### Non-`save` entries (18)
+### Non-`save` entries (14)
 
 | Apps | Action(s) | Check | Category | One-line reason |
 | --- | --- | --- | --- | --- |
-| writer, calc, impress, draw (4) | `shape_create_connector` | `landed` | Product bug | `_execute_upsert_shape` (`plugin/draw/shapes.py`) sets `Position`/`Size` on a `ConnectorShape` without `StartPosition`/`EndPosition`, leaving width/height zero (`svx/source/svdraw/svdoedge.cxx` `SdrEdgeObj::NbcSetSnapRect`). |
 | writer (1) | `shape_group` | `landed` | Product bug (cause not traced) | Writer `shape_group` does not leave the expected group/member state after grouping. |
 | writer (2) | `image_anchor`, `image_alignment` | `neighbours` | Product bug | Re-anchoring via `AnchorType` in `ImageSetProperties.execute` (`plugin/writer/images/images.py`) triggers a LibreOffice stacking reorder to the top; LibreOffice function not yet identified; fix is restoring `ZOrder` in `ImageSetProperties.execute`. |
 | writer, calc, impress, draw (4) | `shape_many_fail` | `refused` | Product bug | `UpsertShapesMany.execute` (`plugin/draw/shapes.py`) forwards `res["code"]`, which is generic `TOOL_EXECUTION_ERROR` instead of a specific missing-shape code. |
@@ -143,12 +142,10 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | writer (2) | `image_anchor`, `image_alignment` | `undo` | LibreOffice / upstream (not verified) | `ImageSetProperties.execute` (`plugin/writer/images/images.py`) writes `AnchorType`/`HoriOrient` with one `setPropertyValue` each and `picture_undo_names` (`plugin/writer/images/image_tools.py`) records only `GraphicCrop` for a Writer picture frame; the failing undo is LibreOffice's; LibreOffice function not yet identified. |
 | calc (1) | `chart_delete` | `undo` | LibreOffice / upstream | `ScChartsObj::removeByName` (`sc/source/ui/unoobj/chartuno.cxx:269-285`) drops the chart listener and only records `SdrUndoDelObj`. |
 
-### `save` entries (23)
+### `save` entries (14, all Office)
 
 | App | Action(s) | Check | Category | One-line reason |
 | --- | --- | --- | --- | --- |
-| writer, calc, impress, draw (4) | `shape_create_connector` | `save.odt`, `save.ods`, `save.odp`, `save.odg` | Product bug | Same cause as its `landed` entry: LibreOffice drops a connector of zero size when it opens the file (`SdXMLConnectorShapeContext::startFastElement`, `xmloff/source/draw/ximpshap.cxx`). |
-| calc (3), impress (2) | `shape_diagram_horizontal_flow`, `shape_diagram_grid`, and in Calc `shape_diagram_vertical_flow` | `save.xlsx`, `save.pptx` | Product bug | Outside Writer the connector loops around two shapes that stand closer than twice its node distance, and the reopened Office file has another loop. |
 | writer (1) | `frame_insert_in_frame` | `save.docx` | LibreOffice / upstream | A frame anchored to another frame (`AT_FRAME`) is dropped on export, because only frames anchored in a paragraph are collected (`sw::util::GetFramesInNode`, `sw/source/filter/ww8/writerhelper.cxx`, called from `SwWW8AttrIter::SwWW8AttrIter`). |
 | writer (1) | `form_create_one` | `save.docx` | Format limit | The new control is stored as a content control in the text, not as a control shape. |
 | calc (5) | `form_create_one`, `form_create_many`, `form_edit_rename`, `form_edit_place_size`, `form_delete` | `save.xlsx` | LibreOffice / upstream | Most form controls are dropped (board issue 128). |
@@ -159,13 +156,13 @@ Note: `shape_group` no longer has a duplicate-undo entry; `GroupShapes.execute` 
 | impress (2) | `math_insert_latex`, `math_insert_mathml` | `save.pptx` | LibreOffice / upstream | A formula comes back as a picture (board issue 130). |
 | impress (1) | `shape_edit_flip` | `save.pptx` | LibreOffice / upstream | The connector of a flipped shape comes back attached on the wrong side (board issue 131). |
 
-### Calc version-gated `save.xlsx` entries (3, LO `< 26.8`)
+### Calc version-gated `save.xlsx` entries (5, LO `< 26.8`)
 
-`_known_for_version` adds 3 entries in Calc on LibreOffice `< 26.8`. `shape_diagram_vertical_flow` is affected too, but already has an entry for every version above.
+`_known_for_version` adds 5 entries in Calc on LibreOffice `< 26.8`.
 
 | App | Action(s) | Check | Category | One-line reason |
 | --- | --- | --- | --- | --- |
-| calc (3) | `shape_connect`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | LibreOffice / upstream (not verified) | The width and height of a shape turned by 90 degrees are swapped. |
+| calc (5) | `shape_create_connector`, `shape_connect`, `shape_diagram_vertical_flow`, `shape_diagram_custom`, `shape_edit_rotate` | `save.xlsx` | LibreOffice / upstream (not verified) | The width and height of a shape turned by 90 degrees are swapped. |
 
 [`saved_shapes.py`](saved_shapes.py) lists what LibreOffice changes about an untouched shape when it saves and reopens a file. The save check leaves those changes out, so they need no entries here.
 

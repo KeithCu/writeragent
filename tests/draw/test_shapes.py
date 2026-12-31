@@ -30,6 +30,7 @@ from plugin.draw.shapes import (
     _apply_shape_properties,
     _clamp_shape_text_autogrow,
     _failed_props_warning,
+    _shrink_node_distance,
     _try_writer_anchor_shape_before_add,
     _try_writer_invalidate_and_pump,
 )
@@ -1836,6 +1837,13 @@ def test_shape_connect_prepare_keeps_arrowhead_params():
     assert not prep.ignored
 
 
+def _box(x: int) -> MagicMock:
+    box = MagicMock()
+    box.getPosition.return_value = SimpleNamespace(X=x, Y=0)
+    box.getSize.return_value = SimpleNamespace(Width=4000, Height=2000)
+    return box
+
+
 _NO_NODE_DIST = {"EdgeNode1HorzDist": 0, "EdgeNode1VertDist": 0, "EdgeNode2HorzDist": 0, "EdgeNode2VertDist": 0}
 
 
@@ -1853,8 +1861,9 @@ _NO_NODE_DIST = {"EdgeNode1HorzDist": 0, "EdgeNode1VertDist": 0, "EdgeNode2HorzD
     ],
 )
 def test_shape_connect_glue_sides_and_line_style(extra, expected):
-    ends = [MagicMock(), MagicMock()]
+    ends = [_box(0), _box(10000)]
     conn = MagicMock()
+    conn.getPropertyValue.return_value = 500
     page = MagicMock()
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
         "plugin.draw.shapes.create_shape", return_value=conn
@@ -1879,6 +1888,15 @@ def test_shape_connect_glue_sides_and_line_style(extra, expected):
     for glue_prop in ("StartGluePointIndex", "EndGluePointIndex"):
         if glue_prop in names:
             assert names.index(glue_prop) > names.index("EndShape")
+
+
+@pytest.mark.parametrize(("x", "expected"), [(4800, 266), (-4800, 266), (5600, None), (4000, None), (1000, None)])
+def test_shrink_node_distance_only_across_a_narrow_gap(x, expected):
+    conn = MagicMock()
+    conn.getPropertyValue.return_value = 500
+    _shrink_node_distance(conn, _box(0), _box(x))
+    written = dict(call.args for call in conn.setPropertyValue.call_args_list)
+    assert written == ({} if expected is None else {"EdgeNode1HorzDist": expected, "EdgeNode2HorzDist": expected})
 
 
 def test_apply_shape_properties_zero_black_and_empty_omitted():

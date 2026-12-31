@@ -318,6 +318,20 @@ def _clamp_writer_connector_node_dist(doc: Any, conn: Any, start_shape: Any, end
                 )
 
 
+def _shrink_node_distance(conn: Any, start_shape: Any, end_shape: Any) -> None:
+    """Calc, Draw and Impress: keep an automatic route from looping around two shapes that stand close together.
+
+    Same cause as in :func:`_clamp_writer_connector_node_dist`; here the distances are in 1/100 mm.
+    """
+    (s_pos, s_size), (e_pos, e_size) = ((s.getPosition(), s.getSize()) for s in (start_shape, end_shape))
+    h_gap = max(e_pos.X - (s_pos.X + s_size.Width), s_pos.X - (e_pos.X + e_size.Width))
+    v_gap = max(e_pos.Y - (s_pos.Y + s_size.Height), s_pos.Y - (e_pos.Y + e_size.Height))
+    for gap, props in ((h_gap, ("EdgeNode1HorzDist", "EdgeNode2HorzDist")), (v_gap, ("EdgeNode1VertDist", "EdgeNode2VertDist"))):
+        for prop in props:
+            if 0 < gap // 3 < int(conn.getPropertyValue(prop)):
+                conn.setPropertyValue(prop, gap // 3)
+
+
 def _runs_upright(conn: Any) -> bool:
     """True when the connector's routed track is one straight line up or down."""
     poly = conn.getPropertyValue("PolyPolygonBezier")
@@ -1972,6 +1986,11 @@ def _run_upsert_shape(
 
             if points is not None:
                 _write_points(shape, points, doc=ctx.doc)
+            elif uno_type.endswith("ConnectorShape"):
+                # setPosition and setSize leave a new connector at zero size, and LibreOffice drops
+                # such a connector when it opens the saved .odt, .ods, .odp or .odg.
+                shape.setPropertyValue("StartPosition", Point(kwargs["x"], kwargs["y"]))
+                shape.setPropertyValue("EndPosition", Point(kwargs["x"] + kwargs["width"], kwargs["y"] + kwargs["height"]))
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape, names=taken_names)
@@ -2331,6 +2350,8 @@ def _run_connect_shapes(ctx: ToolContext, *, inserted: list[Any], **kwargs: Any)
             # connector loops around a box. Same-side routes keep the distance to clear the boxes.
             for prop in ("EdgeNode1HorzDist", "EdgeNode1VertDist", "EdgeNode2HorzDist", "EdgeNode2VertDist"):
                 shape.setPropertyValue(prop, 0)
+        elif not writer and (start_side is None or end_side is None):
+            _shrink_node_distance(shape, start_shape, end_shape)
 
         failed_props = _apply_shape_properties(shape, kwargs)
         line_style = kwargs.get("LineStyle")
