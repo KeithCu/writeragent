@@ -1692,10 +1692,7 @@ def test_harper_try_lint_concurrent_threads_all_return_results() -> None:
             with results_lock:
                 results.append(res)
 
-    with (
-        patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait),
-        patch("plugin.framework.vcl_pumping.pump_secondary_idle_tick"),
-    ):
+    with patch("plugin.framework.vcl_pumping.wait_while_pumping", side_effect=_wait):
         threads = [threading.Thread(target=_run, name=f"Dummy-{i}") for i in range(8)]
         for t in threads:
             t.start()
