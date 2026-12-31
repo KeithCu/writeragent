@@ -86,7 +86,36 @@ Each agent's edit and each word of the user has a name that occurs nowhere else.
 
 The dump includes LibreOffice's start-up window and leaves out hidden documents, such as the Writer that Calc `insert_html` keeps for the last paste. Undo and Redo in a document switch off the strict checks for that document only. One session in four leaves Undo and Redo out, so those checks still run.
 
-A smaller check found the most: the user is in the middle of a word, one tool runs, and the user goes on typing. It was done with every tool, once with the cursor in the text and once with a selection. A second small check runs every tool on a document in the background and looks whether the one in front changed. Both of those smaller checks were done once; they have no test in the repo. The `make mcp-live-fuzz` command below runs the live sessions, not those two checks.
+### Every tool while the user types
+
+A smaller check found the most. `make mcp-typing-check` runs the MCP tools, one call at a time, in each of these ways, and the user types on every time:
+
+- **`cursor`:** the user is in the middle of a word in the document the tool works on.
+- **`selection`:** a word is selected there, and the user types over it.
+- **`cells`:** a block of cells is selected there (Calc only).
+- **`background`:** the user is in the middle of a word in the front document, and the tool works on one behind it.
+
+First each call runs alone, in a document that already holds the user's word. The saved flat ODF file of that document is the answer key: after the same call with the user typing around it, the file must be the same, so the word is whole and the edit is there once. A few Writer tools insert at the user's cursor; there the new object may be before or behind the word. In the last way the user's own document must also be as if no tool had run. "The user is typing" (`USER_IS_TYPING`) is a proper answer when nothing changed.
+
+The calls are in [`scripts/mcp_typing_check_cases.py`](../../scripts/mcp_typing_check_cases.py), for Writer, Calc, Draw and Impress. A tool that MCP lists and the table doesn't know fails the check, so a new tool needs a line there, or a reason to leave it out. Bugs of LibreOffice itself are listed as `KNOWN`; they are printed and don't fail the check.
+
+Linux only and run by hand: it isn't part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`.
+
+```bash
+make mcp-typing-check                        # all four apps at once, about 11 minutes
+make mcp-typing-check APP=calc               # one app
+make mcp-typing-check APP=draw TOOL=slide_add,slide_move MODE=cursor
+```
+
+Screenshots of failed calls are in `build/mcp-typing-check/<app>/`. A call that is wrong in the same way with and without a typing user isn't noticed here; that is what the tests of the tool are for.
+
+What usually breaks the user's typing, for whoever writes a new tool:
+
+- A `.uno:` command works in the view, so it can end the cell entry or the text edit. The UNO call for the same step often doesn't.
+- Going to another page or sheet and back ends it too, and so does selecting a cell, even in a spreadsheet in the background.
+- A view cursor that is saved with `getStart()` comes back without the user's selection.
+
+### Running the live sessions
 
 Linux only, not part of `make test`, pull requests or the nightly run. It needs the same programs as `make sidebar-fuzz`, and it keeps its own HOME and profile under `build/mcp-live-fuzz/`.
 
@@ -146,7 +175,7 @@ Most false alarms came from the pretend side: a Stop that wasn't wired up as the
 - **Real tunnel services.** Their programs are only played, from their documented output.
 - **Real agents.** Whether Hermes or Claude Code keep to the protocol isn't checked, nor how they start on Windows and macOS.
 - **An agent's edits with the failure orders.** They come through the MCP server, which has its own orders. Those orders still use pretend documents.
-- **MCP agents on slides and drawings**, and with Track Changes on.
+- **Several MCP agents at once on slides and drawings**, and MCP agents with Track Changes on. `make mcp-typing-check` runs one tool at a time.
 - **Failures in a real LibreOffice.** Only the Harper case and the MCP tunnel were tried there. [MCP agents with a typing user](#mcp-agents-and-a-user-in-real-libreoffice) is a separate live run. A later run also killed harper-ls and the Python child in a real LibreOffice ([LibrePy and LibreHarper](librepy-libreharper-fuzzing.md)).
 
 ## Ideas for later
