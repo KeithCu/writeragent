@@ -6,9 +6,9 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 
 | Part | What it does | Service |
 |---|---|---|
-| [Pass orders](../../tests/compute_service/test_pass_orders.py) | A sheet is edited while it recalculates, with other workbooks, resets, crashes and expiry around it | simulated |
+| [Pass orders](../../tests/compute_service/test_pass_orders.py) | A sheet is edited while it recalculates, with other workbooks, resets, crashes, expiry, refused requests and a tiny result buffer around it | simulated |
 | [Pool orders](../../tests/compute_service/test_pool_orders.py) | Three or four clients share the worker pool while workers are replaced, fail, sit idle or shut down | simulated |
-| [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 22 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
+| [Event pairs](../../tests/compute_service/test_event_pairs.py) | Each of 26 events lands inside nearly every other one, at every step of it, and in chains of 10 to 50 | simulated |
 | [Real mix](../../tests/harness/compute_mix.py) | Workbooks, one-shot calls, killed workers and broken connections against the real server | real |
 | [Recalculation storm](../../tests/compute_service/test_recalc_storm.py) | Many documents recalculate at once on the real server; every value must be right and `/health` must stay quick | real |
 | [Server restart](../../tests/compute_service/test_server_restart.py) | The real server is stopped six times with SIGTERM, SIGINT or SIGKILL under mixed load and started again on the same port; every sheet must recover | real |
@@ -27,13 +27,15 @@ This is the fuzzer for the [compute service](../../compute_service/README.md), t
 
 [`compute_sim.py`](../../tests/harness/compute_sim.py) puts the service's real session and pool code on that scheduler, with a pretend worker in place of the Python process. The worker keeps each workbook's names, takes 10 to 60 ms of pretend time for a cell, and can crash, time out, fail to start or be replaced.
 
-`SheetClient` plays the spreadsheet. It edits, adds, deletes and moves cells, asks for results, loses some replies and sends a cell again when a value it reads has changed.
+`SheetClient` plays the spreadsheet, with a few cells on two sheets. It edits, adds, deletes and moves cells, inserts and deletes whole rows and columns, swaps cells, sends several changes in one request, and sometimes names a new cell before it sends its code. It asks for results, loses some replies and sends a cell again when a value it reads has changed. Half of its cells only read their data, like most real ones, so a cell often keeps its value when something above it changes.
 
 ### What is checked
 
 - **The values.** Each cell's value depends on its code, its data and every name it can see. At the end the sheet must equal a plain run from top to bottom, so one missing or extra name shows.
+- **Each value belongs to its cell.** A result must come from the cell that is now at that place, not from one that was there before.
 - **It ends.** Every cell gets an answer, and the sheet goes quiet within a set time.
-- **No call runs twice**, and one that was refused never ran.
+- **No needless wait.** The client always answers quickly, so no cell may wait for another until its limit.
+- **No call runs twice**, and one that was refused never ran and changed nothing.
 - **Lost names are reported**, and never without a reason.
 - **Nothing is left over** after shutdown: no thread, lock, worker or session.
 
@@ -62,8 +64,8 @@ The storm asks a different question: does the service cope when far more cells w
 | The real service | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --out DIR` |
 | … with broken connections | `make compute-mix` (`SECONDS=30`, `WORKBOOKS=4`, `SEED=7`, `OUT_DIR=build/compute-mix`), or the command above with `--rough` |
 | … with pictures | `python -m tests.harness.compute_mix --seconds 60 --workbooks 4 --seed 7 --ocr --out DIR` |
-| Recalculation storm, by hand | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
-| Server restart, by hand | `python -m pytest tests/compute_service/test_server_restart.py`. `WRITERAGENT_COMPUTE_SEED=<seed>` picks the signal schedule. |
+| Recalculation storm | `python -m pytest tests/compute_service/test_recalc_storm.py`. `WRITERAGENT_STORM_DOCS=40 WRITERAGENT_STORM_CELLS=8` with `--timeout=120` gives a bigger storm. |
+| Server restart | `python -m pytest tests/compute_service/test_server_restart.py`. `WRITERAGENT_COMPUTE_SEED=<seed>` picks the signal schedule. |
 | One workbook of a record again | `python -m tests.harness.compute_mix --replay DIR/record.jsonl --workbook 2` |
 | One part with more seeds | `WRITERAGENT_COMPUTE_ORDERS=5000 python -m pytest --timeout=0 tests/compute_service/test_pass_orders.py` |
 | One seed of a part | `WRITERAGENT_COMPUTE_SEED=17 python -m pytest …::test_pass_orders_healthy` |
@@ -76,7 +78,7 @@ Use `.venv/bin/python`. `make compute-fuzz` goes through all event pairs first, 
 
 `make chat-fuzz` uses the same runner. Commands, seeds and known failures for those orders are in [chat and script editor fuzzing](chat-and-editor-fuzzing.md) and, for the MCP orders, [process and network failure fuzzing](failure-fuzzing.md). A failure is saved once under `build/chat-fuzz/` and replayed from its seed, scenario and options. Each saved file names its suite; replaying it with the other make target prints the right command and exits 2.
 
-**Where it runs by itself.** Every pull request runs 200 orders of most scenarios and each event pair at one step. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, and a few minutes of the real mix with broken connections. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix is the run number. The recalculation storm, the restart test and the random results test against the real server run only by hand.
+**Where it runs by itself.** Every pull request runs 100 to 200 orders of most scenarios, each event pair at one step, and the random results without the server. The [nightly workflow](../../.github/workflows/nightly-uno.yml) runs `make compute-fuzz MINUTES=15`, `make chat-fuzz MINUTES=15`, a few minutes of the real mix with broken connections, the recalculation storm and the restart test. The reports are in the job summary. When a step fails, the files to replay are in the artifact `compute-fuzz-failures-<run id>`; the seed of the real mix and of the restart test is the run number. The random results test against the real server runs only by hand.
 
 ## What was run
 
@@ -102,6 +104,29 @@ What it found shows what it's good for:
 Both are fixed.
 
 Everything else that failed in those runs was a false alarm, mostly from the client: it kept an old result number after its session had expired, or a test setting let an idle worker go while a recalculation still waited for the client, which the real defaults never do.
+
+### Richer sheets, real data, limits and restarts
+
+On December 30, 2026, with rough versions of what is in the repository now:
+
+| Run | Size |
+|---|---|
+| Pass orders with the richer sheet client | about 35,000 orders |
+| Event pairs and chains with its four new events | about 13,000 pairs, 4,700 chains |
+| Refused requests, and a buffer that holds 1 to 4 results | 4,000 orders, with about 750 recoveries from lost results |
+| Pictures beside the real mix | about 2,000 pictures |
+| Random cells and grids over HTTP | 1,100 cells, 120 grids, results up to 34 MiB |
+| Stopping and restarting the service under load | 26 times |
+
+Limits, restarts and pictures held up. The rest found, for example:
+
+- **A value in the wrong cell.** When a row was deleted while its result waited, the cell that moved up showed that result until its own came. The sheet ended up right, so only the check that a value belongs to its cell noticed, in about one order in ten.
+- **A reply that never fits.** With a few dozen plots waiting, one reply grew past what Collabora accepts, and asking again brought the same reply.
+- **Ordinary results that failed.** `df.columns`, `d.keys()` or a `map` as a cell's value gave an error.
+
+All of it is fixed. Mistakes put back on purpose show what the richer client adds. With one of them, a new order of the cells started no recalculation: the old client never noticed in 400 orders, the richer one did 14 times.
+
+One false alarm is worth knowing. A cell's data lists what it reads from top to bottom, so after a swap the client has to send the cell again.
 
 ### Recalculation storms
 
@@ -133,6 +158,8 @@ What a storm still does:
 - **The process itself, on the scheduler.** Starting, reading from and killing a Python process are pretend there. Only the real mix has them, in whatever order they happen.
 - **OCR workers.** They have a pool of their own, built on the same base class as the one for cells. The pool orders still drive only the pool for cells; the real mix covers OCR workers with `--ocr`. What was tried with pictures is in [OCR fuzzing](ocr-fuzzing.md).
 - **Cells that read a cell below them.** The clients only read upward.
+- **What a cell shows.** The random results are checked as JSON, not in a LibreOffice or Collabora sheet.
+- **Every trace of a refused request.** A changed cell or init script is noticed. A recalculation that it starts by mistake is not, since the values stay the same.
 - **One known limit of the service.** A recalculation starts over once, so a second loss leaves errors until the next one. The event pairs left out are exactly these.
 - **Storms through Collabora itself**, or against the Docker image with its one CPU. The storms imitate Collabora's requests.
 - **Days of uptime:** memory. The longest run of the real mix in the repository was 20 minutes.
@@ -141,13 +168,10 @@ What a storm still does:
 
 ### Open
 
-- `[eng S many]` Give the sheet client in the repository what made the richer one faster at finding things: 3 to 8 cells at the start, anything from few to many reads, whole rows deleted, sorted rows and several changes in one request.
-- `[eng S few]` Check that no wait for a cell runs into its limit while the client answers quickly. That catches needless waits directly.
+- `[eng S few]` Put the random results into cells of a real LibreOffice sheet with `=PY()`, and compare what the sheet holds with the JSON.
+- `[eng S few]` Check that a refused request starts no recalculation.
 - `[eng M few]` Bring the scheduler run of the real worker handling into the repository.
 - `[eng M few]` Give OCR workers a share of the pool orders.
-- `[eng S few]` Take out race tests that the fuzzer covers. To see whether it does, put back the mistake the test guards and run the three scheduler parts.
-- `[eng M few]` A run of many hours that watches memory.
-- `[eng S few]` Run the recalculation storm in the nightly workflow.
 - `[eng M few]` Run a storm through Collabora Online with the Docker image, and see what the sheets show during and after it.
 - `[eng S many]` Load the libraries when a worker starts. Now the first cell does it, and waits 3 to 4 seconds.
 - `[eng M many]` Take turns between documents, so that a small sheet doesn't wait behind big ones. Isolated cells carry no document id today, so Collabora would have to send one.
@@ -194,7 +218,7 @@ Chat, voice, compaction, main-thread and script-editor orders: [chat and script 
 | [`vcl_sim.py`](../../tests/harness/vcl_sim.py) | the pretend LibreOffice event loop shared by chat and editor order runs |
 | [`editor_sim.py`](../../tests/harness/editor_sim.py) | the pretend LibreOffice, pipes, and window for script-editor order runs |
 | [`compute_sim.py`](../../tests/harness/compute_sim.py) | the pretend worker and the sheet client |
-| [`compute_events.py`](../../tests/harness/compute_events.py) | the 22 events and the pairs left out, each with its reason |
+| [`compute_events.py`](../../tests/harness/compute_events.py) | the 26 events and the pairs left out, each with its reason |
 | [`compute_mix.py`](../../tests/harness/compute_mix.py), [`compute_raw_client.py`](../../tests/harness/compute_raw_client.py) | the real mix with its checks and replay, and the ten kinds of broken connection |
 | [`stream_sim.py`](../../tests/harness/stream_sim.py) | the local socket server and seeded reply generator for `LlmClient` stream tests |
 | [`fuzz_orders.py`](../../scripts/fuzz_orders.py) | what `make compute-fuzz` and `make chat-fuzz` run |
