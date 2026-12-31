@@ -26,6 +26,7 @@ from plugin.framework.errors import (
     DocumentDisposedError,
     WriterAgentException,
     document_is_disposed,
+    is_disposal,
     reraise_if_disposed,
 )
 from plugin.framework.i18n import N_, _
@@ -164,10 +165,11 @@ def _write_stream_chunk(session: Any, text: str, label: str) -> None:
 class _WriterStreamedSessionBase:
     """Base class for streamed Writer edits.
 
-    Recorded runs strike the selection first (for rewrites) and stream the preview
-    at a collapsed cursor in front of it (or after the selection for appends).
-    Untracked runs clear and stream in place. Recording is never switched off
-    across the whole stream, so user typing during the stream stays recorded.
+    Recorded rewrite runs strike the selection when the first replacement chunk
+    arrives and stream the preview at a collapsed cursor in front of it.
+    Untracked rewrites clear and stream in place at that same point. Appends
+    stream after the selection and never write it. Recording is never switched
+    off across the whole stream, so user typing during the stream stays recorded.
     """
 
     _UNDO_CONTEXT_TITLE: ClassVar[str] = ""
@@ -297,8 +299,8 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
 
     Refuses with :class:`StreamedSelectionRefused` before any write when the range
     contains, touches, or lies inside a tracked change, or includes a table.
-    ``finish()`` with empty or scaffold-only ``generated_text`` leaves the
-    document unchanged and records nothing. Characters the model actually sent,
+    ``finish()`` with empty, thinking-only, or scaffold-only ``generated_text``
+    leaves the document unchanged and records nothing. Characters the model actually sent,
     including whitespace, still apply as a rewrite. The undo context spans the
     whole stream, so user edits made while streaming join the agent's undo step
     (known limitation, see :class:`WriterCompoundUndo`).
@@ -309,6 +311,8 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
     generated_text: str
     preserve_paragraph_breaks: bool
     keep_blank_paragraphs: bool
+    _preview_started: bool
+    _preview_recorded: bool
 
     def __init__(
         self,
@@ -323,6 +327,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         self.generated_text = ""
         self.preserve_paragraph_breaks = preserve_paragraph_breaks
         self.keep_blank_paragraphs = keep_blank_paragraphs
+        self._preview_started = False
         super().__init__(doc, text_range, original_text, track_reviewable=track_reviewable)
 
     def _open_preview(self) -> Any:
@@ -331,18 +336,45 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
             # SwContentIndexReg::Update (sw/source/core/bastyp/index.cxx:231-275) moves
             # collapsed cursors at the boundary; placing preview at getStart() keeps it
             # in front of the struck original deletion.
-            preview = text.createTextCursorByRange(self.text_range.getStart())
+            return text.createTextCursorByRange(self.text_range.getStart())
+        return text.createTextCursorByRange(self.text_range)
+
+    def _start_preview(self) -> None:
+        """Clear or strike the selection once, when replacement text is actually written."""
+        if self._preview_started:
+            return
+        # Mark started first so abort_and_restore still puts the original back if the clear fails.
+        self._preview_started = True
+        if self.recorded:
             self._record(lambda: self.text_range.setString(""))
         else:
-            preview = text.createTextCursorByRange(self.text_range)
-            preview.setString("")
-        return preview
+            self._preview.setString("")
+        self._preview_recorded = is_recording_changes(self.doc)
+
+    def _close_undo(self) -> bool:
+        """Close the undo group. A disposal error is retried when the document is still open."""
+        try:
+            return self._compound_undo.close()
+        except Exception as exc:
+            if not is_disposal(exc) or document_is_disposed(self.doc):
+                raise
+            log.warning(
+                "streamed rewrite: undo close reported disposal while the document is still open",
+            )
+            try:
+                return self._compound_undo.close()
+            except Exception as retry_exc:
+                if is_disposal(retry_exc) and document_is_disposed(self.doc):
+                    raise
+                log.exception("streamed rewrite: undo close retry failed")
+                return False
 
     def append_chunk(self, chunk: str) -> None:
         """Append streamed text to the visible preview and shadow buffer."""
         if not chunk:
             return
         _reject_lone_surrogate(chunk)
+        self._start_preview()
         self.generated_text += chunk
         if self.preserve_paragraph_breaks:
             return
@@ -356,6 +388,8 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
             if not final_text:
                 self.abort_and_restore()
                 return _stream_write_warning(self.last_write_error)
+
+            self._start_preview()
 
             def _write_final() -> None:
                 if self.preserve_paragraph_breaks:
@@ -382,14 +416,14 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                 ),
             )
         finally:
-            self._compound_undo.close()
+            self._close_undo()
 
     def abort_and_restore(self) -> None:
         """Restore the original text after an error (or clear preview if undo is unavailable in a recorded run)."""
         restored_via_undo = False
-        if self._compound_undo.close():
+        if self._close_undo():
             restored_via_undo = self._compound_undo.rollback_if_top()
-        if not restored_via_undo:
+        if not restored_via_undo and self._preview_started:
             log.warning(
                 "streamed rewrite: compound undo never opened or undo failed; %s",
                 "clearing preview untracked" if self.recorded else "restoring original text via setString",
@@ -399,6 +433,8 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                     self._preview.setString("" if self.recorded else self.original_text)
             except Exception:
                 log.exception("streamed rewrite: fallback setString failed")
+        # A failed close leaves the group open; retry after restore so Undo works.
+        self._close_undo()
 
 
 class WriterStreamedAppendSession(_WriterStreamedSessionBase):

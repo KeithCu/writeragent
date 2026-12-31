@@ -771,7 +771,7 @@ def test_do_extend_selection_clean_range_still_streams(monkeypatch):
     assert doc.props["RecordChanges"] is False
 
 
-def test_do_edit_selection_clean_range_still_clears_and_streams(monkeypatch):
+def test_do_edit_selection_clean_range_still_streams(monkeypatch):
     text_range = MutableTextRange(None, "Hello")
     doc = MenuDoc(text_range, recording=False)
     text_range._buf.doc = doc
@@ -788,7 +788,7 @@ def test_do_edit_selection_clean_range_still_clears_and_streams(monkeypatch):
 
     assert messages == []
     assert len(streams) == 1
-    assert text_range._buf.text == ""
+    assert text_range._buf.text == "Hello"
 
 
 @pytest.mark.parametrize(

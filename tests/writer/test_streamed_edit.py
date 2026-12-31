@@ -247,7 +247,8 @@ def test_writer_streamed_rewrite_session_abort_fallback_when_compound_undo_never
     doc = NoUndoDoc(recording=False)
     text_range = MutableTextRange(doc, "Original")
     session = WriterStreamedRewriteSession(doc, text_range, "Original")
-    assert text_range._buf.text == ""
+    session.append_chunk("Partial")
+    assert text_range._buf.text == "Partial"
 
     session.abort_and_restore()
     assert text_range._buf.text == "Original"
@@ -258,7 +259,8 @@ def test_writer_streamed_rewrite_session_abort_fallback_when_undo_raises():
     doc = MockDoc(recording=False)
     text_range = MutableTextRange(doc, "Original")
     session = WriterStreamedRewriteSession(doc, text_range, "Original")
-    assert text_range._buf.text == ""
+    session.append_chunk("Partial")
+    assert text_range._buf.text == "Partial"
 
     def failing_undo():
         raise RuntimeError("undo failed")
@@ -269,19 +271,48 @@ def test_writer_streamed_rewrite_session_abort_fallback_when_undo_raises():
     assert doc.getPropertyValue("RecordChanges") is False
 
 
-def test_writer_streamed_rewrite_session_empty_finish_fallback_when_undo_fails():
+def test_writer_streamed_rewrite_session_empty_finish_leaves_original():
     doc = MockDoc(recording=False)
     text_range = MutableTextRange(doc, "Original")
     session = WriterStreamedRewriteSession(doc, text_range, "Original")
-    assert text_range._buf.text == ""
+    assert text_range._buf.text == "Original"
+
+    assert session.finish() is None
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
+    assert doc.undo.left is True
+
+
+def test_writer_streamed_rewrite_abort_when_leave_raises_disposed_restores():
+    """leaveUndoContext can raise DisposedException while the document is still open."""
+    from plugin.tests.testing_utils import DisposedException
+
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    session.append_chunk("Partial")
+    assert text_range._buf.text == "Partial"
+
+    orig_leave = doc.undo.leaveUndoContext
+    calls = {"n": 0}
+
+    def leave_once_disposed():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise DisposedException("gone")
+        orig_leave()
 
     def failing_undo():
         raise RuntimeError("undo failed")
 
+    doc.undo.leaveUndoContext = leave_once_disposed
     doc.undo.undo = failing_undo
-    assert session.finish() is None
+    session.abort_and_restore()
+
     assert text_range._buf.text == "Original"
     assert doc.getPropertyValue("RecordChanges") is False
+    assert doc.undo.left is True
+    assert doc.undo._open is False
 
 
 def test_writer_streamed_rewrite_session_whitespace_chunk_is_kept():

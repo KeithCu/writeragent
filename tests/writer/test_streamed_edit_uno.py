@@ -506,26 +506,29 @@ def test_streamed_rewrite_scaffold_only_output_leaves_document_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-def test_streamed_rewrite_finish_with_no_chunks_undoes_preview_uno(ctx, doc):
-    """With Track Changes off, a stream that sent nothing rolls back its own undo step and restores the text."""
-    reset_body(doc, ctx, "Original")
-    text = doc.getText()
-    sel = text.createTextCursor()
-    sel.gotoStart(False)
-    sel.gotoEnd(True)
-    um = doc.getUndoManager()
-    undo_before = um.getAllUndoActionTitles()
+def test_streamed_rewrite_finish_with_no_chunks_leaves_document_uno(ctx, doc):
+    """A rewrite with no replacement text never writes, and Undo stays usable."""
+    for track_reviewable in (False, True):
+        reset_body(doc, ctx, "Original")
+        text = doc.getText()
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        um = doc.getUndoManager()
+        undo_before = um.getAllUndoActionTitles()
 
-    session = WriterStreamedRewriteSession(doc, sel, "Original")
-    # The open undo context is listed on the stack while the stream runs.
-    assert len(um.getAllUndoActionTitles()) == len(undo_before) + 1
-    assert text.getString() == ""
+        session = WriterStreamedRewriteSession(doc, sel, "Original", track_reviewable=track_reviewable)
+        assert text.getString() == "Original"
+        assert list_redlines(doc) == []
 
-    assert session.finish() is None
-    assert text.getString() == "Original"
-    assert list_redlines(doc) == []
-    assert um.getAllUndoActionTitles() == undo_before
-    assert um.isRedoPossible() is False
+        assert session.finish() is None
+        assert text.getString() == "Original"
+        assert list_redlines(doc) == []
+        assert um.getAllUndoActionTitles() == undo_before
+        assert um.isRedoPossible() is False
+        # An undo group left open makes undo() raise UndoContextNotClosedException.
+        assert um.isUndoPossible()
+        um.undo()
 
 
 @native_test
