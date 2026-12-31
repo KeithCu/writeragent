@@ -24,6 +24,7 @@ from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, add_undo_acti
 from plugin.doc.visual_helpers import DRAW_GRAPHIC_SERVICE
 from plugin.framework.doc_type import is_impress
 from plugin.draw.bridge import (
+    SLIDE_TYPING_NO_UNDO_WARNING,
     SLIDE_TYPING_WARNING,
     DrawBridge,
     PageExchangeRollbackError,
@@ -193,7 +194,7 @@ class AddSlide(ToolBase):
             result["view_switch_failed"] = True
         result["active_page_index"] = landed if switched else bridge.get_active_page_index()
         if editing:
-            append_warnings(result, [str(_(SLIDE_TYPING_WARNING))])
+            append_warnings(result, [str(_(SLIDE_TYPING_WARNING)), str(_(SLIDE_TYPING_NO_UNDO_WARNING))])
         return result
 
 
@@ -498,7 +499,7 @@ class DuplicateSlide(_SlideMutationTool):
         active_idx = page_idx + 1 if switch_view else bridge.get_active_page_index()
         result: dict[str, Any] = {"status": "ok", "message": "Slide duplicated", "source_page": page_idx, "active_page_index": active_idx}
         if editing:
-            warnings = [str(_(SLIDE_TYPING_WARNING))]
+            warnings = [str(_(SLIDE_TYPING_WARNING)), str(_(SLIDE_TYPING_NO_UNDO_WARNING))]
             if active_idx == page_idx:
                 warnings.append(str(_(_SLIDE_DUPLICATE_TYPING_WARNING)))
             append_warnings(result, warnings)
@@ -546,10 +547,13 @@ class MoveSlide(_SlideMutationTool):
             "pages": page_entries(bridge.get_pages()),
             "active_page_index": bridge.get_active_page_index(),
         }
+        warnings: list[str] = []
         if editing:
-            append_warnings(result, [str(_(SLIDE_TYPING_WARNING))])
-        elif not bridge.last_move_undo_recorded:
-            append_warnings(result, [str(_(_SLIDE_MOVE_NO_UNDO_WARNING))])
+            warnings.append(str(_(SLIDE_TYPING_WARNING)))
+        if not bridge.last_move_undo_recorded:
+            warnings.append(str(_(_SLIDE_MOVE_NO_UNDO_WARNING)))
+        if warnings:
+            append_warnings(result, warnings)
         return result
 
 

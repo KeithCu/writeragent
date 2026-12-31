@@ -12,7 +12,7 @@ import uno
 
 from plugin.doc.compound_undo import edit_with_property_undo
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideLayoutBase, ToolDrawSlideTransitionsBase
-from plugin.draw.bridge import SLIDE_TYPING_WARNING, DrawBridge
+from plugin.draw.bridge import SLIDE_TYPING_NO_UNDO_WARNING, SLIDE_TYPING_WARNING, DrawBridge
 from plugin.draw.layouts import (
     apply_slide_layout,
     available_layout_names,
@@ -212,9 +212,13 @@ class SetSlideLayout(ToolDrawSlideLayoutBase):
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         page, page_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         editing = bridge.user_edits_text()
-        if not bridge.assign_layout_with_undo(page, page_idx, lid):
+        used_dispatch = bridge.assign_layout_with_undo(page, page_idx, lid)
+        if not used_dispatch:
             apply_slide_layout(page, lid)
         result: dict[str, Any] = {"status": "ok", "page": page_idx, "layout": layout_name(lid)}
         if editing:
-            append_warnings(result, [str(_(SLIDE_TYPING_WARNING))])
+            warnings = [str(_(SLIDE_TYPING_WARNING))]
+            if not used_dispatch:
+                warnings.append(str(_(SLIDE_TYPING_NO_UNDO_WARNING)))
+            append_warnings(result, warnings)
         return result

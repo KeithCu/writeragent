@@ -111,7 +111,7 @@ def test_set_slide_layout_skips_property_write_when_dispatch_applied():
 
 
 def test_set_slide_layout_warns_while_editing():
-    from plugin.draw.bridge import SLIDE_TYPING_WARNING
+    from plugin.draw.bridge import SLIDE_TYPING_NO_UNDO_WARNING, SLIDE_TYPING_WARNING
 
     ctx = MagicMock()
     page = MagicMock()
@@ -128,7 +128,7 @@ def test_set_slide_layout_warns_while_editing():
         shown_out = SetSlideLayout().execute(ctx, layout="blank", page=0)
 
     assert fallback_out["status"] == "ok"
-    assert fallback_out["warnings"] == [SLIDE_TYPING_WARNING]
+    assert fallback_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]
     assert shown_out["status"] == "ok"
     assert shown_out["warnings"] == [SLIDE_TYPING_WARNING]
 

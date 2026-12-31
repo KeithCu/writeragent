@@ -966,8 +966,9 @@ def test_add_slide_unknown_layout_matches_set_slide_layout_error():
     add_bridge.return_value.create_slide.assert_not_called()
 
 
-def test_move_slide_typing_warning_replaces_no_undo_warning():
+def test_move_slide_warns_both_when_typing_and_no_undo():
     from plugin.draw.bridge import SLIDE_TYPING_WARNING
+    from plugin.draw.pages import _SLIDE_MOVE_NO_UNDO_WARNING
 
     ctx = _ctx()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
@@ -979,11 +980,11 @@ def test_move_slide_typing_warning_replaces_no_undo_warning():
         bridge.get_active_page_index.return_value = 0
         out = MoveSlide().execute(ctx, from_page=0, to_page=1)
     assert out["status"] == "ok"
-    assert out["warnings"] == [SLIDE_TYPING_WARNING]
+    assert out["warnings"] == [SLIDE_TYPING_WARNING, _SLIDE_MOVE_NO_UNDO_WARNING]
 
 
 def test_slide_tools_proceed_and_warn_while_editing():
-    from plugin.draw.bridge import SLIDE_TYPING_WARNING
+    from plugin.draw.bridge import SLIDE_TYPING_NO_UNDO_WARNING, SLIDE_TYPING_WARNING
 
     class _EmptyPage:
         def __init__(self, name: str = "") -> None:
@@ -1035,23 +1036,28 @@ def test_slide_tools_proceed_and_warn_while_editing():
         patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=True)),
         patch("plugin.draw.bridge.execute_dispatch") as dispatch_mock,
     ):
+        noop_move_out = MoveSlide().execute(ctx, from_page=0, to_page=0)
         move_out = MoveSlide().execute(ctx, from_page=1, to_page=2)
         add_out = AddSlide().execute(ctx, activate=True)
         dup_out = DuplicateSlide().execute(ctx, page=0, activate=True)
         other_out = DuplicateSlide().execute(ctx, page=2, activate=True)
-        ctrl.setCurrentPage.assert_not_called()
+        # Switch to slide 1 so front insert does not touch the shown slide.
+        ctrl.getCurrentPage.return_value = pages.getByIndex(1)
         front_out = AddSlide().execute(ctx, page=0, activate=True)
+        ctrl.setCurrentPage.assert_not_called()
+        dispatch_mock.assert_not_called()
 
+    assert noop_move_out["status"] == "ok"
+    assert noop_move_out["warnings"] == [SLIDE_TYPING_WARNING]
     assert move_out["status"] == "ok"
     assert [p["name"] for p in move_out["pages"]] == ["A", "C", "B"]
+    assert move_out["warnings"] == [SLIDE_TYPING_WARNING]
     assert add_out["status"] == "ok"
+    assert add_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]
     assert front_out["status"] == "ok"
+    assert front_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]
     assert dup_out["status"] == "ok"
+    assert len(dup_out["warnings"]) == 3
+    assert dup_out["warnings"][:2] == add_out["warnings"]
     assert other_out["status"] == "ok"
-    assert add_out["warnings"] == [SLIDE_TYPING_WARNING]
-    assert move_out["warnings"] == add_out["warnings"]
-    assert front_out["warnings"] == add_out["warnings"]
-    assert len(dup_out["warnings"]) == 2
-    assert dup_out["warnings"][0] == add_out["warnings"][0]
-    assert other_out["warnings"] == add_out["warnings"]
-    dispatch_mock.assert_not_called()
+    assert other_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]

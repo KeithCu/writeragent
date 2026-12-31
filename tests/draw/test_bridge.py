@@ -2104,10 +2104,9 @@ def test_user_edits_text_skips_dispatches_and_uses_fallback() -> None:
         assert bridge.assign_layout_with_undo(pages.pages[1], 1, 1) is False
         dispatch_mock.assert_not_called()
 
-        # move_slide skips .uno:MovePage* and runs via the fallback exchange.
+        # move_slide between other slides skips .uno:MovePage* and runs via the fallback exchange.
         assert bridge.move_slide(1, 2) is True
         assert [p.Name for p in pages.pages] == ["A", "C", "B"]
-        set_page_mock.assert_not_called()
 
         # On the shown slide, .uno:AssignLayout still runs so page.Layout cannot delete an open placeholder.
         def _apply_layout(_ctx: Any, _controller: Any, cmd: str, _args: tuple[Any, ...] = ()) -> None:
@@ -2119,16 +2118,69 @@ def test_user_edits_text_skips_dispatches_and_uses_fallback() -> None:
         dispatch_mock.assert_called_once()
         assert dispatch_mock.call_args.args[2] == ".uno:AssignLayout"
 
-        # create_slide(0) skips .uno:MovePage* and places the new blank page at index 0 via fallback.
+        # create_slide(0) while another slide is shown skips .uno:MovePage* and runs via fallback.
         dispatch_mock.reset_mock()
+        ctrl.page = pages.pages[1]
         new_page, landed = bridge.create_slide(0, switch=False)
         assert landed == 0
         assert new_page is pages.pages[0]
         assert [p.Name for p in pages.pages] == ["", "A", "C", "B"]
-        assert ctrl.getCurrentPage() is pages.pages[1]
+        assert ctrl.getCurrentPage() is pages.pages[2]
         dispatch_mock.assert_not_called()
+        set_page_mock.assert_not_called()
 
     assert all(call.args[2] == ".uno:ChangeCaseToUpper" for call in query_mock.call_args_list)
+
+
+def test_user_edits_text_refuses_unsafe_exchanges() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    class _EditingController(_ViewController):
+        def getFrame(self) -> object:
+            return object()
+
+        def getSelection(self) -> object:
+            return object()
+
+        def select(self, _selection: object) -> None:
+            pass
+
+    def _run_case(pages: _MovePages, shown: Any, action: Any, expected_names: list[str]) -> None:
+        ctrl = _EditingController(shown)
+        bridge = DrawBridge(_ViewDoc(pages, ctrl), ctx=object())
+        with (
+            patch(
+                "plugin.draw.bridge.query_dispatch_state",
+                return_value=SimpleNamespace(IsEnabled=True),
+            ),
+            patch("plugin.draw.bridge.execute_dispatch") as dispatch_mock,
+            pytest.raises(ToolExecutionError) as exc_info,
+        ):
+            action(bridge)
+        assert exc_info.value.code == "USER_IS_TYPING"
+        assert [p.Name for p in pages.pages] == expected_names
+        dispatch_mock.assert_not_called()
+
+    # Shown slide inside move range (both directions) or front insert.
+    deck = _named_deck("A", "B", "C")
+    _run_case(deck, deck.pages[0], lambda b: b.move_slide(0, 2), ["A", "B", "C"])
+    _run_case(deck, deck.pages[0], lambda b: b.move_slide(2, 0), ["A", "B", "C"])
+    _run_case(deck, deck.pages[0], lambda b: b.create_slide(0, switch=False), ["A", "B", "C"])
+
+    # Controller page matches no slide (for example Notes view).
+    notes_page = _MovePage("Notes", [])
+    _run_case(deck, notes_page, lambda b: b.move_slide(1, 2), ["A", "B", "C"])
+    _run_case(deck, notes_page, lambda b: b.create_slide(0, switch=False), ["A", "B", "C"])
+
+    # Animation or custom background inside the exchanged range reports USER_IS_TYPING.
+    p_anim = _RichMovePage("Anim", [_MoveShape("a")], anim_root=_FakeAnimContainer([_FakeAnimContainer([object()])]))
+    anim_pages = _RichMovePages([_RichMovePage("A", [_MoveShape("a0")]), _RichMovePage("B", [_MoveShape("b")]), p_anim])
+    _run_case(anim_pages, anim_pages.pages[0], lambda b: b.move_slide(1, 2), ["A", "B", "Anim"])
+
+    bg = MagicMock()
+    bg.getPropertyValue.return_value = "SOLID"
+    bg_pages = _RichMovePages([_RichMovePage("BG", [_MoveShape("bg")], props={"Background": bg}), _RichMovePage("B", [_MoveShape("b")])])
+    _run_case(bg_pages, bg_pages.pages[1], lambda b: b.create_slide(0, switch=False), ["BG", "B"])
 
 
 def test_user_edits_text_false_without_selection() -> None:
