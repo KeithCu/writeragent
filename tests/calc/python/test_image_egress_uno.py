@@ -622,9 +622,9 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
                 save_prop.Name = "FilterName"
                 save_prop.Value = "Calc MS Excel 2007 XML"
                 doc.storeToURL(xlsx_url, (save_prop,))
-                # XLSX export evaluates the dirty =PY() cell off-main and queues a
-                # deferred non-image clear (deferred_results._settle); clearing F9
-                # now keeps that settle from removing shapes during finally cleanup.
+                # Even with AutoCalc off, XLSX export evaluates the dirty =PY() cell
+                # off-main and queues a deferred non-image clear (deferred_results._settle);
+                # clearing F9 now keeps that settle from removing shapes during finally cleanup.
                 f9.setFormula("")
 
                 desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
@@ -644,6 +644,7 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
                     TestingFactory.close_doc(reloaded)
                     reloaded = None
         finally:
+            # Cut/Paste moves the b3 proxy to F9, so fetch both cells by position.
             for cell in (sheet.getCellByPosition(1, 2), sheet.getCellByPosition(5, 8)):
                 cell.setFormula("")
             while draw_page.getCount():
