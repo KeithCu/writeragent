@@ -567,7 +567,6 @@ def test_calc_python_function_zero_event_pumping_invariant() -> None:
         "run_async_worker_with_drain",
         "pump_vcl_events",
         "wait_while_pumping",
-        "pump_secondary_idle_tick",
     }
     tree = ast.parse(Path(_function.__file__).read_text(encoding="utf-8"))
     flagged: list[str] = []

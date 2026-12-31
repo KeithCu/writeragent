@@ -162,19 +162,6 @@ def process_events_to_idle(ctx: Any, rounds: int = 1, force: bool = False) -> bo
     return pumped
 
 
-def pump_secondary_idle_tick(ctx: Any) -> None:
-    """One secondary-caller idle tick: PE2I on the main thread, nothing on any other thread.
-
-    Per-tick pump used by :func:`wait_while_pumping` (and available for wait
-    loops that block on something other than an Event, e.g. a lock).
-    Exceptions are logged at debug level and suppressed.
-    """
-    try:
-        process_events_to_idle(ctx, force=False)
-    except Exception:
-        log.debug("pump_secondary_idle_tick process_events_to_idle failed", exc_info=True)
-
-
 def wait_while_pumping(done: threading.Event, ctx: Any, *, timeout: float, poll_sec: float = 0.075) -> bool:
     """Wait for *done*, pumping VCL only when the caller is the LibreOffice main thread.
 
@@ -193,10 +180,9 @@ def wait_while_pumping(done: threading.Event, ctx: Any, *, timeout: float, poll_
     :func:`~plugin.framework.queue_executor.pump_ui_idle` /
     ``run_blocking_in_thread``, not this helper.
 
-    Default *poll_sec* is 75ms (stay inside 50–100ms; same band as the
-    linguistic PE2I-in-proofread wait). Returns True if *done* was set, False
-    if *timeout* elapsed first. PE2I failures are swallowed so a pump
-    miss cannot abort the wait.
+    *poll_sec* (default 75ms) applies only on the main thread. Returns True if
+    *done* was set, False if *timeout* elapsed first. PE2I failures are
+    swallowed so a pump miss cannot abort the wait.
     """
     if not main.is_current():
         return done.wait(timeout=max(0.0, timeout))
@@ -205,7 +191,10 @@ def wait_while_pumping(done: threading.Event, ctx: Any, *, timeout: float, poll_
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        pump_secondary_idle_tick(ctx)
+        try:
+            process_events_to_idle(ctx, force=False)
+        except Exception:
+            log.debug("wait_while_pumping process_events_to_idle failed", exc_info=True)
         if done.is_set():
             return True
         remaining = deadline - time.monotonic()
