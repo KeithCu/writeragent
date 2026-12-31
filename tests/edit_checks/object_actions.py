@@ -23,6 +23,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -1663,13 +1664,13 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+        ("save.odt", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odt"): (
             "shape_create_connector"
         ),
-        ("save", "LibreOffice drops the text of a frame inside a frame from .docx"): (
+        ("save.docx", "LibreOffice drops the text of a frame inside a frame from .docx"): (
             "frame_insert_in_frame"
         ),
-        ("save", ".docx stores the new control as a content control in the text, not as a control shape"): (
+        ("save.docx", ".docx stores the new control as a content control in the text, not as a control shape"): (
             "form_create_one"
         ),
         ("undo", "undo does not restore the earlier state"): (
@@ -1683,19 +1684,19 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+        ("save.ods", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .ods"): (
             "shape_create_connector"
         ),
-        ("save", "the connector loops around two shapes that stand close together, and .xlsx has another loop"): (
+        ("save.xlsx", "the connector loops around two shapes that stand close together, and .xlsx has another loop"): (
             "shape_diagram_horizontal_flow shape_diagram_vertical_flow shape_diagram_grid"
         ),
-        ("save", "LibreOffice drops most form controls from .xlsx (board issue 128)"): (
+        ("save.xlsx", "LibreOffice drops most form controls from .xlsx (board issue 128)"): (
             "form_create_one form_create_many form_edit_rename form_edit_place_size form_delete"
         ),
-        ("save", "LibreOffice drops the chart's name from .xlsx (board issue 21)"): (
+        ("save.xlsx", "LibreOffice drops the chart's name from .xlsx (board issue 21)"): (
             "chart_create"
         ),
-        ("save", "turning about a point leaves the shape above row 1, where .xlsx has no cell to anchor it"): (
+        ("save.xlsx", "turning about a point leaves the shape above row 1, where .xlsx has no cell to anchor it"): (
             "shape_edit_rotate_about_point"
         ),
         ("undo", "undo does not restore the earlier state"): (
@@ -1709,22 +1710,22 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+        ("save.odp", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odp"): (
             "shape_create_connector"
         ),
-        ("save", "the connector loops around two shapes that stand close together, and .pptx has another loop"): (
+        ("save.pptx", "the connector loops around two shapes that stand close together, and .pptx has another loop"): (
             "shape_diagram_horizontal_flow shape_diagram_grid"
         ),
-        ("save", ".pptx has one chart title, so the subtitle joins it"): (
+        ("save.pptx", ".pptx has one chart title, so the subtitle joins it"): (
             "chart_titles"
         ),
-        ("save", "LibreOffice drops a picture's title from .pptx (board issue 129)"): (
+        ("save.pptx", "LibreOffice drops a picture's title from .pptx (board issue 129)"): (
             "image_alt_text"
         ),
-        ("save", "LibreOffice opens a formula from .pptx as a picture (board issue 130)"): (
+        ("save.pptx", "LibreOffice opens a formula from .pptx as a picture (board issue 130)"): (
             "math_insert_latex math_insert_mathml"
         ),
-        ("save", "LibreOffice reattaches the connector of a flipped shape on the wrong side from .pptx (board issue 131)"): (
+        ("save.pptx", "LibreOffice reattaches the connector of a flipped shape on the wrong side from .pptx (board issue 131)"): (
             "shape_edit_flip"
         ),
     }),
@@ -1735,11 +1736,25 @@ KNOWN_FAILURES: dict[str, dict[tuple[str, CheckName], str]] = {
         ("refused", "a failing batch item is reported as TOOL_EXECUTION_ERROR"): (
             "shape_many_fail"
         ),
-        ("save", "a new connector has no size, and LibreOffice drops such a connector when it opens a native file"): (
+        ("save.odg", "a new connector has no size, and LibreOffice drops such a connector when it opens a saved .odg"): (
             "shape_create_connector"
         ),
     }),
 }
+
+# Edits that leave a shape or connector standing upright (shape_diagram_vertical_flow is also
+# affected, but already has a version-independent connector-loop entry above).
+_CALC_BEFORE_26_8 = "shape_connect shape_diagram_custom shape_edit_rotate"
+
+
+def _known_for_version(app_name: str, lo_ver: tuple[int, ...]) -> dict[tuple[str, CheckName], str]:
+    """The known failures of *app_name*, with the ones that only an older LibreOffice has."""
+    known = dict(KNOWN_FAILURES[app_name])
+    if app_name == "calc" and lo_ver < (26, 8):
+        for name in _CALC_BEFORE_26_8.split():
+            known[(name, "save.xlsx")] = "LibreOffice before 26.8 swaps the width and height of a shape turned by 90 degrees in .xlsx"
+    return known
+
 
 OBJECT_TARGETS: dict[str, AppTarget[ObjSnap, Allow]] = {}
 for _app_name, _base in (("writer", writer.WRITER_TARGET), ("calc", CALC_TARGET), ("impress", IMPRESS_TARGET), ("draw", DRAW_TARGET)):
@@ -1748,5 +1763,6 @@ for _app_name, _base in (("writer", writer.WRITER_TARGET), ("calc", CALC_TARGET)
         app=object_app(_base.app),
         actions=OBJECT_ACTIONS[_app_name],
         known_failures=KNOWN_FAILURES[_app_name],
+        known_failures_for_version=partial(_known_for_version, _app_name),
         open_doc=_object_opener(_HOSTS[_app_name], _base),
     )

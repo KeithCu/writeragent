@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tests.edit_checks.object_actions import OBJECT_ACTIONS, ObjCall
+from tests.edit_checks.object_actions import OBJECT_ACTIONS, OBJECT_TARGETS, ObjCall
 from tests.edit_checks.object_snapshot import object_differences
 
 _SALES = (("Apples", 3.0, 1.5), ("Pears", 5.0, 2.0), ("Plums", 2.0, 3.0))
@@ -125,3 +125,12 @@ def test_chart_stacking_flag_switches_the_other_off(key: str, other: str) -> Non
     call = _call("calc", f"chart_{key}", before)
     assert call.landed(before, _recharted(before, **{key: True, other: False}))
     assert not call.landed(before, _recharted(before, **{key: True}))
+
+
+def test_calc_object_known_failures_for_version_include_rotated_shape_bugs_before_26_8() -> None:
+    target = OBJECT_TARGETS["calc"]
+    old_known = target.known_for_version((26, 2))
+    new_known = target.known_for_version((26, 8))
+    for name in ("shape_connect", "shape_diagram_custom", "shape_edit_rotate"):
+        assert (name, "save.xlsx") in old_known
+        assert (name, "save.xlsx") not in new_known

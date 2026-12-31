@@ -26,6 +26,7 @@ import plugin
 import plugin.framework.config as config_mod
 from scripts import lo_kill
 from scripts.uno_parallel import WorkerResult, WorkerSpec
+from tests.edit_checks import two_ways
 from tests.edit_checks.core import Failure
 from tests.edit_checks.recipes import RECIPES, Recipe, parse_recipe_spec
 from tests.edit_checks.run import (
@@ -511,6 +512,11 @@ def test_calc_random_each_does_not_xpass_a_known_failure_the_draw_missed() -> No
     observed = [Failure("undo", "random_insert", "formats")]
     assert known_table_for_each("calc-random", known, observed) == known
     assert known_table_for_each("calc", known, []) == known
+
+    save_known: dict[tuple[str, Any], str] = {("set_value", "save.xlsx"): "lost in .xlsx"}
+    save_obs = [Failure("save", "set_value", "[.xlsx] cells: a -> b")]
+    assert known_table_for_each("calc-random", save_known, save_obs) == save_known
+    assert known_table_for_each("calc-random", save_known, [Failure("save", "set_value", "[.ods] cells: a -> b")]) == {}
 
 
 def test_step_undo_failure_without_chain_is_not_dropped_as_known() -> None:
@@ -2117,6 +2123,48 @@ def test_known_chain_save_failure_and_missing_undo_step_are_left_out() -> None:
     [filtered], omitted = filter_known_failures([record], known)
     assert omitted == 2
     assert [(f["action"], f["check"]) for f in filtered.failures] == [("replace a word", "undo")]
+
+
+def test_known_save_failure_of_one_format_does_not_hide_the_other() -> None:
+    known: dict[tuple[str, Any], str] = {("import styles", "save.docx"): "lost in .docx"}
+
+    def run_filter(details: str) -> tuple[list[dict[str, Any]], int]:
+        record = SequenceRecord(
+            names=["import styles"], failures=[{"check": "save", "action": "import styles", "details": details}], seconds=0.1, skipped=[]
+        )
+        [filtered], omitted = filter_known_failures([record], known)
+        assert record.failures[0]["details"] == details
+        return filtered.failures, omitted
+
+    assert run_filter("[.docx] body: a") == ([], 1)
+    kept, omitted = run_filter("[.docx] body: a\n[.odt] body: a")
+    assert omitted == 1
+    assert [f["details"] for f in kept] == ["[.odt] body: a"]
+
+
+def test_every_known_save_failure_names_its_format() -> None:
+    bare = [(name, key) for name, target in TARGETS.items() for key in target.known_for_version((26, 2)) if key[1] == "save"]
+    bare += [("two_ways", key) for key in two_ways.KNOWN_FAILURES if key[1] == "save"]
+    assert bare == []
+
+
+@pytest.mark.parametrize("crash_check", ["timeout", "worker"])
+def test_each_does_not_report_xpass_after_timeout_or_worker_failure(
+    crash_check: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record = SequenceRecord(
+        names=["pivot_refresh"],
+        failures=[{"check": crash_check, "action": "pivot_refresh", "details": "stopped"}],
+        seconds=0.1,
+        skipped=[],
+        app="calc",
+    )
+    with patch("tests.edit_checks.run.run_sequences", return_value=([record], 0)):
+        rc = main(["--app", "calc", "--each"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "XPASS" not in out
+    assert f"pivot_refresh [{crash_check}]: stopped" in out
 
 
 def test_run_files_in_session_reopens_a_copy_that_was_not_undone(tmp_path: Path) -> None:
