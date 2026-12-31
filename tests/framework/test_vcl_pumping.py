@@ -1,45 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import queue as queue_mod
 import threading
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-
-@pytest.fixture(autouse=True)
-def _reset_secondary_idle_in_flight():
-    import plugin.framework.vcl_pumping as vp
-    from plugin.framework.vcl_pumping import _secondary_idle_lock
-
-    with _secondary_idle_lock:
-        vp._secondary_idle_in_flight = False
-    yield
-    with _secondary_idle_lock:
-        vp._secondary_idle_in_flight = False
-
-
-def _park_default_work_queue() -> list[object]:
-    """Take every item off the process-wide marshal queue."""
-    from plugin.framework.queue_executor import main
-
-    saved: list[object] = []
-    while True:
-        try:
-            saved.append(main._work_queue.get_nowait())
-        except queue_mod.Empty:
-            return saved
-
-
-def _restore_default_work_queue(saved: list[object]) -> None:
-    """Drop anything this test queued, then put *saved* back in order."""
-    from plugin.framework.queue_executor import main
-
-    _park_default_work_queue()
-    for item in saved:
-        main._work_queue.put(item)
 
 
 def test_focus_preserved_restores_focus_window():
@@ -312,130 +278,6 @@ def test_wait_while_pumping_under_drain_owner_still_waits():
     toolkit.processEventsToIdle.assert_not_called()
 
 
-def test_wait_while_pumping_off_main_posts_instead_of_pe2i():
-    """Writer doProofreading is Dummy-*; PE2I on that stack is a thread violation.
-
-    The marshal queue is process-wide. A leftover item must not skip the post:
-    that left the event unset (and harper_try_lint with posts=0 under xdist).
-    """
-    from plugin.framework.queue_executor import main
-    from plugin.framework.vcl_pumping import wait_while_pumping
-
-    saved = _park_default_work_queue()
-    try:
-        main._work_queue.put(object())
-        assert main.pending_work_count() >= 1
-        done = threading.Event()
-        posts: list[object] = []
-        pe2i_threads: list[str] = []
-        result: dict[str, bool] = {}
-
-        def _pe2i(_ctx: object, rounds: int = 1, force: bool = False) -> bool:
-            del rounds, force
-            pe2i_threads.append(threading.current_thread().name)
-            return True
-
-        def _post(fn: object, *args: object, **kwargs: object) -> None:
-            del args, kwargs
-            posts.append(fn)
-            done.set()
-
-        def _waiter() -> None:
-            with (
-                patch("plugin.framework.vcl_pumping.process_events_to_idle", side_effect=_pe2i),
-                patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-            ):
-                result["ok"] = wait_while_pumping(done, MagicMock(), timeout=1.0, poll_sec=0.01)
-
-        _run_off_main(_waiter)
-        assert result.get("ok") is True
-        assert posts
-        assert pe2i_threads == []
-    finally:
-        _restore_default_work_queue(saved)
-
-
-def test_wait_while_pumping_off_main_post_fallback_skips_pe2i():
-    """MainThread.post can run the callback on the waiter; still no PE2I off-main.
-
-    A leftover marshal item must not skip that post. The inlined pump still
-    must not call PE2I on Dummy-*.
-    """
-    from plugin.framework.queue_executor import main
-    from plugin.framework.vcl_pumping import wait_while_pumping
-
-    saved = _park_default_work_queue()
-    try:
-        main._work_queue.put(object())
-        assert main.pending_work_count() >= 1
-        done = threading.Event()
-        pe2i_threads: list[str] = []
-        result: dict[str, bool] = {}
-
-        def _pe2i(_ctx: object, rounds: int = 1, force: bool = False) -> bool:
-            del rounds, force
-            pe2i_threads.append(threading.current_thread().name)
-            return True
-
-        def _post(fn: object, *args: object, **kwargs: object) -> None:
-            del args, kwargs
-            assert callable(fn)
-            fn()
-            done.set()
-
-        def _waiter() -> None:
-            with (
-                patch("plugin.framework.vcl_pumping.process_events_to_idle", side_effect=_pe2i),
-                patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-            ):
-                result["ok"] = wait_while_pumping(done, MagicMock(), timeout=1.0, poll_sec=0.01)
-
-        _run_off_main(_waiter)
-        assert result.get("ok") is True
-        assert pe2i_threads == []
-    finally:
-        _restore_default_work_queue(saved)
-
-
-def test_post_secondary_idle_coalesces_and_passes_none_scope():
-    """Two off-main posts coalesce to one post with bound_scope=None; PE2I not called on Dummy-*."""
-    from plugin.framework.queue_executor import main
-    from plugin.framework.vcl_pumping import _post_secondary_idle
-
-    saved = _park_default_work_queue()
-    try:
-        main._work_queue.put(object())
-        assert main.pending_work_count() >= 1
-
-        posts: list[tuple[object, dict[str, object]]] = []
-        pe2i_called: list[str] = []
-
-        def _post(fn: object, *args: object, **kwargs: object) -> None:
-            del args
-            posts.append((fn, kwargs))
-
-        def _pe2i(_ctx: object, force: bool = False) -> bool:
-            del force
-            pe2i_called.append(threading.current_thread().name)
-            return True
-
-        def _worker() -> None:
-            with (
-                patch("plugin.framework.vcl_pumping.process_events_to_idle", side_effect=_pe2i),
-                patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-            ):
-                _post_secondary_idle(MagicMock())
-                _post_secondary_idle(MagicMock())
-
-        _run_off_main(_worker)
-        assert len(posts) == 1
-        _fn, kwargs = posts[0]
-        assert kwargs.get("bound_scope") is None
-        assert pe2i_called == []
-    finally:
-        _restore_default_work_queue(saved)
-
-
 def _run_off_main(fn: Callable[[], None], name: str = "Dummy-21") -> None:
     """Run ``fn`` on a worker thread and re-raise any exception after joining."""
     err: BaseException | None = None
@@ -455,135 +297,29 @@ def _run_off_main(fn: Callable[[], None], name: str = "Dummy-21") -> None:
         raise err
 
 
-def test_post_secondary_idle_runs_pump_and_allows_next_post():
-    """After the posted callable runs, the next call posts again."""
-    from plugin.framework.vcl_pumping import _post_secondary_idle
+def test_wait_while_pumping_off_main_only_waits():
+    """A posted processEventsToIdle can hang LibreOffice while another thread closes a document.
 
-    posts: list[object] = []
+    The main thread is free during an off-main wait, so nothing may be posted to it.
+    """
+    from plugin.framework.vcl_pumping import wait_while_pumping
 
-    def _post(fn: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        posts.append(fn)
-
-    def _worker() -> None:
-        with patch("plugin.framework.queue_executor.main.post", side_effect=_post):
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 1
-            # Second call while in-flight does not post
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 1
-
-            # Run the posted callable (simulating execution on main thread)
-            callable_fn = posts[0]
-            assert callable(callable_fn)
-            callable_fn()
-
-            # Now the next call posts again
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 2
-
-    _run_off_main(_worker)
-
-
-def test_post_secondary_idle_unrun_callable_leaves_flag_set():
-    """A mock returning without calling fn does not allow a second post."""
-    from plugin.framework.vcl_pumping import _post_secondary_idle
-
-    posts: list[object] = []
-
-    def _post(fn: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        posts.append(fn)
-
-    def _worker() -> None:
-        with patch("plugin.framework.queue_executor.main.post", side_effect=_post):
-            _post_secondary_idle(MagicMock())
-            _post_secondary_idle(MagicMock())
-            _post_secondary_idle(MagicMock())
-
-    _run_off_main(_worker)
-    assert len(posts) == 1
-
-
-def test_post_secondary_idle_post_raises_clears_flag():
-    """When main.post raises, the flag is cleared and the next call posts."""
-    from plugin.framework.vcl_pumping import _post_secondary_idle, wait_while_pumping
-
-    call_count = 0
-    posts: list[object] = []
-
-    def _post(fn: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            raise RuntimeError("queue failed")
-        posts.append(fn)
-
-    def _worker() -> None:
-        with patch("plugin.framework.queue_executor.main.post", side_effect=_post):
-            with pytest.raises(RuntimeError, match="queue failed"):
-                _post_secondary_idle(MagicMock())
-
-            # Flag was cleared by except block, so next post proceeds
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 1
-            callable_fn = posts[0]
-            assert callable(callable_fn)
-            callable_fn()
-
-    _run_off_main(_worker)
-
-    # Also verify exception propagates into wait_while_pumping and is swallowed
     done = threading.Event()
-    call_count = 0
-
-    def _post_then_set(fn: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            raise RuntimeError("queue failed")
-        done.set()
+    result: dict[str, bool] = {}
 
     def _waiter() -> None:
-        with patch("plugin.framework.queue_executor.main.post", side_effect=_post_then_set):
-            assert wait_while_pumping(done, MagicMock(), timeout=1.0, poll_sec=0.01) is True
-
-    _run_off_main(_waiter, name="Dummy-22")
-    assert done.is_set()
-
-
-def test_post_secondary_idle_pump_raises_clears_flag():
-    """When _pump raises inside process_events_to_idle, the flag is cleared in finally."""
-    from plugin.framework.vcl_pumping import _post_secondary_idle
-
-    posts: list[object] = []
-
-    def _post(fn: object, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        posts.append(fn)
-
-    def _worker() -> None:
-        from plugin.framework.queue_executor import main
-
         with (
-            patch.object(main, "is_current", return_value=True),
-            patch("plugin.framework.vcl_pumping.process_events_to_idle", side_effect=RuntimeError("PE2I error")),
-            patch.object(main, "post", side_effect=_post),
+            patch("plugin.framework.vcl_pumping.process_events_to_idle") as pe2i,
+            patch("plugin.framework.queue_executor.main.post") as post,
         ):
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 1
-            pump_fn = posts[0]
-            assert callable(pump_fn)
-            with pytest.raises(RuntimeError, match="PE2I error"):
-                pump_fn()
+            result["timed_out"] = not wait_while_pumping(done, MagicMock(), timeout=0.05, poll_sec=0.01)
+            done.set()
+            result["ok"] = wait_while_pumping(done, MagicMock(), timeout=1.0, poll_sec=0.01)
+            pe2i.assert_not_called()
+            post.assert_not_called()
 
-            # Flag was cleared in finally, next call posts
-            _post_secondary_idle(MagicMock())
-            assert len(posts) == 2
-
-    _run_off_main(_worker)
+    _run_off_main(_waiter)
+    assert result == {"timed_out": True, "ok": True}
 
 
 def test_focus_preserved_preserves_pyuno_exception_and_restores_focus():

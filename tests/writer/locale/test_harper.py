@@ -1641,70 +1641,29 @@ def test_harper_try_lint_pumps_events_while_lint_outstanding() -> None:
     assert all(force is False for force in pumps)
 
 
-def test_harper_try_lint_linguistic_thread_posts_pe2i() -> None:
-    """doProofreading is Dummy-*; in-loop PE2I there is a UNO thread violation.
+def test_harper_try_lint_linguistic_thread_only_waits() -> None:
+    """doProofreading is Dummy-*: the wait for a slow lint must not send PE2I to the main thread."""
 
-    Seed a leftover marshal item and leave it queued. That queue is
-    process-wide; pytest-xdist often arrives here with one already sitting.
-    The linguistic wait must still post. Draining first would hide the miss
-    (stub times out at 2s, ``posts["n"]`` stays 0, lint returns empty errors).
-    """
-    from plugin.framework.queue_executor import main
+    def _slow_lint(*_a: object, **_k: object) -> list:
+        time.sleep(0.2)
+        return []
 
-    saved: list[object] = []
-    while True:
-        try:
-            saved.append(main._work_queue.get_nowait())
-        except queue.Empty:
-            break
-    main._work_queue.put(object())
-    try:
-        lint_started = threading.Event()
-        release_lint = threading.Event()
+    _ready_harper_client(_slow_lint)
+    box: dict[str, object] = {}
 
-        def _slow_lint(*_a: object, **_k: object) -> list:
-            lint_started.set()
-            release_lint.wait(timeout=2.0)
-            return []
+    def _run() -> None:
+        with (
+            patch("plugin.framework.vcl_pumping.process_events_to_idle") as pe2i,
+            patch("plugin.framework.queue_executor.main.post") as post,
+        ):
+            box["res"] = harper_try_lint("Hello.", "/tmp", bcp47="en-US", ctx=MagicMock())
+            box["calls"] = pe2i.call_count + post.call_count
 
-        _ready_harper_client(_slow_lint)
-        pe2i_threads: list[str] = []
-        posts = {"n": 0}
-        box: dict[str, object] = {}
-
-        def _pe2i(_ctx: object, rounds: int = 1, force: bool = False) -> bool:
-            del rounds, force
-            pe2i_threads.append(threading.current_thread().name)
-            return True
-
-        def _post(fn: object, *args: object, **kwargs: object) -> None:
-            del fn, args, kwargs
-            posts["n"] += 1
-            if lint_started.is_set():
-                release_lint.set()
-
-        def _run() -> None:
-            with (
-                patch("plugin.framework.vcl_pumping.process_events_to_idle", side_effect=_pe2i),
-                patch("plugin.framework.queue_executor.main.post", side_effect=_post),
-            ):
-                box["res"] = harper_try_lint("Hello.", "/tmp", bcp47="en-US", ctx=MagicMock())
-
-        worker = threading.Thread(target=_run, name="Dummy-21")
-        worker.start()
-        worker.join(timeout=3.0)
-        assert not worker.is_alive()
-        assert box.get("res") == {"errors": []}
-        assert posts["n"] >= 1
-        assert pe2i_threads == []
-    finally:
-        while True:
-            try:
-                main._work_queue.get_nowait()
-            except queue.Empty:
-                break
-        for item in saved:
-            main._work_queue.put(item)
+    worker = threading.Thread(target=_run, name="Dummy-21")
+    worker.start()
+    worker.join(timeout=3.0)
+    assert not worker.is_alive()
+    assert box == {"res": {"errors": []}, "calls": 0}
 
 
 def test_harper_try_lint_concurrent_threads_all_return_results() -> None:
@@ -2621,8 +2580,6 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
         ),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
     ):
         harper_module.runtime.ensure_body("/tmp", "en-US")
 
@@ -2640,8 +2597,6 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
         ),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch("plugin.writer.locale.grammar_ignore_rules.doc_ignored_rules", return_value=set()),
         patch("plugin.writer.locale.grammar_ignore_rules.ignored_rules_snapshot", return_value=()),
     ):
@@ -2673,8 +2628,6 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
         ),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
         patch.object(sink, "ready", wraps=sink.ready) as mock_ready,
     ):
         _ready_runtime(client)
@@ -2699,8 +2652,6 @@ def test_harper_start_failure_status_pause_then_ready_check(monkeypatch: pytest.
             "plugin.framework.queue_executor.main.post",
             side_effect=lambda fn, *args, **_kw: fn(*args) if callable(fn) else None,
         ),
-        patch("plugin.writer.locale.grammar_obs.pump_main_thread_work_queue"),
-        patch("plugin.writer.locale.grammar_obs.process_events_to_idle"),
     ):
         pr._try_harper_fast_path("doc", "en-US", [(0, 6, "Hello.")], combined, checker_identity="harper")
     mock_lint.assert_called_once()

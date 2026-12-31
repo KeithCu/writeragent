@@ -13,14 +13,13 @@ from typing import Any, cast
 
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.i18n import _
-from plugin.framework.queue_executor import main, pump_main_thread_work_queue
+from plugin.framework.queue_executor import main
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.uno_context import (
     desktop_create_is_unsafe,
     get_ctx,
     is_libreharper,
 )
-from plugin.framework.vcl_pumping import process_events_to_idle
 from plugin.writer.locale import grammar_persistence, grammar_settings
 
 log = logging.getLogger("writeragent.grammar")
@@ -403,24 +402,14 @@ class StatusBarGrammarStatus(GrammarStatus):
                     self._opens_pending += 1
             try:
                 # bound_scope=None: a chat Stop must not drop a queued paint, or the count never settles.
+                # The paint needs no VCL pump after it: the main thread repaints when it returns to its event loop,
+                # and a posted pump can hang LibreOffice (see wait_while_pumping).
                 main.post(self._paint_opening if opens else self._paint, phase, result, routine, bound_scope=None)
             except Exception:
                 if opens:
                     self._opening_settled()
                 log.debug("Failed to post status bar update to main thread", exc_info=True)
                 return
-
-            # The grammar worker is blocked in harper-ls, so the queued setText paints only after main drains its queue and idles VCL.
-            # VCL idle pumping uses main.post, not main.call, so a blocked grammar worker
-            # does not time out and abort the lint; force=False respects chat drain ownership.
-            def _pump() -> None:
-                pump_main_thread_work_queue(max_items=8)
-                process_events_to_idle(get_ctx(), force=False)
-
-            try:
-                main.post(_pump)
-            except Exception as e:
-                log.warning("[grammar] Harper status UI pump skipped: %s", e)
         except Exception as e:
             log.debug("[grammar] status bar emit failed: %s", e, exc_info=True)
 

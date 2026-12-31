@@ -978,8 +978,8 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
 
     The blocking LSP wait runs on a dedicated worker and the caller uses
     ``wait_while_pumping`` so typing stays alive. Writer runs ``doProofreading`` on a
-    linguistic worker (``Dummy-*``), not VCL, so the helper posts PE2I to the main
-    thread; pumping on this stack raises LibreOffice's thread-violation dialog.
+    linguistic worker (``Dummy-*``), not VCL, so the helper only waits there and the
+    main thread keeps running its own event loop.
     """
     if not user_config_dir:
         log.error("[harper] lint skipped: empty user config dir")

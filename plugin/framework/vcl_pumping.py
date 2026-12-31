@@ -22,13 +22,6 @@ from plugin.framework.uno_context import get_toolkit
 
 log = logging.getLogger("writeragent.vcl_pumping")
 
-# Coalesce to one in-flight secondary-idle post without scanning the process queue.
-# Unscoped posts are not cancelled by Stop. The flag clears only when _pump finishes
-# or main.post raises. If a test double removes or drains the queued callable
-# without running it, the flag stays set on purpose; do not scan the queue to clear it.
-_secondary_idle_lock = threading.Lock()
-_secondary_idle_in_flight = False
-
 # Track active calls to processEventsToIdle on the stack. A pump started by
 # WriterAgent runs until the VCL scheduler is idle, so a second pump started from
 # a callback inside it cannot add anything and only deepens the stack while holding
@@ -169,77 +162,50 @@ def process_events_to_idle(ctx: Any, rounds: int = 1, force: bool = False) -> bo
     return pumped
 
 
-def _post_secondary_idle(ctx: Any) -> None:
-    """Enqueue one PE2I tick on the VCL thread. Must not run PE2I on the waiter."""
-    global _secondary_idle_in_flight
-
-    def _pump() -> None:
-        global _secondary_idle_in_flight
-        try:
-            # post() can run this on the waiter when AsyncCallback is missing.
-            # process_events_to_idle is main-thread-only; skip rather than pump here.
-            if main.is_current():
-                process_events_to_idle(ctx, force=False)
-        finally:
-            with _secondary_idle_lock:
-                _secondary_idle_in_flight = False
-
-    with _secondary_idle_lock:
-        if _secondary_idle_in_flight:
-            return
-        _secondary_idle_in_flight = True
-    try:
-        main.post(_pump, bound_scope=None)
-    except Exception:
-        with _secondary_idle_lock:
-            _secondary_idle_in_flight = False
-        raise
-
-
-def pump_secondary_idle_tick(ctx: Any, *, on_caller: bool | None = None) -> None:
-    """One secondary-caller idle tick: PE2I on the main thread, else post it there.
+def pump_secondary_idle_tick(ctx: Any) -> None:
+    """One secondary-caller idle tick: PE2I on the main thread, nothing on any other thread.
 
     Per-tick pump used by :func:`wait_while_pumping` (and available for wait
     loops that block on something other than an Event, e.g. a lock).
     Exceptions are logged at debug level and suppressed.
     """
-    if on_caller is None:
-        on_caller = main.is_current()
     try:
-        if on_caller:
-            process_events_to_idle(ctx, force=False)
-        else:
-            _post_secondary_idle(ctx)
+        process_events_to_idle(ctx, force=False)
     except Exception:
         log.debug("pump_secondary_idle_tick process_events_to_idle failed", exc_info=True)
 
 
 def wait_while_pumping(done: threading.Event, ctx: Any, *, timeout: float, poll_sec: float = 0.075) -> bool:
-    """Wait for *done* while pumping VCL as a secondary caller.
+    """Wait for *done*, pumping VCL only when the caller is the LibreOffice main thread.
 
-    On the LibreOffice main thread, each tick calls :func:`process_events_to_idle`
+    On the main thread, each tick calls :func:`process_events_to_idle`
     with ``force=False`` so a chat/MCP drain owner suppresses nested VCL.
-    Off the main thread (Writer ``doProofreading`` linguistic workers are
-    ``Dummy-*``, not VCL) PE2I is **posted** to the main thread — never called
-    on the waiter, because calling PE2I on Dummy-21 pops a UNO thread-violation
-    dialog on every poll tick. Repeated off-main ticks
-    coalesce to one outstanding secondary-idle pump; other marshal items do
-    not count. Drain-owner wait loops must keep using
+
+    Any other caller (Writer ``doProofreading`` linguistic workers are
+    ``Dummy-*``, not VCL) only waits: the main thread is free and runs its own
+    event loop. Do not post PE2I there. ``processEventsToIdle`` returns only
+    when no task is left in the VCL scheduler. A thread that closes a Writer
+    document holds ``Scheduler::IdlesLockGuard``, which keeps idle tasks queued
+    and waits for the main thread to get back to ``Application::Execute``, so
+    the two would wait for each other forever.
+
+    Drain-owner wait loops must keep using
     :func:`~plugin.framework.queue_executor.pump_ui_idle` /
     ``run_blocking_in_thread``, not this helper.
 
     Default *poll_sec* is 75ms (stay inside 50–100ms; same band as the
     linguistic PE2I-in-proofread wait). Returns True if *done* was set, False
-    if *timeout* elapsed first. Post/PE2I failures are swallowed so a pump
+    if *timeout* elapsed first. PE2I failures are swallowed so a pump
     miss cannot abort the wait.
     """
-    pump_on_caller = main.is_current()
+    if not main.is_current():
+        return done.wait(timeout=max(0.0, timeout))
     deadline = time.monotonic() + max(0.0, timeout)
     while not done.is_set():
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        pump_secondary_idle_tick(ctx, on_caller=pump_on_caller)
+        pump_secondary_idle_tick(ctx)
         if done.is_set():
             return True
         remaining = deadline - time.monotonic()

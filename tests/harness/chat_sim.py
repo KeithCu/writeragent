@@ -1090,7 +1090,6 @@ def _reset_chat_state() -> None:
     while peer_queue.pop_oldest() is not None:
         pass
     vcl_pumping._vcl_pump_depth = 0
-    vcl_pumping._secondary_idle_in_flight = False
     blocking_wait._gc_suspend_depth = 0
 
 
@@ -2292,7 +2291,6 @@ def world(
     orig_grammar_cv = llm_lanes._GRAMMAR_INFLIGHT_CV
     orig_gc_lock = blocking_wait._gc_suspend_lock
     orig_vcl_lock = vcl_pumping._vcl_pump_lock
-    orig_sec_lock = vcl_pumping._secondary_idle_lock
     gc_was_enabled = gc.isenabled()
     drain_prev = set_drain_scheduler_override(None)
 
@@ -2326,7 +2324,6 @@ def world(
                 llm_lanes._GRAMMAR_INFLIGHT_CV = tf.Condition(tf.Lock())
                 blocking_wait._gc_suspend_lock = tf.Lock()
                 vcl_pumping._vcl_pump_lock = tf.Lock()
-                vcl_pumping._secondary_idle_lock = tf.Lock()
                 main.__init__(None)
                 MainThread.install(Policy.production, designated=None, poke=None)
                 if after_patch is not None:
@@ -2373,7 +2370,6 @@ def world(
         llm_lanes._GRAMMAR_INFLIGHT_CV = orig_grammar_cv
         blocking_wait._gc_suspend_lock = orig_gc_lock
         vcl_pumping._vcl_pump_lock = orig_vcl_lock
-        vcl_pumping._secondary_idle_lock = orig_sec_lock
         main.__dict__.clear()
         main.__dict__.update(orig_main_dict)
         MainThread.install(orig_policy, designated=orig_designated, poke=orig_poke)
