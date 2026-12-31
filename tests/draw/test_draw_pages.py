@@ -276,6 +276,7 @@ def test_move_slide_ok():
     ctx = _ctx()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.user_edits_text.return_value = False
         bridge.get_pages.return_value = _FakePages(["A", "B"])
         bridge.move_slide.return_value = True
         bridge.last_move_undo_recorded = True
@@ -292,6 +293,7 @@ def test_move_slide_warns_when_undo_was_not_recorded():
     ctx = _ctx()
     with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
         bridge = bridge_cls.return_value
+        bridge.user_edits_text.return_value = False
         bridge.get_pages.return_value = _FakePages(["A", "B"])
         bridge.move_slide.return_value = True
         bridge.last_move_undo_recorded = False
@@ -964,47 +966,98 @@ def test_add_slide_unknown_layout_matches_set_slide_layout_error():
     add_bridge.return_value.create_slide.assert_not_called()
 
 
-def test_add_and_duplicate_slide_keep_view_and_refuse_front_insert_while_editing():
-    from plugin.framework.errors import ToolExecutionError
+def test_move_slide_warns_both_when_typing_and_no_undo():
+    from plugin.draw.bridge import SLIDE_TYPING_WARNING
+    from plugin.draw.pages import _SLIDE_MOVE_NO_UNDO_WARNING
+
+    ctx = _ctx()
+    with patch("plugin.draw.pages.DrawBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.user_edits_text.return_value = True
+        bridge.get_pages.return_value = _FakePages(["A", "B"])
+        bridge.move_slide.return_value = True
+        bridge.last_move_undo_recorded = False
+        bridge.get_active_page_index.return_value = 0
+        out = MoveSlide().execute(ctx, from_page=0, to_page=1)
+    assert out["status"] == "ok"
+    assert out["warnings"] == [SLIDE_TYPING_WARNING, _SLIDE_MOVE_NO_UNDO_WARNING]
+
+
+def test_slide_tools_proceed_and_warn_while_editing():
+    from plugin.draw.bridge import SLIDE_TYPING_NO_UNDO_WARNING, SLIDE_TYPING_WARNING
+
+    class _EmptyPage:
+        def __init__(self, name: str = "") -> None:
+            self.Name = name
+            self.Layout = 20
+
+        def getCount(self) -> int:
+            return 0
+
+        def getPropertyValue(self, name: str) -> int:
+            if name == "Layout":
+                return self.Layout
+            raise RuntimeError(name)
+
+        def setPropertyValue(self, name: str, value: int) -> None:
+            if name == "Layout":
+                self.Layout = value
+
+    class _TypingPages:
+        def __init__(self, names: list[str]) -> None:
+            self._pages = [_EmptyPage(n) for n in names]
+
+        def getCount(self) -> int:
+            return len(self._pages)
+
+        def getByIndex(self, idx: int) -> _EmptyPage:
+            return self._pages[idx]
+
+        def insertNewByIndex(self, idx: int) -> _EmptyPage:
+            page = _EmptyPage()
+            pos = min(len(self._pages) - 1, idx) + 1 if self._pages else 0
+            self._pages.insert(pos, page)
+            return page
+
+        def remove(self, page: _EmptyPage) -> None:
+            self._pages.remove(page)
 
     ctx = _draw_ctx()
-    existing = MagicMock()
-    existing.getCount.return_value = 0
-    existing.Name = ""
-    created = MagicMock()
-    created.getCount.return_value = 0
-    created.Name = ""
-    pages = MagicMock()
-    pages.getCount.return_value = 2
-    pages.getByIndex.return_value = existing
-    pages.insertNewByIndex.return_value = created
+    pages = _TypingPages(["A", "B", "C"])
     ctrl = MagicMock()
     ctrl.getFrame.return_value = object()
     ctrl.getSelection.return_value = object()
-    ctrl.getCurrentPage.return_value = existing
+    ctrl.getCurrentPage.return_value = pages.getByIndex(0)
     ctx.doc.getDrawPages.return_value = pages
     ctx.doc.getCurrentController.return_value = ctrl
-    ctx.doc.duplicate.return_value = created
+    ctx.doc.duplicate.side_effect = lambda src: pages._pages.insert(pages._pages.index(src) + 1, _EmptyPage(src.Name)) or pages._pages[pages._pages.index(src) + 1]
 
     with (
         patch("plugin.draw.bridge.query_dispatch_state", return_value=SimpleNamespace(IsEnabled=True)),
         patch("plugin.draw.bridge.execute_dispatch") as dispatch_mock,
     ):
-        with pytest.raises(ToolExecutionError) as exc_info:
-            AddSlide().execute(ctx, page=0, activate=True)
-        assert exc_info.value.code == "USER_IS_TYPING"
-        pages.insertNewByIndex.assert_not_called()
-
+        noop_move_out = MoveSlide().execute(ctx, from_page=0, to_page=0)
+        move_out = MoveSlide().execute(ctx, from_page=1, to_page=2)
         add_out = AddSlide().execute(ctx, activate=True)
         dup_out = DuplicateSlide().execute(ctx, page=0, activate=True)
-        other_out = DuplicateSlide().execute(ctx, page=1, activate=True)
+        other_out = DuplicateSlide().execute(ctx, page=2, activate=True)
+        # Switch to slide 1 so front insert does not touch the shown slide.
+        ctrl.getCurrentPage.return_value = pages.getByIndex(1)
+        front_out = AddSlide().execute(ctx, page=0, activate=True)
+        ctrl.setCurrentPage.assert_not_called()
+        dispatch_mock.assert_not_called()
 
+    assert noop_move_out["status"] == "ok"
+    assert noop_move_out["warnings"] == [SLIDE_TYPING_WARNING]
+    assert move_out["status"] == "ok"
+    assert [p["name"] for p in move_out["pages"]] == ["A", "C", "B"]
+    assert move_out["warnings"] == [SLIDE_TYPING_WARNING]
     assert add_out["status"] == "ok"
+    assert add_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]
+    assert front_out["status"] == "ok"
+    assert front_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]
     assert dup_out["status"] == "ok"
+    assert len(dup_out["warnings"]) == 3
+    assert dup_out["warnings"][:2] == add_out["warnings"]
     assert other_out["status"] == "ok"
-    assert len(add_out["warnings"]) == 1
-    assert len(dup_out["warnings"]) == 2
-    assert dup_out["warnings"][0] == add_out["warnings"][0]
-    assert other_out["warnings"] == add_out["warnings"]
-    ctrl.setCurrentPage.assert_not_called()
-    dispatch_mock.assert_not_called()
+    assert other_out["warnings"] == [SLIDE_TYPING_WARNING, SLIDE_TYPING_NO_UNDO_WARNING]

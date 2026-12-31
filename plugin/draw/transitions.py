@@ -12,7 +12,7 @@ import uno
 
 from plugin.doc.compound_undo import edit_with_property_undo
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideLayoutBase, ToolDrawSlideTransitionsBase
-from plugin.draw.bridge import DrawBridge
+from plugin.draw.bridge import SLIDE_TYPING_NO_UNDO_WARNING, SLIDE_TYPING_WARNING, DrawBridge
 from plugin.draw.layouts import (
     apply_slide_layout,
     available_layout_names,
@@ -20,7 +20,7 @@ from plugin.draw.layouts import (
     layout_name,
     unknown_layout_error,
 )
-from plugin.framework.errors import available_miss_details, is_disposal, uno_read
+from plugin.framework.errors import append_warnings, available_miss_details, is_disposal, uno_read
 from plugin.framework.i18n import _
 
 if TYPE_CHECKING:
@@ -211,6 +211,14 @@ class SetSlideLayout(ToolDrawSlideLayoutBase):
             return unknown_layout_error(wanted)
         bridge = DrawBridge(ctx.doc, ctx=ctx.ctx)
         page, page_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
-        if not bridge.assign_layout_with_undo(page, page_idx, lid):
+        editing = bridge.user_edits_text()
+        used_dispatch = bridge.assign_layout_with_undo(page, page_idx, lid)
+        if not used_dispatch:
             apply_slide_layout(page, lid)
-        return {"status": "ok", "page": page_idx, "layout": layout_name(lid)}
+        result: dict[str, Any] = {"status": "ok", "page": page_idx, "layout": layout_name(lid)}
+        if editing:
+            warnings = [str(_(SLIDE_TYPING_WARNING))]
+            if not used_dispatch:
+                warnings.append(str(_(SLIDE_TYPING_NO_UNDO_WARNING)))
+            append_warnings(result, warnings)
+        return result

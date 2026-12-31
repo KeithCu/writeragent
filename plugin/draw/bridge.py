@@ -38,7 +38,7 @@ from plugin.framework.errors import (
     uno_read,
     uno_write,
 )
-from plugin.framework.i18n import _
+from plugin.framework.i18n import N_, _
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only, unwrap_uno
 from plugin.framework.uno_context import (
@@ -58,6 +58,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 log = logging.getLogger(__name__)
+
+SLIDE_TYPING_WARNING = N_(
+    "The user is typing in a text box, so the view was not switched. Tell the user."
+)
+SLIDE_TYPING_NO_UNDO_WARNING = N_(
+    "Ctrl+Z cannot take this back."
+)
 
 
 class PageExchangeRollbackError(RuntimeError):
@@ -690,7 +697,7 @@ class DrawBridge:
             # insertNewByIndex(count) lands at the end (or the only slot).
             return pages.insertNewByIndex(count), count, False
         if index == 0:
-            self._refuse_while_user_edits_text()
+            self._refuse_exchange_while_editing(0, 0)
             # InsertSdPage inserts after index 0 (lands at 1). Move it to index 0
             # via LibreOffice's native slide move first so the existing first slide
             # keeps its comments, background, footer, visibility, and animations;
@@ -786,7 +793,7 @@ class DrawBridge:
             return False
         if from_index == to_index:
             return True
-        self._refuse_while_user_edits_text()
+        self._refuse_exchange_while_editing(from_index, to_index)
         if self._try_native_move(from_index, to_index):
             return True
         self._check_fallback_movable(pages, from_index, to_index)
@@ -886,9 +893,26 @@ class DrawBridge:
             return False
         return uno_read(lambda: controller.getSelection(), None) is not None
 
-    def _refuse_while_user_edits_text(self) -> None:
-        """Raise for a slide move, which has no way that leaves the text box open."""
-        if self.user_edits_text():
+    def _refuse_exchange_while_editing(self, first_index: int, last_index: int) -> None:
+        """Refuse a page exchange that cannot safely run while a text edit is open.
+
+        Removing the edited shape closes the edit and can abort LibreOffice on close, and in
+        Notes view ``_controller_page()`` is the notes page (matching no slide) so
+        ``_swap_notes`` loses notes text because the edited notes shape ignores the write.
+        Also refuse when a slide in the range has a custom background or animations so the
+        error names typing rather than telling the user to open the Slide Pane.
+        """
+        if not self.user_edits_text():
+            return
+        pages = self.get_pages()
+        count = int(pages.getCount())
+        lo, hi = (first_index, last_index) if first_index <= last_index else (last_index, first_index)
+        shown = uno_index_of((pages.getByIndex(i) for i in range(count)), self._controller_page())
+        has_blocker = any(
+            _page_has_background(pages.getByIndex(i)) or _page_has_animations(pages.getByIndex(i))
+            for i in range(lo, hi + 1)
+        )
+        if shown < 0 or lo <= shown <= hi or has_blocker:
             raise ToolExecutionError(
                 _(
                     "The user is typing in a text box. Nothing was changed; try again in a moment, "
