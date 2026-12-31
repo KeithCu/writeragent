@@ -76,7 +76,7 @@ def _selection_target(
     try:
         refuse_streamed_selection(model, text_range)
     except StreamedSelectionRefused as exc:
-        msgbox(ctx, title, _(str(exc)))
+        msgbox(ctx, title, str(exc))
         return None
     # Read visible text without tracked deletions so deleted text is not sent in the prompt.
     original_text = visible_range_text(model, text_range)
@@ -210,7 +210,7 @@ def _whole_body_target(ctx: Any, model: Any, title: str) -> tuple[Any, str] | No
         msgbox(ctx, title, _(WHOLE_DOCUMENT_TABLE_MESSAGE))
         return None
     except StreamedSelectionRefused as exc:
-        msgbox(ctx, title, _(str(exc)))
+        msgbox(ctx, title, str(exc))
         return None
     # Read visible text without tracked deletions so deleted text is not sent in the prompt.
     original_text = normalize_linebreaks(visible_range_text(model, cursor))

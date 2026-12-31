@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.writer.streamed_edit import (
+    TableInSelection,
     TrackedChangesInSelection,
     WriterStreamedAppendSession,
     WriterStreamedRewriteSession,
@@ -477,3 +478,10 @@ def test_finish_reraises_disposal_and_falls_back_on_tagging_error(monkeypatch, f
         else:
             assert session.finish() is None
             assert text_range._buf.text == "Original more"
+
+
+def test_streamed_refusal_messages_are_translated():
+    """Drain-path refusals show the translated constructor text, not the English msgid."""
+    with patch("plugin.writer.streamed_edit._", side_effect=lambda message: "T:" + message):
+        assert str(TrackedChangesInSelection()).startswith("T:")
+        assert str(TableInSelection()).startswith("T:")

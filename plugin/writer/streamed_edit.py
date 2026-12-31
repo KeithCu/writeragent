@@ -85,7 +85,7 @@ WHOLE_DOCUMENT_TABLE_MESSAGE = N_(
 
 
 class StreamedSelectionRefused(Exception):
-    """Base for streamed-selection refusal; ``str(exc)`` is the user-facing ``N_`` message."""
+    """Base for streamed-selection refusal; ``str(exc)`` is the translated user-facing message."""
 
 
 class TrackedChangesInSelection(StreamedSelectionRefused):
@@ -96,7 +96,7 @@ class TrackedChangesInSelection(StreamedSelectionRefused):
     """
 
     def __init__(self) -> None:
-        super().__init__(TRACKED_SELECTION_MESSAGE)
+        super().__init__(_(TRACKED_SELECTION_MESSAGE))
 
 
 class TableInSelection(StreamedSelectionRefused):
@@ -106,7 +106,7 @@ class TableInSelection(StreamedSelectionRefused):
     """
 
     def __init__(self) -> None:
-        super().__init__(TABLE_SELECTION_MESSAGE)
+        super().__init__(_(TABLE_SELECTION_MESSAGE))
 
 
 def refuse_streamed_selection(doc: Any, text_range: Any) -> None:
@@ -187,24 +187,6 @@ class _WriterStreamedSessionBase:
     _preview_recorded: bool
     _token: str | None
 
-    def _close_undo(self) -> bool:
-        """Close the undo group. A disposal error is retried when the document is still open."""
-        try:
-            return self._compound_undo.close()
-        except Exception as exc:
-            if not is_disposal(exc) or document_is_disposed(self.doc):
-                raise
-            log.warning(
-                "streamed edit: undo close reported disposal while the document is still open",
-            )
-            try:
-                return self._compound_undo.close()
-            except Exception as retry_exc:
-                if is_disposal(retry_exc) and document_is_disposed(self.doc):
-                    raise
-                log.exception("streamed edit: undo close retry failed")
-                return False
-
     def __init__(self, doc: Any, text_range: Any, original_text: str, track_reviewable: bool = False) -> None:
         refuse_streamed_selection(doc, text_range)
         self.doc = doc
@@ -225,6 +207,24 @@ class _WriterStreamedSessionBase:
 
     def _open_preview(self) -> Any:
         raise NotImplementedError
+
+    def _close_undo(self) -> bool:
+        """Close the undo group. A disposal error is retried when the document is still open."""
+        try:
+            return self._compound_undo.close()
+        except Exception as exc:
+            if not is_disposal(exc) or document_is_disposed(self.doc):
+                raise
+            log.warning(
+                "streamed edit: undo close reported disposal while the document is still open",
+            )
+            try:
+                return self._compound_undo.close()
+            except Exception as retry_exc:
+                if is_disposal(retry_exc) and document_is_disposed(self.doc):
+                    raise
+                log.exception("streamed edit: undo close retry failed")
+                return False
 
     def _record(self, write: Callable[[], None]) -> None:
         if self.track_reviewable:
@@ -316,12 +316,13 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
     Refuses with :class:`StreamedSelectionRefused` before any write when the range
     contains, touches, or lies inside a tracked change, or includes a table.
     ``finish()`` with empty, thinking-only, or scaffold-only ``generated_text``
-    leaves the document unchanged and records nothing. A run with no output
-    keeps what the user typed meanwhile. A selection edited before the first
-    chunk is refused and kept. Characters the model actually sent, including
-    whitespace, still apply as a rewrite. The undo context spans the whole
-    stream, so user edits made while streaming join the agent's undo step
-    (known limitation, see :class:`WriterCompoundUndo`).
+    leaves the document unchanged and records nothing. A run that sent no text,
+    or only thinking, keeps what the user typed meanwhile. A scaffold-only run
+    is undone as one step together with anything typed meanwhile. A selection
+    edited before the first chunk is refused and kept. Characters the model
+    actually sent, including whitespace, still apply as a rewrite. The undo
+    context spans the whole stream, so user edits made while streaming join
+    the agent's undo step (known limitation, see :class:`WriterCompoundUndo`).
     """
 
     _UNDO_CONTEXT_TITLE: ClassVar[str] = N_("WriterAgent: Edit selection")
@@ -347,9 +348,9 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         self.preserve_paragraph_breaks = preserve_paragraph_breaks
         self.keep_blank_paragraphs = keep_blank_paragraphs
         self._preview_started = False
-        super().__init__(doc, text_range, original_text, track_reviewable=track_reviewable)
         # Callers pass a normalized original_text; the live range string is what the first write must still match.
-        self._selection_text = self.text_range.getString()
+        self._selection_text = text_range.getString()
+        super().__init__(doc, text_range, original_text, track_reviewable=track_reviewable)
 
     def _open_preview(self) -> Any:
         text = self.text_range.getText()
