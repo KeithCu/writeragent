@@ -117,7 +117,8 @@ def refuse_streamed_selection(doc: Any, text_range: Any) -> None:
     table that Reject cannot bring back.
 
     Both streamed session constructors call this before opening the undo context
-    and before any write (the slash whole-body target calls it too).
+    and before any write (the slash whole-body target calls it too). A rewrite
+    calls it again at the first chunk, because the clear waits until then.
     """
     if range_has_redline(doc, text_range):
         log.warning(
@@ -185,6 +186,24 @@ class _WriterStreamedSessionBase:
     _preview: Any
     _preview_recorded: bool
     _token: str | None
+
+    def _close_undo(self) -> bool:
+        """Close the undo group. A disposal error is retried when the document is still open."""
+        try:
+            return self._compound_undo.close()
+        except Exception as exc:
+            if not is_disposal(exc) or document_is_disposed(self.doc):
+                raise
+            log.warning(
+                "streamed edit: undo close reported disposal while the document is still open",
+            )
+            try:
+                return self._compound_undo.close()
+            except Exception as retry_exc:
+                if is_disposal(retry_exc) and document_is_disposed(self.doc):
+                    raise
+                log.exception("streamed edit: undo close retry failed")
+                return False
 
     def __init__(self, doc: Any, text_range: Any, original_text: str, track_reviewable: bool = False) -> None:
         refuse_streamed_selection(doc, text_range)
@@ -262,36 +281,33 @@ class _WriterStreamedSessionBase:
         success_msg: str,
     ) -> str | None:
         """Replace the streamed preview with the final write (recorded once when ``self.recorded``)."""
+        if document_is_disposed(self.doc):
+            # A closed document must not reach getRedlines or setString.
+            raise DocumentDisposedError("Document closed during streamed edit")
         try:
-            if document_is_disposed(self.doc):
-                # A closed document must not reach getRedlines or setString.
-                raise DocumentDisposedError("Document closed during streamed edit")
-            try:
-                # Remove the preview untracked (it may be the user's own recorded Insert)
-                # so that only the final write is recorded as one Insert.
+            # Remove the preview untracked (it may be the user's own recorded Insert)
+            # so that only the final write is recorded as one Insert.
+            with record_changes(self.doc, False):
+                self._preview.setString("")
+            if self.recorded:
+                self._record(write_final)
+            else:
                 with record_changes(self.doc, False):
-                    self._preview.setString("")
-                if self.recorded:
-                    self._record(write_final)
-                else:
-                    with record_changes(self.doc, False):
-                        write_final()
-                return self._retarget_links()
-            except Exception as exc:
-                # A closed document is not "the text was kept".
-                reraise_if_disposed(exc)
-                log.exception("Failed to finalize %s", label)
+                    write_final()
+            return self._retarget_links()
+        except Exception as exc:
+            # A closed document is not "the text was kept".
+            reraise_if_disposed(exc)
+            log.exception("Failed to finalize %s", label)
 
-                try:
-                    with record_changes(self.doc, False):
-                        self._preview.setString(fallback_text)
-                except Exception as e:
-                    reraise_if_disposed(e)
-                    log.warning("%s: fallback setString failed", label, exc_info=True)
-                    return fallback_err_msg.format(f"{fallback_desc}: {e}")
-                return success_msg
-        finally:
-            self._compound_undo.close()
+            try:
+                with record_changes(self.doc, False):
+                    self._preview.setString(fallback_text)
+            except Exception as e:
+                reraise_if_disposed(e)
+                log.warning("%s: fallback setString failed", label, exc_info=True)
+                return fallback_err_msg.format(f"{fallback_desc}: {e}")
+            return success_msg
 
 
 class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
@@ -300,9 +316,11 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
     Refuses with :class:`StreamedSelectionRefused` before any write when the range
     contains, touches, or lies inside a tracked change, or includes a table.
     ``finish()`` with empty, thinking-only, or scaffold-only ``generated_text``
-    leaves the document unchanged and records nothing. Characters the model actually sent,
-    including whitespace, still apply as a rewrite. The undo context spans the
-    whole stream, so user edits made while streaming join the agent's undo step
+    leaves the document unchanged and records nothing. A run with no output
+    keeps what the user typed meanwhile. A selection edited before the first
+    chunk is refused and kept. Characters the model actually sent, including
+    whitespace, still apply as a rewrite. The undo context spans the whole
+    stream, so user edits made while streaming join the agent's undo step
     (known limitation, see :class:`WriterCompoundUndo`).
     """
 
@@ -313,6 +331,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
     keep_blank_paragraphs: bool
     _preview_started: bool
     _preview_recorded: bool
+    _selection_text: str
 
     def __init__(
         self,
@@ -329,6 +348,8 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         self.keep_blank_paragraphs = keep_blank_paragraphs
         self._preview_started = False
         super().__init__(doc, text_range, original_text, track_reviewable=track_reviewable)
+        # Callers pass a normalized original_text; the live range string is what the first write must still match.
+        self._selection_text = self.text_range.getString()
 
     def _open_preview(self) -> Any:
         text = self.text_range.getText()
@@ -340,40 +361,38 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         return text.createTextCursorByRange(self.text_range)
 
     def _start_preview(self) -> None:
-        """Clear or strike the selection once, when replacement text is actually written."""
+        """Clear or strike the selection once, when replacement text is actually written.
+
+        A stream with no text must not depend on Undo to give the selection back.
+        """
         if self._preview_started:
             return
+        # Deferring the clear lets the range change between the constructor check and this write.
+        refuse_streamed_selection(self.doc, self.text_range)
+        if self.text_range.getString() != self._selection_text:
+            raise StreamedSelectionRefused(_(
+                "This selection changed while the rewrite was waiting. "
+                "The selection was not modified."
+            ))
         # Mark started first so abort_and_restore still puts the original back if the clear fails.
         self._preview_started = True
         if self.recorded:
             self._record(lambda: self.text_range.setString(""))
         else:
-            self._preview.setString("")
+            # Record may have been turned on during the wait; the untracked clear
+            # must stay untracked so finish can write the replacement in place.
+            with record_changes(self.doc, False):
+                self._preview.setString("")
         self._preview_recorded = is_recording_changes(self.doc)
-
-    def _close_undo(self) -> bool:
-        """Close the undo group. A disposal error is retried when the document is still open."""
-        try:
-            return self._compound_undo.close()
-        except Exception as exc:
-            if not is_disposal(exc) or document_is_disposed(self.doc):
-                raise
-            log.warning(
-                "streamed rewrite: undo close reported disposal while the document is still open",
-            )
-            try:
-                return self._compound_undo.close()
-            except Exception as retry_exc:
-                if is_disposal(retry_exc) and document_is_disposed(self.doc):
-                    raise
-                log.exception("streamed rewrite: undo close retry failed")
-                return False
 
     def append_chunk(self, chunk: str) -> None:
         """Append streamed text to the visible preview and shadow buffer."""
         if not chunk:
             return
         _reject_lone_surrogate(chunk)
+        if document_is_disposed(self.doc):
+            # Reading redlines or the range of a closed document can abort LibreOffice.
+            return
         self._start_preview()
         self.generated_text += chunk
         if self.preserve_paragraph_breaks:
@@ -388,8 +407,6 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
             if not final_text:
                 self.abort_and_restore()
                 return _stream_write_warning(self.last_write_error)
-
-            self._start_preview()
 
             def _write_final() -> None:
                 if self.preserve_paragraph_breaks:
@@ -420,10 +437,19 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
 
     def abort_and_restore(self) -> None:
         """Restore the original text after an error (or clear preview if undo is unavailable in a recorded run)."""
+        if not self._preview_started:
+            # The undo group can then hold only the user's own edits.
+            self._close_undo()
+            return
         restored_via_undo = False
-        if self._close_undo():
-            restored_via_undo = self._compound_undo.rollback_if_top()
-        if not restored_via_undo and self._preview_started:
+        try:
+            if self._close_undo():
+                restored_via_undo = self._compound_undo.rollback_if_top()
+        except Exception:
+            if document_is_disposed(self.doc):
+                raise
+            log.exception("streamed rewrite: undo rollback failed")
+        if not restored_via_undo:
             log.warning(
                 "streamed rewrite: compound undo never opened or undo failed; %s",
                 "clearing preview untracked" if self.recorded else "restoring original text via setString",
@@ -433,8 +459,6 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
                     self._preview.setString("" if self.recorded else self.original_text)
             except Exception:
                 log.exception("streamed rewrite: fallback setString failed")
-        # A failed close leaves the group open; retry after restore so Undo works.
-        self._close_undo()
 
 
 class WriterStreamedAppendSession(_WriterStreamedSessionBase):
@@ -489,7 +513,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
                 ),
             )
         finally:
-            self._compound_undo.close()
+            self._close_undo()
 
     def abort_and_restore(self) -> None:
         """After a streaming error, keep the partial continuation as one tracked insertion when recording or review is on."""

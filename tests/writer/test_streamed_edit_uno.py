@@ -22,6 +22,8 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.editselection import do_edit_selection
 from plugin.writer.streamed_edit import (
+    StreamedSelectionRefused,
+    TrackedChangesInSelection,
     WriterStreamedAppendSession,
     WriterStreamedRewriteSession,
 )
@@ -529,6 +531,116 @@ def test_streamed_rewrite_finish_with_no_chunks_leaves_document_uno(ctx, doc):
         # An undo group left open makes undo() raise UndoContextNotClosedException.
         assert um.isUndoPossible()
         um.undo()
+
+
+def _insert_at_end_of(doc, needle, extra):
+    hit = find_first(doc, needle)
+    assert hit is not None
+    cur = doc.getText().createTextCursorByRange(hit.getEnd())
+    doc.getText().insertString(cur, extra, False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_streamed_rewrite_no_output_keeps_user_typing_uno(ctx, doc):
+    """Typing outside the selection during a rewrite with no output stays in the document."""
+    for finish_via in ("finish", "abort"):
+        reset_body(doc, ctx, "Before. Original text. After.")
+        sel = find_first(doc, "Original text.")
+        assert sel is not None
+        session = WriterStreamedRewriteSession(doc, sel, sel.getString(), track_reviewable=False)
+        _insert_at_end_of(doc, "After.", " USER")
+        if finish_via == "finish":
+            assert session.finish() is None
+        else:
+            session.abort_and_restore()
+        assert doc.getText().getString() == "Before. Original text. After. USER"
+        assert list_redlines(doc) == []
+
+
+@native_test
+@with_native_doc("writer")
+def test_streamed_rewrite_selection_edited_before_first_chunk_is_kept_uno(ctx, doc):
+    """A selection the user edits before the first chunk is refused, and abort keeps that edit."""
+    reset_body(doc, ctx, "Before. Original text. After.")
+    sel = find_first(doc, "Original text.")
+    assert sel is not None
+    session = WriterStreamedRewriteSession(doc, sel, sel.getString(), track_reviewable=False)
+    inner = find_first(doc, "Original")
+    assert inner is not None
+    cur = doc.getText().createTextCursorByRange(inner.getEnd())
+    doc.getText().insertString(cur, " USER", False)
+    with unittest.TestCase().assertRaises(StreamedSelectionRefused):
+        session.append_chunk("New text.")
+    session.abort_and_restore()
+    assert "Original USER text." in doc.getText().getString()
+    assert "New text." not in doc.getText().getString()
+
+    reset_body(doc, ctx, "Before. Original text. After.")
+    sel = find_first(doc, "Original text.")
+    assert sel is not None
+    session = WriterStreamedRewriteSession(doc, sel, sel.getString(), track_reviewable=False)
+    fmt = find_first(doc, "Original")
+    assert fmt is not None
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        fmt.setPropertyValue("CharWeight", BOLD)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    with unittest.TestCase().assertRaises(TrackedChangesInSelection):
+        session.append_chunk("New text.")
+    session.abort_and_restore()
+    kept = find_first(doc, "Original")
+    assert kept is not None
+    assert kept.getPropertyValue("CharWeight") == BOLD
+    assert "Original text." in doc.getText().getString()
+    assert "New text." not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_streamed_rewrite_first_chunk_after_close_is_dropped_uno(ctx, doc):
+    from plugin.framework.errors import DocumentDisposedError, document_is_disposed
+
+    for track_reviewable in (False, True):
+        closable = TestingFactory.create_native_doc(ctx, doc_type="writer", hidden=True)
+        try:
+            reset_body(closable, ctx, "Original text.")
+            rng = find_first(closable, "Original text.")
+            session = WriterStreamedRewriteSession(
+                closable, rng, "Original text.", track_reviewable=track_reviewable,
+            )
+            TestingFactory.close_doc(closable)
+            session.append_chunk("New")
+            assert session.last_write_error is None
+            with unittest.TestCase().assertRaises(DocumentDisposedError):
+                session.finish()
+        finally:
+            if not document_is_disposed(closable):
+                TestingFactory.close_doc(closable)
+    reset_body(doc, ctx, "Still alive.")
+    assert find_first(doc, "Still alive.") is not None
+
+
+@native_test
+@with_native_doc("writer")
+def test_streamed_rewrite_record_on_before_first_chunk_stays_untracked_uno(ctx, doc):
+    """Turning Record on during the wait must not record the untracked clear."""
+    reset_body(doc, ctx, "Before. Original text. After.")
+    sel = find_first(doc, "Original text.")
+    assert sel is not None
+    session = WriterStreamedRewriteSession(doc, sel, sel.getString(), track_reviewable=False)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        session.append_chunk("New ")
+        session.append_chunk("text.")
+        assert session.finish() is None
+        assert doc.getText().getString() == "Before. New text. After."
+        assert list_redlines(doc) == []
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Before. New text. After."
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test

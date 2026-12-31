@@ -66,6 +66,7 @@ def test_streamed_rewrite_keep_blank_paragraphs_controls_paragraph_breaks(
     text_obj = MagicMock()
     text_range = MagicMock()
     text_range.getText.return_value = text_obj
+    text_range.getString.return_value = "Alpha\n\nBeta\n\nGamma"
     cursor = MagicMock()
     cursor.getText.return_value = text_obj
     text_obj.createTextCursorByRange.return_value = cursor
@@ -144,6 +145,7 @@ def test_streamed_rewrite_rejects_lone_surrogate_chunk(preserve_paragraph_breaks
     doc.getPropertyValue.return_value = False
     doc.getUndoManager.return_value = MagicMock()
     text_range = MagicMock()
+    text_range.getString.return_value = "Old"
     preview = MagicMock()
     text_range.getText.return_value.createTextCursorByRange.return_value = preview
 
@@ -313,6 +315,52 @@ def test_writer_streamed_rewrite_abort_when_leave_raises_disposed_restores():
     assert doc.getPropertyValue("RecordChanges") is False
     assert doc.undo.left is True
     assert doc.undo._open is False
+
+
+def test_writer_streamed_rewrite_finish_when_leave_raises_disposed_keeps_text():
+    """leaveUndoContext raising while the document is open must not undo a finished rewrite."""
+    from plugin.tests.testing_utils import DisposedException
+
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    session.append_chunk("New")
+    assert text_range._buf.text == "New"
+
+    orig_leave = doc.undo.leaveUndoContext
+    calls = {"n": 0}
+
+    def leave_once_disposed():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise DisposedException("gone")
+        orig_leave()
+
+    doc.undo.leaveUndoContext = leave_once_disposed
+    assert session.finish() is None
+    assert text_range._buf.text == "New"
+    assert doc.undo.undone is False
+    assert doc.undo.left is True
+    assert doc.undo._open is False
+
+
+def test_writer_streamed_rewrite_abort_when_undo_raises_disposed_restores():
+    """undo() raising DisposedException on an open document must still restore the original."""
+    from plugin.tests.testing_utils import DisposedException
+
+    doc = MockDoc(recording=False)
+    text_range = MutableTextRange(doc, "Original")
+    session = WriterStreamedRewriteSession(doc, text_range, "Original")
+    session.append_chunk("Partial")
+    assert text_range._buf.text == "Partial"
+
+    def failing_undo():
+        raise DisposedException("gone")
+
+    doc.undo.undo = failing_undo
+    session.abort_and_restore()
+    assert text_range._buf.text == "Original"
+    assert doc.getPropertyValue("RecordChanges") is False
 
 
 def test_writer_streamed_rewrite_session_whitespace_chunk_is_kept():
