@@ -22,12 +22,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from plugin.framework.worker_pool import BackgroundHandle, run_in_background
 from plugin.writer.locale.harper import SPELL_RULE
 
 log = logging.getLogger("writeragent.grammar")
 
-# Only Writer asks again after an answer that came late; Calc, Impress and Draw keep "correct"
-# until the text changes. So the caller waits for an answer, but not for long in total when harper-ls
+# Only Writer asks again after an answer that came late (SwLinguServiceEventListener::processLinguServiceEvent,
+# sw/source/uibase/uno/dlelstnr.cxx). Calc, Impress and Draw keep "correct" until the text changes
+# (ImpEditEngine::DoOnlineSpelling, editeng/source/editeng/impedit4.cxx). So the caller waits for an answer, but not for long in total when harper-ls
 # is stuck: waiting uses up an allowance that grows back slowly. A word usually takes about 1 ms.
 # The allowance at the start covers harper-ls starting up.
 _START_ALLOWANCE_SEC: float = 5.0
@@ -89,6 +91,17 @@ def answers_from_errors(words: list[str], errors: list[dict[str, Any]]) -> dict[
 class WordChecker:
     """Cache and queue between LibreOffice's word-by-word calls and harper-ls."""
 
+    _lint: Lint
+    _on_late_wrong: Callable[[], None] | None
+    _answered: bool
+    _allowance: float
+    _allowance_at: float
+    _lock: threading.Lock
+    _cache: OrderedDict[tuple[str, str], WordAnswer]
+    _pending: dict[tuple[str, str], threading.Event]
+    _assumed: set[tuple[str, str]]
+    _worker: BackgroundHandle | None
+
     def __init__(self, lint: Lint, *, on_late_wrong: Callable[[], None] | None = None) -> None:
         self._lint = lint
         self._on_late_wrong = on_late_wrong
@@ -97,11 +110,11 @@ class WordChecker:
         self._allowance = _START_ALLOWANCE_SEC
         self._allowance_at = time.monotonic()
         self._lock = threading.Lock()
-        self._cache: OrderedDict[tuple[str, str], WordAnswer] = OrderedDict()
-        self._pending: dict[tuple[str, str], threading.Event] = {}
+        self._cache = OrderedDict()
+        self._pending = {}
         # Words LibreOffice was told are correct before Harper answered.
-        self._assumed: set[tuple[str, str]] = set()
-        self._worker: threading.Thread | None = None
+        self._assumed = set()
+        self._worker = None
 
     def check(self, word: str, bcp47: str, *, wait: float | None = None) -> WordAnswer:
         """The answer for *word*, or "correct" when Harper has not answered within *wait*."""
@@ -109,8 +122,9 @@ class WordChecker:
         if cleaned is None:
             return _CORRECT
         if any(ch.isspace() for ch in cleaned):
-            # After a wrong word Writer asks about it together with the next one, in case a dictionary has
-            # the phrase. "Correct" would take the underline off the wrong word.
+            # After a wrong word Writer asks about it together with the word before and after it, in case a
+            # dictionary has the phrase (SwTextFrame::AutoSpell_, sw/source/core/txtnode/txtedt.cxx).
+            # "Correct" would take the underline off the wrong word.
             return _NOT_A_PHRASE
         key = (bcp47, cleaned)
         with self._lock:
@@ -147,8 +161,7 @@ class WordChecker:
     def _start_worker_locked(self) -> None:
         if self._worker is not None and self._worker.is_alive():
             return
-        self._worker = threading.Thread(target=self._run, name="harper-words", daemon=True)
-        self._worker.start()
+        self._worker = run_in_background(self._run, name="harper-words", dedicated=True)
 
     def _run(self) -> None:
         misses = 0
@@ -160,13 +173,15 @@ class WordChecker:
                 bcp47 = next(iter(self._pending))[0]
                 words = [w for (tag, w) in self._pending if tag == bcp47][:_MAX_BATCH_WORDS]
             answers: dict[str, WordAnswer] | None = None
+            failed = False
             try:
                 result = self._lint(_PARAGRAPH_BREAK.join(words), bcp47)
                 if result is not None:
                     answers = answers_from_errors(words, list(result.get("errors", ())))
             except Exception:
                 log.exception("[harper] word check failed (%d words, %s)", len(words), bcp47)
-            if answers is None and misses < _MAX_NOT_READY_TRIES:
+                failed = True
+            if answers is None and not failed and misses < _MAX_NOT_READY_TRIES:
                 # harper-ls is starting: keep the words and ask again.
                 misses += 1
                 time.sleep(_NOT_READY_PAUSE_SEC)

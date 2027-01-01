@@ -57,7 +57,11 @@ _SPELL_CORRECT_WORDS_AGAIN = 1
 _SPELLING_ERROR = 4
 
 
-class _Alternatives(*_ALT_BASES):  # type: ignore[misc]
+class _Alternatives(*_ALT_BASES):  # type: ignore[misc]  # pyright: ignore[reportUntypedBaseClass]
+    _word: str
+    _locale: Any
+    _suggestions: tuple[str, ...]
+
     def __init__(self, word: str, locale: Any, suggestions: tuple[str, ...]) -> None:
         self._word = word
         self._locale = locale
@@ -79,14 +83,20 @@ class _Alternatives(*_ALT_BASES):  # type: ignore[misc]
         return self._suggestions
 
 
-class HarperSpellChecker(*_BASES):  # type: ignore[misc]
+class HarperSpellChecker(*_BASES):  # type: ignore[misc]  # pyright: ignore[reportUntypedBaseClass]
     """Answers LibreOffice's word-by-word spelling questions from Harper."""
+
+    ctx: Any
+    _listeners: list[Any]
+    _locales: tuple[Any, ...] | None
+    _user_config_dir: str
+    _words: WordChecker
 
     def __init__(self, ctx: Any, *args: Any) -> None:
         del args
         self.ctx = ctx
-        self._listeners: list[Any] = []
-        self._locales: tuple[Any, ...] | None = None
+        self._listeners = []
+        self._locales = None
         self._user_config_dir = ""
         self._words = WordChecker(self._lint, on_late_wrong=self._ask_again)
 
