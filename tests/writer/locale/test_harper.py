@@ -154,7 +154,7 @@ def test_proofreader_leaves_spelling_to_a_libreoffice_spell_checker(ensure_jobs:
     monkeypatch.setattr(harper_module, "_lo_spellchecker_tags", frozenset())
     monkeypatch.setattr("plugin.writer.locale.grammar_proofread_locale.uno_locales_for_tags", lambda tags: tuple(tags))
     found = {"errors": [{"type": "SpellCheck"}, {"type": "AnA"}]}
-    monkeypatch.setattr(harper_module.runtime, "lint_now", lambda *_args, **_kwargs: (found, None))
+    monkeypatch.setattr(harper_module.HarperRuntime, "lint_now", lambda *_args, **_kwargs: (found, None))
     ctx = MagicMock()
     ctx.ServiceManager.createInstanceWithContext.return_value.getConfiguredServices.side_effect = lambda _service, tag: ("org.openoffice.lingu.MySpellSpellChecker",) if tag == "en-US" else ()
 
