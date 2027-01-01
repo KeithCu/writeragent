@@ -64,6 +64,7 @@ REQUIRED_LIBREHARPER_ARCHIVE_PATHS: tuple[str, ...] = (
     "description.xml",
     "registry/org/openoffice/Office/LinguisticLibreHarperGrammar.xcu",
     "plugin/writer/locale/harper_proofreader.py",
+    "plugin/writer/locale/harper_spellchecker.py",
     "plugin/_manifest.py",
     "plugin/__init__.py",
     "plugin/lib/json_repair/__init__.py",

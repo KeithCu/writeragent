@@ -649,7 +649,8 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
         ignore_set = IgnoreSet.for_document(a_doc_id)
         for sent_start, _sent_end, sent_text in uncached_spans:
             # Pass ctx so READY lint can PE2I; missing ctx blocks typing.
-            res = harper_try_lint(sent_text, cfg_dir, bcp47=loc_key, ctx=self.ctx)
+            # LibreHarper has a spell checker of its own (harper_spellchecker.py); WriterAgent has none.
+            res = harper_try_lint(sent_text, cfg_dir, bcp47=loc_key, ctx=self.ctx, spelling=not uno_context.is_libreharper())
             if res is None:
                 grammar_obs("do_proofreading_harper_ensure", doc_id=a_doc_id, grammar_bcp47=loc_key)
                 # None also means the last start failed and the retry pause is running;

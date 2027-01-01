@@ -94,6 +94,15 @@ HARPER_DIALECTS: dict[str, str] = {
 
 HARPER_LOCALE_TAGS: tuple[str, ...] = tuple(HARPER_DIALECTS)
 
+# Harper's spelling rule. LibreHarper's proofreader leaves its findings out for a locale that has a
+# spell checker in LibreOffice (Hunspell or harper_spellchecker.py), so Writer does not underline a
+# misspelling twice.
+SPELL_RULE = "SpellCheck"
+_LO_SPELLCHECKER_TTL_SEC = 10.0
+_lo_spellchecker_lock = threading.Lock()
+_lo_spellchecker_tags: frozenset[str] = frozenset()
+_lo_spellchecker_checked_at: float | None = None
+
 
 def normalize_harper_locale_to_bcp47(a_locale: Any) -> str | None:
     """Preserve the regional English dialects understood by Harper."""
@@ -117,6 +126,29 @@ def _harper_lsp_settings(bcp47: str, user_config_dir: str) -> dict[str, Any]:
     if user_config_dir:
         settings["userDictPath"] = str(Path(user_config_dir) / "harper-dictionary.txt")
     return {"harper-ls": settings}
+
+
+def refresh_lo_spellchecker_tags(ctx: Any) -> frozenset[str]:
+    """Harper locales that have a LibreOffice spell checker configured (cached briefly).
+
+    Reads the Linguistic settings (Tools > Options > Language Settings > Writing Aids), so
+    turning a spell checker on or off for a language takes effect within
+    ``_LO_SPELLCHECKER_TTL_SEC``. On error the previous answer stays.
+    """
+    global _lo_spellchecker_tags, _lo_spellchecker_checked_at
+    now = time.monotonic()
+    with _lo_spellchecker_lock:
+        if _lo_spellchecker_checked_at is not None and now - _lo_spellchecker_checked_at < _LO_SPELLCHECKER_TTL_SEC:
+            return _lo_spellchecker_tags
+        _lo_spellchecker_checked_at = now
+        try:
+            from plugin.writer.locale.grammar_proofread_locale import uno_locales_for_tags
+
+            lsm = ctx.ServiceManager.createInstanceWithContext("com.sun.star.linguistic2.LinguServiceManager", ctx)
+            _lo_spellchecker_tags = frozenset(tag for tag, loc in zip(HARPER_LOCALE_TAGS, uno_locales_for_tags(HARPER_LOCALE_TAGS)) if lsm.getConfiguredServices("com.sun.star.linguistic2.SpellChecker", loc))
+        except Exception as e:
+            log.warning("[harper] spell checker lookup failed, keeping %s: %s", sorted(_lo_spellchecker_tags), e)
+        return _lo_spellchecker_tags
 
 
 _HARPER_FAIL_COOLDOWN_SEC = 30.0
@@ -970,11 +1002,13 @@ def maybe_start_harper_async(user_config_dir: str) -> bool:
     return harper_ensure_ready_async(user_config_dir, _DEFAULT_BCP47)
 
 
-def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) -> dict[str, Any] | None:
+def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any, spelling: bool = True) -> dict[str, Any] | None:
     """Lint now if harper-ls is already in-process; else kick one ensure and return None.
 
     Never downloads or ``Popen``s on the caller thread (UNO ``doProofreading``).
     A ``None`` return is never silent: failures log ERROR, not-ready walks emit obs.
+    With ``spelling=False`` the spelling findings are left out where LibreOffice has a spell
+    checker for the locale, so a misspelling is not marked twice.
 
     The blocking LSP wait runs on a dedicated worker and the caller uses
     ``wait_while_pumping`` so typing stays alive. Writer runs ``doProofreading`` on a
@@ -1057,6 +1091,31 @@ def harper_try_lint(text: str, user_config_dir: str, bcp47: str, *, ctx: Any) ->
             grammar_obs("harper_try_lint_none", reason=none_reason or "unknown", ensure_submitted=submitted)
         return None
     runtime.failed_lints.pop(text, None)
+    if not spelling and bcp47 in refresh_lo_spellchecker_tags(ctx):
+        return {**res, "errors": [e for e in res["errors"] if e["type"] != SPELL_RULE]}
+    return res
+
+
+def harper_lint_words(text: str, user_config_dir: str, bcp47: str) -> dict[str, Any] | None:
+    """Lint *text* on the calling worker thread, for the spell checker's word queue.
+
+    None means harper-ls is not running yet (one start is submitted). A lint that fails counts
+    as "no findings", so the queue does not send the same words again and again. No UNO calls
+    here: the main thread may be waiting for this answer with the SolarMutex held.
+    """
+    if not user_config_dir:
+        return {"errors": []}
+    try:
+        res, _reason = runtime.lint_now(text, bcp47=bcp47, deadline=time.monotonic() + _LINT_BUDGET_SEC)
+    except HarperLockTimeoutError:
+        return None
+    except Exception:
+        log.exception("[harper] word lint failed; the words count as correct")
+        runtime.mark_idle()
+        harper_ensure_ready_async(user_config_dir, bcp47)
+        return {"errors": []}
+    if res is None:
+        harper_ensure_ready_async(user_config_dir, bcp47)
     return res
 
 
