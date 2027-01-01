@@ -27,6 +27,7 @@ from plugin.framework.uno_bootstrap import ensure_plugin_on_path
 
 ensure_plugin_on_path(__file__, levels_up=4, also_add_lib=True)
 
+import uno
 import unohelper
 
 from plugin.framework.config import init_config, user_config_dir
@@ -172,8 +173,6 @@ class HarperSpellChecker(*_BASES):  # type: ignore[misc]  # pyright: ignore[repo
         main.post(self._broadcast_correct_words_again)
 
     def _broadcast_correct_words_again(self) -> None:
-        import uno
-
         event = cast("Any", uno.createUnoStruct("com.sun.star.linguistic2.LinguServiceEvent"))
         event.Source = self
         event.nEvent = _SPELL_CORRECT_WORDS_AGAIN
