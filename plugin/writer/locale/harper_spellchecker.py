@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any
+from typing import Any, cast
 
 # Minimal stdlib-only bootstrap (same walk as harper_proofreader) before plugin imports.
 _this = os.path.abspath(__file__)
@@ -174,7 +174,7 @@ class HarperSpellChecker(*_BASES):  # type: ignore[misc]  # pyright: ignore[repo
     def _broadcast_correct_words_again(self) -> None:
         import uno
 
-        event = uno.createUnoStruct("com.sun.star.linguistic2.LinguServiceEvent")
+        event = cast("Any", uno.createUnoStruct("com.sun.star.linguistic2.LinguServiceEvent"))
         event.Source = self
         event.nEvent = _SPELL_CORRECT_WORDS_AGAIN
         for listener in list(self._listeners):
