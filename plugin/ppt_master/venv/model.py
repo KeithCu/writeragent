@@ -51,7 +51,12 @@ class HostRpcModel(Model):
         # Smol stores tool history as tool-call / tool-response. Convert those
         # roles the same way Model._prepare_completion_kwargs does; the Anthropic
         # shim skips the unconverted roles and the model would miss tool results.
-        msg_dicts = get_clean_message_list(list(messages), role_conversions=tool_role_conversions)
+        # The host reads this frame with an unpickler that allows builtins only
+        # (_SafeUnpickler, plugin/framework/ipc.py).
+        msg_dicts = [
+            {**m, "role": m["role"].value}
+            for m in get_clean_message_list(list(messages), role_conversions=tool_role_conversions)
+        ]
 
         tools = None
         if tools_to_call_from:

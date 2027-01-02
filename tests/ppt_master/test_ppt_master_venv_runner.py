@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -575,13 +576,10 @@ def test_host_rpc_model_converts_smol_tool_roles_for_anthropic():
     from plugin.contrib.smolagents.models import ChatMessage, MessageRole
     from plugin.framework.client.anthropic_shim import _convert_messages
     from plugin.ppt_master.venv.model import HostRpcModel
+    from plugin.scripting.venv_worker import parse_worker_stdout_frame
 
     model = HostRpcModel(model_id="m", max_tokens=100)
-    captured: dict[str, Any] = {}
-
-    def fake_rpc_llm(**kwargs: Any) -> dict[str, Any]:
-        captured.update(kwargs)
-        return {"role": "assistant", "content": "ok"}
+    stream = io.BytesIO()
 
     messages = [
         ChatMessage(role=MessageRole.USER, content=[{"type": "text", "text": "make a slide"}]),
@@ -591,13 +589,21 @@ def test_host_rpc_model_converts_smol_tool_roles_for_anthropic():
         ),
         ChatMessage(role=MessageRole.TOOL_RESPONSE, content=[{"type": "text", "text": "Observation:\nUNIQUE_OBS:title"}]),
     ]
-    with patch("plugin.ppt_master.venv.model.rpc_llm", side_effect=fake_rpc_llm):
+    # Pack the real llm_request frame so MessageRole members fail the host unpickler.
+    with (
+        patch("plugin.ppt_master.venv.ipc.get_child_ipc_stream", return_value=stream),
+        patch(
+            "plugin.ppt_master.venv.ipc._read_host_response",
+            return_value={"status": "ok", "result": {"role": "assistant", "content": "ok"}},
+        ),
+    ):
         model.generate(messages)
 
-    roles = [m["role"] for m in captured["messages"]]
-    assert "tool-call" not in roles
-    assert "tool-response" not in roles
-    _system, converted = _convert_messages(captured["messages"])
+    frame = parse_worker_stdout_frame(stream.getvalue()[4:])
+    roles = [m["role"] for m in frame["messages"]]
+    assert roles == ["user", "assistant", "user"]
+    assert all(type(r) is str for r in roles)
+    _system, converted = _convert_messages(frame["messages"])
     assert "UNIQUE_OBS:title" in str(converted)
 
 
@@ -710,5 +716,6 @@ def test_run_turn_failed_final_request_returns_error(monkeypatch: pytest.MonkeyP
 
     assert result["status"] == "error"
     assert result["code"] == "FINAL_REQUEST_FAILED"
-    assert str(result["message"]).startswith(FAILED_FINAL_REQUEST_PREFIX)
-    assert "provider down" in str(result["message"])
+    assert type(result["message"]) is str
+    assert result["message"].startswith(FAILED_FINAL_REQUEST_PREFIX)
+    assert "provider down" in result["message"]

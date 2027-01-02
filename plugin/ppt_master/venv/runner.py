@@ -284,6 +284,6 @@ def run_turn(payload: dict[str, Any]) -> dict[str, Any]:
     # At the step limit, provide_final_answer turns a failed last request into
     # answer text. Returning that text as ok would show a provider error as the reply.
     if isinstance(final_ans, str) and final_ans.startswith(FAILED_FINAL_REQUEST_PREFIX):
-        return {"status": "error", "code": "FINAL_REQUEST_FAILED", "message": final_ans}
+        return {"status": "error", "code": "FINAL_REQUEST_FAILED", "message": str(final_ans)}
 
     return {"status": "ok", "result": str(final_ans) if final_ans is not None else ""}
