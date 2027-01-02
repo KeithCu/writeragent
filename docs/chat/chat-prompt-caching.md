@@ -94,12 +94,12 @@ messages:   user / assistant / tool history          append-only, never rewritte
      message cache.
      Non-streaming multi-turn native Anthropic and OpenRouter `anthropic/*`
      requests with tools and no tail block (such as `smol_agent` delegate loops)
-     pass `mark_last_turn=True` so the last cacheable block in the trailing user
-     or `tool_result` message receives the same 5-minute marker; single-turn
-     calls and tool-less requests (such as `provide_final_answer` wrap-ups) stay
-     unmarked to avoid a wasted cache write. OpenRouter keeps the opening system
-     message in `messages`, so that path counts non-system turns instead of
-     `len(messages) >= 2`.
+     pass `mark_last_turn=True`. Native Anthropic marks the last cacheable block
+     in the trailing user or `tool_result` message; OpenRouter marks a trailing
+     `role: "user"` message only. Single-turn calls and tool-less requests
+     (such as `provide_final_answer` wrap-ups) stay unmarked to avoid a wasted
+     cache write. OpenRouter keeps the opening system message in `messages`, so
+     that path counts non-system turns instead of `len(messages) >= 2`.
    - **Breakpoint ordering (1-hour before 5-minute):** Anthropic prompt cache ordering
      is `tools` → `system` → `messages`. A 1-hour breakpoint must always precede any
      5-minute breakpoint; reversing the order would cause a later 1-hour cache miss to
