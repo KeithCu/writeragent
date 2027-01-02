@@ -175,7 +175,7 @@ When a failure is LibreOffice's doing, allow exactly that in the comparison, and
 |---|---|
 | [`core.py`](../../tests/edit_checks/core.py) | the five checks, for any app |
 | [`run.py`](../../tests/edit_checks/run.py), [`inproc_worker.py`](../../tests/edit_checks/inproc_worker.py) | the command, and the part that runs inside LibreOffice |
-| [`runner.py`](../../tests/edit_checks/runner.py) | what the nightly suites call; `main(["--faults"])` runs the planted faults |
+| [`runner.py`](../../tests/edit_checks/runner.py) | what the nightly suites call; `run_generic_faults_smoke` checks one action per generic fault on each registered app; `main(["--faults"])` runs the planted faults |
 | [`chains.py`](../../tests/edit_checks/chains.py), [`shrink.py`](../../tests/edit_checks/shrink.py), `recipes.py`, `squares.py`, `two_ways.py` | the kinds of runs above |
 | [`saved_files.py`](../../tests/edit_checks/saved_files.py) | a second reader for saved Office files, without LibreOffice |
 | [`generic_faults.py`](../../tests/edit_checks/generic_faults.py), `faults.py`, `calc_faults.py`, `impress_faults.py` | planted faults |

@@ -695,7 +695,101 @@ def test_run_module_suite_disarms_hang_dump_on_fail(monkeypatch) -> None:
     assert watchdogs[0].disarmed is True
 
 
-def test_run_module_suite_timeout_recycles_office_and_skips_rest_of_suite(monkeypatch) -> None:
+def test_run_module_suite_timeout_recycles_office_and_runs_rest_of_suite(monkeypatch) -> None:
+    killed = threading.Event()
+    second_ctx: list[object] = []
+    recycled: list[str] = []
+    office = tr.current_office()
+    new_ctx = object()
+    monkeypatch.setattr(tr, "_native_test_timeout_sec", lambda *_args: 0.2)
+    monkeypatch.setattr(tr, "_NATIVE_TEST_KILL_GRACE_SEC", 5)
+    monkeypatch.setattr(tr, "kill_process_tree", lambda _proc: killed.set())
+    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None, pid=123))
+    monkeypatch.setattr(office, "urp_bridge_dead", False)
+    office.consume_recycle_request()
+
+    def fake_recycle(_old_ctx, reason):
+        recycled.append(reason)
+        office.soffice_proc = types.SimpleNamespace(poll=lambda: None, pid=456)
+        return new_ctx, None
+
+    monkeypatch.setattr(tr, "_recycle_harness_office", fake_recycle)
+
+    def test_hangs(ctx=None):
+        assert killed.wait(timeout=3.0)
+        raise RuntimeError("Binary URP bridge disposed during call")
+
+    def test_after(ctx=None):
+        second_ctx.append(ctx)
+
+    module = _make_module(test_hangs=test_hangs, test_after=test_after)
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "fake.hang")
+    assert passed == 1
+    assert failed == 1
+    assert second_ctx == [new_ctx]
+    assert recycled == ["timeout"]
+    assert office.suite_live == (new_ctx, None)
+    assert office.urp_bridge_dead is False
+    assert office.consume_recycle_request() == ""
+    assert any("Timeout" in line for line in suite_log)
+    assert not any("NOT RUN after timeout" in line for line in suite_log)
+
+
+def test_run_module_suite_second_timeout_stops_rest_of_suite(monkeypatch) -> None:
+    """A second timeout in the same suite stops remaining tests instead of recycling again."""
+    killed = [threading.Event(), threading.Event()]
+    kill_idx = 0
+    after_ran = False
+    recycled: list[str] = []
+    office = tr.current_office()
+    new_ctx = object()
+    monkeypatch.setattr(tr, "_native_test_timeout_sec", lambda *_args: 0.2)
+    monkeypatch.setattr(tr, "_NATIVE_TEST_KILL_GRACE_SEC", 5)
+    monkeypatch.setattr(office, "soffice_proc", types.SimpleNamespace(poll=lambda: None, pid=123))
+    monkeypatch.setattr(office, "urp_bridge_dead", False)
+    office.consume_recycle_request()
+
+    def fake_kill(_proc: object) -> None:
+        nonlocal kill_idx
+        killed[kill_idx].set()
+        kill_idx += 1
+
+    monkeypatch.setattr(tr, "kill_process_tree", fake_kill)
+
+    def fake_recycle(_old_ctx, reason):
+        recycled.append(reason)
+        office.soffice_proc = types.SimpleNamespace(poll=lambda: None, pid=456)
+        return new_ctx, None
+
+    monkeypatch.setattr(tr, "_recycle_harness_office", fake_recycle)
+
+    def test_hangs_first(ctx=None):
+        assert killed[0].wait(timeout=3.0)
+        raise RuntimeError("Binary URP bridge disposed during call")
+
+    def test_hangs_second(ctx=None):
+        assert killed[1].wait(timeout=3.0)
+        raise RuntimeError("Binary URP bridge disposed during call")
+
+    def test_after(ctx=None):
+        nonlocal after_ran
+        after_ran = True
+
+    module = _make_module(
+        test_hangs_first=test_hangs_first,
+        test_hangs_second=test_hangs_second,
+        test_after=test_after,
+    )
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "fake.hang.twice")
+    assert passed == 0
+    assert failed == 2
+    assert after_ran is False
+    assert recycled == ["timeout"]
+    assert office.consume_recycle_request() == "timeout"
+    assert any("NOT RUN after timeout: test_after" in line for line in suite_log)
+
+
+def test_run_module_suite_timeout_with_setup_skips_rest_of_suite(monkeypatch) -> None:
     killed = threading.Event()
     second_ran = False
     office = tr.current_office()
@@ -706,6 +800,9 @@ def test_run_module_suite_timeout_recycles_office_and_skips_rest_of_suite(monkey
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     office.consume_recycle_request()
 
+    def setup(ctx=None):
+        return None
+
     def test_hangs(ctx=None):
         assert killed.wait(timeout=3.0)
         raise RuntimeError("Binary URP bridge disposed during call")
@@ -714,14 +811,12 @@ def test_run_module_suite_timeout_recycles_office_and_skips_rest_of_suite(monkey
         nonlocal second_ran
         second_ran = True
 
-    module = _make_module(test_hangs=test_hangs, test_after=test_after)
-    passed, failed, suite_log = tr.run_module_suite(object(), module, "fake.hang")
+    module = _make_module(setup=setup, test_hangs=test_hangs, test_after=test_after)
+    passed, failed, suite_log = tr.run_module_suite(object(), module, "fake.hang.setup")
     assert passed == 0
     assert failed == 1
     assert second_ran is False
-    assert office.urp_bridge_dead is False
     assert office.consume_recycle_request() == "timeout"
-    assert any("Timeout" in line for line in suite_log)
     assert any("NOT RUN after timeout: test_after" in line for line in suite_log)
 
 

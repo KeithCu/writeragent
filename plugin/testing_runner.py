@@ -219,6 +219,8 @@ class HarnessOffice:
         self.lc: SimpleNamespace = SimpleNamespace(**_LC_INITIAL)
         self.urp_bridge_dead: bool = False
         self.throwaway_profile_dirs: list[Path] = []
+        # After a mid-suite timeout recycle, run_all_tests picks up the new ctx and keeper.
+        self.suite_live: tuple[Any, Any] | None = None
 
     @property
     def throwaway_profile_dir(self) -> Path | None:
@@ -2056,6 +2058,8 @@ def run_module_suite(
     total_passed = 0
     total_failed = 0
     suite_log = []
+    _office.suite_live = None
+    live_ctx = ctx
 
     setup_func = None
     teardown_func = None
@@ -2165,7 +2169,7 @@ def run_module_suite(
         for idx, test_func in enumerate(selected):
             test_line = f"Running test: {test_func.__name__}"
             qual = f"{name}.{test_func.__name__}"
-            record_test_start(qual, ctx)
+            record_test_start(qual, live_ctx)
             _progress_verbose(
                 "TEST start %s soffice=%s bridge=%s"
                 % (qual, _office.lc.current_start_pids, _office.lc.current_bridge or "-")
@@ -2175,7 +2179,7 @@ def run_module_suite(
                 try:
                     # SalAbort can print after the previous TEST end OK. Fail-closed
                     # here so we do not open another Draw factory on a dying office.
-                    gap_death = collect_post_test_death(ctx)
+                    gap_death = collect_post_test_death(live_ctx)
                     if gap_death:
                         dead_exc = RuntimeError(gap_death)
                         msg = (
@@ -2197,7 +2201,7 @@ def run_module_suite(
                     old_err = sys.stderr
                     sys.stderr = _StderrMarkerTee(old_err)
                     try:
-                        _call_with_ctx(test_func, ctx)
+                        _call_with_ctx(test_func, live_ctx)
                     finally:
                         sys.stderr = old_err
                     _progress(f"TEST returned {qual}")
@@ -2210,7 +2214,7 @@ def run_module_suite(
                     # Harness attribution (not a product fix): body + @with_native_doc
                     # teardown returned, but SalAbort already printed, soffice exited,
                     # or getServiceManager is disposed. Name *this* test as the killer.
-                    death = collect_post_test_death(ctx)
+                    death = collect_post_test_death(live_ctx)
                     if death:
                         dead_exc = RuntimeError(death)
                         if _APPLICATION_ERROR_MARKER in death:
@@ -2249,9 +2253,26 @@ def run_module_suite(
                 crumb = format_lifecycle_breadcrumb()
                 suite_log.append(f"{test_line} — FAIL ({e})")
                 suite_log.append(f"LIFECYCLE {crumb}")
-                _note_not_run(idx, "timeout")
                 _progress(f"TEST end {qual} FAIL {e}")
                 record_test_end(qual, "FAIL")
+                remaining = selected[idx + 1 :]
+                # A suite with @setup keeps office-bound state, so remaining tests stay skipped.
+                # The first timeout in a suite with no @setup recycles now and runs the rest;
+                # a second timeout stops the suite. The timeout stays a failure.
+                if (
+                    e.killed
+                    and remaining
+                    and setup_func is None
+                    and _office.soffice_proc is not None
+                    and _office.suite_live is None
+                ):
+                    live_ctx, new_keeper = _recycle_harness_office(live_ctx, "timeout")
+                    _office.suite_live = (live_ctx, new_keeper)
+                    if _office.urp_bridge_dead:
+                        _note_not_run(idx, "timeout")
+                        break
+                    continue
+                _note_not_run(idx, "timeout")
                 if e.killed:
                     _office.request_recycle("timeout")
                 break
@@ -2287,7 +2308,7 @@ def run_module_suite(
     finally:
         if teardown_func:
             try:
-                _call_with_ctx(teardown_func, ctx)
+                _call_with_ctx(teardown_func, live_ctx)
             except Exception as e:
                 if _is_uno_bridge_disposed(e):
                     suite_log.append(f"TEARDOWN SKIPPED: UNO bridge disposed ({e})")
@@ -2557,6 +2578,9 @@ def run_all_tests(ctx: Any) -> str:
 
                         suite_name = sys_module_name.replace("plugin.tests.", "")
                         p, f, suite_log = run_module_suite(ctx, test_module, suite_name)
+                        if office.suite_live is not None:
+                            ctx, keeper_doc = office.suite_live
+                            office.suite_live = None
                         entry: Dict[str, Any] = {"name": suite_name, "log": suite_log}
                         if f:
                             entry["failed"] = f

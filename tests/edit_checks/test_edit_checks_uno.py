@@ -37,7 +37,7 @@ from plugin.writer.html_replace import _table_has_visible_border
 from plugin.writer.page import PAGE_STYLE_UNDO_CLEARED_WARNING
 from tests.edit_checks import writer as writer_checks
 from tests.edit_checks.blind_spots import WRITER_BLIND_SPOT_KINDS, format_report, probe_object
-from tests.edit_checks.core import Action, Call, CheckName, Failure, check_edits, classify_known_failures, edit_rng, run_with_fault
+from tests.edit_checks.core import Action, Call, Failure, check_edits, classify_known_failures, edit_rng, run_with_fault
 from tests.edit_checks.faults import (
     FAULT_BOOKMARK_LOST,
     FAULT_HEADER_PICTURE_LOST,
@@ -46,13 +46,11 @@ from tests.edit_checks.faults import (
     clean_writer_char_color_clears_theme,
     fault_writer_char_color_leaves_theme,
 )
-from tests.edit_checks.generic_faults import GENERIC_FAULTS, can_attempt_fault
 from tests.edit_checks.recipes import RECIPES_BY_NAME, build
 from tests.edit_checks.runner import (
     DEFAULT_SEED,
-    registered_suites,
     run_clean_action,
-    run_fault_step,
+    run_generic_faults_smoke,
 )
 from tests.edit_checks.saved_files import check_saved_file
 from tests.edit_checks.writer import (
@@ -585,68 +583,7 @@ def test_header_enable_resets_undo_baseline_uno(ctx: Any) -> None:
 @native_test(timeout=300)
 def test_generic_faults_smoke_uno(ctx: Any) -> None:
     """CI smoke check: run one planted generic fault of each of the 8 kinds on one action per registered app."""
-    problems: list[str] = []
-    for suite in registered_suites():
-        with TestingFactory.native_doc(ctx, doc_type=suite.doc_type, reuse=False if suite.doc_type == "writer" else None) as doc:
-            prepare = suite.make_preparer(ctx, doc)
-            prepare()
-            base_open = suite.app.snapshot(doc)
-            base_view = suite.app.prepare_view(ctx, doc, base_open) if suite.app.prepare_view is not None else base_open
-            base_saved = suite.app.save_snapshots(ctx, doc)
-            needs_rebuild = False
-            baseline_failed_by_action: dict[str, frozenset[CheckName]] = {}
-            baseline_checked_save: set[str] = set()
-
-            for fault in GENERIC_FAULTS:
-                fault_needs_save = "save" in fault.caught_by
-                ran_applicable = False
-                for action in suite.actions:
-                    if not can_attempt_fault(action, base_view, fault, DEFAULT_SEED):
-                        continue
-                    need_clean = action.name not in baseline_failed_by_action or (
-                        fault_needs_save and action.name not in baseline_checked_save
-                    )
-                    if need_clean:
-                        clean_failures, needs_rebuild = run_clean_action(
-                            ctx,
-                            doc,
-                            suite.app,
-                            action,
-                            seed=DEFAULT_SEED,
-                            initial_saved=base_saved,
-                            base_open=base_open,
-                            prepare=prepare,
-                            needs_rebuild=needs_rebuild,
-                            check_save=fault_needs_save,
-                        )
-                        baseline_failed_by_action[action.name] = baseline_failed_by_action.get(
-                            action.name, frozenset()
-                        ) | frozenset(f.check for f in clean_failures)
-                        if fault_needs_save:
-                            baseline_checked_save.add(action.name)
-
-                    outcome, needs_rebuild = run_fault_step(
-                        ctx,
-                        doc,
-                        suite.app,
-                        action,
-                        fault,
-                        seed=DEFAULT_SEED,
-                        initial_saved=base_saved,
-                        base_open=base_open,
-                        prepare=prepare,
-                        needs_rebuild=needs_rebuild,
-                        baseline_failed=baseline_failed_by_action[action.name],
-                    )
-                    if outcome.status == "inapplicable":
-                        continue
-                    ran_applicable = True
-                    if outcome.status != "caught":
-                        problems.append(f"{suite.doc_type} / {action.name} / {fault.name}: {outcome.reason}")
-                    break
-                if not ran_applicable:
-                    problems.append(f"{suite.doc_type} / {fault.name}: no applicable action found")
-
+    problems = run_generic_faults_smoke(ctx)
     assert not problems, "generic fault smoke failures:\n" + "\n".join(problems)
 
 

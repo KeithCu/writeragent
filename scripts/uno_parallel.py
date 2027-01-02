@@ -375,6 +375,7 @@ def _summarize_unfinished_from_log(
     finished_suites: set[str] = set()
     inflight: dict[str, None] = {}
     timed_out: dict[str, None] = {}
+    stopped_by_timeout: set[str] = set()
 
     for raw in log_text.splitlines():
         line = raw.strip()
@@ -385,14 +386,23 @@ def _summarize_unfinished_from_log(
             finished_suites.add(m.group(1))
         elif m := _TEST_CALL_RE.match(line):
             inflight[m.group(1)] = None
+            qual = m.group(1)
+            if "." in qual:
+                stopped_by_timeout.discard(qual.rsplit(".", 1)[0])
         elif m := _TEST_END_RE.match(line):
             inflight.pop(m.group(1), None)
         elif m := _TEST_TIMEOUT_RE.match(line):
             timed_out[m.group(1)] = None
+            qual = m.group(1)
+            if "." in qual:
+                stopped_by_timeout.add(qual.rsplit(".", 1)[0])
 
-    # A suite that hit a per-test watchdog still emits SUITE end after breaking
-    # out, leaving later tests in that file unrun.
-    finished_suites -= {q.rsplit(".", 1)[0] for q in timed_out if "." in q}
+    # A timeout with no later TEST call counts as unfinished. That includes a
+    # timeout in the last test, because the progress lines do not tell a last-test
+    # timeout apart from a timeout that stopped the rest of the suite. A later
+    # TEST call means the runner recycled and continued, so SUITE end still counts
+    # as finished.
+    finished_suites -= stopped_by_timeout
 
     unfinished_files: list[str] = []
     if saw_suite:

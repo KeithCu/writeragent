@@ -1683,6 +1683,7 @@ def _run_two_uno_suites(
     filters: list[str] | None = None,
     soak_repeat: int = 1,
     proc: Any = None,
+    suite_b_body: str | None = None,
 ) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"
@@ -1690,10 +1691,13 @@ def _run_two_uno_suites(
     tests_dir.mkdir()
     (tests_dir / "test_a_uno.py").write_text(suite_a_body, encoding="utf-8")
     (tests_dir / "test_b_uno.py").write_text(
-        "from plugin.testing_runner import native_test\n"
-        "@native_test\n"
-        "def test_b_ok(ctx):\n"
-        "    pass\n",
+        suite_b_body
+        or (
+            "from plugin.testing_runner import native_test\n"
+            "@native_test\n"
+            "def test_b_ok(ctx):\n"
+            "    pass\n"
+        ),
         encoding="utf-8",
     )
 
@@ -2252,3 +2256,76 @@ def test_office_abort_in_setup_without_runner_office_stops_the_run(monkeypatch, 
     assert summary.get("total_failed") == 1
     suite_a_entry = summary["suites"][0]
     assert "NOT RUN after office abort: test_never" in suite_a_entry["log"]
+
+
+def test_run_all_tests_uses_recycled_ctx_after_mid_suite_timeout(monkeypatch, tmp_path) -> None:
+    """After a mid-suite timeout recycle, the next suite must run on the new office context."""
+    office = tr.current_office()
+    monkeypatch.setattr(tr, "_native_test_timeout_sec", lambda *_args: 0.2)
+    monkeypatch.setattr(tr, "_NATIVE_TEST_KILL_GRACE_SEC", 5)
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
+
+    class _Ctx:
+        def __init__(self, *, recycled: bool = False) -> None:
+            self.dead = False
+            self.recycled = recycled
+            self.killed = False
+
+        def getServiceManager(self) -> object:
+            if self.dead:
+                raise RuntimeError("Binary URP bridge already disposed")
+            return object()
+
+    start_ctx = _Ctx()
+    new_ctx = _Ctx(recycled=True)
+
+    def fake_kill(_proc: object) -> None:
+        start_ctx.killed = True
+
+    monkeypatch.setattr(tr, "kill_process_tree", fake_kill)
+
+    def fake_recycle(_old_ctx: object, _reason: str) -> tuple[object, None]:
+        start_ctx.dead = True
+        office.soffice_proc = _FakeRunnerProc()
+        return new_ctx, None
+
+    monkeypatch.setattr(tr, "_recycle_harness_office", fake_recycle)
+
+    suite_a = (
+        "import time\n"
+        "from plugin.testing_runner import native_test\n"
+        "@native_test\n"
+        "def test_hangs(ctx):\n"
+        "    deadline = time.monotonic() + 3\n"
+        "    while not ctx.killed:\n"
+        "        if time.monotonic() > deadline:\n"
+        "            raise AssertionError('watchdog did not kill')\n"
+        "        time.sleep(0.01)\n"
+        "    raise RuntimeError('Binary URP bridge disposed during call')\n"
+        "@native_test\n"
+        "def test_after(ctx):\n"
+        "    assert ctx.recycled\n"
+    )
+    suite_b = (
+        "from plugin.testing_runner import native_test\n"
+        "@native_test\n"
+        "def test_b_ok(ctx):\n"
+        "    assert ctx.recycled\n"
+    )
+    summary = _run_two_uno_suites(
+        monkeypatch,
+        tmp_path,
+        suite_a,
+        start_ctx,
+        proc=_FakeRunnerProc(),
+        suite_b_body=suite_b,
+    )
+
+    names = [entry["name"] for entry in summary["suites"]]
+    assert "test_a_uno" in names
+    assert "test_b_uno" in names
+    assert "office" not in names
+    suite_b_entry = next(entry for entry in summary["suites"] if entry["name"] == "test_b_uno")
+    assert suite_b_entry.get("failed", 0) == 0
+    assert summary.get("total_passed") == 2
+    assert summary.get("total_failed") == 1
