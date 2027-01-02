@@ -600,35 +600,9 @@ def replace_single_range_with_content(
         # an AT_PARAGRAPH object on the next paragraph. Carried frames follow
         # their wrapper. Other shapes follow their paragraph's surviving text;
         # the old position is used only when no text survives.
-        elems = list(iter_elements(text_obj.createEnumeration()))
-        pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
-        text_survived = any(host is not None for _el, host in pairs)
-        restore: list[tuple[Any, str, _ShapeAnchor]] = []
-        moved_against: list[tuple[Any, str, int]] = []
-        for shape, name, old in surviving:
-            if not text_survived:
-                restore.append((shape, name, old))
-                moved_against.append((shape, name, old.para))
-                continue
-            old_host = old_hosts[old.para] if 0 <= old.para < len(old_hosts) else None
-            new_idx = next(
-                (
-                    idx
-                    for idx, (_el, host) in enumerate(pairs)
-                    if host is not None and host is old_host
-                ),
-                None,
-            )
-            if new_idx is None:
-                # The host line was deleted or did not pair. Leave the import's
-                # placement and report the move.
-                moved_against.append((shape, name, -2))
-                continue
-            # In the body the anchor paragraph decides which page the shape is on.
-            restore.append((shape, name, old._replace(para=new_idx, page_positioned=False)))
-            moved_against.append((shape, name, new_idx))
-        _restore_kept_shape_anchors(model, text_obj, restore)
-        rep.moved_shapes = _moved_shapes(text_obj, moved_against)
+        rep.moved_shapes = _restore_kept_shapes_by_text(
+            model, text_obj, surviving, old_hosts, restore_page_positioned=True
+        )
     return rep
 
 
@@ -786,6 +760,56 @@ def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:
         shape.setPropertyValue("TextRange", cursor)
     else:
         shape.attach(cursor)
+
+
+def _restore_kept_shapes_by_text(
+    model: Any,
+    text_obj: Any,
+    kept: Sequence[tuple[Any, str, _ShapeAnchor]],
+    old_hosts: Sequence[host_para_props.HostPara | None],
+    *,
+    restore_page_positioned: bool,
+) -> list[str]:
+    """Restore *kept* shapes onto the surviving paragraph matching their old text; return moved names.
+
+    When no non-empty paragraph text survives, fall back to the old paragraph index.
+    When the host line was deleted or did not pair, leave the import's placement and
+    report the move. *restore_page_positioned* is true for body writes, where the anchor
+    paragraph decides which page the shape sits on; header/footer shapes positioned from
+    the page (such as watermarks) stay where the import left them and are not reported.
+    """
+    elems = list(iter_elements(text_obj.createEnumeration()))
+    pairs = host_para_props.pair_hosts_by_text(elems, old_hosts)
+    text_survived = any(host is not None for _el, host in pairs)
+    restore: list[tuple[Any, str, _ShapeAnchor]] = []
+    moved_against: list[tuple[Any, str, int]] = []
+    for shape, name, old in kept:
+        if not text_survived:
+            restore.append((shape, name, old))
+            moved_against.append((shape, name, old.para))
+            continue
+        old_host = old_hosts[old.para] if 0 <= old.para < len(old_hosts) else None
+        new_idx = next(
+            (
+                idx
+                for idx, (_el, host) in enumerate(pairs)
+                if host is not None and host is old_host
+            ),
+            None,
+        )
+        if new_idx is None:
+            # The host line was deleted or did not pair. Leave the import's
+            # placement and report the move.
+            moved_against.append((shape, name, -2))
+            continue
+        target = old._replace(
+            para=new_idx,
+            page_positioned=False if restore_page_positioned else old.page_positioned,
+        )
+        restore.append((shape, name, target))
+        moved_against.append((shape, name, new_idx))
+    _restore_kept_shape_anchors(model, text_obj, restore)
+    return _moved_shapes(text_obj, moved_against)
 
 
 def _restore_kept_shape_anchors(
@@ -1551,7 +1575,6 @@ def replace_xtext_with_html(
             code="OBJECT_IN_REPLACE_RANGE",
         )
     old_anchors = [_shape_anchor(text_obj, shape) for shape, _name in uncarried]
-    old_paragraphs = [anchor.para for anchor in old_anchors]
     saved_controls = [] if recording or clearing else _snapshot_content_controls(text_obj)
     saved_flat_fields = None if recording or clearing else field_restore.snapshot_flattened_fields(text_obj)
     old_trailing_chars: tuple[tuple[str, Any], ...] = ()
@@ -1603,8 +1626,9 @@ def replace_xtext_with_html(
     if old_table_looks and not has_table:
         _refuse_unmatched_formatted_tables([look for look in old_table_looks if look.formatted])
 
+    hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
+
     def mutate() -> None:
-        hosts = host_para_props.host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
         old_table_names = (
             [look.name for look in old_table_looks]
             if not recording
@@ -1819,14 +1843,16 @@ def replace_xtext_with_html(
             mutate()
         # Compared here because TablesKeptApart adds paragraphs between tables when it exits.
         if not clearing and not recording and uncarried:
-            _restore_kept_shape_anchors(
+            report.moved_shapes = _restore_kept_shapes_by_text(
                 model,
                 text_obj,
                 [(shape, name, old) for (shape, name), old in zip(uncarried, old_anchors)],
+                hosts,
+                restore_page_positioned=False,
             )
-        if not clearing:
+        elif not clearing:
             report.moved_shapes = _moved_shapes(
                 text_obj,
-                [(shape, name, old) for (shape, name), old in zip(uncarried, old_paragraphs)],
+                [(shape, name, old.para) for (shape, name), old in zip(uncarried, old_anchors)],
             )
     return report

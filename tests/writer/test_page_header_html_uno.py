@@ -4039,6 +4039,57 @@ def test_header_writeback_restores_shape_anchors_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_header_rewrite_follows_surviving_paragraph_text_uno(ctx, doc):
+    """A drawing shape and a text frame on Hdr2 follow Hdr2 when a line is prepended, and warn when Hdr2 is deleted."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+
+    def _reset_header():
+        dp = doc.getDrawPage()
+        for idx in range(dp.getCount() - 1, -1, -1):
+            dp.getByIndex(idx).dispose()
+        header = style.getPropertyValue("HeaderText")
+        header.setString("Hdr1")
+        for line in ("Hdr2", "Hdr3"):
+            header.insertControlCharacter(header.getEnd(), PARAGRAPH_BREAK, False)
+            header.insertString(header.getEnd(), line, False)
+        return header
+
+    for kind, name in (("shape", "BoxShape"), ("frame", "BoxFrame")):
+        header = _reset_header()
+        paras = list(iter_elements(header.createEnumeration()))
+        if kind == "shape":
+            obj = doc.createInstance("com.sun.star.drawing.CustomShape")
+            obj.setSize(Size(3000, 1200))
+            obj.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            header.insertTextContent(paras[1].getStart(), obj, False)
+            obj.setName(name)
+            obj.setString("Box text")
+        else:
+            _add_frame(doc, header, paras[1].getStart(), name, AT_PARAGRAPH)
+
+        # Prepending a header line keeps the object on Hdr2 (now index 2) with no warning.
+        res = _set(doc, ctx, "header", "<p>NEW hdr</p><p>Hdr1</p><p>Hdr2</p><p>Hdr3</p>")
+        assert res["status"] == "ok", (kind, res)
+        assert not any(w.get("code") == "SHAPES_MOVED" for w in (res.get("warnings") or [])), (kind, res)
+        header = _region_text(doc, "header")
+        assert _shape_anchor_pos(doc, header, name)[0] == 2, (kind, _shape_anchor_pos(doc, header, name))
+
+        doc.getUndoManager().undo()
+        header = _region_text(doc, "header")
+        assert _shape_anchor_pos(doc, header, name)[0] == 1, (kind, "undo")
+        doc.getUndoManager().redo()
+        header = _region_text(doc, "header")
+        assert _shape_anchor_pos(doc, header, name)[0] == 2, (kind, "redo")
+
+        # Deleting the host line while other lines survive reports SHAPES_MOVED.
+        res = _set(doc, ctx, "header", "<p>NEW hdr</p><p>Hdr1</p><p>Hdr3</p>")
+        assert res["status"] == "ok", (kind, res)
+        assert [w["code"] for w in res.get("warnings", []) if w.get("code") == "SHAPES_MOVED"] == ["SHAPES_MOVED"], (kind, res)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_writeback_keeps_user_field_grab_bag_uno(ctx, doc):
     """A User field whose run carries a grab bag and a character style survives an identity header write."""
     style, _name = _style(doc)
