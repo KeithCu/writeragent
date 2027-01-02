@@ -405,6 +405,8 @@ def _is_next_cell_boundary(para_style: str, content: str, notebook_in_resolved: 
     # In [n]: gutter; require non-empty text so that row is not treated as a boundary.
     if notebook_in_resolved and para_style == notebook_in_resolved and stripped:
         return True
+    # Output-styled text that starts with In [n]: is stdout; treating it as a
+    # boundary leaves that stdout below the cell on every rerun.
     if _style_is_preformatted(para_style):
         return False
     if IN_PROMPT_RE.match(stripped):
@@ -898,13 +900,16 @@ def update_in_prompt(doc: Any, cell: NotebookCodeCell, execution_count: int | No
         cursor = _gutter_text_cursor(text, para)
         if cursor is None:
             return
-        if not IN_PROMPT_RE.fullmatch(_plain_text(cursor.getString() or "").strip()):
+        found = IN_PROMPT_RE.match(_plain_text(cursor.getString() or ""))
+        if found is None:
             log.warning(
                 "notebook run: paragraph before code field %r is not an In prompt for cell %d; leaving it untouched",
                 cell.code_field_name,
                 cell.index,
             )
             return
+        cursor.collapseToStart()
+        cursor.goRight(found.end(), True)
         cursor.setString(new_line)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -1037,8 +1042,9 @@ def find_run_from_here_index(doc: Any, state: NotebookDocState) -> int:
 
     A cell matches when the selection starts at or before that cell's
     ``nb_out_*`` bookmark (or code-field paragraph). Selection before the
-    first cell is index 0 (same as Run All). After the last cell's end
-    returns ``len(code_cells)`` (nothing left to run).
+    first cell, or a selection that cannot be compared, is index 0 (same as
+    Run All). After the last cell's end returns ``len(code_cells)`` (nothing
+    left to run).
     """
     cells = state.code_cells
     if not cells:
@@ -1058,7 +1064,7 @@ def find_run_from_here_index(doc: Any, state: NotebookDocState) -> int:
             "notebook run from here: compareRegionStarts failed",
         )
         if cmp is None:
-            continue
+            return 0
         if cmp >= 0:
             return i
     if not found_end:
@@ -1215,4 +1221,7 @@ def stop_from_menu(ctx: Any | None = None, frame: Any | None = None) -> None:
         if runtime_uid_from_doc_key(key):
             request_stop(key)
             return
+    # An id: key differs between two PyUNO wrappers of one document, so a keyed
+    # Stop would miss the run. Fall back to stopping every in-flight run when
+    # RuntimeUID is unavailable.
     request_stop()
