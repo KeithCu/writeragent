@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,7 @@ from plugin.calc.python.workbook_state import WorkbookState
 from plugin.doc.udprops import get_document_property
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.harness.uno_profile_config import repo_venv_in_profile
 
 
 def _spill_calc_test(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -1342,3 +1344,84 @@ def test_dragged_spill_cell_survives_respill_uno(ctx, doc):
                 assert (st.spills[(sheet_name, 1, 1)].rows, st.spills[(sheet_name, 1, 1)].cols) == (4, 1)
     finally:
         WorkbookState.forget_key(key)
+
+
+def _wait_for_value(pred: Callable[[], bool], description: str, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {description}")
+
+
+def _sample_values(read: Callable[[], Any], count: int = 20, interval: float = 0.05) -> list[Any]:
+    samples: list[Any] = []
+    for _idx in range(count):
+        samples.append(read())
+        time.sleep(interval)
+    return samples
+
+
+@native_test(nightly=True)
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_volatile_spill_settles_without_flicker_uno(ctx, doc):
+    """A volatile spilling =PY() writes once and does not loop or flicker #SPILL!."""
+    with repo_venv_in_profile():
+        sheet = doc.getSheets().getByIndex(0)
+        c1 = sheet.getCellByPosition(2, 0)
+        d1 = sheet.getCellByPosition(3, 0)
+        c1.setFormula('=PY("import time; result = [[data, time.time()]]";RAND())')
+        _wait_for_value(lambda: d1.getValue() > 0.0, "D1 timestamp")
+        samples = _sample_values(d1.getValue)
+        assert len(set(samples)) == 1, f"D1 changed across reads: {samples}"
+        assert c1.getString() != "#SPILL!"
+
+
+@native_test(nightly=True)
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_two_volatile_spills_both_settle_uno(ctx, doc):
+    """Two distinct volatile spilling =PY() formulas both write and stay settled."""
+    with repo_venv_in_profile():
+        sheet = doc.getSheets().getByIndex(0)
+        c1 = sheet.getCellByPosition(2, 0)
+        d1 = sheet.getCellByPosition(3, 0)
+        c3 = sheet.getCellByPosition(2, 2)
+        d3 = sheet.getCellByPosition(3, 2)
+        c1.setFormula('=PY("import time; result = [[data, time.time()]]";RAND())')
+        c3.setFormula('=PY("import time; result = [[data, time.time() + 1.0]]";RAND())')
+        _wait_for_value(lambda: d1.getValue() > 0.0 and d3.getValue() > 0.0, "D1 and D3 timestamps")
+        samples = _sample_values(lambda: (d1.getValue(), d3.getValue()))
+        assert len({s[0] for s in samples}) == 1, f"D1 changed across reads: {samples}"
+        assert len({s[1] for s in samples}) == 1, f"D3 changed across reads: {samples}"
+        assert c1.getString() != "#SPILL!"
+        assert c3.getString() != "#SPILL!"
+
+
+@native_test(nightly=True)
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_dependent_spill_updates_on_unrelated_edit_uno(ctx, doc):
+    """A non-volatile spilling =PY() reading a volatile spill updates once per edit and stays settled."""
+    with repo_venv_in_profile():
+        sheet = doc.getSheets().getByIndex(0)
+        c1 = sheet.getCellByPosition(2, 0)
+        d1 = sheet.getCellByPosition(3, 0)
+        c3 = sheet.getCellByPosition(2, 2)
+        d3 = sheet.getCellByPosition(3, 2)
+        c1.setFormula('=PY("import time; result = [[data, time.time()]]";RAND())')
+        c3.setFormula('=PY("result = [[data, data * 2]]";D1)')
+        _wait_for_value(
+            lambda: d1.getValue() > 0.0 and d3.getValue() == d1.getValue() * 2,
+            "initial D1 and D3 values",
+        )
+        old_d1 = d1.getValue()
+        sheet.getCellByPosition(25, 99).setValue(1)
+        _wait_for_value(
+            lambda: d1.getValue() > 0.0 and d1.getValue() != old_d1 and d3.getValue() == d1.getValue() * 2,
+            "updated D1 and D3 values",
+        )
+        samples = _sample_values(lambda: (d1.getValue(), c3.getValue(), d3.getValue()))
+        assert len(set(samples)) == 1, f"dependent spill changed across reads: {samples}"
+        d1_val, c3_val, d3_val = samples[0]
+        assert c3_val == d1_val
+        assert d3_val == d1_val * 2
