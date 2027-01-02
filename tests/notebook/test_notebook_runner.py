@@ -374,6 +374,9 @@ def test_is_next_cell_boundary_markdown_and_code():
     assert _is_next_cell_boundary("Preformatted Text", "Out [1]: 42", None) is False
     # Fallback stdout style must not count as the next cell, or re-runs stack.
     assert _is_next_cell_boundary("WriterAgent Notebook Output", "old stdout", None) is False
+    assert _is_next_cell_boundary("WriterAgent Notebook Output", "In [5]: fake prompt\nsecond line", "WriterAgent Notebook In") is False
+    assert _is_next_cell_boundary("Preformatted Text", "In [5]: fake prompt", "WriterAgent Notebook In") is False
+    assert _is_next_cell_boundary("Text Body", "In [5]: user note", "WriterAgent Notebook In") is True
     assert _is_next_cell_boundary("Quotations", "A blockquote", None) is True
     assert _is_next_cell_boundary("List 1 Start", "A list item", None) is True
 
@@ -737,6 +740,7 @@ def test_update_in_prompt_does_not_setstring_whole_paragraph():
     paragraph.createEnumeration.return_value = _enum_of([text_portion, frame_portion])
 
     text_cursor = MagicMock(name="text_cursor")
+    text_cursor.getString.return_value = "In [1]:"
     nav = MagicMock(name="nav")
     nav.gotoPreviousParagraph.return_value = True
     gutter = MagicMock(name="gutter")
@@ -826,6 +830,46 @@ def test_paragraph_has_foreign_frame_ignores_output_images():
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles(["Notebook output"])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE, "Notebook output"])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_portions([empty_frame])) is True
+
+
+def test_paragraph_has_foreign_frame_matches_docx_merged_title():
+    """After .docx export/reopen (tdf#148952), Title is empty and merged into Description."""
+    def _cursor_with(title: str, desc: str) -> MagicMock:
+        props = {"Title": title, "Description": desc}
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = props.__getitem__
+        frame = MagicMock()
+        frame.getPropertyValue.return_value = "Frame"
+        frame.createContentEnumeration.return_value = _enum_of([obj])
+        paragraph = MagicMock()
+        paragraph.createEnumeration.return_value = _enum_of([frame])
+        para_rng = MagicMock()
+        para_rng.createEnumeration.return_value = _enum_of([paragraph])
+        text = MagicMock()
+        text.createTextCursorByRange.return_value = para_rng
+        cursor = MagicMock()
+        cursor.getText.return_value = text
+        return cursor
+
+    assert _paragraph_has_foreign_frame(_cursor_with("", f"{OUTPUT_IMAGE_TITLE}\nimage/png")) is False
+    assert _paragraph_has_foreign_frame(_cursor_with("", OUTPUT_IMAGE_TITLE)) is False
+    assert _paragraph_has_foreign_frame(_cursor_with("", "Notebook output\nimage/png")) is True
+    assert _paragraph_has_foreign_frame(_cursor_with("", f"{OUTPUT_IMAGE_TITLE} extra")) is True
+    assert _paragraph_has_foreign_frame(_cursor_with("Notebook output", f"{OUTPUT_IMAGE_TITLE}\nimage/png")) is True
+
+
+def test_update_in_prompt_leaves_non_prompt_paragraph_untouched():
+    gutter_cursor = MagicMock()
+    gutter_cursor.getString.return_value = "USER NOTE BETWEEN GUTTER AND FIELD"
+    doc = MagicMock()
+    cell = new_code_cell_entry(0, 1, "nb_cell_0_code")
+    with (
+        patch("plugin.notebook.form_lookup.find_control_shape_by_name", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner.paragraph_span", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._gutter_text_cursor", return_value=gutter_cursor),
+    ):
+        update_in_prompt(doc, cell, 9)
+    gutter_cursor.setString.assert_not_called()
 
 
 def test_update_in_prompt_does_not_rewrite_first_gutter_when_shape_missing():
@@ -1118,7 +1162,7 @@ def test_run_cells_stop_from_menu_without_active_doc_skips_remainder():
 
     def _flush(*_a, **_k):
         # Tip: simulating menu click when active doc is None
-        with patch("plugin.framework.uno_context.get_active_document", return_value=None):
+        with patch("plugin.notebook.notebook_runner.get_active_document", return_value=None):
             stop_from_menu(ctx, frame=None)
 
     with _patch_notebook_run(
@@ -1167,6 +1211,76 @@ def test_run_cells_stop_from_menu_distinct_wrapper_skips_remainder():
     assert mocks.apply.call_count == 1
     assert ran == ["x = 1"]
     assert cells[1].execution_count is None
+
+
+def test_stop_from_menu_scopes_to_frame_runtime_uid():
+    import threading
+    from plugin.notebook import notebook_runner
+    from plugin.notebook.notebook_runner import stop_from_menu
+
+    ctx = MagicMock()
+    ev_a = threading.Event()
+    ev_b = threading.Event()
+    doc_b = MagicMock()
+    doc_b.RuntimeUID = "uid-b"
+    frame_b = MagicMock()
+    frame_b.getController.return_value.getModel.return_value = doc_b
+    doc_idle = MagicMock()
+    doc_idle.RuntimeUID = "uid-idle"
+    frame_idle = MagicMock()
+    frame_idle.getController.return_value.getModel.return_value = doc_idle
+
+    notebook_runner._stop_flags.clear()
+    notebook_runner._stop_flags["uid:uid-a"] = ev_a
+    notebook_runner._stop_flags["uid:uid-b"] = ev_b
+    try:
+        stop_from_menu(ctx, frame=frame_idle)
+        assert not ev_a.is_set()
+        assert not ev_b.is_set()
+        assert "uid:uid-idle" not in notebook_runner._stop_flags
+
+        stop_from_menu(ctx, frame=frame_b)
+        assert ev_b.is_set()
+        assert not ev_a.is_set()
+    finally:
+        notebook_runner._stop_flags.clear()
+
+
+def test_run_cells_respects_concurrent_exec_count_reset():
+    ctx = MagicMock()
+    cells = _three_cells()[:2]
+    doc = MagicMock()
+    stored = {"next": 1}
+
+    def _load(_doc):
+        return NotebookDocState(code_cells=[new_code_cell_entry(c.index, c.execution_count, c.code_field_name) for c in cells], next_execution_count=stored["next"])
+
+    def _save(_doc, state):
+        stored["next"] = state.next_execution_count
+
+    def _flush(*_a, **_k):
+        stored["next"] = 1
+
+    counts: list[int | None] = []
+
+    def _apply(_doc, cell, _result, *, ctx=None):
+        counts.append(cell.execution_count)
+
+    with (
+        patch("plugin.notebook.notebook_runner.load_registry", side_effect=_load),
+        patch("plugin.notebook.notebook_runner.save_registry", side_effect=_save),
+        patch("plugin.notebook.form_lookup.read_code_from_field", side_effect=_code_for_field),
+        patch("plugin.notebook.notebook_runner.execute_code", return_value={"status": "ok", "result": None, "stdout": ""}),
+        patch("plugin.notebook.notebook_runner.clear_cell_output"),
+        patch("plugin.notebook.notebook_runner.apply_run_result", side_effect=_apply),
+        patch("plugin.notebook.notebook_runner.update_in_prompt"),
+        patch("plugin.notebook.notebook_runner.flush_ui_idle", side_effect=_flush),
+    ):
+        result = run_cells(ctx, doc, start_index=0)
+
+    assert result.status == "ok"
+    assert counts == [1, 1]
+    assert stored["next"] == 2
 
 
 def _patch_run_cells(state, exec_side_effect, flush, pump):
@@ -1732,6 +1846,7 @@ def test_update_in_prompt_propagates_disposal():
     cell = new_code_cell_entry(0, None, "nb_cell_0_code")
     doc = MagicMock()
     gutter_cursor = MagicMock()
+    gutter_cursor.getString.return_value = "In [ ]:"
     gutter_cursor.setString.side_effect = DisposedException("closed")
     with (
         patch("plugin.notebook.notebook_runner.form_lookup.find_control_shape_by_name", return_value=MagicMock()),

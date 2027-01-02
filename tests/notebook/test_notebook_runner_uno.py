@@ -17,18 +17,26 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import uno
+from com.sun.star.beans import PropertyValue
+
+from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.notebook.cell_registry import cell_id_to_hex, load_registry
 from plugin.notebook.form_lookup import find_control_shape_by_name
 from plugin.notebook.layout import IMAGE_OMITTED_TEXT, OUTPUT_IMAGE_TITLE, PARAGRAPH_BREAK
 from plugin.notebook.notebook_runner import (
+    _code_field_paragraph_end,
+    _execute_and_apply,
     _leading_text_cursor,
     _paragraph_has_frame,
     apply_run_result,
     clear_cell_output,
+    find_run_from_here_index,
     flush_ui_idle,
+    update_in_prompt,
 )
-from plugin.notebook.writer_importer import import_ipynb_to_writer, output_para_style
+from plugin.notebook.writer_importer import import_ipynb_to_writer, output_para_style, resolve_para_style
 from plugin.scripting.payload_codec import pack_image_envelope
 from plugin.testing_runner import current_office, native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -1369,6 +1377,298 @@ def test_rerun_keeps_tables_under_output(ctx, doc):
             f"empty paragraphs accumulated: second={empties_after_second} third={empties_after_third} paras={paras!r}"
         )
     finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+def _body_element_order(doc, needle: str) -> list[str]:
+    """Return ordered tags (``'table'`` or paragraph text) for tables and paragraphs matching *needle*."""
+    out: list[str] = []
+    enum = doc.getText().createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.TextTable"):
+            out.append("table")
+        elif el.supportsService("com.sun.star.text.Paragraph"):
+            content = str(el.getString() or "")
+            if needle in content:
+                out.append(content)
+    return out
+
+
+def _gutter_paragraph_for_cell(doc, cell):
+    shape = find_control_shape_by_name(doc, cell.code_field_name)
+    assert shape is not None
+    cursor = doc.getText().createTextCursorByRange(shape.getAnchor())
+    assert cursor.gotoPreviousParagraph(False)
+    cursor.gotoStartOfParagraph(False)
+    cursor.gotoEndOfParagraph(True)
+    return cursor
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_keeps_table_directly_after_code_field(ctx, doc):
+    """Output writes before a table placed directly after a code field and leaves output-styled notes below it alone."""
+    ipynb = _two_print_cells_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 2
+        first, _second = state.code_cells
+        end = _code_field_paragraph_end(doc, first)
+        assert end is not None
+        text = doc.getText()
+        table = doc.createInstance("com.sun.star.text.TextTable")
+        table.initialize(1, 1)
+        text.insertTextContent(end, table, False)
+
+        apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_BEFORE_TABLE\n", "result": None}, ctx=ctx)
+        order = _body_element_order(doc, "WA_NB_BEFORE_TABLE")
+        assert order == ["WA_NB_BEFORE_TABLE", "table"], f"stdout did not stay before table: {order!r}"
+
+        # Write NOTE BELOW TABLE into the first paragraph below the table with output style.
+        enum = text.createEnumeration()
+        seen_table = False
+        below = None
+        while enum_has_more(enum):
+            el = enum.nextElement()
+            if el.supportsService("com.sun.star.text.TextTable"):
+                seen_table = True
+                continue
+            if seen_table and el.supportsService("com.sun.star.text.Paragraph"):
+                below = el
+                break
+        assert below is not None
+        below_cur = text.createTextCursorByRange(below.getStart())
+        below_cur.setPropertyValue("ParaStyleName", output_para_style(doc))
+        text.insertString(below_cur, "NOTE BELOW TABLE", False)
+
+        for _idx in range(2):
+            clear_cell_output(doc, first)
+            apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_BEFORE_TABLE\n", "result": None}, ctx=ctx)
+
+        body = doc.getText().getString() or ""
+        assert doc.getTextTables().getCount() == 1
+        assert "NOTE BELOW TABLE" in body
+        assert body.count("WA_NB_BEFORE_TABLE") == 1
+        order = _body_element_order(doc, "WA_NB_BEFORE_TABLE")
+        assert order == ["WA_NB_BEFORE_TABLE", "table"], f"rerun moved stdout past table: {order!r}"
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_run_from_here_with_cursor_in_table(ctx, doc):
+    """Run From Here resolves a cursor in a body table (or range) to the next cell, and a header table to 0."""
+    ipynb = _two_print_cells_ipynb_path()
+    page_style = None
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 2
+        first, second = state.code_cells
+        apply_run_result(doc, first, {"status": "ok", "stdout": "WA_NB_ONE\n", "result": None}, ctx=ctx)
+        apply_run_result(doc, second, {"status": "ok", "stdout": "WA_NB_TWO\n", "result": None}, ctx=ctx)
+
+        text = doc.getText()
+        in_paras = []
+        enum = text.createEnumeration()
+        while enum_has_more(enum):
+            el = enum.nextElement()
+            if el.supportsService("com.sun.star.text.Paragraph") and str(el.getString() or "").startswith("In ["):
+                in_paras.append(el)
+        assert len(in_paras) == 2
+        table = doc.createInstance("com.sun.star.text.TextTable")
+        table.initialize(2, 2)
+        text.insertTextContent(text.createTextCursorByRange(in_paras[1].getStart()), table, False)
+
+        ctrl = doc.getCurrentController()
+        ctrl.select(table.getCellByName("A1").createTextCursor())
+        assert find_run_from_here_index(doc, state) == 1
+        ctrl.select(table.getCellRangeByName("A1:B2"))
+        assert find_run_from_here_index(doc, state) == 1
+
+        start_cur = text.createTextCursor()
+        start_cur.gotoStart(False)
+        style_name = str(start_cur.getPropertyValue("PageDescName") or "Standard")
+        page_style = doc.getStyleFamilies().getByName("PageStyles").getByName(style_name)
+        page_style.HeaderIsOn = True
+        hdr_text = page_style.HeaderText
+        hdr_table = doc.createInstance("com.sun.star.text.TextTable")
+        hdr_table.initialize(1, 1)
+        hdr_text.insertTextContent(hdr_text.createTextCursor(), hdr_table, False)
+        ctrl.select(hdr_table.getCellByName("A1").createTextCursor())
+        assert find_run_from_here_index(doc, state) == 0
+    finally:
+        if page_style is not None:
+            page_style.HeaderIsOn = False
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_is_one_undo_step(ctx, doc):
+    """A single-cell rerun adds one Undo entry titled 'Run notebook cell', and undoing restores the prior output."""
+    ipynb = _tiny_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        um = doc.getUndoManager()
+
+        with patch(
+            "plugin.notebook.notebook_runner.execute_code",
+            return_value={"status": "ok", "stdout": "FIRST_RUN_OUT\n", "result": None},
+        ):
+            _execute_and_apply(ctx, doc, state, cell, "print('FIRST_RUN_OUT')")
+        titles_before = list(um.getAllUndoActionTitles() or ())
+
+        with patch(
+            "plugin.notebook.notebook_runner.execute_code",
+            return_value={"status": "ok", "stdout": "SECOND_RUN_OUT\n", "result": None},
+        ):
+            _execute_and_apply(ctx, doc, state, cell, "print('SECOND_RUN_OUT')")
+        titles_after = list(um.getAllUndoActionTitles() or ())
+        assert len(titles_after) == len(titles_before) + 1
+        assert titles_after[0] == "Run notebook cell"
+        body = doc.getText().getString() or ""
+        assert "SECOND_RUN_OUT" in body and "FIRST_RUN_OUT" not in body
+
+        um.undo()
+        body = doc.getText().getString() or ""
+        assert "FIRST_RUN_OUT" in body and "SECOND_RUN_OUT" not in body
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_update_in_prompt_keeps_note_between_gutter_and_field(ctx, doc):
+    """update_in_prompt leaves an intervening note paragraph untouched and keeps text typed after the prompt."""
+    ipynb = _two_print_cells_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 2
+        first, second = state.code_cells
+        text = doc.getText()
+
+        gutter1 = _gutter_paragraph_for_cell(doc, first)
+        end_cur = text.createTextCursorByRange(gutter1.getEnd())
+        text.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
+        note_cur = text.createTextCursorByRange(end_cur)
+        note_cur.setPropertyValue("ParaStyleName", resolve_para_style(doc, "Text Body"))
+        text.insertString(note_cur, "USER NOTE", False)
+        update_in_prompt(doc, first, 9)
+        paras = [t for _s, t in _paragraphs(doc)]
+        assert "USER NOTE" in paras, f"intervening note overwritten: {paras!r}"
+        assert not any(t.strip() == "In [9]:" for t in paras), f"unexpected In [9]: {paras!r}"
+
+        gutter2 = _gutter_paragraph_for_cell(doc, second)
+        leading = _leading_text_cursor(text, gutter2)
+        assert leading is not None
+        leading.collapseToEnd()
+        text.insertString(leading, " user note", False)
+        update_in_prompt(doc, second, 5)
+        updated = str(_gutter_paragraph_for_cell(doc, second).getString() or "")
+        assert updated.startswith("In [5]: user note"), f"expected updated prefix with kept text, got {updated!r}"
+    finally:
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_update_in_prompt_counts_with_track_changes_on(ctx, doc):
+    """With Track Changes enabled, update_in_prompt keeps updating the In [n]: prefix on subsequent reruns."""
+    ipynb = _tiny_ipynb_path()
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        doc.RecordChanges = True
+        update_in_prompt(doc, cell, 1)
+        update_in_prompt(doc, cell, 2)
+        gutter = str(_gutter_paragraph_for_cell(doc, cell).getString() or "")
+        assert gutter.startswith("In [2]:"), f"expected In [2]: prefix with Track Changes on, got {gutter!r}"
+    finally:
+        doc.RecordChanges = False
+        try:
+            ipynb.unlink()
+        except OSError:
+            pass
+
+
+@native_test
+@with_native_doc("writer", hidden=not current_office().options.show_window)
+def test_rerun_after_docx_reopen_keeps_one_image(ctx, doc):
+    """After .docx save/reopen merges Title into Description, rerunning still clears the old output image."""
+    ipynb = _tiny_ipynb_path()
+    reopened = None
+    try:
+        import_ipynb_to_writer(doc, str(ipynb), ctx=ctx)
+        flush_ui_idle(ctx)
+        state = load_registry(doc)
+        assert state is not None and len(state.code_cells) == 1
+        cell = state.code_cells[0]
+        apply_run_result(
+            doc,
+            cell,
+            {"status": "ok", "stdout": "OLD_DOCX_STDOUT\n", "result": pack_image_envelope(_PNG_1X1, "png")},
+            ctx=ctx,
+        )
+        assert doc.getGraphicObjects().getCount() == 1
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            docx_url = uno.systemPathToFileUrl(str(Path(tmpdir) / "nb.docx"))
+            doc.storeToURL(docx_url, (PropertyValue(Name="FilterName", Value="MS Word 2007 XML"),))
+            desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+            reopened = desktop.loadComponentFromURL(
+                docx_url,
+                "_blank",
+                0,
+                (PropertyValue(Name="Hidden", Value=True),),
+            )
+            assert reopened is not None
+            reopened_state = load_registry(reopened)
+            assert reopened_state is not None and len(reopened_state.code_cells) == 1
+            rcell = reopened_state.code_cells[0]
+            clear_cell_output(reopened, rcell)
+            apply_run_result(
+                reopened,
+                rcell,
+                {"status": "ok", "stdout": "NEW_DOCX_STDOUT\n", "result": pack_image_envelope(_PNG_1X1, "png")},
+                ctx=ctx,
+            )
+            assert reopened.getGraphicObjects().getCount() == 1
+            body = reopened.getText().getString() or ""
+            assert "OLD_DOCX_STDOUT" not in body
+            assert "NEW_DOCX_STDOUT" in body
+    finally:
+        if reopened is not None:
+            close_scratch_document(reopened)
         try:
             ipynb.unlink()
         except OSError:
