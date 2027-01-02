@@ -1764,14 +1764,21 @@ def build_basic_impress(ctx: Any, doc: Any) -> None:
     s1.add(tbl)
     tbl.Name = "MetricsTable"
     model = tbl.Model
-    model.getRows().insertByIndex(1, 2)
-    model.getColumns().insertByIndex(1, 2)
+
+    # TableModel::insertRows/insertColumns omit SolarMutexGuard
+    # (svx/source/table/tablemodel.cxx:587,777).
+    def _grow_table() -> None:
+        model.getRows().insertByIndex(1, 2)
+        model.getColumns().insertByIndex(1, 2)
+
+    _run_on_vcl_main(ctx, _grow_table)
     tbl.setPosition(Point(3000, 5000))
     tbl.setSize(Size(21000, 9000))
     for r_idx, row in enumerate((("Region", "Q1", "Q2"), ("North", "10", "12"), ("South", "8", "9"))):
         for c_idx, val in enumerate(row):
             model.getCellByPosition(c_idx, r_idx).setString(val)
-    model.createCursorByRange(model.getCellRangeByPosition(1, 2, 2, 2)).merge()
+    # TableModel::merge omits SolarMutexGuard (svx/source/table/tablemodel.cxx:1043).
+    _run_on_vcl_main(ctx, lambda: model.createCursorByRange(model.getCellRangeByPosition(1, 2, 2, 2)).merge())
     set_notes_text(s1, "Discuss regional split.")
 
     # Slide 2: picture beside a chart.
@@ -1862,8 +1869,14 @@ def build_basic_draw(ctx: Any, doc: Any) -> None:
     p1.add(tbl)
     tbl.Name = "DrawTable"
     model = tbl.Model
-    model.getRows().insertByIndex(1, 2)
-    model.getColumns().insertByIndex(1, 2)
+
+    # TableModel::insertRows/insertColumns omit SolarMutexGuard
+    # (svx/source/table/tablemodel.cxx:587,777).
+    def _grow_table() -> None:
+        model.getRows().insertByIndex(1, 2)
+        model.getColumns().insertByIndex(1, 2)
+
+    _run_on_vcl_main(ctx, _grow_table)
     tbl.setPosition(Point(2000, 3000))
     tbl.setSize(Size(15000, 9000))
     for r_idx, row in enumerate((("Item", "A", "B"), ("Row1", "1", "2"), ("Row2", "3", "4"))):

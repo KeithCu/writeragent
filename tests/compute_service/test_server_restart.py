@@ -240,14 +240,47 @@ def _make_sheet_client(
 
 def _recover_and_check(client: SheetClient, wb: str) -> None:
     deadline = time.monotonic() + _QUIET_LIMIT_SEC
-    sent = client.send_recovery_run()
+    sent = client.send_late() and client.send_recovery_run()
     while not sent and time.monotonic() < deadline:
         time.sleep(0.1)
-        sent = client.send_recovery_run()
+        sent = client.send_late() and client.send_recovery_run()
     assert sent, f"{wb}: recovery run was never accepted within {_QUIET_LIMIT_SEC:.1f}s"
     while not client.poll_once(drop_reply=False):
         assert time.monotonic() < deadline, f"{wb}: did not go quiet within {_QUIET_LIMIT_SEC:.1f}s"
     client.check_matches_plain_run()
+
+
+def test_recover_and_check_flushes_late_code_before_recovery_run() -> None:
+    """Late code announced before shutdown is flushed (with retry) before the recovery run."""
+
+    class _LateClient:
+        def __init__(self) -> None:
+            self.late_pending = True
+            self.late_attempts = 0
+            self.status = "unknown"
+
+        def send_late(self) -> bool:
+            self.late_attempts += 1
+            if self.late_attempts == 1:
+                return False
+            self.late_pending = False
+            return True
+
+        def send_recovery_run(self) -> bool:
+            self.status = "skipped" if self.late_pending else "ok"
+            return True
+
+        def poll_once(self, *, drop_reply: bool) -> bool:
+            assert drop_reply is False
+            return True
+
+        def check_matches_plain_run(self) -> None:
+            assert self.status == "ok", f"ended with status={self.status!r}"
+
+    client = _LateClient()
+    _recover_and_check(client, "wb-test")  # type: ignore[arg-type]
+    assert client.late_attempts == 2
+    assert not client.late_pending
 
 
 @pytest.mark.slow
