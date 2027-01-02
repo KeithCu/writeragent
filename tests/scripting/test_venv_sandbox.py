@@ -2561,6 +2561,134 @@ def test_sync_custom_tools_replaces_redefined_helper_but_not_injected() -> None:
     assert executor.custom_tools["run_sql"] is injected
 
 
+def test_shared_session_prunes_deleted_and_rebound_custom_tools(fresh_sandbox_sessions) -> None:
+    """Deleting a helper or rebinding it to a non-callable must remove it from custom_tools."""
+    sid = "calc:prune-custom-tools"
+    assert sandbox_run("def foo():\n    return 'old'\nresult = foo()", session_id=sid)["result"] == "old"
+    assert sandbox_run("del foo\nresult = 'deleted'", session_id=sid)["result"] == "deleted"
+    after_del = sandbox_run("result = foo()", session_id=sid)
+    assert after_del["status"] == "error" and "foo" in after_del["message"], after_del
+
+    assert sandbox_run("def bar():\n    return 'fn'\nresult = bar()", session_id=sid)["result"] == "fn"
+    assert sandbox_run("bar = 42\nresult = bar", session_id=sid)["result"] == 42
+    assert sandbox_run("del bar\nresult = 'deleted'", session_id=sid)["result"] == "deleted"
+    after_rebind = sandbox_run("result = bar()", session_id=sid)
+    assert after_rebind["status"] == "error" and "bar" in after_rebind["message"], after_rebind
+
+
+def test_isolated_init_settings_do_not_leak_across_workbooks(fresh_sandbox_sessions) -> None:
+    """Succeeding and failing isolated init scripts must not leak library globals to other workbooks."""
+    pytest.importorskip("pandas")
+    pytest.importorskip("numpy")
+    probe = (
+        "import calendar, decimal, numpy as np, pandas as pd\n"
+        "result = {\n"
+        "    'np_err': dict(np.geterr()),\n"
+        "    'dec_prec': decimal.getcontext().prec,\n"
+        "    'firstweekday': calendar.firstweekday(),\n"
+        "    'pd_max_cols': pd.get_option('display.max_columns'),\n"
+        "}"
+    )
+    baseline = sandbox_run(probe)
+    assert baseline["status"] == "ok", baseline
+
+    wb_a_kwargs = {
+        "session_id": None,
+        "init_session_id": "isolated:docA:init",
+        "init_script": (
+            "import calendar, decimal, numpy as np, pandas as pd\n"
+            "np.seterr(all='raise')\n"
+            "decimal.getcontext().prec = 5\n"
+            "calendar.setfirstweekday(6)\n"
+            "pd.set_option('display.max_columns', 3)"
+        ),
+        "init_script_hash": "docA-v1",
+    }
+    first_a = sandbox_run(probe, **wb_a_kwargs)
+    assert first_a["status"] == "ok", first_a
+    assert first_a["result"]["dec_prec"] == 5
+    assert first_a["result"]["firstweekday"] == 6
+    assert first_a["result"]["pd_max_cols"] == 3
+    assert first_a["result"]["np_err"]["divide"] == "raise"
+
+    wb_b = sandbox_run(probe)
+    assert wb_b["status"] == "ok", wb_b
+    assert wb_b["result"] == baseline["result"]
+
+    second_a = sandbox_run(probe, **wb_a_kwargs)
+    assert second_a["status"] == "ok", second_a
+    assert second_a["result"] == first_a["result"]
+
+    wb_c_fail = sandbox_run(
+        probe,
+        session_id=None,
+        init_session_id="isolated:docC:init",
+        init_script=(
+            "import decimal, numpy as np\n"
+            "np.seterr(all='raise')\n"
+            "decimal.getcontext().prec = 4\n"
+            "raise RuntimeError('init boom')"
+        ),
+        init_script_hash="docC-v1",
+    )
+    assert wb_c_fail["status"] == "error", wb_c_fail
+    wb_b_after_fail = sandbox_run(probe)
+    assert wb_b_after_fail["status"] == "ok", wb_b_after_fail
+    assert wb_b_after_fail["result"] == baseline["result"]
+
+
+def test_isolated_matplotlib_inplace_list_does_not_corrupt_defaults(fresh_sandbox_sessions) -> None:
+    """In-place mutation of list-valued rcParams must not corrupt rcParamsOrig or rcParamsDefault."""
+    pytest.importorskip("matplotlib")
+    # Preloaded matplotlib path.
+    loaded = sandbox_run("import matplotlib as mpl\nresult = list(mpl.rcParams['figure.figsize'])")
+    assert loaded["status"] == "ok", loaded
+    mutated = sandbox_run(
+        "import matplotlib as mpl\n"
+        "mpl.rcParams['figure.figsize'][0] = 77.0\n"
+        "result = list(mpl.rcParams['figure.figsize'])"
+    )
+    assert mutated["status"] == "ok" and mutated["result"][0] == 77.0, mutated
+    after = sandbox_run(
+        "import matplotlib as mpl\n"
+        "before = list(mpl.rcParams['figure.figsize'])\n"
+        "orig = list(mpl.rcParamsOrig['figure.figsize'])\n"
+        "default = list(mpl.rcParamsDefault['figure.figsize'])\n"
+        "mpl.rcdefaults()\n"
+        "result = {'before': before, 'orig': orig, 'default': default, 'after_rcdefaults': list(mpl.rcParams['figure.figsize'])}"
+    )
+    assert after["status"] == "ok", after
+    expected = loaded["result"]
+    assert after["result"] == {
+        "before": expected,
+        "orig": expected,
+        "default": expected,
+        "after_rcdefaults": expected,
+    }
+
+    # First-import matplotlib path in a fresh interpreter.
+    out = _run_fresh_sandbox_script(
+        """
+first = run("import matplotlib as mpl\\nmpl.rcParams['figure.figsize'][0] = 99.0\\nresult = list(mpl.rcParams['figure.figsize'])")
+second = run(
+    "import matplotlib as mpl\\n"
+    "before = list(mpl.rcParams['figure.figsize'])\\n"
+    "orig = list(mpl.rcParamsOrig['figure.figsize'])\\n"
+    "default = list(mpl.rcParamsDefault['figure.figsize'])\\n"
+    "mpl.rcdefaults()\\n"
+    "result = {'before': before, 'orig': orig, 'default': default, 'after_rcdefaults': list(mpl.rcParams['figure.figsize'])}"
+)
+print(json.dumps({"first": first, "second": second}))
+"""
+    )
+    assert out["first"]["status"] == "ok" and out["first"]["result"][0] == 99.0, out["first"]
+    assert out["second"]["status"] == "ok", out["second"]
+    assert out["second"]["result"]["before"] == expected
+    assert out["second"]["result"]["orig"] == expected
+    assert out["second"]["result"]["default"] == expected
+    assert out["second"]["result"]["after_rcdefaults"] == expected
+
+
 _TWO_FIG_HEADER = (
     "import matplotlib.pyplot as plt\n"
     "f1 = plt.figure(); a1 = f1.add_subplot(); a1.set_gid('first'); a1.plot([1])\n"

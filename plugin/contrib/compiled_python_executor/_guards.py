@@ -892,6 +892,9 @@ class _Guards:
                 run.value = value
             return value
 
+        def mark_result() -> None:
+            run.result_stored = True
+
         def check_item(owner: Any) -> Any:
             return _KeptItem(owner, check)
 
@@ -939,6 +942,7 @@ class _Guards:
             "last": last,
             "managed": managed,
             "map": Map,
+            "mark_result": mark_result,
             "method": method,
             "safe_types": safe_types,
             "stop": stop,

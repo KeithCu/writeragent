@@ -1766,20 +1766,45 @@ def import_warning_filters() -> list[Any]:
     return list(_IMPORT_WARNING_FILTERS)
 
 
-def _record_import_warning_filters(do_import: Callable[[], Any]) -> Any:
+def decouple_mpl_rcparams_lists(mpl_mod: Any) -> None:
+    """Give ``matplotlib.rcParams`` its own copies of list values shared with ``rcParamsOrig`` or ``rcParamsDefault``.
+
+    matplotlib aliases list-valued defaults across all three dicts, so an
+    in-place edit such as ``rcParams['figure.figsize'][0] = 99`` would
+    otherwise overwrite ``rcParamsOrig`` and ``rcParamsDefault`` too.
+    """
+    params = getattr(mpl_mod, "rcParams", None)
+    orig = getattr(mpl_mod, "rcParamsOrig", None)
+    defaults = getattr(mpl_mod, "rcParamsDefault", None)
+    if not (isinstance(params, dict) and isinstance(orig, dict) and isinstance(defaults, dict)):
+        return
+    for key in list(params.keys()):
+        val = params[key]
+        if isinstance(val, list) and (val is orig.get(key) or val is defaults.get(key)):
+            # dict.__setitem__ avoids re-validating defaults and preserves the original list objects.
+            dict.__setitem__(params, key, list(val))
+
+
+def record_import_warning_filters(do_import: Callable[[], Any]) -> Any:
     """Record warning filters installed while importing a module through the script gate.
 
-    A library first imported lazily inside a host helper does not pass through this gate.
+    Also decouples list-valued ``matplotlib.rcParams`` when ``matplotlib`` enters
+    ``sys.modules``.
     """
     # Hold the pre-import tuples alive so CPython cannot reuse their ids during the import.
     before = list(warnings.filters)
     before_ids = {id(item) for item in before}
+    before_mpl = sys.modules.get("matplotlib")
     try:
         return do_import()
     finally:
         added = [item for item in warnings.filters if id(item) not in before_ids]
         if added:
             _IMPORT_WARNING_FILTERS[:0] = added
+        if before_mpl is None:
+            mpl_mod = sys.modules.get("matplotlib")
+            if mpl_mod is not None:
+                decouple_mpl_rcparams_lists(mpl_mod)
 
 
 def evaluate_import(
@@ -1795,7 +1820,7 @@ def evaluate_import(
             if not check_import_authorized(alias.name, authorized_imports):
                 # Raise ImportError before loading so optional-import fallbacks run; do not echo authorized_imports (leaks duckdb paths).
                 raise ImportError(f"Import of {alias.name} is not allowed.", name=alias.name)
-            raw_leaf = _record_import_warning_filters(lambda name=alias.name: import_module(name))
+            raw_leaf = record_import_warning_filters(lambda name=alias.name: import_module(name))
             if alias.asname:
                 target_name = alias.asname
                 if target_name in tools:
@@ -1817,7 +1842,7 @@ def evaluate_import(
         if check_import_authorized(expression.module, authorized_imports):
             module_name = expression.module
             fromlist = [alias.name for alias in expression.names]
-            raw_module = _record_import_warning_filters(
+            raw_module = record_import_warning_filters(
                 lambda: __import__(module_name, fromlist=fromlist)
             )
             module = get_safe_module(raw_module, authorized_imports)
