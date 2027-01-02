@@ -1391,10 +1391,10 @@ def test_estimate_message_tokens_counts_reasoning_replay():
     assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning": "", "reasoning_content": None, "reasoning_details": []}) == 1
 
 
-def _reasoning_history(pairs, old_text, old_reasoning, rounds, round_reasoning, tool_chars=400):
+def _reasoning_history(pairs, old_text, old_reasoning, rounds, round_reasoning, tool_chars=400, user_chars=200):
     messages = [{"role": "system", "content": "s" * 4000}]
     for _idx in range(pairs):
-        messages.append({"role": "user", "content": "q" * 200})
+        messages.append({"role": "user", "content": "q" * user_chars})
         messages.append({"role": "assistant", "content": "a" * old_text, "reasoning_content": "r" * old_reasoning})
     messages.append({"role": "user", "content": "Rewrite section 3."})
     for round_idx in range(rounds):
@@ -1423,6 +1423,27 @@ def test_compact_session_old_turn_reasoning_still_counts_toward_cut():
     session = DummySession(messages)
     result = C.compact_session(session, DummyClient(), window=32_768, force=True)
     assert result.reason == "ok"
+
+
+def test_compact_session_overfull_reasoning_turn_cuts_at_last_user():
+    messages = _reasoning_history(7, 4000, 0, 3, 32000, user_chars=400)
+    session = DummySession(messages)
+    result = C.compact_session(session, DummyClient(), window=32_768, force=False)
+    assert result.reason == "ok"
+    assert any(m.get("role") == "user" and m.get("content") == "Rewrite section 3." for m in C.messages_for_llm(session))
+
+
+def test_compact_session_small_chat_with_reasoning_not_compacted():
+    messages = [
+        {"role": "system", "content": "s" * 4000},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "LAST"},
+        {"role": "assistant", "content": "done", "reasoning_content": "r" * 40},
+    ]
+    session = DummySession(messages)
+    result = C.compact_session(session, DummyClient(), window=131_072, force=True)
+    assert result.reason == "nothing_to_compact"
 
 
 def test_compaction_cut_on_dropped_assistant_keeps_ack():

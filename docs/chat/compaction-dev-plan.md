@@ -218,7 +218,7 @@ On small contexts (4k), exact fill of `n_ctx` causes generation overflow or Olla
 
 - `find_cut_index`: Walks backwards from newest messages until accumulated tokens exceed `keep_tokens`. Snaps forward to a legal boundary (`user` or `assistant` that reaches the LLM), ensuring tool results are not separated from their tool calls. Returns `None` when no row before the cut reaches the LLM (for example, only leading `_slash_local` or `_open_transcript` rows), so sidebar-only output never yields a slash-only summarizer slice.
 - `ensure_last_user_in_tail`: Pulls the cut point back so the last real user prompt remains in the verbatim tail. If doing so exceeds `keep_tokens`, tail pressure stubbing is invoked.
-- `_choose_cut` fallback: If the full pass finds no cut because reasoning in the current turn fills `keep_tokens`, it retries once with reasoning fields removed from the last real user row onward and cuts no earlier than that user so older turns can still be summarized (`before`, `after`, and the `after > window - reserve` check still count all reasoning).
+- `_choose_cut` fallback: If the full pass finds no cut and the current turn's reasoning alone overfills `keep_tokens`, it cuts directly at the last real user row and measures that turn without its reasoning (`before`, `after`, and the `after > window - reserve` check still count all reasoning).
 
 Every `failed` and `aborted` return in `compaction.py` logs its path (`WARNING`/`EXCEPTION` for failures, `INFO` for aborts, `DEBUG` for skips).
 

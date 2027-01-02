@@ -780,37 +780,38 @@ def _choose_cut(messages: list[dict[str, Any]], keep: int, prev_kept: int) -> tu
 
     Returns ``(new_cut, stubbed_ids)`` or ``(None, stubbed_ids)``.
     """
-    def select(msgs: list[dict[str, Any]]) -> tuple[int | None, tuple[Any, ...]]:
-        def cut_for(candidate: list[dict[str, Any]]) -> int | None:
-            cut = find_cut_index(candidate, keep, start_index=prev_kept)
-            if cut is not None:
-                cut = ensure_last_user_in_tail(candidate, cut, prev_kept, keep)
-                if cut is not None and cut > prev_kept:
-                    return cut
-            return None
+    def cut_for(msgs: list[dict[str, Any]]) -> int | None:
+        cut = find_cut_index(msgs, keep, start_index=prev_kept)
+        if cut is not None:
+            cut = ensure_last_user_in_tail(msgs, cut, prev_kept, keep)
+            if cut is not None and cut > prev_kept:
+                return cut
+        return None
 
-        first = cut_for(msgs)
-        if first is not None:
-            return first, ()
-        # #10896: the group fit keep, but last user + group did not. Stub once,
-        # then re-walk and re-snap; the stub fits the pair.
-        work, stubbed_ids = pressure_stub_newest_tool_group(msgs, keep, prev_kept)
-        return cut_for(work), stubbed_ids
-
-    cut, stubbed_ids = select(messages)
+    first = cut_for(messages)
+    if first is not None:
+        return first, ()
+    # #10896: the group fit keep, but last user + group did not. Stub once,
+    # then re-walk and re-snap; the stub fits the pair.
+    work, stubbed_ids = pressure_stub_newest_tool_group(messages, keep, prev_kept)
+    cut = cut_for(work)
     if cut is not None:
         return cut, stubbed_ids
-    # Reasoning cannot be stubbed and the current turn must stay; when its
-    # reasoning fills keep, retry with reasoning removed from the last real
-    # user onward and cut no earlier than that user so older turns are summarized.
+    # Reasoning cannot be stubbed and the current turn must stay. Only when the
+    # current turn itself overfills keep (so chats that already fit are not
+    # compacted), cut at the last real user and measure it without reasoning.
     last_user = max((i for i, m in enumerate(messages) if _is_real_user(m)), default=None)
-    if last_user is None:
+    if (
+        last_user is None
+        or not any(_reaches_llm(m) for m in messages[prev_kept:last_user])
+        or estimate_tokens(messages[last_user:]) <= keep
+    ):
         return None, stubbed_ids
     stripped = _strip_reasoning_from(messages, last_user)
     if all(a is b for a, b in zip(stripped, messages)):
         return None, stubbed_ids
-    cut, stubbed_ids = select(stripped)
-    return (None if cut is None else max(cut, last_user)), stubbed_ids
+    work, stubbed_ids = pressure_stub_newest_tool_group(stripped, keep, prev_kept)
+    return (last_user if estimate_tokens(work[last_user:]) <= keep else None), stubbed_ids
 
 
 def _summarizer_user_body(
