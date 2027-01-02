@@ -1025,6 +1025,20 @@ def test_conditional_formatting_add_refuses_unreadable_formula_before_inline_sty
         assert '"Done"' in res_text["message"]
         assert "available" not in res_text.get("details", {})
 
+        # Single-quoted text gets the double-quote hint and no sheet list
+        dialects.unreadable_parts.return_value = ["'done'"]
+        res_quoted_text = tool.execute_safe(
+            ctx,
+            range=["A1:A5"],
+            operator="EQUAL",
+            formula1="'Done'",
+            bg_color="#FF0000",
+        )
+        assert res_quoted_text["status"] == "error"
+        assert res_quoted_text["code"] == "INVALID_PARAM"
+        assert '"Done"' in res_quoted_text["message"]
+        assert "available" not in res_quoted_text.get("details", {})
+
         # _xlfn prefix is not mistaken for a sheet name
         dialects.unreadable_parts.return_value = ["_xlfn.xlookup"]
         res_xlfn = tool.execute_safe(
@@ -1078,6 +1092,8 @@ def test_conditional_formatting_list_omitted_range_reads_formats_once():
         (1, 0, 0, 0, 0, 3, "1", "Good"),
         (2, 2, 2, 3, 5, 3, "10", "Bad"),
         (3, 5, 0, 5, 4, 5, "2", "Neutral"),
+        # Duplicate rectangle (A1:A1) must only be listed once.
+        (4, 0, 0, 0, 0, 3, "1", "Good"),
     ]
     fmts: list[MagicMock] = []
     ranges_by_pos: dict[tuple[int, int, int, int], MagicMock] = {}
@@ -1085,6 +1101,12 @@ def test_conditional_formatting_list_omitted_range_reads_formats_once():
         fmt, rng = _mock_sheet_format(fmt_id, c1, r1, c2, r2, op_code, f1, style)
         fmts.append(fmt)
         ranges_by_pos[(c1, r1, c2, r2)] = rng
+
+    # Stale sheet-level row (H20:H22) with DEFAULT_VALUE must be skipped.
+    stale_fmt, stale_rng = _mock_sheet_format(5, 7, 19, 7, 21, 3, "99", "Bad")
+    stale_rng.getPropertyState.return_value.value = "DEFAULT_VALUE"
+    fmts.append(stale_fmt)
+    ranges_by_pos[(7, 19, 7, 21)] = stale_rng
 
     sheet.ConditionalFormats.getConditionalFormats.return_value = fmts
     sheet.getCellRangeByPosition.side_effect = lambda c1, r1, c2, r2: ranges_by_pos.get(

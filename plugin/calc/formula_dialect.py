@@ -282,11 +282,13 @@ def to_api(doc: Any, text: str, pos: Any = None) -> str:
 def _part_begins_like_sheet_name(part: str) -> bool:
     """True when an unread formula part looks like it was meant as a sheet prefix."""
     text = part.strip()
+    # ``_xlfn.`` / ``_xlws.`` is Excel's function prefix, not a sheet name.
     if _XLFN_RE.match(text):
         return False
     if split_sheet_prefix(text)[0] is not None:
         return True
     body = text[1:] if text.startswith("$") else text
+    # A part closed by its own apostrophe is single-quoted text; only an unclosed quote is a broken sheet prefix.
     if body.startswith("'") and not (body.endswith("'") and len(body) >= 2):
         return True
     # ``$bob`` is an absolute sheet marker plus a name. ``$a$3x`` is a broken cell.
@@ -361,5 +363,5 @@ def unreadable_content_error(
                 message += " " + _("Use %s.") % spelling
         details["available"] = available
     elif suggest_quotes:
-        message += " " + _('Text values are written in double quotes, for example "Done".')
+        message += " " + _('If this is text, write it in double quotes, for example "Done".')
     return message, details

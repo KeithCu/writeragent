@@ -26,7 +26,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback, add_undo_action
 from plugin.framework.errors import make_tool_ok, name_miss_details
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, lo_version_below
-from plugin.calc.address_utils import format_range_address
+from plugin.calc.address_utils import format_range, format_range_address
 from plugin.calc.array_formula import CellRect
 from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcConditionalBase
 from plugin.calc.bridge import CalcBridge
@@ -705,14 +705,8 @@ def _range_rules(cell_range: Any, *, has_special: bool | None = None) -> list[di
     read of ``sheet.ConditionalFormats``), plain ranges skip ``_live_formats`` so
     listing a sheet with many formats stays linear.
     """
-    if has_special is None:
-        live = _live_formats(cell_range)
-        has_special = any(_format_has_special_entry(fmt) for fmt in live)
-    elif has_special:
-        live = _live_formats(cell_range)
-    else:
-        live = []
-    if has_special:
+    live = [] if has_special is False else _live_formats(cell_range)
+    if any(_format_has_special_entry(fmt) for fmt in live):
         # The range ConditionalFormat getter returns only the lowest live ID
         # (cellsuno.cxx:2406-2412). A classic rule in its own format above a
         # data bar would otherwise list as empty.
@@ -762,17 +756,13 @@ class ListConditionalFormats(ToolCalcConditionalBase):
                     has_special = any(rect.overlaps(sr) for sr in special_rects)
                     rng_label = format_range_address(addr)
                     rules.extend({"range": rng_label, **rule} for rule in _range_rules(rng, has_special=has_special))
-            if live_addrs:
-                base = cursor.getRangeAddress()
-                start_col = min([int(base.StartColumn), *(int(a.StartColumn) for a in live_addrs)])
-                start_row = min([int(base.StartRow), *(int(a.StartRow) for a in live_addrs)])
-                end_col = max([int(base.EndColumn), *(int(a.EndColumn) for a in live_addrs)])
-                end_row = max([int(base.EndRow), *(int(a.EndRow) for a in live_addrs)])
-                resolved_range_name = format_range_address(
-                    sheet.getCellRangeByPosition(start_col, start_row, end_col, end_row).getRangeAddress()
-                )
-            else:
-                resolved_range_name = format_range_address(cursor.getRangeAddress())
+            boxes = [cursor.getRangeAddress(), *live_addrs]
+            resolved_range_name = format_range(
+                min(int(a.StartColumn) for a in boxes),
+                min(int(a.StartRow) for a in boxes),
+                max(int(a.EndColumn) for a in boxes),
+                max(int(a.EndRow) for a in boxes),
+            )
 
         return make_tool_ok(range=resolved_range_name, rules=rules, count=len(rules))
 
