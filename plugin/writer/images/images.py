@@ -35,7 +35,6 @@ from com.sun.star.text import GraphicCrop
 from plugin.framework.errors import (
     NetworkError,
     ToolExecutionError,
-    best_effort,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
@@ -65,7 +64,7 @@ from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import KeepViewSelection
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import (
@@ -647,8 +646,9 @@ class ImageList(ToolWriterImageBase):
         images = []
         skipped: list[dict[str, str]] = []
 
+        ctrl = None
         vc = None
-        saved_vc = None
+        selection_guard: KeepViewSelection | None = None
         vc_saved_attempted = False
 
         try:
@@ -704,19 +704,21 @@ class ImageList(ToolWriterImageBase):
                                     ctrl = doc.getCurrentController()
                                     vc = ctrl.getViewCursor() if ctrl is not None else None
                                     if vc is not None:
-                                        # The copy keeps both ends of the user's selection, which
-                                        # gotoRange(saved, False) puts back (SwXTextViewCursor::gotoRange
-                                        # in sw/source/uibase/uno/unotxvw.cxx).
-                                        saved_vc = clone_text_range(vc)
+                                        # KeepViewSelection saves the current selection object
+                                        # (text ranges, picture, draw shape, or table cursor)
+                                        # and puts it back through XSelectionSupplier.select,
+                                        # leaving picture or table-cell mode via select().
+                                        guard = KeepViewSelection(ctrl)
+                                        guard.__enter__()
+                                        selection_guard = guard
                                 except Exception as exc:
                                     reraise_if_disposed(exc)
-                                    saved_vc = None
+                                    selection_guard = None
                             try:
-                                if saved_vc is not None and anchor is not None:
-                                    assert vc is not None
+                                if selection_guard is not None and selection_guard.has_saved and anchor is not None:
+                                    assert ctrl is not None and vc is not None
                                     start = anchor.getStart()
-                                    if start is not None:
-                                        vc.gotoRange(start, False)
+                                    if start is not None and ctrl.select(start):
                                         try:
                                             p = int(vc.getPage())
                                             # 0 = unset/not laid out; LibreOffice pages are 1-based.
@@ -740,9 +742,8 @@ class ImageList(ToolWriterImageBase):
                     log.exception("image_list: could not read '%s'", name)
                     skipped.append({"name": name, "error": resolve_exception_message(exc)})
         finally:
-            if saved_vc is not None:
-                assert vc is not None
-                best_effort(lambda: vc.gotoRange(saved_vc, False), "image_list: restore view cursor failed")
+            if selection_guard is not None:
+                selection_guard.__exit__(None, None, None)
 
         result: dict[str, Any] = {"status": "ok", "images": images, "count": len(images)}
         if skipped:

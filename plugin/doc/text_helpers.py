@@ -651,6 +651,11 @@ class KeepViewSelection:
         self._saved: Any = None
         self._table: Any = None
 
+    @property
+    def has_saved(self) -> bool:
+        """True when a selection was captured to restore on exit."""
+        return self._saved is not None
+
     def __enter__(self) -> KeepViewSelection:
         controller = self._controller
         if controller is not None:
