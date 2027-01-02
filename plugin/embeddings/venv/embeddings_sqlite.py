@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -360,6 +361,14 @@ def stored_model_dim(conn: sqlite3.Connection, model: str) -> int | None:
     return None
 
 
+def record_model_dim(conn: sqlite3.Connection, model: str, dim: int) -> None:
+    """Store embedding dimension for *model*. Callers commit."""
+    conn.execute(
+        "INSERT OR REPLACE INTO model_metadata (embedding_model, dim, updated_at) VALUES (?, ?, ?)",
+        (model, dim, time.time()),
+    )
+
+
 def _missing_vector_chunk_row(row: Any) -> dict[str, Any]:
     return {
         "chunk_id": int(row["chunk_id"]),
@@ -619,8 +628,11 @@ def upsert_chunk_with_vector(
         _load_vec_extension(conn)
         emb = np.asarray(vector, dtype=np.float32)
         tbl_name = vec_table_name(model)
+        # sqlite-vec 0.1.9 rejects INSERT OR REPLACE on vec0 primary keys, so a
+        # reused chunk_id (INTEGER PRIMARY KEY without AUTOINCREMENT) must delete first.
+        conn.execute(f"DELETE FROM {tbl_name} WHERE chunk_id = ?", (chunk_id,))
         conn.execute(
-            f"INSERT OR REPLACE INTO {tbl_name}(chunk_id, embedding) VALUES (?, ?)",
+            f"INSERT INTO {tbl_name}(chunk_id, embedding) VALUES (?, ?)",
             (chunk_id, emb),
         )
     return chunk_id
@@ -1054,6 +1066,7 @@ __all__ = [
     "model_slug",
     "paragraph_bodies_for_locators",
     "rebuild_fts_corpus_index",
+    "record_model_dim",
     "remove_file_from_index_in_db",
     "stored_model_dim",
     "upsert_chunk_with_vector",

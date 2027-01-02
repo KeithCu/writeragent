@@ -21,7 +21,7 @@ from plugin.scripting.venv_worker import run_code_in_user_venv
 
 # A Stop is not a domain failure: keep the worker's code so callers that check
 # USER_STOPPED or CANCELLED see the Stop instead of the caller's domain code.
-_CANCEL_CODES = ("CANCELLED", "USER_STOPPED")
+CANCEL_CODES = ("CANCELLED", "USER_STOPPED")
 
 
 @deal.pre(
@@ -45,7 +45,7 @@ def parse_worker_dict_result(
     if response.get("status") != "ok":
         message = str(response.get("message") or f"{error_label} worker failed.")
         raw_code = response.get("code")
-        code = raw_code if raw_code in _CANCEL_CODES else error_code
+        code = raw_code if raw_code in CANCEL_CODES else error_code
         raise ToolExecutionError(message, code=code, details={"worker": response})
     result = response.get("result")
     if not isinstance(result, dict):

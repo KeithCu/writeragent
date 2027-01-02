@@ -24,6 +24,7 @@ from plugin.embeddings.venv.embeddings_sqlite import (
     delete_paragraph_keys,
     ensure_schema,
     missing_vector_chunks,
+    record_model_dim,
     stored_model_dim,
     upsert_chunk_with_vector,
     vec_table_name,
@@ -209,10 +210,7 @@ def embed_and_upsert_batches(state: IngestState) -> dict[str, Any]:
 
         # Expiry cleanup: drop virtual tables for other models that are more than 7 days older than the active model
         if build_vectors and dim > 0:
-            conn.execute(
-                "INSERT OR REPLACE INTO model_metadata (embedding_model, dim, updated_at) VALUES (?, ?, ?)",
-                (model, dim, time.time()),
-            )
+            record_model_dim(conn, model, dim)
             conn.commit()
 
             # Find other models

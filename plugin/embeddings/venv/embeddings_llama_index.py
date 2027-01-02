@@ -237,6 +237,7 @@ if llama_index_installed():
             from plugin.embeddings.venv.embeddings_sqlite import (
                 connect_corpus_db,
                 ensure_schema,
+                record_model_dim,
                 upsert_chunk_with_vector,
             )
 
@@ -247,7 +248,7 @@ if llama_index_installed():
                     conn,
                     dim=dim,
                     with_fts=self._build_fts,
-                    with_vec=self._build_vectors,
+                    with_vec=self._build_vectors and dim is not None,
                     model=self._embedding_model,
                 )
                 for node in nodes:
@@ -269,6 +270,11 @@ if llama_index_installed():
                         with_fts=self._build_fts,
                         with_vec=self._build_vectors and bool(node.embedding),
                     )
+                # LlamaIndex VectorStoreIndex._get_node_with_embedding embeds a
+                # copy (llama_index/core/indices/vector_store/base.py:143-147),
+                # so the dimension is known here and not on the caller's nodes.
+                if self._build_vectors and dim is not None:
+                    record_model_dim(conn, self._embedding_model, dim)
                 conn.commit()
             finally:
                 conn.close()
@@ -331,6 +337,7 @@ if llama_index_installed():
         _db_path: str = PrivateAttr()
         _near_slop: int = PrivateAttr()
         _similarity_top_k: int = PrivateAttr()
+        _doc_url_filter: str | None = PrivateAttr()
 
         def __init__(
             self,
@@ -338,12 +345,14 @@ if llama_index_installed():
             near_slop: int = DEFAULT_NEAR_SLOP,
             *,
             similarity_top_k: int = MIN_FETCH_K,
+            doc_url_filter: str | None = None,
             **kwargs: Any,
         ) -> None:
             super().__init__(**kwargs)
             self._db_path = db_path
             self._near_slop = near_slop
             self._similarity_top_k = max(1, int(similarity_top_k))
+            self._doc_url_filter = doc_url_filter
 
         def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
             from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, fts_corpus_search
@@ -355,6 +364,7 @@ if llama_index_installed():
                     query_bundle.query_str,
                     k=self._similarity_top_k,
                     near_slop=self._near_slop,
+                    doc_url_filter=self._doc_url_filter,
                 )
                 return [_sqlite_hit_to_node(hit, leg=_FTS_LEG) for hit in hits]
             finally:
@@ -387,16 +397,24 @@ def _vector_retriever(
     return index.as_retriever(similarity_top_k=fetch_k, filters=filters)
 
 
-def _write_meta(db_path: str, meta_path: str, model_name: str, dim: int) -> None:
+def _write_meta(db_path: str, meta_path: str, model_name: str) -> int:
+    """Write corpus meta, taking dim from model_metadata or the existing file."""
     from plugin.embeddings.embeddings_cache import CorpusMeta
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, corpus_chunk_count
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        corpus_chunk_count,
+        stored_model_dim,
+    )
 
     conn = connect_corpus_db(db_path)
     try:
         count = corpus_chunk_count(conn)
+        stored = stored_model_dim(conn, model_name)
     finally:
         conn.close()
-    CorpusMeta.load(meta_path).update(
+    meta = CorpusMeta.load(meta_path)
+    dim = stored if stored is not None else meta.dim
+    meta.update(
         schema_version=SCHEMA_VERSION,
         storage_backend="llama_index",
         embedding_model=model_name,
@@ -404,6 +422,7 @@ def _write_meta(db_path: str, meta_path: str, model_name: str, dim: int) -> None
         chunk_count=count,
         updated_at=str(time.time()),
     ).save(meta_path)
+    return dim
 
 
 def build_writer_agent_hybrid_retriever(
@@ -426,6 +445,7 @@ def build_writer_agent_hybrid_retriever(
         db_path=db_path,
         near_slop=near_slop,
         similarity_top_k=fetch_k,
+        doc_url_filter=doc_url_filter,
     )
     # num_queries=1 never calls the LLM, but QueryFusionRetriever still resolves
     # Settings.llm (OpenAI) when llm is omitted — pass MockLLM for offline use.
@@ -465,10 +485,6 @@ def run_hybrid_retrieval_pipeline(
         doc_url_filter=doc_url_filter,
     )
     nodes = fusion_retriever.retrieve(query)
-
-    if doc_url_filter:
-        allowed = str(doc_url_filter)
-        nodes = [n for n in nodes if str((n.node.metadata or {}).get("doc_url") or "") == allowed]
 
     from plugin.embeddings.venv.embeddings_parent_hits import expand_nodes_to_parent_paragraphs
 
@@ -519,12 +535,14 @@ def llama_index_ingest(
             delete_paragraph_keys(conn, delete_keys, with_fts=build_fts, with_vec=build_vectors)
 
         for row in rows:
+            text = str(row.get("text") or "").strip()
+            # Insert stores missing char_end as len(text); delete must use the same locator.
             delete_by_chunk_locator(
                 conn,
                 str(row.get("doc_url") or ""),
                 int(row.get("para_index") or 0),
                 int(row.get("char_start") or 0),
-                int(row.get("char_end") or 0),
+                int(row.get("char_end") or len(text)),
                 with_fts=build_fts,
                 with_vec=build_vectors and dim is not None,
             )
@@ -533,8 +551,8 @@ def llama_index_ingest(
         conn.close()
 
     if not rows:
-        _write_meta(db_path, meta_path, model_name, dim or 0)
-        return {"indexed": 0, "dim": dim or 0, "storage_backend": "llama_index"}
+        written_dim = _write_meta(db_path, meta_path, model_name)
+        return {"indexed": 0, "dim": written_dim, "storage_backend": "llama_index"}
 
     nodes = []
     for row in rows:
@@ -575,10 +593,9 @@ def llama_index_ingest(
         if heartbeat_fn:
             heartbeat_fn({"phase": "embed", "progress": min(i + EMBEDDINGS_INGEST_BATCH_SIZE, len(nodes)), "total": len(nodes)})
 
-    final_dim = len(nodes[0].embedding) if nodes and nodes[0].embedding else (dim or 0)
-    _write_meta(db_path, meta_path, model_name, final_dim)
+    written_dim = _write_meta(db_path, meta_path, model_name)
 
-    return {"indexed": len(nodes), "dim": final_dim, "storage_backend": "llama_index"}
+    return {"indexed": len(nodes), "dim": written_dim, "storage_backend": "llama_index"}
 
 
 def llama_index_knn_search(
