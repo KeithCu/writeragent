@@ -31,7 +31,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import mm_to_unit
-from plugin.framework.errors import ToolExecutionError, make_tool_error
+from plugin.framework.errors import ToolExecutionError, append_warnings, make_tool_error
 from plugin.framework.i18n import _
 
 from ..recorded_edit import flag_style_unreviewed
@@ -620,7 +620,7 @@ class SectionSetVisibility(ToolWriterSectionBase):
                     "Writer keeps a section shown when it holds all the text of the document body, a table cell, or a frame"
                 )
 
-        return _commit(
+        result = _commit(
             ctx,
             _("WriterAgent: Set section visibility"),
             "set section visibility",
@@ -628,6 +628,20 @@ class SectionSetVisibility(ToolWriterSectionBase):
             mutate,
             lambda: {"status": "ok", "section_name": name, **_visibility_fields(section)},
         )
+        # MSWordExportBase::OutputSectionNode (wrtw8nds.cxx) and SectionProperties
+        # (wrtw8sty.cxx) never export section visibility, condition, or name.
+        if not visible:
+            append_warnings(
+                result,
+                [
+                    _(
+                        "Only .odt keeps a section hidden; saving as .docx, .doc, or .rtf shows this text again. "
+                        "To hide text in those formats, use hidden character formatting (style_format_text with CharHidden) "
+                        "or remove the text."
+                    )
+                ],
+            )
+        return result
 
 
 class SectionSetPassword(ToolWriterSectionBase):

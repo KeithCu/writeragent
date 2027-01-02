@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -435,3 +436,50 @@ def test_section_password_params_are_secret_keys() -> None:
     pw_keys = [k for k in props if "password" in k]
     assert len(pw_keys) == 2
     assert all(is_secret_key(k) for k in pw_keys)
+
+
+def test_section_set_visibility_warns_only_on_hide(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _commit_mutate(
+        _doc: object,
+        _title: str,
+        mutate: Callable[[], None],
+        *_args: object,
+        **_kwargs: object,
+    ) -> None:
+        mutate()
+
+    monkeypatch.setattr(sections, "commit_or_rollback_mutation", _commit_mutate)
+    monkeypatch.setattr(sections, "flag_style_unreviewed", lambda *_args, **_kwargs: None)
+
+    def _run(visible: bool) -> dict[str, object]:
+        section = MagicMock()
+        props: dict[str, object] = {
+            "DocumentIndex": None,
+            "ProtectionKey": b"",
+            "IsVisible": True,
+            "Condition": "",
+            "IsCurrentlyVisible": False,
+        }
+        section.getPropertyValue.side_effect = props.__getitem__
+        section.getParentSection.return_value = None
+
+        def _set_props(names: tuple[str, ...], values: tuple[object, ...]) -> None:
+            for key, val in zip(names, values):
+                props[key] = val
+
+        section.setPropertyValues.side_effect = _set_props
+
+        doc = MagicMock()
+        supplier = doc.getTextSections.return_value
+        supplier.hasByName.return_value = True
+        supplier.getByName.return_value = section
+        return SectionSetVisibility().execute(_mock_ctx(doc=doc), name="S", visible=visible)
+
+    hidden = _run(False)
+    assert hidden["status"] == "ok"
+    assert isinstance(hidden.get("warnings"), list)
+    assert len(hidden["warnings"]) == 1
+
+    shown = _run(True)
+    assert shown["status"] == "ok"
+    assert "warnings" not in shown
