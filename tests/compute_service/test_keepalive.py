@@ -213,6 +213,42 @@ def test_http_1_0_closes(extra: str) -> None:
         c.assert_eof()
 
 
+@pytest.mark.parametrize(
+    ("raw", "status"),
+    [
+        (b"GARBAGE\r\n", 400),
+        (b"GET /health NOTHTTP\r\n", 400),
+        (b"POST /v1/execute\r\n", 400),
+        (b"GET /health\r\n", 400),
+        (b"GET /health HTTP/1.1 extra\r\n", 400),
+        (b"GET /health HTTP/9.9\r\n", 505),
+    ],
+)
+def test_malformed_request_line_returns_http_status_and_closes(raw: bytes, status: int) -> None:
+    """Malformed request lines receive a full HTTP/1.1 error response instead of a bare HTTP/0.9 body."""
+    with _server() as (_s, port), _client(port) as c:
+        c.sock.sendall(raw)
+        ver, got, hdrs, body = c.read_response()
+        assert (ver, got) == ("HTTP/1.1", status)
+        assert hdrs.get("connection") == "close"
+        assert hdrs.get("content-length") == str(len(body))
+        c.assert_eof()
+
+
+def test_malformed_request_after_valid_keepalive_request() -> None:
+    with _server() as (_s, port), _client(port) as c:
+        c.sock.sendall(_HEALTH)
+        ver, status, hdrs, _body = c.read_response()
+        assert (ver, status) == ("HTTP/1.1", 200)
+        assert "close" not in hdrs.get("connection", "")
+        c.sock.sendall(b"GARBAGE\r\n")
+        ver, status, hdrs, body = c.read_response()
+        assert (ver, status) == ("HTTP/1.1", 400)
+        assert hdrs.get("connection") == "close"
+        assert hdrs.get("content-length") == str(len(body))
+        c.assert_eof()
+
+
 def test_expect_100_continue_sent_once() -> None:
     with _server() as (_s, port), _client(port) as c:
         raw = _execute("req-100", extra="Expect: 100-continue\r\n")

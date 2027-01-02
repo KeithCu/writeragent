@@ -190,6 +190,9 @@ class DeadlineRequestHandler(WSGIRequestHandler):
     """One request: headers under a per-read socket timeout, then the app on the body clock in ``server.py``."""
 
     protocol_version: str = "HTTP/1.1"
+    # Keep stdlib parse_request off HTTP/0.9 so send_error emits a status line
+    # and headers instead of a bare HTML page on malformed request lines.
+    default_request_version: str = "HTTP/1.1"
     connection: Any
     rfile: Any
     wfile: Any
@@ -237,6 +240,12 @@ class DeadlineRequestHandler(WSGIRequestHandler):
             self.send_error(414)
             return
         if not self.parse_request():
+            self.close_connection = True
+            return
+        if len(self.requestline.split()) == 2:
+            # Stdlib parse_request accepts a two-word HTTP/0.9 GET with headers={};
+            # WSGIRequestHandler.get_environ expects an HTTPMessage.
+            self.send_error(400, f"Bad request syntax ({self.requestline!r})")
             self.close_connection = True
             return
         if self.command == "HEAD":
