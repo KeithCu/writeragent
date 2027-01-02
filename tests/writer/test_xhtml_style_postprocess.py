@@ -928,6 +928,42 @@ def test_drop_field_breaks_handles_styled_wrapper_spans():
         )
         == '<span class="text-T1"><span title="time">now</span></span>\xa0</p>'
     )
+    # When the sidecar flags a real nbsp after a field, keep wrapper-separated nbsp intact
+    # while still normalizing unstyled fields.
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0tail</span>',
+            keep_wrapped_nbsp=True,
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span title="page-number"/>\n\xa0tail',
+            keep_wrapped_nbsp=True,
+        )
+        == '<span title="page-number"/> tail'
+    )
+
+
+def test_has_field_nbsp():
+    from plugin.writer.xhtml_style_postprocess import has_field_nbsp
+
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:span text:style-name="T1">\xa0tail</text:span>'
+    )
+    assert has_field_nbsp(
+        '<text:span text:style-name="T1"><text:date>1/1/27</text:date>'
+        '</text:span><text:span text:style-name="T1">\xa0tail</text:span>'
+    )
+    assert not has_field_nbsp(
+        '<text:span text:style-name="T1"><text:page-number style:num-format="A"/>'
+        '</text:span><text:span text:style-name="T1"><text:s/>tail</text:span>'
+    )
+    assert not has_field_nbsp(
+        '<text:span text:style-name="T1">plain</text:span>\xa0tail'
+    )
 
 
 def test_drop_tracked_changes_keeps_body_markers_and_insertions():
