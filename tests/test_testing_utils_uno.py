@@ -69,6 +69,11 @@ def _dirty_writer_doc(doc) -> None:
     doc.getDrawPage().add(shape)
     shape.setPropertyValue("AnchorType", AT_PAGE)
     doc.getCurrentController().select(shape)
+    # Reading the selection applies a pending shell change at once, so the wipe
+    # always starts from the draw shell this shape selection is meant to leave.
+    sel = doc.getCurrentController().getSelection()
+    assert sel.supportsService("com.sun.star.drawing.ShapeCollection")
+    assert sel.getCount() == 1
 
 
 @native_test
