@@ -22,7 +22,6 @@ from plugin.embeddings.embeddings_fs import LocaleTextRun
 
 log = logging.getLogger(__name__)
 
-OFFICE_NS = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
 STYLE_NS = "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
 FO_NS = "{urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"

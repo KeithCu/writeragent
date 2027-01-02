@@ -700,7 +700,6 @@ class _ShapeAnchor(NamedTuple):
 
     para: int
     offset: int
-    anchor_type: Any
     page_positioned: bool
 
 
@@ -738,14 +737,14 @@ def _cursor_at_para_offset(text_obj: Any, para: Any, offset: int) -> Any:
 
 
 def _shape_anchor(text_obj: Any, shape: Any) -> _ShapeAnchor:
-    """Paragraph index, portion-map offset, and anchor type of *shape* in *text_obj*."""
+    """Paragraph index and portion-map offset of *shape* in *text_obj*."""
     para = _anchor_paragraph(text_obj, shape)
     page_positioned = shape.getPropertyValue("VertOrientRelation") in _PAGE_RELATIONS
     offset = 0
     if para >= 0:
         elems = list(iter_elements(text_obj.createEnumeration()))
         offset = _anchor_offset_in_para(elems[para], shape.getAnchor().getStart())
-    return _ShapeAnchor(para, offset, shape.getPropertyValue("AnchorType"), page_positioned)
+    return _ShapeAnchor(para, offset, page_positioned)
 
 
 def _move_shape_to_anchor(shape: Any, para_idx: int, offset: int) -> None:

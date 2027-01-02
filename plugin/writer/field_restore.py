@@ -1058,7 +1058,6 @@ def _keep_if_shows(
 
 
 def _restore_flat_fields_in_elems(
-    model: Any,
     text_obj: Any,
     old_text: str,
     items: Sequence[tuple[int, str, Any]],
@@ -1162,7 +1161,6 @@ def restore_flattened_fields(
         return _keep_if_shows(model, text_obj, created[0], expected)
 
     _restore_flat_fields_in_elems(
-        model,
         text_obj,
         old.text,
         [(off, shown, field) for off, field, shown in old.fields],
@@ -1308,7 +1306,6 @@ def restore_snapshot_flattened_fields(
         return [
             (field.shown, field.content)
             for field in _restore_flat_fields_in_elems(
-                model,
                 dest,
                 snap.text,
                 [(field.offset, field.shown, field) for field in snap.fields],

@@ -779,7 +779,7 @@ class MCPProtocolHandler:
             "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
         }
 
-    def _mcp_tools_call(self, params: Any, document_url: str | None = None, req_id: Any = None, session: Any = None, *, cancel: SendCancellation) -> Any:
+    def _mcp_tools_call(self, params: Any, document_url: str | None = None, req_id: Any = None, *, cancel: SendCancellation) -> Any:
         call_params = wire_types.CallToolRequestParams.from_params(params)
         tool_name = call_params.name
         arguments = dict(call_params.arguments)
@@ -804,7 +804,7 @@ class MCPProtocolHandler:
             event_bus.emit("mcp:request", tool=tool_name, args=arguments, method="tools/call", req_id=req_id)
 
         try:
-            res = self._run_tool(tool_name, arguments, document_url=document_url, req_id=req_id, session=session, cancel=cancel)
+            res = self._run_tool(tool_name, arguments, document_url=document_url, cancel=cancel)
         except (document_mutation_gate.BusyError, TimeoutError):
             # We map TimeoutError to 504, not a tool error, because only MainThread/gate timeouts reach here; ToolBase.execute_safe already turns a tool's own exceptions (including TimeoutError) into error dicts.
             raise
@@ -902,7 +902,7 @@ class MCPProtocolHandler:
                 with self._requests_lock:
                     self._request_scopes.setdefault(cancel_key, []).append(scope)
                 try:
-                    result = self._mcp_tools_call(params, document_url=document_url, req_id=req_id, session=session, cancel=scope)
+                    result = self._mcp_tools_call(params, document_url=document_url, req_id=req_id, cancel=scope)
                 finally:
                     with self._requests_lock:
                         bucket = self._request_scopes.get(cancel_key)
@@ -939,8 +939,6 @@ class MCPProtocolHandler:
         arguments: Any,
         *,
         document_url: str | None = None,
-        req_id: Any = None,
-        session: Any = None,
         cancel: SendCancellation,
     ) -> Any:
         with _permit():
@@ -949,11 +947,9 @@ class MCPProtocolHandler:
                 tool_name,
                 arguments,
                 document_url,
-                req_id,
                 timeout=10.0,
                 bound_scope=cancel,
                 cancel=cancel,
-                session=session,
             )
         if not isinstance(prepared, _PreparedMcpCall):
             return prepared
@@ -1003,7 +999,7 @@ class MCPProtocolHandler:
         log.debug("tools/list also covers open types %s (active: %s)", ", ".join(sorted(others)), active_doc_type)
         return schemas
 
-    def _prepare_mcp_execution(self, tool_name: str, arguments: Any, document_url: str | None = None, req_id: Any = None, *, cancel: SendCancellation, session: Any = None) -> Any:
+    def _prepare_mcp_execution(self, tool_name: str, arguments: Any, document_url: str | None = None, *, cancel: SendCancellation) -> Any:
         """Main-thread only: unknown-tool check, document resolve, ToolContext, precomputed echo.
 
         Returns ``_PreparedMcpCall`` or a structured error dict.
