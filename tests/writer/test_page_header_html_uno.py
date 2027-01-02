@@ -3628,8 +3628,7 @@ def test_header_table_cell_keeps_para_styles_when_para_count_changes_uno(ctx, do
         ("Tel:\t555", ("Est. 1990", "Acme", "Tel:\t555"), [firm, firm, addr]),
         ("", ("Est. 1990", "Acme", ""), [firm, firm, addr]),
     )
-    style, _name = _style(doc)
-    style.setPropertyValue("HeaderIsOn", True)
+    _style(doc)[0].setPropertyValue("HeaderIsOn", True)
     for second_line, new_lines, expected in cases:
         assert _set(doc, ctx, "header", "")["status"] == "ok"
         header = _region_text(doc, "header")
