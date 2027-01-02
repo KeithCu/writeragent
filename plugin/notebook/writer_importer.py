@@ -34,11 +34,8 @@ import tempfile
 import time
 import urllib.request
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, final
+from typing import Any, final
 from urllib.parse import unquote
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 import uno
 
@@ -103,9 +100,13 @@ _NOTEBOOK_IN_CHAR_HEIGHT = 9
 _NOTEBOOK_IN_MARGIN_TOP = 200
 _NOTEBOOK_IN_MARGIN_BOTTOM = 40
 
-_HTML_VOID_TAG_RE = re.compile(r"<(?:br|hr|col|input|source|wbr)(?:\s[^>]*)?/?>", re.IGNORECASE)
-_HTML_OPEN_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?/?>")
+_HTML_STANDALONE_TAG_RE = re.compile(
+    r"<(?:br|hr|col|input|source|wbr|embed|area|base|link|meta|param|track)(?:\s[^<>]*)?/?>|<p>|<[a-z][a-z0-9-]*\s+[a-z_:][-\w:.]*\s*=[^<>]*>",
+    re.IGNORECASE,
+)
+_HTML_OPEN_TAG_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^<>]*)?/?>")
 _HTML_CLOSE_TAG_RE = re.compile(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>")
+_CODE_PLACEHOLDER_RE = re.compile(r"\x00C(\d+)\x00")
 # CommonMark ATX: 1–6 hashes, space, title, optional closing hashes.
 _ATX_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
@@ -602,75 +603,97 @@ def _fence_open_match(line: str) -> re.Match[str] | None:
     return None
 
 
-def _map_outside_inline_code(text: str, fn: Callable[[str], str]) -> str:
-    """Apply *fn* to segments of *text* outside inline backtick code spans."""
-    if "`" not in text:
-        return fn(text)
-    out: list[str] = []
-    pos = 0
-    plain_start = 0
-    n = len(text)
-    while pos < n:
-        if text[pos] != "`":
-            pos += 1
-            continue
-        end_ticks = pos
-        while end_ticks < n and text[end_ticks] == "`":
-            end_ticks += 1
-        ticks = text[pos:end_ticks]
-        close = text.find(ticks, end_ticks)
-        # Match a closing run of the exact same backtick length.
-        while close != -1:
-            after = close + len(ticks)
-            if after == n or text[after] != "`":
-                break
-            while after < n and text[after] == "`":
-                after += 1
-            close = text.find(ticks, after)
-        if close != -1:
-            if pos > plain_start:
-                out.append(fn(text[plain_start:pos]))
-            span_end = close + len(ticks)
-            out.append(text[pos:span_end])
-            pos = span_end
-            plain_start = span_end
-        else:
-            pos = end_ticks
-    if plain_start < n:
-        out.append(fn(text[plain_start:]))
-    return "".join(out)
+def _mask_markdown_code(source: str) -> tuple[str, list[str]]:
+    """Hide fenced code blocks and inline code spans behind ``\\x00C<n>\\x00`` placeholders.
 
-
-def _transform_outside_code(source: str, fn: Callable[[str], str]) -> str:
-    """Apply *fn* only outside fenced code blocks and inline code spans."""
+    Backticks are paired only within a single paragraph (a blank line ends the
+    buffer) because CommonMark code spans cannot cross blank lines.
+    """
     if not source:
-        return source
+        return source, []
+    # Strip NUL bytes up front so input cannot collide with placeholder sentinels.
+    work = source.replace("\x00", "")
+    placeholders: list[str] = []
+
+    def hold(chunk: str) -> str:
+        placeholders.append(chunk)
+        return f"\x00C{len(placeholders) - 1}\x00"
+
+    def mask_inline_code(text: str) -> str:
+        if "`" not in text:
+            return text
+        out: list[str] = []
+        pos = 0
+        plain_start = 0
+        n = len(text)
+        while pos < n:
+            if text[pos] != "`":
+                pos += 1
+                continue
+            end_ticks = pos
+            while end_ticks < n and text[end_ticks] == "`":
+                end_ticks += 1
+            ticks = text[pos:end_ticks]
+            close = text.find(ticks, end_ticks)
+            # Match a closing run of the exact same backtick length.
+            while close != -1:
+                after = close + len(ticks)
+                if after == n or text[after] != "`":
+                    break
+                while after < n and text[after] == "`":
+                    after += 1
+                close = text.find(ticks, after)
+            if close != -1:
+                if pos > plain_start:
+                    out.append(text[plain_start:pos])
+                span_end = close + len(ticks)
+                out.append(hold(text[pos:span_end]))
+                pos = span_end
+                plain_start = span_end
+            else:
+                pos = end_ticks
+        if plain_start < n:
+            out.append(text[plain_start:])
+        return "".join(out)
+
     out: list[str] = []
-    plain: list[str] = []
+    para: list[str] = []
     fence: tuple[str, int] | None = None
+    fence_lines: list[str] = []
 
-    def flush_plain() -> None:
-        if plain:
-            out.append(_map_outside_inline_code("".join(plain), fn))
-            plain.clear()
+    def flush_para() -> None:
+        if para:
+            out.append(mask_inline_code("".join(para)))
+            para.clear()
 
-    for raw_line in source.splitlines(keepends=True):
+    def flush_fence() -> None:
+        if fence_lines:
+            out.append(hold("".join(fence_lines)))
+            fence_lines.clear()
+
+    for raw_line in work.splitlines(keepends=True):
         line = raw_line.rstrip()
         if fence is not None:
-            out.append(raw_line)
+            fence_lines.append(raw_line)
             if _fence_closes(line, fence):
+                flush_fence()
                 fence = None
             continue
         fence_match = _fence_open_match(line)
         if fence_match:
-            flush_plain()
+            flush_para()
             opener = fence_match.group(1)
             fence = (opener[0], len(opener))
+            fence_lines.append(raw_line)
+            continue
+        if not line:
+            flush_para()
             out.append(raw_line)
             continue
-        plain.append(raw_line)
-    flush_plain()
-    return "".join(out)
+        para.append(raw_line)
+    flush_para()
+    flush_fence()
+    return "".join(out), placeholders
 
 
 def _html_img_and_a_to_markdown(source: str) -> str:
@@ -678,7 +701,8 @@ def _html_img_and_a_to_markdown(source: str) -> str:
 
     Whole-cell StarWriter HTML resolves relative ``<img src>`` against a temp
     file directory and leaves markdown headings and ``**bold**`` raw. Code
-    fences and inline code spans are left untouched.
+    fences and inline code spans are masked first so tags inside code stay
+    literal while tags whose text contains inline code still convert.
     """
     if not source or "<" not in source:
         return source
@@ -707,42 +731,32 @@ def _html_img_and_a_to_markdown(source: str) -> str:
             return inner
         return f"[{text}]({href})"
 
-    def convert_segment(segment: str) -> str:
-        if "<" not in segment:
-            return segment
-        work = _HTML_IMG_RE.sub(repl_img, segment)
-        return _HTML_A_RE.sub(repl_a, work)
-
-    return _transform_outside_code(source, convert_segment)
+    masked, placeholders = _mask_markdown_code(source)
+    if "<" not in masked:
+        return source
+    work = _HTML_IMG_RE.sub(repl_img, masked)
+    work = _HTML_A_RE.sub(repl_a, work)
+    if not placeholders:
+        return work
+    return _CODE_PLACEHOLDER_RE.sub(lambda m: placeholders[int(m.group(1))], work)
 
 
 def _looks_like_html(text: str) -> bool:
     """True when the cell still has HTML other than ``<img>`` / ``<a>``.
 
-    Fenced code blocks and inline code spans are skipped so HTML examples and
-    comparisons like ``x < y`` do not trigger whole-cell StarWriter HTML import.
+    Fenced code blocks and inline code spans are masked first. Comparisons and
+    type names outside code, such as ``x<y and a>b`` or ``List<String>``, look
+    like a tag but never have a matching close tag; void tags, bare ``<p>``, and
+    tags with attributes need none.
     """
-    outside: list[str] = []
-
-    def collect(segment: str) -> str:
-        outside.append(segment)
-        return segment
-
-    _transform_outside_code(text, collect)
-    stripped = _HTML_A_OR_IMG_TAG_RE.sub(" ", "\n".join(outside))
-    if _HTML_VOID_TAG_RE.search(stripped):
+    masked, _placeholders = _mask_markdown_code(text)
+    stripped = _HTML_A_OR_IMG_TAG_RE.sub(" ", masked)
+    if _HTML_STANDALONE_TAG_RE.search(stripped):
         return True
-    close_pos: dict[str, int] = {}
-    for match in _HTML_CLOSE_TAG_RE.finditer(stripped):
-        close_pos[match.group(1).lower()] = match.start()
-    if not close_pos:
+    close_tags = {m.group(1).lower() for m in _HTML_CLOSE_TAG_RE.finditer(stripped)}
+    if not close_tags:
         return False
-    for match in _HTML_OPEN_TAG_RE.finditer(stripped):
-        tag = match.group(1).lower()
-        end_pos = close_pos.get(tag)
-        if end_pos is not None and match.start() < end_pos:
-            return True
-    return False
+    return any(m.group(1).lower() in close_tags for m in _HTML_OPEN_TAG_RE.finditer(stripped))
 
 
 def _inline_markdown_to_html(text: str) -> str:
@@ -1523,8 +1537,7 @@ def strip_ansi(text: str) -> str:
 
 def collapse_cr(text: str) -> str:
     """Normalize CRLF to LF and collapse carriage-return overwrites within each line."""
-    normalized = text.replace("\r\n", "\n")
-    return "\n".join(line.rstrip("\r").split("\r")[-1] for line in normalized.split("\n"))
+    return "\n".join(line.rstrip("\r").split("\r")[-1] for line in text.split("\n"))
 
 
 def _mime_plain(data: Any) -> str:

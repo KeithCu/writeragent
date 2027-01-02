@@ -1009,3 +1009,29 @@ def test_markdown_html_fallback_no_extra_blank_paragraph_uno(ctx, doc):
 
     texts = [t for _s, t in _paragraphs(doc)]
     assert texts == ["Intro", "• alpha", "• beta", "quoted line"], f"unexpected blank paragraphs: {texts!r}"
+
+
+@native_test
+@with_native_doc("writer")
+def test_markdown_image_after_list_clears_numbering_uno(ctx, doc):
+    import base64
+    import tempfile
+    from plugin.notebook.writer_importer import _RemoteImageBudget, _append_markdown_cell
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    with tempfile.TemporaryDirectory() as tmpdir:
+        (Path(tmpdir) / "plot.png").write_bytes(base64.b64decode(png_b64))
+        _append_markdown_cell(
+            doc,
+            "- A\n- B\n\n![x](plot.png)",
+            lead_break=False,
+            budget=_RemoteImageBudget(),
+            notebook_dir=tmpdir,
+            ctx=ctx,
+        )
+
+    rows = _paragraphs_with_numbering(doc)
+    assert len(rows) >= 3, f"expected list rows plus image paragraph: {rows!r}"
+    assert rows[0][2] == "A" and rows[0][1], f"expected numbering on first list item: {rows!r}"
+    assert rows[1][2] == "B" and rows[1][1], f"expected numbering on second list item: {rows!r}"
+    assert rows[-1][1] == "", f"markdown image inherited list numbering: {rows!r}"

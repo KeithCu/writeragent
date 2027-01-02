@@ -7,7 +7,6 @@ import socket
 import sys
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -2296,6 +2295,13 @@ def test_looks_like_html_and_tag_conversion_skip_code_and_comparisons():
     assert _looks_like_html("Line 1<br/>Line 2") is True
     assert _looks_like_html("<div>\n```python\nx = 1\n```\n</div>") is True
     assert _looks_like_html("`<div>`\n\n</div>") is False
+    assert _looks_like_html("<p>First paragraph\n<p>Second paragraph") is True
+    assert _looks_like_html('<div class="alert alert-info">\n**Note:** read this.') is True
+    assert _looks_like_html('Text<div style="page-break-after: always"/>') is True
+    assert _looks_like_html('<embed src="a.pdf" width="500">') is True
+    assert _looks_like_html("if n<p and q>r: pass") is False
+    assert _looks_like_html("Use List<String> and Map<K, V> here; pip install <package>") is False
+    assert _looks_like_html("see <https://example.com> now") is False
 
     fenced_img = (
         "## Image code\n\n"
@@ -2310,6 +2316,21 @@ def test_looks_like_html_and_tag_conversion_skip_code_and_comparisons():
     assert '<a href="https://example.com">link</a>' in converted
     assert '`<img src="b.png" alt="inline">`' in converted
     assert "![real](c.png)" in converted
+
+    code_in_link = 'See <a href="https://pandas.pydata.org/x">`read_csv` docs</a> for details.'
+    assert _html_img_and_a_to_markdown(code_in_link) == (
+        "See [`read_csv` docs](https://pandas.pydata.org/x) for details."
+    )
+    code_open_a = "Write `<a href='x'>` for a link, like <a href='https://e.com/y'>this</a>."
+    assert _html_img_and_a_to_markdown(code_open_a) == (
+        "Write `<a href='x'>` for a link, like [this](https://e.com/y)."
+    )
+    cross_para_tick = 'Press the ` key.\n\n<img src="plot.png" alt="Plot">\n\nThen press ` again.'
+    assert _html_img_and_a_to_markdown(cross_para_tick) == (
+        "Press the ` key.\n\n![Plot](plot.png)\n\nThen press ` again."
+    )
+    cross_para_quotes = "We call this ``tidy'' data.\n\n<table><tr><td>1</td></tr></table>\n\nAnd this ``messy'' data."
+    assert _looks_like_html(cross_para_quotes) is True
 
 
 def test_inline_markdown_preserves_emphasis_chars_in_link_urls():
@@ -2333,49 +2354,3 @@ def test_inline_markdown_preserves_emphasis_chars_in_link_urls():
         _inline_markdown_to_html("[**bold** _em_](https://example.com/a_b/_c_)")
         == '<a href="https://example.com/a_b/_c_"><strong>bold</strong> <em>em</em></a>'
     )
-
-
-def test_embed_markdown_image_clears_inherited_direct_numbering(monkeypatch):
-    from plugin.notebook import writer_importer
-
-    doc, body_text, body_cursor = _writer_doc_mock()
-    body_text.compareRegionStarts.return_value = 1
-    state = {"numbering": ""}
-
-    def fake_insert_control(*_args: Any, **_kwargs: Any) -> None:
-        # Simulate Writer inheriting direct list numbering on PARAGRAPH_BREAK.
-        state["numbering"] = "14338478871"
-
-    para = MagicMock()
-    para.getPropertyState.side_effect = lambda name: SimpleNamespace(
-        value="DIRECT_VALUE" if name == "NumberingStyleName" and state["numbering"] else "DEFAULT_VALUE"
-    )
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = para
-    body_cursor.createEnumeration.return_value = enum
-
-    def fake_set_prop(name: str, value: Any) -> None:
-        if name == "NumberingRules" and value is None:
-            state["numbering"] = ""
-
-    body_cursor.setPropertyValue.side_effect = fake_set_prop
-    body_text.insertControlCharacter.side_effect = fake_insert_control
-
-    seen_numbering: list[str] = []
-
-    def fake_insert_image(*_args: Any, **_kwargs: Any) -> bool:
-        seen_numbering.append(state["numbering"])
-        return True
-
-    monkeypatch.setattr(writer_importer, "_resolve_markdown_image", lambda *_a, **_k: (_TINY_PNG, "plot.png"))
-    monkeypatch.setattr(writer_importer, "_insert_image_in_flow", fake_insert_image)
-
-    ok = writer_importer._embed_markdown_image(
-        doc,
-        "plot.png",
-        None,
-        budget=writer_importer._RemoteImageBudget(),
-    )
-    assert ok is True
-    assert seen_numbering == [""]
