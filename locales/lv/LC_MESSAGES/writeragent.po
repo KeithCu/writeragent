@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Latvian <LL@li.org>\n"
@@ -1123,6 +1123,10 @@ msgstr "Rinda {line} izsauc {word}, ko nevar konvertēt."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Noenkurojiet attēlu šūnā, atlasiet to un palaidiet vēlreiz."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "Zem attēla nav brīvu rindu."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2597,8 +2601,28 @@ msgstr ""
 " tukšu un atlasiet grafisko elementu."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"Lietotājs raksta tekstlodziņā, tāpēc skats netika pārslēgts. Informējiet "
+"lietotāju."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ar Ctrl+Z to nevar atsaukt."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Pārvietot slaidu"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"Lietotājs raksta tekstlodziņā. Nekas netika mainīts; mēģiniet vēlreiz pēc "
+"brīža vai lūdziet lietotājam noklikšķināt tukšā slaida vietā."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2669,6 +2693,10 @@ msgstr "WriterAgent: Ievietot formulu"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Runātāja piezīmes"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr "Kopijā var nebūt teksta, kas vēl tiek rakstīts tekstlodziņā."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5434,6 +5462,13 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Rediģēt atlasi"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr ""
+"Šī atlase mainījās, kamēr pārrakstīšana gaidīja. Atlase netika mainīta."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "neizdevās atjaunot ģenerēto tekstu"
 
@@ -5546,19 +5581,19 @@ msgstr "WriterAgent: Atjaunot tabulas šūnu"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"Kopsumma tabulas '%s' šūnā %s tagad ir 0; iepriekš tā bija '%s' ar formulu "
-"'%s'."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "Kopsumma tabulas '%s' šūnā %s tagad ir kļūda, jo šūna, kuru izmantoja tās "
 "formula '%s', tika izdzēsta līdz ar šo %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Kopsumma tabulas '%s' šūnā %s tagad ir 0; iepriekš tā bija '%s' ar formulu "
+"'%s'."
 
 #: plugin/writer/table_grid.py
 #, python-format

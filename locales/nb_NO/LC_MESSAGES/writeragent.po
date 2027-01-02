@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Norwegian Bokmål <LL@li.org>\n"
@@ -1117,6 +1117,10 @@ msgstr "Linje {line} kaller {word}, som ikke kan konverteres."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Forankre bildet til en celle, velg det, og kjør på nytt."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "Det er ingen ledige rader under bildet."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2585,8 +2589,28 @@ msgstr ""
 " og velg grafikken."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"Brukeren skriver i en tekstboks, så visningen ble ikke byttet. Gi beskjed "
+"til brukeren."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ctrl+Z kan ikke angre dette."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Flytt lysbilde"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"Brukeren skriver i en tekstboks. Ingenting ble endret; prøv igjen om et "
+"øyeblikk, eller be brukeren klikke på et tomt område på lysbildet."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2658,6 +2682,10 @@ msgstr "WriterAgent: Sett inn formel"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Foredragsholdernotater"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr "Kopien kan mangle tekst som fortsatt skrives i tekstboksen."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5411,6 +5439,14 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Rediger utvalg"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr ""
+"Denne markeringen ble endret mens omskrivingen ventet. Markeringen ble ikke "
+"endret."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "gjenoppretting av generert tekst mislyktes"
 
@@ -5526,18 +5562,18 @@ msgstr "WriterAgent: Gjenopprett tabellcelle"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"Summen i celle %s i tabellen '%s' er nå 0; den var '%s' med formelen '%s'."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "Summen i celle %s i tabellen '%s' er nå en feil fordi en celle formelen '%s'"
 " brukte, ble slettet med den %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Summen i celle %s i tabellen '%s' er nå 0; den var '%s' med formelen '%s'."
 
 #: plugin/writer/table_grid.py
 #, python-format

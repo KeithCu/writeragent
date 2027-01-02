@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Italian <LL@li.org>\n"
@@ -1148,6 +1148,10 @@ msgstr "La riga {line} chiama {word}, che non può essere convertito."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Ancora l'immagine a una cella, selezionala, quindi esegui di nuovo."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "Non ci sono righe libere sotto l'immagine."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2635,8 +2639,29 @@ msgstr ""
 "seleziona l'elemento grafico."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"L'utente sta digitando in una casella di testo, quindi la vista non è stata "
+"cambiata. Informa l'utente."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ctrl+Z non può annullare questa operazione."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Sposta diapositiva"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"L'utente sta digitando in una casella di testo. Non è stato modificato "
+"nulla; riprova tra un momento oppure chiedi all'utente di fare clic su una "
+"parte vuota della diapositiva."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2708,6 +2733,12 @@ msgstr "WriterAgent: Inserisci formula"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Note del relatore"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr ""
+"La copia potrebbe non includere il testo ancora in fase di digitazione nella"
+" casella di testo."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5516,6 +5547,14 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Modifica selezione"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr ""
+"Questa selezione è cambiata durante l'attesa della riscrittura. La selezione"
+" non è stata modificata."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "ripristino del testo generato non riuscito"
 
@@ -5634,19 +5673,19 @@ msgstr "WriterAgent: Ripristina cella della tabella"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"Il totale nella cella %s della tabella '%s' è ora 0; era '%s' con la formula"
-" '%s'."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "Il totale nella cella %s della tabella '%s' è ora un errore perché una cella"
 " utilizzata dalla sua formula '%s' è stata eliminata con tale %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Il totale nella cella %s della tabella '%s' è ora 0; era '%s' con la formula"
+" '%s'."
 
 #: plugin/writer/table_grid.py
 #, python-format

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Catalan <LL@li.org>\n"
@@ -1146,6 +1146,10 @@ msgstr "La línia {line} crida {word}, que no es pot convertir."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Ancoreu la imatge a una cel·la, seleccioneu-la i torneu a executar."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "No hi ha files lliures sota la imatge."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2629,8 +2633,29 @@ msgstr ""
 "buit i seleccioneu el gràfic."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"L'usuari està escrivint en un quadre de text, de manera que la visualització"
+" no s'ha canviat. Informeu l'usuari."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ctrl+Z no pot desfer això."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Mou la diapositiva"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"L'usuari està escrivint en un quadre de text. No s'ha canviat res; torneu-ho"
+" a provar d'aquí a un moment o demaneu a l'usuari que faci clic en una part "
+"buida de la diapositiva."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2702,6 +2727,12 @@ msgstr "WriterAgent: Insereix una fórmula"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Notes del ponent"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr ""
+"És possible que a la còpia li falti el text que encara s'està escrivint al "
+"quadre de text."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5508,6 +5539,14 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Edita la selecció"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr ""
+"Aquesta selecció ha canviat mentre s'esperava la reescriptura. La selecció "
+"no s'ha modificat."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "ha fallat la restauració del text generat"
 
@@ -5623,19 +5662,19 @@ msgstr "WriterAgent: Restaura la cel·la de la taula"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"El total a la cel·la %s de la taula '%s' ara és 0; era '%s' amb la fórmula "
-"'%s'."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "El total a la cel·la %s de la taula '%s' ara és un error perquè una cel·la "
 "que utilitzava la seva fórmula '%s' s'ha suprimit amb aquest %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"El total a la cel·la %s de la taula '%s' ara és 0; era '%s' amb la fórmula "
+"'%s'."
 
 #: plugin/writer/table_grid.py
 #, python-format

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Korean <LL@li.org>\n"
@@ -1071,6 +1071,10 @@ msgstr "{line}행에서 변환할 수 없는 {word}을(를) 호출합니다."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "이미지를 셀에 고정하고 선택한 후 다시 실행하십시오."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "이미지 아래에 빈 행이 없습니다."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2497,8 +2501,26 @@ msgstr ""
 "이미지 '{name}'을(를) 찾을 수 없습니다. image_list를 사용하거나 image_name을 비워두고 그래픽을 선택하십시오."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr "사용자가 텍스트 상자에 입력 중이므로 보기가 전환되지 않았습니다. 사용자에게 알리십시오."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ctrl+Z로 실행을 취소할 수 없습니다."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "슬라이드 이동"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"사용자가 텍스트 상자에 입력 중입니다. 변경된 내용이 없습니다. 잠시 후 다시 시도하거나 사용자에게 슬라이드의 빈 영역을 클릭하도록 "
+"요청하십시오."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2568,6 +2590,10 @@ msgstr "WriterAgent: 수식 삽입"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "발표자 메모"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr "복사본에 텍스트 상자에 아직 입력 중인 텍스트가 누락되었을 수 있습니다."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5163,6 +5189,12 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: 선택 영역 편집"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr "다시 작성을 대기하는 동안 선택 영역이 변경되었습니다. 선택 영역은 수정되지 않았습니다."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "생성된 텍스트 복원 실패"
 
@@ -5266,16 +5298,16 @@ msgstr "WriterAgent: 표 셀 복원"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr "'%s' 표의 %s 셀 합계가 현재 0입니다. 이전에는 수식 '%s'의 '%s'였습니다."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "'%s' 표의 %s 셀 합계에서 오류가 발생했습니다. 수식 '%s'에서 참조하던 셀이 해당 %s와(과) 함께 삭제되었기 때문입니다."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr "'%s' 표의 %s 셀 합계가 현재 0입니다. 이전에는 수식 '%s'의 '%s'였습니다."
 
 #: plugin/writer/table_grid.py
 #, python-format

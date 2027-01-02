@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Russian <LL@li.org>\n"
@@ -1131,6 +1131,10 @@ msgstr "Строка {line} вызывает {word}, который невозм
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Привяжите изображение к ячейке, выберите его, затем запустите снова."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "Под изображением нет свободных строк."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2610,8 +2614,29 @@ msgstr ""
 "image_name пустым и выберите графический объект."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"Пользователь вводит текст в текстовое поле, поэтому вид не был переключён. "
+"Сообщите пользователю."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Это действие невозможно отменить с помощью Ctrl+Z."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Переместить слайд"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"Пользователь вводит текст в текстовое поле. Изменения не внесены; повторите "
+"попытку чуть позже или попросите пользователя щёлкнуть по пустой области "
+"слайда."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2683,6 +2708,12 @@ msgstr "WriterAgent: Вставить формулу"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Заметки докладчика"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr ""
+"В копии может отсутствовать текст, который всё ещё вводится в текстовое "
+"поле."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5470,6 +5501,14 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Редактировать выделенное"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr ""
+"Это выделение изменилось во время ожидания перезаписи. Выделение не было "
+"изменено."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "не удалось восстановить созданный текст"
 
@@ -5586,18 +5625,18 @@ msgstr "WriterAgent: восстановить ячейку таблицы"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"Итог в ячейке %s таблицы '%s' теперь равен 0; было '%s' с формулой '%s'."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "Итог в ячейке %s таблицы '%s' теперь содержит ошибку, поскольку ячейка, "
 "использовавшаяся формулой '%s', была удалена вместе с %s."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"Итог в ячейке %s таблицы '%s' теперь равен 0; было '%s' с формулой '%s'."
 
 #: plugin/writer/table_grid.py
 #, python-format

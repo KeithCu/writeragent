@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-29 14:32-0500\n"
+"POT-Creation-Date: 2026-12-31 14:15-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Turkish <LL@li.org>\n"
@@ -1124,6 +1124,10 @@ msgstr "Satır {line}, dönüştürülemeyen {word} çağırıyor."
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
 msgstr "Resmi bir hücreye sabitleyin, seçin ve ardından tekrar Çalıştırın."
+
+#: plugin/calc/vision_egress.py
+msgid "There are no free rows below the image."
+msgstr "Resmin altında boş satır yok."
 
 #: plugin/calc/viz.py plugin/scripting/viz.py
 msgid "Viz helper returned no image payload."
@@ -2598,8 +2602,28 @@ msgstr ""
 "bırakıp görseli seçin."
 
 #: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box, so the view was not switched. Tell the "
+"user."
+msgstr ""
+"Kullanıcı bir metin kutusuna yazıyor, bu nedenle görünüm değiştirilmedi. "
+"Kullanıcıya bildirin."
+
+#: plugin/draw/bridge.py
+msgid "Ctrl+Z cannot take this back."
+msgstr "Ctrl+Z bunu geri alamaz."
+
+#: plugin/draw/bridge.py
 msgid "Move slide"
 msgstr "Slaytı taşı"
+
+#: plugin/draw/bridge.py
+msgid ""
+"The user is typing in a text box. Nothing was changed; try again in a "
+"moment, or ask the user to click an empty part of the slide."
+msgstr ""
+"Kullanıcı bir metin kutusuna yazıyor. Hiçbir şey değiştirilmedi; birazdan "
+"tekrar deneyin veya kullanıcıdan slaydın boş bir yerine tıklamasını isteyin."
 
 #: plugin/draw/bridge.py
 msgid "Insert slide"
@@ -2669,6 +2693,10 @@ msgstr "WriterAgent: Formül ekle"
 #: plugin/draw/notes.py
 msgid "Speaker notes"
 msgstr "Konuşmacı notları"
+
+#: plugin/draw/pages.py
+msgid "The copy may lack text still being typed in the text box."
+msgstr "Kopya, metin kutusuna henüz yazılmakta olan metni içermeyebilir."
 
 #: plugin/draw/pages.py
 msgid "WriterAgent: Duplicate slide"
@@ -5445,6 +5473,12 @@ msgid "WriterAgent: Edit selection"
 msgstr "WriterAgent: Seçimi düzenle"
 
 #: plugin/writer/streamed_edit.py
+msgid ""
+"This selection changed while the rewrite was waiting. The selection was not "
+"modified."
+msgstr "Yeniden yazma beklenirken bu seçim değişti. Seçim değiştirilmedi."
+
+#: plugin/writer/streamed_edit.py
 msgid "restore generated text failed"
 msgstr "oluşturulan metni geri yükleme başarısız oldu"
 
@@ -5561,19 +5595,19 @@ msgstr "WriterAgent: Tablo hücresini geri yükle"
 #: plugin/writer/table_grid.py
 #, python-format
 msgid ""
-"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
-msgstr ""
-"%s hücresindeki ('%s' tablosu) toplam artık 0; önceden '%s' idi ve formülü "
-"'%s' idi."
-
-#: plugin/writer/table_grid.py
-#, python-format
-msgid ""
 "The total in cell %s of table '%s' is now an error because a cell its "
 "formula '%s' used was deleted with that %s."
 msgstr ""
 "%s hücresindeki ('%s' tablosu) toplam artık bir hata veriyor; çünkü '%s' "
 "formülünün kullandığı bir hücre, ilgili %s ile birlikte silindi."
+
+#: plugin/writer/table_grid.py
+#, python-format
+msgid ""
+"The total in cell %s of table '%s' is now 0; it was '%s' with formula '%s'."
+msgstr ""
+"%s hücresindeki ('%s' tablosu) toplam artık 0; önceden '%s' idi ve formülü "
+"'%s' idi."
 
 #: plugin/writer/table_grid.py
 #, python-format
