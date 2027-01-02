@@ -384,14 +384,24 @@ def test_shape_upsert_line_allows_zero_width_or_height():
     assert created is shape
     page.add.assert_called_once_with(shape)
 
+    created, shape, page = _make("com.sun.star.drawing.ConnectorShape", 0, 100)
+    assert created is shape
+    page.add.assert_called_once_with(shape)
+
+    created, shape, page = _make("ConnectorShape", 4000, 0)
+    assert created is shape
+    page.add.assert_called_once_with(shape)
+
     from plugin.draw.shapes import DrawError
 
     for shape_type, width, height in (
         ("LineShape", 0, 0),
+        ("ConnectorShape", 0, 0),
+        ("ConnectorShape", -100, 0),
+        ("ConnectorShape", 0, -100),
         ("RectangleShape", 4000, 0),
         ("RectangleShape", 0, 2500),
         ("RectangleShape", -100, 200),
-        ("com.sun.star.drawing.ConnectorShape", 0, 100),
     ):
         try:
             _make(shape_type, width, height)
@@ -435,6 +445,39 @@ def test_create_shape_error_details_are_json_serializable():
     assert payload["details"]["position"] == (12, 34)
     assert payload["details"]["size"] == (56, 78)
     json.dumps(payload)
+
+
+def test_shape_upsert_execute_connector_zero_side():
+    events: list = []
+    shape = _RecordingShape(events)
+    page = MagicMock()
+    page_shapes: list = []
+    page.add.side_effect = page_shapes.append
+    page.getCount.side_effect = lambda: len(page_shapes)
+    page.getByIndex.side_effect = lambda i: page_shapes[i]
+    pages = MagicMock()
+    pages.getCount.return_value = 1
+    pages.getByIndex.return_value = page
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.createInstance.return_value = shape
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.get_pages.return_value = pages
+        bridge.resolve_page.return_value = (page, 0)
+        bridge.get_active_page_index.return_value = 0
+        horiz = UpsertShape().execute(ctx, action="create", shape_type="connector", x=100, y=200, width=4000, height=0)
+        vert = UpsertShape().execute(ctx, action="create", shape_type="connector", x=100, y=200, width=0, height=2500)
+        neg_horiz = UpsertShape().execute(ctx, action="create", shape_type="connector", x=5000, y=200, width=-4000, height=0)
+        zero = UpsertShape().execute(ctx, action="create", shape_type="connector", x=100, y=200, width=0, height=0)
+    assert horiz["status"] == "ok", horiz
+    assert vert["status"] == "ok", vert
+    assert neg_horiz["status"] == "ok", neg_horiz
+    assert zero["status"] == "error", zero
+    assert zero["code"] == "DRAW_INVALID_SIZE"
 
 
 def test_shape_upsert_execute_line_zero_height():

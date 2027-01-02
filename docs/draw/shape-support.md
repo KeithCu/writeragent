@@ -7,8 +7,8 @@ The most common and simple shapes are implemented as direct UNO classes. These i
 - `com.sun.star.drawing.RectangleShape` (available by full UNO name; the `rectangle` alias creates a `CustomShape`)
 - `com.sun.star.drawing.EllipseShape` (available by full UNO name; the `ellipse` alias creates a `CustomShape`)
 - `com.sun.star.drawing.TextShape`
-- `com.sun.star.drawing.LineShape` — an axis-aligned line has a zero width (vertical) or a zero height (horizontal). `shape_upsert` with `shape_type` `line` accepts that box and also accepts negative `width`/`height` spans (preserving start→end direction via `PolyPolygon`). Other shapes need both sides positive (non-line shapes normalize negative spans to top-left + positive size). Both sides zero is always rejected (`DRAW_INVALID_SIZE`).
-- `com.sun.star.drawing.ConnectorShape`
+- `com.sun.star.drawing.LineShape` — an axis-aligned line has a zero width (vertical) or a zero height (horizontal). `shape_upsert` with `shape_type` `line` accepts that box and also accepts negative `width`/`height` spans (preserving start→end direction via `PolyPolygon`). Other shapes need both sides positive (non-line shapes normalize negative spans to top-left + positive size), except `ConnectorShape`, which also accepts one zero side. Both sides zero is always rejected (`DRAW_INVALID_SIZE`).
+- `com.sun.star.drawing.ConnectorShape` — accepts one zero side (horizontal or vertical) as well as negative `width`/`height` spans (normalized to a non-negative box before creation; direction is set via `StartPosition`/`EndPosition`). Both sides zero is rejected (`DRAW_INVALID_SIZE`).
 
 These shapes are straightforward to instantiate and configure. They have dedicated properties for styling (e.g., `FillColor`, `LineColor`).
 

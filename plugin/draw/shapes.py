@@ -803,14 +803,19 @@ def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
 
     A ``LineShape`` may have one zero side (horizontal or vertical) and
     may have negative width or height (applied via ``PolyPolygon`` after
-    insertion so direction is preserved in all apps). Other shapes need
+    insertion so direction is preserved in all apps). A ``ConnectorShape``
+    may also have one zero side (horizontal or vertical). Other shapes need
     both sides positive. Both sides zero is always invalid.
     """
     width = size.Width
     height = size.Height
     if width == 0 and height == 0:
         return False
-    return _is_point_shape(shape_type) or (width > 0 and height > 0)
+    if _is_point_shape(shape_type):
+        return True
+    if shape_type and shape_type.rsplit(".", 1)[-1] == "ConnectorShape":
+        return width >= 0 and height >= 0
+    return width > 0 and height > 0
 
 
 def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool) -> Any:

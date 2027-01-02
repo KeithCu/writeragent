@@ -1381,7 +1381,13 @@ def test_new_connector_has_its_size_uno(ctx):
         with TestingFactory.native_doc(ctx, doc_type=doc_type) as doc:
             tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
             page = DrawBridge(doc).get_pages().getByIndex(0)
-            for name, width, height in (("Down", 4000, 1000), ("Back", -2000, -1000)):
+            for name, width, height in (
+                ("Down", 4000, 1000),
+                ("Back", -2000, -1000),
+                ("Horiz", 4000, 0),
+                ("Vert", 0, 2500),
+                ("NegHoriz", -4000, 0),
+            ):
                 res = UpsertShape().execute(
                     tctx, action="create", shape_type="connector", name=name, page=0, x=5000, y=5000, width=width, height=height
                 )
