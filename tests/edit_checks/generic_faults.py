@@ -408,8 +408,6 @@ def _inapplicable(app: App[Any, Any], action: Action[Any, Any], fault: GenericFa
 
 
 def score_fault_status(
-    status: FaultStatus,
-    reason: str,
     got: frozenset[CheckName],
     fault: GenericFault,
     baseline_failed: frozenset[CheckName],
@@ -419,8 +417,6 @@ def score_fault_status(
     Checks in *baseline_failed* are not credited as catches. When every check in
     ``fault.caught_by`` is already in *baseline_failed*, the result is inapplicable.
     """
-    if status == "inapplicable":
-        return "inapplicable", reason
     effective = fault.caught_by - baseline_failed
     if not effective:
         failed_list = ", ".join(sorted(fault.caught_by))
@@ -442,7 +438,7 @@ def _classify_outcome(
     if inapplicable_reason is not None:
         return _inapplicable(app, action, fault, inapplicable_reason)
     got = frozenset(f.check for f in failures)
-    status, reason = score_fault_status("missed", "", got, fault, baseline_failed)
+    status, reason = score_fault_status(got, fault, baseline_failed)
     return FaultOutcome(
         app=app.doc_type,
         action=action.name,
@@ -500,9 +496,7 @@ def run_generic_fault(
     if call.expect_refused:
         return _inapplicable(app, action, fault, "refused action")
 
-    early_status, early_reason = score_fault_status(
-        "missed", "", frozenset(), fault, baseline_failed
-    )
+    early_status, early_reason = score_fault_status(frozenset(), fault, baseline_failed)
     if early_status == "inapplicable":
         return _inapplicable(app, action, fault, early_reason)
 

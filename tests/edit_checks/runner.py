@@ -363,6 +363,8 @@ def run_generic_faults_smoke(
                         if needs_rebuild:
                             prepare()
                             needs_rebuild = False
+                            # The open and save baselines must describe the same document.
+                            base_open = suite.app.snapshot(doc)
                         base_saved = suite.app.save_snapshots(ctx, doc)
 
                     cached = baseline_failed_by_action.get(action.name)
@@ -402,9 +404,7 @@ def run_generic_faults_smoke(
                         baseline_failed_by_action[action.name] = cached
                         if fault_needs_save:
                             baseline_checked_save.add(action.name)
-                        status, reason = score_fault_status(
-                            outcome.status, outcome.reason, outcome.got, fault, cached
-                        )
+                        status, reason = score_fault_status(outcome.got, fault, cached)
                     else:
                         status, reason = outcome.status, outcome.reason
                     if status == "inapplicable":

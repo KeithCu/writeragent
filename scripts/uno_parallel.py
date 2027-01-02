@@ -397,7 +397,9 @@ def _summarize_unfinished_from_log(
             if "." in qual:
                 stopped_by_timeout.add(qual.rsplit(".", 1)[0])
 
-    # A timeout stops a suite only when no later test in that suite starts. A later
+    # A timeout with no later TEST call counts as unfinished. That includes a
+    # timeout in the last test, because the progress lines do not tell a last-test
+    # timeout apart from a timeout that stopped the rest of the suite. A later
     # TEST call means the runner recycled and continued, so SUITE end still counts
     # as finished.
     finished_suites -= stopped_by_timeout
