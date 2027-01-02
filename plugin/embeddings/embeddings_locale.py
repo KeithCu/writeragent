@@ -29,6 +29,10 @@ DC_NS = "{http://purl.org/dc/elements/1.1/}"
 TEXT_NS = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 XML_NS = "{http://www.w3.org/XML/1998/namespace}"
 _ODF_PARAGRAPH_TAGS = (f"{TEXT_NS}p", f"{TEXT_NS}h")
+_ODF_LITERAL_ELEMENTS = {
+    f"{TEXT_NS}tab": "\t",
+    f"{TEXT_NS}line-break": "\n",
+}
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _DOCX_REMOVED_TAGS = (f"{W_NS}del", f"{W_NS}moveFrom")
 
@@ -367,7 +371,8 @@ def _odf_collect_text_and_locale(
 ) -> list[tuple[str, str | None]]:
     """Return ``(text, locale)`` pieces from one ODF subtree (may recurse into spans)."""
     tag = el.tag
-    if tag == f"{TEXT_NS}note-body":
+    if tag == f"{TEXT_NS}note-body" or tag in _ODF_PARAGRAPH_TAGS:
+        # Nested paragraphs (for example inside draw:text-box) are yielded separately by _odf_body_paragraphs.
         return []
     if tag == f"{TEXT_NS}s":
         count_raw = el.get(f"{TEXT_NS}c") or "1"
@@ -377,15 +382,15 @@ def _odf_collect_text_and_locale(
             count = 1
         locale = _odf_locale_from_element(el) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
         return [(" " * count, locale)]
-    if tag == f"{TEXT_NS}tab":
+    if tag in _ODF_LITERAL_ELEMENTS:
         locale = _odf_locale_from_element(el) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
-        return [("\t", locale)]
+        return [(_ODF_LITERAL_ELEMENTS[tag], locale)]
 
     direct_locale = _odf_locale_from_element(el)
     style_name = (el.get(f"{TEXT_NS}style-name") or "").strip() or None
     current_locale = direct_locale or _locale_from_style_name(style_name, style_map, None) or inherited_locale or _locale_from_style_name(paragraph_style, style_map, doc_default)
 
-    pieces: list[tuple[str, str | None]] = [(el.text, current_locale)] if el.text and tag not in _ODF_PARAGRAPH_TAGS else []
+    pieces: list[tuple[str, str | None]] = [(el.text, current_locale)] if el.text else []
     for child in el:
         pieces.extend(
             _odf_collect_text_and_locale(
@@ -540,12 +545,14 @@ def _docx_paragraph_runs_from_document(
         for r_el in _docx_current_runs(p_el):
             r_pr = r_el.find(f"{W_NS}rPr")
             run_locale = _docx_lang_from_r_pr(r_pr) or para_locale
-            for t_el in r_el.findall(f"{W_NS}t"):
-                text = t_el.text or ""
-                if text:
-                    pieces.append((text, run_locale))
-            if r_el.find(f"{W_NS}tab") is not None:
-                pieces.append(("\t", run_locale))
+            for child in r_el:
+                if child.tag == f"{W_NS}t":
+                    if child.text:
+                        pieces.append((child.text, run_locale))
+                elif child.tag == f"{W_NS}tab":
+                    pieces.append(("\t", run_locale))
+                elif child.tag in (f"{W_NS}br", f"{W_NS}cr"):
+                    pieces.append(("\n", run_locale))
 
         passage, runs = _passage_and_runs_from_merged_pieces(_merge_locale_text_pieces(pieces), para_locale or doc_default)
         if passage and runs:

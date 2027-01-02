@@ -135,6 +135,36 @@ def _is_flat_display(value: ast.expr, shape: tuple[Any, ...]) -> bool:
     )
 
 
+def _binds_result(target: ast.AST | None) -> bool:
+    """True when assignment *target* binds the name ``result``."""
+    if target is None:
+        return False
+    if isinstance(target, ast.Name):
+        return isinstance(target.ctx, ast.Store) and target.id == "result"
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_binds_result(elt) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _binds_result(target.value)
+    return False
+
+
+def _body_globals(body: list[ast.stmt]) -> set[str]:
+    """Names declared ``global`` directly in *body*, skipping nested scopes."""
+    names: set[str] = set()
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(child, ast.Global):
+                names.update(child.names)
+                continue
+            walk(child)
+
+    walk(ast.Module(body=body, type_ignores=[]))
+    return names
+
+
 @final
 class _Rewriter(ast.NodeTransformer):
     """Put a guard at every place where a value enters the script.
@@ -149,6 +179,7 @@ class _Rewriter(ast.NodeTransformer):
         self._in_class = False
         # Inside a function or on a comprehension's target, where a new variable leaves the cell's names alone.
         self._is_local = False
+        self._globals: set[str] = set()
         self._class_name = ""
 
     def rewrite(self, module: ast.Module) -> ast.Module:
@@ -188,6 +219,15 @@ class _Rewriter(ast.NodeTransformer):
     def _deadline(self, at: ast.AST) -> ast.stmt:
         """``if expired(): stop()``: once time is up, raises at every step until the script is gone."""
         return ast.If(self._call("expired", at=at), [ast.Expr(self._call("stop", at=at), **_at(at))], [], **_at(at))
+
+    def _tracking_result(self) -> bool:
+        return (not self._in_class and not self._is_local) or "result" in self._globals
+
+    def _stores_result(self, name: str | None) -> bool:
+        return name == "result" and self._tracking_result()
+
+    def _mark_result(self, at: ast.AST) -> ast.stmt:
+        return ast.Expr(self._call("mark_result", at=at), **_at(at))
 
     def _refuse_binding(self, name: str | None, node: ast.AST) -> None:
         if name in _UNBINDABLE_NAMES:
@@ -273,7 +313,7 @@ class _Rewriter(ast.NodeTransformer):
             and expr.func.value.startswith(_PLACEHOLDER)
         )
 
-    def visit_AugAssign(self, node: ast.AugAssign) -> ast.stmt:
+    def visit_AugAssign(self, node: ast.AugAssign) -> ast.stmt | list[ast.stmt]:
         target = node.target
         node.value = self.visit(node.value)
         if isinstance(target, ast.Subscript):
@@ -287,6 +327,8 @@ class _Rewriter(ast.NodeTransformer):
             target.value = self.visit(target.value)
         else:
             node.target = self.visit(target)
+        if isinstance(node.target, ast.Name) and self._stores_result(node.target.id):
+            return [node, self._mark_result(node)]
         return node
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
@@ -325,8 +367,10 @@ class _Rewriter(ast.NodeTransformer):
 
     def visit_For(self, node: ast.For) -> ast.stmt:
         node.iter = self._iterable(node.iter, node.target)
+        marks = self._tracking_result() and _binds_result(node.target)
         node.target = self.visit(node.target)
-        node.body = [self._deadline(node), *self._statements(node.body)]
+        prologue = [self._deadline(node), self._mark_result(node)] if marks else [self._deadline(node)]
+        node.body = [*prologue, *self._statements(node.body)]
         node.orelse = self._statements(node.orelse)
         return node
 
@@ -349,19 +393,20 @@ class _Rewriter(ast.NodeTransformer):
 
     # -- assignment
 
-    def visit_Assign(self, node: ast.Assign) -> ast.stmt:
+    def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
         node.value = self.visit(node.value)
         shapes = tuple(_shape(target) for target in node.targets)
+        marks = self._tracking_result() and any(_binds_result(target) for target in node.targets)
         node.targets = [self.visit(target) for target in node.targets]
         if len(shapes) == 1 and _is_flat_display(node.value, shapes[0]):
-            return node  # each part is bound as a plain assignment would bind it, so it needs no further check
+            return [node, self._mark_result(node)] if marks else node  # each part is bound as a plain assignment would bind it, so it needs no further check
         if len(shapes) == 1 and shapes[0]:
             node.value = self._call("unpack", node.value, self._constant(shapes[0], node), at=node.value)
         elif any(shapes):
             # ``a, b = c = value`` becomes ``(a, b), c = ...``, so that ``c`` gets the value itself.
             node.value = self._call("unpack_each", node.value, self._constant(shapes, node), at=node.value)
             node.targets = [ast.Tuple(node.targets, ast.Store(), **_at(node))]
-        return node
+        return [node, self._mark_result(node)] if marks else node
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.stmt | list[ast.stmt]:
         if self._in_class:
@@ -388,13 +433,13 @@ class _Rewriter(ast.NodeTransformer):
             checks.append((args.kwarg.arg, "check_values"))
         return checks
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt | list[ast.stmt]:
         self._refuse_binding(node.name, node)
         node.returns = None
         checks = self._checked_parameters(node.args, node)
         node.args = self.visit(node.args)
-        outer = self._in_class, self._is_local
-        self._in_class, self._is_local = False, True
+        outer = self._in_class, self._is_local, self._globals
+        self._in_class, self._is_local, self._globals = False, True, _body_globals(node.body)
         has_docstring = ast.get_docstring(node, clean=False) is not None
         prologue: list[ast.stmt] = [self._deadline(node)]
         for name, guard in checks:
@@ -407,8 +452,8 @@ class _Rewriter(ast.NodeTransformer):
             prologue.append(assign)
         body = self._statements(node.body)
         node.body = [*body[:has_docstring], *prologue, *body[has_docstring:]]
-        self._in_class, self._is_local = outer
-        return node
+        self._in_class, self._is_local, self._globals = outer
+        return [node, self._mark_result(node)] if self._stores_result(node.name) else node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.expr:
         checks = self._checked_parameters(node.args, node)
@@ -437,27 +482,32 @@ class _Rewriter(ast.NodeTransformer):
             if keyword.arg != "metaclass":
                 raise _Refusal(node, f"Unsupported class keyword argument '{keyword.arg}'")
             keyword.value = self._call("callee", self.visit(keyword.value), at=keyword.value)
-        outer = self._in_class, self._class_name
-        self._in_class, self._class_name = True, node.name
+        outer = self._in_class, self._class_name, self._globals
+        self._in_class, self._class_name, self._globals = True, node.name, _body_globals(node.body)
         node.body = self._statements(node.body)
-        self._in_class, self._class_name = outer
+        self._in_class, self._class_name, self._globals = outer
         # A metaclass can be any callable, so the class statement binds a call result.
         checked = ast.Assign(
             [ast.Name(node.name, ast.Store(), **_at(node))],
             self._call("check", ast.Name(node.name, ast.Load(), **_at(node)), at=node),
             **_at(node),
         )
-        return [node, checked]
+        out: list[ast.stmt] = [node, checked]
+        if self._stores_result(node.name):
+            out.append(self._mark_result(node))
+        return out
 
     # -- statements that bind or catch
 
     def visit_With(self, node: ast.With) -> ast.stmt:
+        marks = self._tracking_result() and any(_binds_result(item.optional_vars) for item in node.items)
         for item in node.items:
             shape = self._constant(_shape(item.optional_vars), node)
             item.context_expr = self._call("managed", self.visit(item.context_expr), shape, at=item.context_expr)
             if item.optional_vars is not None:
                 item.optional_vars = self.visit(item.optional_vars)
-        node.body = self._statements(node.body)
+        body = self._statements(node.body)
+        node.body = [self._mark_result(node), *body] if marks else body
         return node
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> ast.ExceptHandler:
@@ -468,7 +518,8 @@ class _Rewriter(ast.NodeTransformer):
             node.type = self._guard("any_error", node)
         else:
             node.type = self._call("catchable", self.visit(node.type), at=node.type)
-        node.body = self._statements(node.body)
+        body = self._statements(node.body)
+        node.body = [self._mark_result(node), *body] if self._stores_result(node.name) else body
         return node
 
     def visit_Global(self, node: ast.Global) -> ast.stmt:
@@ -490,6 +541,8 @@ class _Rewriter(ast.NodeTransformer):
             self._refuse_binding(target, node)
             args = [self._constant(value, node) for value in (alias.name, alias.asname, target)]
             out.append(ast.Assign([ast.Name(target, ast.Store(), **_at(node))], self._call("import_", *args, at=node), **_at(node)))
+            if self._stores_result(target):
+                out.append(self._mark_result(node))
         return out
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.stmt | list[ast.stmt]:
@@ -501,6 +554,8 @@ class _Rewriter(ast.NodeTransformer):
             self._refuse_binding(target, node)
             args = [self._constant(value, node) for value in (node.module, alias.name, target)]
             out.append(ast.Assign([ast.Name(target, ast.Store(), **_at(node))], self._call("import_from", *args, at=node), **_at(node)))
+            if self._stores_result(target):
+                out.append(self._mark_result(node))
         return out
 
 

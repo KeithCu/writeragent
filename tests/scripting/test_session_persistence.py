@@ -189,22 +189,26 @@ def test_rebind_result_to_same_singleton_survives_trailing_statement():
     assert later["result"] == 2
 
 
-def test_module_binds_name_ignores_nested_scopes():
-    from plugin.scripting.venv.venv_sandbox import _module_binds_name
+def test_scan_user_code_ignores_nested_scopes():
+    from plugin.scripting.venv.venv_sandbox import _scan_user_code
 
-    assert _module_binds_name("result = 5\npass", "result")
-    assert _module_binds_name("result += [2]", "result")
-    assert _module_binds_name("for result in [5]:\n    pass", "result")
-    assert not _module_binds_name("def f():\n    result = 9\npass", "result")
-    assert not _module_binds_name("class C:\n    result = 5", "result")
-    assert not _module_binds_name("result: int\npass", "result")
-    assert _module_binds_name("result: int = 5", "result")
-    assert not _module_binds_name("[result for result in [9]]", "result")
-    assert not _module_binds_name("[(result := x) for x in [1]]", "result")
+    def binds(code: str, name: str) -> bool:
+        scanned = _scan_user_code(code)
+        return scanned is not None and name in scanned[0]
+
+    assert binds("result = 5\npass", "result")
+    assert binds("result += [2]", "result")
+    assert binds("for result in [5]:\n    pass", "result")
+    assert not binds("def f():\n    result = 9\npass", "result")
+    assert not binds("class C:\n    result = 5", "result")
+    assert not binds("result: int\npass", "result")
+    assert binds("result: int = 5", "result")
+    assert not binds("[result for result in [9]]", "result")
+    assert not binds("[(result := x) for x in [1]]", "result")
     # The iter runs on the module state. The executor rejects := today;
     # the visitor still has to see it.
-    assert _module_binds_name("[x for x in (result := 5)]", "result")
-    assert not _module_binds_name("a: [result := int]\npass", "result")
+    assert binds("[x for x in (result := 5)]", "result")
+    assert not binds("a: [result := int]\npass", "result")
 
 
 def test_shared_session_multiple_explicit_result_assignments():
@@ -216,3 +220,87 @@ def test_shared_session_multiple_explicit_result_assignments():
     assert r2["result"] == 99
     r3 = sandbox_run("z = 123", None, session_id=sid)
     assert r3["result"] == 123
+
+
+def test_shared_session_unexecuted_result_assignment_returns_last_expression():
+    """A branch that assigns result without executing must not return the previous cell's result."""
+    sid = "calc:test-unexecuted-result"
+    assert sandbox_run("result = 42", None, session_id=sid)["result"] == 42
+
+    skipped_if = sandbox_run("if False:\n    result = 5\n100", None, session_id=sid)
+    assert skipped_if["status"] == "ok", skipped_if
+    assert skipped_if["result"] == 100
+
+    skipped_read = sandbox_run("x = result\nif False:\n    result = 99\n101", None, session_id=sid)
+    assert skipped_read["status"] == "ok", skipped_read
+    assert skipped_read["result"] == 101
+
+    skipped_for = sandbox_run("for result in []:\n    pass\n102", None, session_id=sid)
+    assert skipped_for["status"] == "ok", skipped_for
+    assert skipped_for["result"] == 102
+
+    uncalled_fn = sandbox_run("def f():\n    global result\n    result = 5\n103", None, session_id=sid)
+    assert uncalled_fn["status"] == "ok", uncalled_fn
+    assert uncalled_fn["result"] == 103
+
+    failed_rhs = sandbox_run("try:\n    result = 1 / 0\nexcept ZeroDivisionError:\n    pass\n104", None, session_id=sid)
+    assert failed_rhs["status"] == "ok", failed_rhs
+    assert failed_rhs["result"] == 104
+
+    called_same_singleton = sandbox_run("f()\n105", None, session_id=sid)
+    assert called_same_singleton["status"] == "ok", called_same_singleton
+    assert called_same_singleton["result"] == 5
+
+    taken_same_singleton = sandbox_run("if True:\n    result = 5\n106", None, session_id=sid)
+    assert taken_same_singleton["status"] == "ok", taken_same_singleton
+    assert taken_same_singleton["result"] == 5
+
+    loop_ran = sandbox_run("for result in [5]:\n    pass\n107", None, session_id=sid)
+    assert loop_ran["status"] == "ok", loop_ran
+    assert loop_ran["result"] == 5
+
+    assert sandbox_run("result = [1]", None, session_id=sid)["result"] == [1]
+    aug = sandbox_run("result += [2]\npass", None, session_id=sid)
+    assert aug["status"] == "ok", aug
+    assert aug["result"] == [1, 2]
+
+    with_ctx = sandbox_run(
+        "class C:\n"
+        "    def __enter__(self): return 7\n"
+        "    def __exit__(self, *a): return False\n"
+        "with C() as result:\n"
+        "    pass\n"
+        "108",
+        None,
+        session_id=sid,
+    )
+    assert with_ctx["status"] == "ok", with_ctx
+    assert with_ctx["result"] == 7
+
+    # Python deletes the ``except ... as name`` target when the handler exits,
+    # so ``result`` is unbound afterward and the trailing expression wins.
+    caught = sandbox_run(
+        "try:\n"
+        "    1 / 0\n"
+        "except ZeroDivisionError as result:\n"
+        "    pass\n"
+        "109",
+        None,
+        session_id=sid,
+    )
+    assert caught["status"] == "ok", caught
+    assert caught["result"] == 109
+
+
+def test_shared_session_init_helper_global_result_does_not_return_stale_result():
+    """A ``global result`` store in an init helper writes the init state, not the cell's state."""
+    sid = "calc:init-helper-global-result"
+    init_kwargs = {
+        "init_session_id": f"{sid}:init",
+        "init_script": "def setres():\n    global result\n    result = 42\n    return 'called'\n",
+        "init_script_hash": "v1",
+    }
+    first = sandbox_run("result = 1", None, session_id=sid, **init_kwargs)
+    assert first["status"] == "ok" and first["result"] == 1, first
+    second = sandbox_run("setres()\n7", None, session_id=sid, **init_kwargs)
+    assert second["status"] == "ok" and second["result"] == 7, second

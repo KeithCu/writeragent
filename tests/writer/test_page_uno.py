@@ -34,7 +34,7 @@ from plugin.tests.testing_utils import (
 )
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
-from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, insert_toc, list_redlines, recording_as, reject_all_changes
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -44,6 +44,7 @@ from plugin.writer.images.image_tools import (
 from plugin.writer.page import (
     PAGE_STYLE_UNDO_CLEARED_WARNING,
     PageGetHeaderFooterText,
+    PageInsertBreak,
     PageReplaceHeaderFooterText,
     PageSetColumns,
     PageSetHeaderFooterText,
@@ -2781,3 +2782,128 @@ def test_omitted_header_footer_style_uses_leading_table_page_uno(ctx, doc):
     assert wrote["style_name"] == "First Page", wrote
     assert "ChangedTableFooter" in _footer_plain(doc, "First Page")
     assert "LaterFooter" in _footer_plain(doc, "Landscape")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_before_toc_is_allowed(ctx, doc):
+    """Starting a TOC on a new page works via after_text on the preceding paragraph and survives toc.update()."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Intro line", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    toc = insert_toc(doc, cur, title="Contents")
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    for heading, body in (
+        ("Alpha chapter", "Alpha body"),
+        ("Beta chapter", "Beta body"),
+        ("Gamma chapter", "Gamma body"),
+    ):
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, heading, False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        text.insertString(cur, body, False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    toc.update()
+
+    def _title_break():
+        for elem in iter_elements(text.createEnumeration()):
+            if elem.supportsService("com.sun.star.text.Paragraph") and elem.getString() == "Contents":
+                return elem.getPropertyValue("BreakType")
+        return None
+
+    res = PageInsertBreak().execute(
+        writer_services_tool_context(doc, ctx), after_text="Intro line", occurrence=0
+    )
+    assert res["status"] == "ok", res
+    assert _title_break() == PAGE_BEFORE
+    toc.update()
+    assert _title_break() == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_refuses_protected_section_uno(ctx, doc):
+    """page_insert_break refuses PROTECTED_SECTION on before_text, after_text, and selection inside a protected section."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Before para", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Locked first", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Locked second", False)
+    paras = [e for e in iter_elements(text.createEnumeration()) if e.supportsService("com.sun.star.text.Paragraph")]
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("LockedSec")
+    sec.setPropertyValue("IsProtected", True)
+    text.insertTextContent(sec_cur, sec, True)
+    assert "Locked first" in sec.getAnchor().getString() and "Locked second" in sec.getAnchor().getString()
+
+    tctx = writer_services_tool_context(doc, ctx)
+    tool = PageInsertBreak()
+
+    res_before = tool.execute(tctx, before_text="Locked first", occurrence=0)
+    assert res_before["status"] == "error" and res_before["code"] == "PROTECTED_SECTION", res_before
+
+    res_after = tool.execute(tctx, after_text="Before para", occurrence=0)
+    assert res_after["status"] == "error" and res_after["code"] == "PROTECTED_SECTION", res_after
+
+    sel_cur = text.createTextCursorByRange(sec.getAnchor().getStart())
+    doc.getCurrentController().select(sel_cur)
+    pinned_tctx = pinned_writer_tool_context(doc, ctx)
+    res_sel = tool.execute(pinned_tctx)
+    assert res_sel["status"] == "error" and res_sel["code"] == "PROTECTED_SECTION", res_sel
+
+    for elem in iter_elements(text.createEnumeration()):
+        if elem.supportsService("com.sun.star.text.Paragraph"):
+            assert elem.getPropertyValue("BreakType") == NONE, elem.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_insert_break_refuses_toc_in_protected_section_uno(ctx, doc):
+    """A TOC wrapped in a user-protected section is still refused with PROTECTED_SECTION."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Lead para", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Sec intro", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    toc = insert_toc(doc, cur, title="Contents")
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Sec tail", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    for heading, body in (("Alpha chapter", "Alpha body"), ("Beta chapter", "Beta body")):
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        text.insertString(cur, heading, False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        text.insertString(cur, body, False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    toc.update()
+
+    paras = [e for e in iter_elements(text.createEnumeration()) if e.supportsService("com.sun.star.text.Paragraph")]
+    sec_intro = next(p for p in paras if p.getString() == "Sec intro")
+    sec_tail = next(p for p in paras if p.getString() == "Sec tail")
+    sec_cur = text.createTextCursorByRange(sec_intro.getStart())
+    sec_cur.gotoRange(sec_tail.getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("UserLocked")
+    text.insertTextContent(sec_cur, sec, True)
+    sec.setPropertyValue("IsProtected", True)
+
+    res = PageInsertBreak().execute(
+        writer_services_tool_context(doc, ctx), after_text="Sec intro", occurrence=0
+    )
+    assert res["status"] == "error" and res["code"] == "PROTECTED_SECTION", res
+    contents_para = next(
+        e for e in iter_elements(text.createEnumeration())
+        if e.supportsService("com.sun.star.text.Paragraph") and e.getString() == "Contents"
+    )
+    assert contents_para.getPropertyValue("BreakType") == NONE

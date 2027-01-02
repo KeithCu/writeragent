@@ -68,10 +68,11 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import (
     EditLock,
     append_locked_matches_note,
+    blocking_section,
     is_value_or_formula_cell,
     raise_if_pending_changes_untracked,
 )
-from .table_grid import TableFormulaRefresh
+from .table_grid import TableFormulaRefresh, writer_named_cells
 from .table_protection import edit_lock
 from .table_redlines import refuse_edit_over_pending_insertion
 from .html_replace import replace_xtext_with_html
@@ -2042,6 +2043,23 @@ def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
     return None
 
 
+def _break_paragraph_lock(doc: Any, cursor: Any) -> EditLock | None:
+    """Protection lock for a paragraph that receives a page break, excusing an index's own protection.
+
+    Every index is protected by default (``SwTOXBase``, ``sw/source/core/tox/tox.cxx:554``,
+    ``m_bProtected( true )``), so this accepts a paragraph inside an index only when the
+    outermost blocking section is the index itself; a protected or linked section around
+    the index still blocks the break. LibreOffice keeps the break across updates only on
+    the index's first paragraph (``SwTOXBaseSection::Update``,
+    ``sw/source/core/doc/doctxm.cxx``, "Task 70995 - save and restore PageDesc and Break
+    Attributes").
+    """
+    outer = blocking_section(cursor)
+    if outer is not None and outer.getPropertyValue("DocumentIndex") is not None:
+        return None
+    return edit_lock(doc, cursor)
+
+
 def _apply_page_break(doc: Any, para: Any, page_style: str | None, restart: int | None) -> None:
     """On *para*, a paragraph cursor or a text table, set BreakType, then PageDescName, then PageNumberOffset in one undo step.
 
@@ -2154,6 +2172,17 @@ class PageInsertBreak(ToolWriterPageBase):
         if not before_text and not _in_text_table(cursor):
             table = _table_behind(doc, text, cursor)
             if table is not None:
+                # Pass no cells=: a break on the table does not edit cell text, so only
+                # enclosing sections and host cells should block it. The first cell is the
+                # anchor because TextTable has no getStart/getEnd for section_lock.
+                if (
+                    lock := edit_lock(
+                        doc,
+                        table.getCellByName(writer_named_cells(table)[0]),
+                        table=table,
+                    )
+                ) is not None:
+                    return lock.error()
                 _apply_page_break(doc, table, page_style, restart)
                 message = "Page break inserted after the anchor; the table that follows it starts the new page."
                 return _page_break_ok(message, page_style, restart)
@@ -2167,6 +2196,8 @@ class PageInsertBreak(ToolWriterPageBase):
             )
         if _in_text_table(cursor):
             return self._table_cell_break_error()
+        if (lock := _break_paragraph_lock(doc, cursor)) is not None:
+            return lock.error()
         _apply_page_break(doc, cursor, page_style, restart)
         success_text = "Page break inserted %s the anchor." % ("before" if before_text else "after")
         return _page_break_ok(success_text, page_style, restart)
@@ -2217,5 +2248,7 @@ class PageInsertBreak(ToolWriterPageBase):
         cursor = rng.getText().createTextCursorByRange(rng.getStart())
         if _in_text_table(cursor):
             return self._table_cell_break_error()
+        if (lock := _break_paragraph_lock(ctx.doc, cursor)) is not None:
+            return lock.error()
         _apply_page_break(ctx.doc, cursor, page_style, restart)
         return _page_break_ok("Page break inserted.", page_style, restart)

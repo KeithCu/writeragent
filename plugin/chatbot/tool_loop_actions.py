@@ -303,9 +303,10 @@ class TurnController:
     those queues. The queue, the HTML stripper, and the document
     model captured at spawn live here. The host does not keep a second copy.
     Workers enqueue on this object and do not append to ``session.messages``.
-    ``abort`` makes later ``put`` calls no-ops and drops any text still in
-    the batcher. The host holds at most one (``_turn``). The sidebar paints
-    ``session.messages``; streamed tokens are the open row on that list.
+    ``abort`` makes later ``put`` calls no-ops and seals the batcher so
+    Stop can still flush the 250 ms tail once. The host holds at most one
+    (``_turn``). The sidebar paints ``session.messages``; streamed tokens
+    are the open row on that list.
     """
 
     session: ChatSession | None
@@ -403,9 +404,32 @@ class TurnController:
     def abort(self) -> None:
         """Refuse later callbacks. Idempotent."""
         self.alive = False
-        # Drop a pending batch so its timer cannot emit after the turn is gone.
+        # Keep the 250 ms buffer so Stop's flush_pending can emit it once.
+        # seal() stops the timer and rejects later puts.
+        if self.batcher is not None:
+            self.batcher.seal()
+
+    def end(self) -> None:
+        """Refuse later callbacks and drop any pending batcher tail.
+
+        ``discard()`` sets the dropped flag, clears the buffer, and stops the
+        timer in one lock hold. Stop uses ``abort`` instead so ``flush_pending``
+        can still emit the sealed buffer.
+        """
+        self.alive = False
         if self.batcher is not None:
             self.batcher.discard()
+
+    def can_paint_stream(self, host: Any) -> bool:
+        """True when the drain may still fold a chunk onto this turn.
+
+        Stop latches, then aborts, then ``flush_pending`` runs, so that tail
+        still paints until ``close_stopped``. A non-Stop abort refuses further
+        chunks.
+        """
+        if not self.can_write(host):
+            return False
+        return self.alive or (host.stop_requested and not self._stop_committed)
 
     def open_text(self) -> str:
         """Assistant bytes already folded into this turn's message list."""
@@ -651,7 +675,7 @@ def drop_turn(host: Any) -> None:
         return
     if turn.outcome is not None:
         host._orphan_send_outcome = turn.outcome
-    turn.abort()
+    turn.end()
     host._turn = None
 
 
@@ -663,7 +687,7 @@ def begin_send_turn(host: Any) -> TurnController:
     """
     previous = current_turn(host)
     if previous is not None:
-        previous.abort()
+        previous.end()
     turn = TurnController(host.session)
     orphan = host._orphan_send_outcome
     if orphan is not None:

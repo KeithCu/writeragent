@@ -339,12 +339,12 @@ def test_named_range_create_from_titles_maps_border():
 
 def test_defined_name_matches_calc_is_name_valid():
     """ScRangeData::IsNameValid rejects cell refs, dots, leading digits, and spaces."""
-    for illegal in ("A1", "a1", "AA10", "Q1", "R1C1", "RC", "C1", "R2", "Sales.2026", "1abc", "My Range", "", "A1:B2", "$A$1", "XFD1"):
+    for illegal in ("A1", "a1", "AA10", "Q1", "R1C1", "RC", "C1", "R2", "Sales.2026", "1abc", "My Range", "", "A1:B2", "$A$1", "XFD1", "Sales?"):
         assert _defined_name_error(illegal), illegal
     assert "cell" in (_defined_name_error("A1") or "").lower()
     assert "underscore" in (_defined_name_error("Sales.2026") or "").lower()
     assert "underscore" in (_defined_name_error("1abc") or "").lower()
-    for legal in ("TaxRate", "_Hidden", "Sales_2026", "Q1Sales", "DATA1", "R2D2", "Sales?", "Ångström", "XFE1"):
+    for legal in ("TaxRate", "_Hidden", "Sales_2026", "Q1Sales", "DATA1", "R2D2", "Ångström", "XFE1"):
         assert _defined_name_error(legal) is None, legal
 
 
@@ -959,3 +959,43 @@ def test_get_info_without_scope_finds_apostrophe_and_dotted_sheet_local_names():
     unprefixed_res = info.execute_safe(ctx, name="MyName")
     assert unprefixed_res["status"] == "ok"
     assert unprefixed_res["result"]["scope"] == "global"
+
+
+def test_named_range_create_from_titles_refuses_cross_sheet_and_single_axis():
+    sheet1 = _sheet("Sheet1", {})
+    sheet2 = _sheet("Sheet2", {})
+    ctx = _workbook("Sheet1", [sheet1, sheet2], {})
+    tool = calc_tool("named_range_create_from_titles")
+
+    def _range(sheet_idx: int, c1: int, r1: int, c2: int, r2: int) -> MagicMock:
+        rng = MagicMock()
+        rng.getRangeAddress.return_value = SimpleNamespace(
+            Sheet=sheet_idx, StartColumn=c1, StartRow=r1, EndColumn=c2, EndRow=r2,
+        )
+        return rng
+
+    with patch("plugin.calc.named_ranges.CalcBridge") as bridge_cls:
+        bridge = bridge_cls.return_value
+        bridge.get_sheet.side_effect = lambda name: sheet1 if name == "Sheet1" else sheet2
+
+        # Cross-sheet local scope would overwrite Sheet2's names with Sheet1's.
+        bridge.resolve_range_or_address.return_value = _range(0, 0, 0, 1, 2)
+        res_xsheet = tool.execute_safe(ctx, range=["Sheet1.A1:B3"], border="top", scope="Sheet2")
+        assert res_xsheet["status"] == "error"
+        assert res_xsheet["code"] == "INVALID_PARAM"
+        sheet2.NamedRanges.addNewFromTitles.assert_not_called()
+
+        # Single-row table for top/bottom and single-column table for left/right create nothing.
+        bridge.resolve_range_or_address.return_value = _range(0, 0, 0, 1, 0)
+        for border in ("top", "bottom"):
+            res_row = tool.execute_safe(ctx, range=["Sheet1.A1:B1"], border=border, scope="global")
+            assert res_row["status"] == "error"
+            assert res_row["code"] == "INVALID_PARAM"
+
+        bridge.resolve_range_or_address.return_value = _range(0, 0, 0, 0, 2)
+        for border in ("left", "right"):
+            res_col = tool.execute_safe(ctx, range=["Sheet1.A1:A3"], border=border, scope="global")
+            assert res_col["status"] == "error"
+            assert res_col["code"] == "INVALID_PARAM"
+
+        ctx.doc.NamedRanges.addNewFromTitles.assert_not_called()

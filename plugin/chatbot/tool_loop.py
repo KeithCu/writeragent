@@ -7,8 +7,8 @@ Concurrency: the model stream runs on a **dedicated** background thread
 so typing in Writer stays live. Tokens are queued; the LibreOffice UI
 thread drains them and updates the sidebar. Tools run one at a time in
 order, except consecutive web research calls, which run together up to
-``chatbot.deep_research_concurrency`` (always 1 on a local endpoint). This
-mixin holds its own ``LlmClient``; the grammar checker has a separate client.
+``chatbot.deep_research_concurrency`` (always 1 on a local endpoint). Each
+send creates its own ``LlmClient``; the grammar checker has a separate client.
 Document edits and widget updates stay on the drain / main thread, not
 on the LLM worker.
 """
@@ -63,7 +63,7 @@ from plugin.chatbot.panel_voice import format_transcription_error
 from plugin.framework.constants import CHAT_DOCUMENT_CONTEXT_MAX_CHARS
 from plugin.framework.i18n import _
 from plugin.framework.llm_lanes import llm_request_lane
-from plugin.framework.send_cancellation import SendCancellation, get_current_send_cancellation, is_cancelled
+from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.chatbot.send_state import spawn_scope
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.config_schema import as_bool
@@ -368,24 +368,16 @@ def finish_native_audio_stt_fallback(host: Any, result: SttFallbackResult) -> St
 
 
 def _ensure_llm_client(panel: Any, api_config: dict[str, Any]) -> LlmClient:
-    # run_in_background copies the caller's context, and the UI thread has a
-    # current send only inside one of that send's callbacks; LlmClient picks up
-    # that scope via get_current_send_cancellation, while spawned workers also
-    # pass cancel= explicitly (spawn_llm_worker).
-    if not panel.client:
-        panel.client = LlmClient(api_config, panel.ctx)
-    else:
-        panel.client.config = api_config
-        # New send: clear Stop latch from a prior turn (UI thread only).
-        panel.client.clear_stop()
-    client = panel.client
-    # A duplicate hook does not stop again. clear_stop() just cleared the
-    # latch, so a scope that is already cancelled must stop here.
-    scope = get_current_send_cancellation()
-    if scope is not None:
-        scope.register_client(client)
-        if scope.is_cancelled():
-            client.stop()
+    # Each send constructs its own LlmClient (transport, config dict, and stop
+    # latch) so a previous stopped worker still unwinding cannot close the new
+    # send's socket, mutate its config, or unregister against its cancellation
+    # scope. LlmClient.__init__ registers on get_current_send_cancellation()
+    # and stops immediately if that scope is already cancelled; spawned workers
+    # also pass cancel= explicitly. Carry forward only a snapshot of Anthropic
+    # diagnostics message IDs so multi-turn cache diagnostics stay continuous.
+    prev_ids = panel.client.anthropic_message_ids() if panel.client is not None else None
+    client = LlmClient(api_config, panel.ctx, anthropic_prev_message_ids=prev_ids)
+    panel.client = client
     return client
 
 
@@ -825,9 +817,9 @@ class ToolCallingMixin:
                     return
                 response = stream_call(session, content_cb, thinking_cb, status_cb, bound_scope)
             # Stop during pre-send host-gap wait returns finish_reason "stop"
-            # without raising. The captured scope stays cancelled after the
-            # next send clears the panel field and calls clear_stop() on
-            # this shared client, so a live stop_requested read is wrong.
+            # without raising. The captured scope and client stay cancelled after
+            # the next send replaces panel._send_cancellation, so reading live
+            # panel.stop_requested here would miss Stop.
             if stopped_for_this_send():
                 note_stop_partial(turn, response)
                 emit((StreamQueueKind.STOPPED,))
@@ -891,12 +883,17 @@ class ToolCallingMixin:
         client: LlmClient,
         max_tokens: int,
         tools: list[dict[str, Any]] | None = None,
+        force_compact: bool = False,
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds", status_control=self._panel.status_control, owner=id(self._panel))
         finishing = _("Finishing...")
-        self._panel._set_status(finishing)
-        self._panel._append_response("\nAI: ")
+        # Overflow retry already set "Compacting conversation..." on the drain
+        # thread. Host Finishing here would flash over that ack, and a second
+        # "AI:" prefix would land on the wrap-up reply.
+        if not force_compact:
+            self._panel._set_status(finishing)
+            self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
 
@@ -927,6 +924,7 @@ class ToolCallingMixin:
                 client=client,
                 max_tokens=max_tokens,
                 tools=tools,
+                force=force_compact,
                 resume_status=finishing,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.FINAL_DONE,
@@ -1111,14 +1109,27 @@ class ToolCallingMixin:
             ):
                 live_turn.overflow_compact_attempts += 1
                 self._panel._set_status(_("Compacting conversation..."))
-                self.spawn_llm_worker(
-                    retry_q,
-                    live_turn.active_client,
-                    live_turn.active_max_tokens,
-                    live_turn.active_tools or [],
-                    self._sm_state.round_num,
-                    force_compact=True,
-                )
+                retry_tools = live_turn.active_tools or []
+                if self._sm_state.round_num >= self._sm_state.max_rounds:
+                    # The wrap-up stream already ran with tool_choice="none".
+                    # Respawning spawn_llm_worker would re-enable tools past
+                    # max_tool_rounds.
+                    self.spawn_final_stream(
+                        retry_q,
+                        live_turn.active_client,
+                        live_turn.active_max_tokens,
+                        tools=retry_tools,
+                        force_compact=True,
+                    )
+                else:
+                    self.spawn_llm_worker(
+                        retry_q,
+                        live_turn.active_client,
+                        live_turn.active_max_tokens,
+                        retry_tools,
+                        self._sm_state.round_num,
+                        force_compact=True,
+                    )
                 return StreamErrorOutcome.SPAWNED
         # Issue #570: llama-server died / prompt overflow. Plain sentence only —
         # never dump the format_error_payload dict into the sidebar.
@@ -1240,9 +1251,11 @@ class ToolCallingMixin:
         finally:
             def _end_tool_drain() -> None:
                 # The drain has finished. Abort so a timer or a late tool cannot
-                # enqueue. The outer send drain still holds ``_turn`` for the
-                # spoken reply, then drops it.
+                # enqueue, and close this send's keep-alive connection so the
+                # socket does not linger until cyclic GC. The outer send drain
+                # still holds ``_turn`` for the spoken reply, then drops it.
                 abort_turn(self._panel)
+                client.close_connection()
                 self._panel._tool_loop_interpreter = None
                 self._sm_state = None
 

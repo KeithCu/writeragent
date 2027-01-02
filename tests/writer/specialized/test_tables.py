@@ -5,7 +5,7 @@
 """The 'tables' specialized domain: list/get/set cells + insert/delete + table_manage_structure.
 Fakes implement the minimal XTextTable protocol; no LibreOffice required."""
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -220,7 +220,8 @@ def test_nesting_top_level_table_does_not_walk_other_tables():
     assert called == []
 
 
-def test_delete_top_level_table_does_not_walk_other_tables():
+def test_delete_top_level_table_nesting_lookup_does_not_walk_other_tables():
+    """The formula scan is stubbed because it reads every table by design."""
     body = FakeBodyText()
     target = FakeTable(2, 2, name="T", anchor_text=body)
     called = []
@@ -233,7 +234,8 @@ def test_delete_top_level_table_does_not_walk_other_tables():
     exploding.getCellByName = explode
     doc = FakeWriterDoc({"T": target, "Other": exploding}, body=body)
     ctx = SimpleNamespace(doc=doc)
-    res = TableDelete().execute(ctx, name="T")
+    with patch("plugin.writer.specialized.tables.prepare_formulas_for_table_delete", return_value=None):
+        res = TableDelete().execute(ctx, name="T")
     assert res["status"] == "ok"
     assert res["nesting"]["is_nested"] is False
     assert body.removed == [target]
@@ -1532,3 +1534,42 @@ def test_insert_band_unchanged_reports_error_and_rolls_back():
     assert list(um_ref.getAllUndoActionTitles()) == ["prior"]
     assert um_ref.undone == 1 and um_ref.redo_cleared == 1
     fields_ref.refresh.assert_called_once_with()
+
+
+def test_merge_cells_refuses_protected_cell_added_by_horizontal_expansion():
+    """Merging A1:A2 across merged A1:B1 refuses when B2 (inside LibreOffice's expanded merge) is protected."""
+    table = FakeTable(
+        2,
+        3,
+        name="MergeExp",
+        cell_names=["A1", "B1", "A2", "B2", "C2"],
+        seps_by_row={0: [6666], 1: [3333, 6666]},
+        protected={"B2"},
+    )
+    ctx = SimpleNamespace(doc=FakeWriterDoc({"MergeExp": table}))
+    res = TableMergeCells().execute(ctx, name="MergeExp", cell_range="A1:A2")
+    assert res["status"] == "error", res
+    assert res["code"] == "CELLS_PROTECTED", res
+    assert "B2" in res["message"], res
+
+
+def test_table_delete_protected_adds_no_formula_undo_action():
+    """Refusing a protected table_delete does not add a formula undo action even when another table refers to it."""
+    src = FakeTable(1, 1, name="Src", protected={"A1"})
+    sum_cell = SimpleNamespace(
+        CellName="A1",
+        getType=lambda: SimpleNamespace(value="FORMULA"),
+        getFormula=lambda: "sum <Src.A1:A1>",
+        setFormula=lambda _v: None,
+        getPropertyValue=lambda prop: 1 if prop == "RowSpan" else False,
+    )
+    summary = FakeTable(1, 1, name="Sum")
+    summary.getCellByName = lambda _n: sum_cell
+    um = FakeUndoManager(titles=["prior"])
+    doc = FakeWriterDoc({"Src": src, "Sum": summary})
+    doc.getUndoManager = lambda: um
+    doc.getPropertyValue = lambda name: False if name == "RecordChanges" else None
+    doc.setPropertyValue = lambda _name, _val: None
+    res = TableDelete().execute_safe(SimpleNamespace(doc=doc), name="Src")
+    assert res["status"] == "error" and res["code"] == "CELLS_PROTECTED", res
+    assert list(um.getAllUndoActionTitles()) == ["prior"]
