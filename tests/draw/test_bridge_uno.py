@@ -827,6 +827,47 @@ def test_slide_set_layout_in_notes_view_leaves_notes_page_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("impress", hidden=False)
+def test_get_active_page_index_in_notes_view_uno(ctx, doc):
+    """In Notes view, get_active_page_index() reports the slide whose notes page is shown."""
+    pages = doc.getDrawPages()
+    while pages.getCount() < 3:
+        pages.insertNewByIndex(pages.getCount())
+    controller = doc.getCurrentController()
+    bridge = DrawBridge(doc, ctx=ctx)
+    try:
+        controller.setCurrentPage(pages.getByIndex(2))
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 2
+
+        execute_dispatch(ctx, controller, ".uno:NotesMode")
+        process_events_to_idle(ctx, rounds=2, force=True)
+        mode = controller.getPropertyValue("DrawViewMode")
+        assert str(getattr(mode, "value", mode)) == "NOTES"
+        assert bridge.get_active_page_index() == 2
+
+        controller.setCurrentPage(pages.getByIndex(1))
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 1
+
+        controller.setCurrentPage(pages.getByIndex(0).getNotesPage())
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert bridge.get_active_page_index() == 0
+
+        controller.setCurrentPage(pages.getByIndex(2).getNotesPage())
+        process_events_to_idle(ctx, rounds=2, force=True)
+        execute_dispatch(ctx, controller, ".uno:NotesMasterPage")
+        process_events_to_idle(ctx, rounds=2, force=True)
+        assert controller.getPropertyValue("IsMasterPageMode") is True
+        assert bridge.get_active_page_index() == 0
+    finally:
+        execute_dispatch(ctx, controller, ".uno:NormalMultiPaneGUI")
+        if _is_slide_sorter(controller):
+            _settle_view_switch(ctx, controller, want_sorter=False)
+        process_events_to_idle(ctx, rounds=2, force=True)
+
+
+@native_test
 def test_slide_add_does_not_copy_source_footer_or_transition_uno(ctx):
     """Native slide_add resets header/footer, transition, advance, and notes settings copied by CreatePage."""
     with open_draw_doc(ctx, "impress") as doc:

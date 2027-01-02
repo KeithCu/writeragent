@@ -361,6 +361,36 @@ def test_get_active_page_index_matches_via_uno_same():
         assert bridge.get_active_page_index() == 1
 
 
+def _notes_view_doc(mode: str, is_master: bool, current_notes_idx: int) -> Any:
+    notes_pages = [object(), object(), object()]
+    slides = [SimpleNamespace(getNotesPage=lambda n=n: n) for n in notes_pages]
+    pages = MagicMock()
+    pages.getCount.return_value = len(slides)
+    pages.getByIndex.side_effect = lambda i: slides[i]
+
+    props = {"DrawViewMode": SimpleNamespace(value=mode), "IsMasterPageMode": is_master}
+    ctrl = MagicMock()
+    ctrl.getCurrentPage.return_value = notes_pages[current_notes_idx]
+    ctrl.getPropertyValue.side_effect = props.__getitem__
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.getDrawPages.return_value = pages
+    doc.getCurrentController.return_value = ctrl
+    return doc
+
+
+def test_get_active_page_index_matches_notes_page_in_notes_view():
+    doc = _notes_view_doc("NOTES", is_master=False, current_notes_idx=2)
+    assert DrawBridge(doc).get_active_page_index() == 2
+
+
+@pytest.mark.parametrize(("mode", "is_master"), [("DRAW", False), ("NOTES", True), ("HANDOUT", True)])
+def test_get_active_page_index_ignores_notes_match_outside_notes_view(mode: str, is_master: bool):
+    doc = _notes_view_doc(mode, is_master=is_master, current_notes_idx=2)
+    assert DrawBridge(doc).get_active_page_index() == 0
+
+
 class _MoveShape:
     def __init__(self, text: str) -> None:
         self._text = text
