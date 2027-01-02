@@ -2471,6 +2471,26 @@ def starts_new_page(cursor: Any) -> bool:
     return direct_page_break(para if para is not None else cursor) is not None
 
 
+def preserve_prev_char_values_on_empty(empty_para: Any, prev_para: Any) -> None:
+    """Copy *prev_para*'s direct Char* values onto empty *empty_para* before joining.
+
+    Joining *prev_para* onto an empty paragraph without direct Char* hits case 3 of
+    ``SwTextNode::FormatToTextAttr`` (``sw/source/core/txtnode/thints.cxx:2573-2655``),
+    moving *prev_para*'s paragraph-level Char* onto its runs (or dropping them when
+    *prev_para* is empty). Copying them first hits case 4 instead, keeping paragraph-level
+    values intact and leaving mixed run formatting untouched.
+    """
+    if (
+        empty_para is None
+        or prev_para is None
+        or not supports_service(prev_para, "com.sun.star.text.Paragraph")
+    ):
+        return
+    kept_chars = field_restore.direct_char_values(prev_para)
+    if kept_chars:
+        set_para_props(empty_para, dict(kept_chars))
+
+
 def drop_leftover_paragraph(
     leftover: Any,
     *,
@@ -2533,7 +2553,19 @@ def drop_leftover_paragraph(
     # Join the leftover onto the last imported block by deleting that block's break.
     # While recording, the break belongs to our own tracked insertion, so deleting it
     # removes it rather than adding a Delete redline.
-    joined = delete_preceding_break(leftover)
+    text_obj = leftover.getText()
+    leftover.collapseToStart()
+    if leftover.goLeft(1, True) and leftover.getString() in PARAGRAPH_BREAKS:
+        if at_paragraph_start:
+            preserve_prev_char_values_on_empty(
+                paragraph_at(text_obj, leftover.getEnd()),
+                paragraph_at(text_obj, leftover.getStart()),
+            )
+        leftover.setString("")
+        joined = True
+    else:
+        leftover.collapseToEnd()
+        joined = False
     if joined and crossref_bms and model is not None:
         # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
         # (sw/source/core/doc/docbm.cxx:1025-1029) drops CrossRefHeadingBookmark /

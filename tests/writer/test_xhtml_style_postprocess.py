@@ -882,6 +882,54 @@ def test_xhtml_to_semantic_html_drops_field_breaks_and_normalizes_following_nbsp
     assert '<span>plain</span>\nkept' in out
 
 
+def test_drop_field_breaks_handles_styled_wrapper_spans():
+    from plugin.writer.xhtml_style_postprocess import _drop_field_breaks
+
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0tail</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1"> tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="date">1/1/27</span>\n</span>\xa0after'
+        )
+        == '<span class="text-T1"><span title="date">1/1/27</span></span> after'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span title="page-number"/>\n<span class="text-T1">\xa0tail</span>'
+        )
+        == '<span title="page-number"/><span class="text-T1"> tail</span>'
+    )
+    # Do not swallow a following field span or alter an nbsp before &, tag, or another nbsp.
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="date">today</span>\n</span><span title="time">now</span>'
+        )
+        == '<span class="text-T1"><span title="date">today</span></span><span title="time">now</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0&amp; more</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0&amp; more</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="page-number"/>\n</span><span class="text-T1">\xa0\xa0tail</span>'
+        )
+        == '<span class="text-T1"><span title="page-number"/></span><span class="text-T1">\xa0\xa0tail</span>'
+    )
+    assert (
+        _drop_field_breaks(
+            '<span class="text-T1"><span title="time">now</span>\n</span>\xa0</p>'
+        )
+        == '<span class="text-T1"><span title="time">now</span></span>\xa0</p>'
+    )
+
+
 def test_drop_tracked_changes_keeps_body_markers_and_insertions():
     from plugin.writer.xhtml_style_postprocess import drop_tracked_changes
 

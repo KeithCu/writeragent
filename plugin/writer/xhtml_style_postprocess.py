@@ -2614,15 +2614,19 @@ _IMG_TITLE_TEXT_RE = re.compile(
 
 # body.xsl (filter/source/xslt/odf2xhtml/export/xhtml) writes a newline after each field span, and
 # the export writes a space right after a field as nbsp. Left alone, an import reads them as two spaces.
+# Styled fields and tails sit in separate wrapper spans, so allow non-field span tags between the
+# newline and the nbsp.
 # The [^\s<&\xa0] lookahead keeps an nbsp before an entity or tag (e.g. "1 &amp; 2", "1 <b>of</b>"); it still does not grow.
 _FIELD_BREAK_RE = re.compile(
-    r'(<span title="[a-z-]+"(?:\s*/>|>[^<]*</span>))\n((?:\xa0|&nbsp;|&#160;)(?=[^\s<&\xa0]|<span title=))?'
+    r'(<span title="[a-z-]+"(?:\s*/>|>[^<]*</span>))\n'
+    r'((?:</span>|<span\b(?![^>]*\btitle=)[^>]*>)*)'
+    r'((?:\xa0|&nbsp;|&#160;)(?=[^\s<&\xa0]|<span title=))?'
 )
 
 
 def _drop_field_breaks(body: str) -> str:
     # crosshair: off
-    return _FIELD_BREAK_RE.sub(lambda m: m.group(1) + (" " if m.group(2) else ""), body)
+    return _FIELD_BREAK_RE.sub(lambda m: m.group(1) + m.group(2) + (" " if m.group(3) else ""), body)
 
 
 # xmloff/source/text/txtparae.cxx exportCharacterData starts rPrevCharIsSpace = true at

@@ -3973,6 +3973,64 @@ def test_footer_writeback_keeps_seven_point_field_and_blank_line_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_identity_write_keeps_space_after_styled_field_and_footer_para_size_uno(ctx, doc):
+    """Identity writes keep an ASCII space after a styled field and keep a 7pt footer paragraph at 7pt."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    style.setPropertyValue("FooterIsOn", True)
+    tctx = writer_services_tool_context(doc, ctx)
+
+    def _fill_styled_field(xtext):
+        xtext.setString("Pg ")
+        field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+        xtext.insertTextContent(xtext.getEnd(), field, False)
+        xtext.createTextCursorByRange(field.getAnchor()).setPropertyValue("CharHeight", 7.0)
+        xtext.insertString(xtext.getEnd(), " tail", False)
+        tail = xtext.createTextCursorByRange(xtext.getEnd())
+        tail.goLeft(5, True)
+        tail.setPropertyValue("CharHeight", 7.0)
+
+    def _fill_footer_7pt(footer):
+        footer.setString("Pg ")
+        field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+        footer.insertTextContent(footer.getEnd(), field, False)
+        footer.insertString(footer.getEnd(), " tail", False)
+        next(iter_elements(footer.createEnumeration())).setPropertyValue("CharHeight", 7.0)
+
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", False)
+        _fill_styled_field(style.getPropertyValue("HeaderText"))
+        _fill_styled_field(doc.getText())
+        _fill_footer_7pt(style.getPropertyValue("FooterText"))
+        doc.setPropertyValue("RecordChanges", recording)
+
+        got_h = _get(doc, ctx, "header")
+        res_h = _set(doc, ctx, "header", got_h["content"])
+        assert res_h["status"] == "ok", res_h
+        header_p0 = next(iter_elements(style.getPropertyValue("HeaderText").createEnumeration()))
+        assert header_p0.getString() == "Pg  tail", (recording, repr(header_p0.getString()))
+
+        got_b = GetDocumentContent().execute(tctx)
+        res_b = ApplyDocumentContent().execute(tctx, target="full_document", content=got_b["content"])
+        assert res_b["status"] == "ok", res_b
+        body_p0 = next(iter_elements(doc.getText().createEnumeration()))
+        assert body_p0.getString() == "Pg  tail", (recording, repr(body_p0.getString()))
+
+        got_f = _get(doc, ctx, "footer")
+        res_f = _set(doc, ctx, "footer", got_f["content"])
+        assert res_f["status"] == "ok", res_f
+        footer_p0 = next(iter_elements(style.getPropertyValue("FooterText").createEnumeration()))
+        assert float(footer_p0.getPropertyValue("CharHeight")) == 7.0, (
+            recording, footer_p0.getPropertyValue("CharHeight"),
+        )
+        assert footer_p0.getPropertyState("CharHeight").value == "DIRECT_VALUE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_header_table_writeback_clears_imported_cell_margin_uno(ctx, doc):
     """A header table write does not leave the HTML import's 499 bottom margin on cell paragraphs."""
     style, _name = _style(doc)

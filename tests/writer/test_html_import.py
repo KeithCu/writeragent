@@ -1418,6 +1418,45 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
             leftover.setString.assert_not_called()
 
 
+def test_drop_leftover_paragraph_preserves_prev_direct_char_values():
+    from plugin.writer.html_import import drop_leftover_paragraph, preserve_prev_char_values_on_empty
+
+    prev_para = MagicMock()
+    prev_para.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+    empty_para = MagicMock()
+    leftover = MagicMock()
+    leftover.isStartOfParagraph.return_value = True
+    leftover.getString.side_effect = ["", "\n"]
+    leftover.goLeft.return_value = True
+    leftover.createEnumeration.return_value = MagicMock(hasMoreElements=MagicMock(return_value=False))
+    start_tok = object()
+    end_tok = object()
+    leftover.getStart.return_value = start_tok
+    leftover.getEnd.return_value = end_tok
+
+    def _para_at(_text_obj, pos):
+        return prev_para if pos is start_tok else empty_para
+
+    with (
+        patch("plugin.writer.html_import.paragraph_at", side_effect=_para_at),
+        patch("plugin.writer.html_import.field_restore.direct_char_values", return_value=(("CharHeight", 7.0),)),
+        patch("plugin.writer.html_import.set_para_props") as mock_set,
+    ):
+        drop_leftover_paragraph(leftover, merge_forward_after_table=False)
+    mock_set.assert_called_once_with(empty_para, {"CharHeight": 7.0})
+    leftover.setString.assert_called_once_with("")
+
+    table = MagicMock()
+    table.supportsService.return_value = False
+    with (
+        patch("plugin.writer.html_import.field_restore.direct_char_values") as mock_direct,
+        patch("plugin.writer.html_import.set_para_props") as mock_set,
+    ):
+        preserve_prev_char_values_on_empty(empty_para, table)
+    mock_direct.assert_not_called()
+    mock_set.assert_not_called()
+
+
 def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     import re
     from plugin.framework.errors import ToolExecutionError
