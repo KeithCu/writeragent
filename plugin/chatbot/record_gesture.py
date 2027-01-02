@@ -132,10 +132,20 @@ def gesture_hold_elapsed(gesture: RecordGesture) -> GestureStep:
     )
 
 
-def gesture_release(gesture: RecordGesture) -> GestureStep:
-    """mouseReleased. Short press records once; long press does not record again."""
+def gesture_release(gesture: RecordGesture, *, inside: bool = True) -> GestureStep:
+    """mouseReleased. Short press records once; long press does not record again.
+
+    A release outside the button sends no ActionEvent (PushButton::Tracking
+    clears DrawButtonFlags::Pressed when the pointer leaves the output area),
+    so it neither dispatches Record nor sets SUPPRESS_ACTION.
+    """
     if not gesture.holding:
         return GestureStep(gesture)
+    if not inside:
+        return GestureStep(
+            dataclasses.replace(gesture, phase=RecordPhase.IDLE),
+            cancel_timer=True,
+        )
     dispatch = not gesture.fired
     if gesture.phase in (RecordPhase.DOWN, RecordPhase.FIRED):
         new_phase = RecordPhase.SUPPRESS_ACTION

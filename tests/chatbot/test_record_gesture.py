@@ -157,6 +157,25 @@ def test_lost_release_lets_the_next_action_through() -> None:
     assert gesture_action(lost.gesture).swallowed_action is False
 
 
+def test_release_outside_does_not_dispatch_or_suppress_next_action() -> None:
+    """Dragging off the button sends no ActionEvent, so release must return to IDLE."""
+    down = gesture_press(RecordGesture(), label_is_record=True).gesture
+    short_step = gesture_release(down, inside=False)
+    assert short_step.dispatch_record is False
+    assert short_step.cancel_timer is True
+    assert short_step.gesture.phase == RecordPhase.IDLE
+    assert short_step.gesture.sticky is False
+    assert gesture_action(short_step.gesture).swallowed_action is False
+
+    fired = gesture_hold_elapsed(down).gesture
+    long_step = gesture_release(fired, inside=False)
+    assert long_step.dispatch_record is False
+    assert long_step.cancel_timer is True
+    assert long_step.gesture.phase == RecordPhase.IDLE
+    assert long_step.gesture.sticky is True
+    assert gesture_action(long_step.gesture).swallowed_action is False
+
+
 def test_press_while_holding_when_not_record_is_noop() -> None:
     g0 = RecordGesture()
     s1 = gesture_press(g0, label_is_record=True)

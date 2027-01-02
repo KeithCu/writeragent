@@ -1780,9 +1780,22 @@ def notify_record_mouse_pressed(send_listener: Any) -> None:
     send_listener._voice.apply_record_gesture(gesture_press(send_listener._record_gesture, label_is_record=label_is_record))
 
 
-def notify_record_mouse_released(send_listener: Any) -> None:
+def _release_inside(control: Any, event: Any) -> bool:
+    """True when mouseReleased landed inside the button's output area.
+
+    Matches PushButton::ImplHitTestPushButton (vcl/source/control/button.cxx):
+    tools::Rectangle(Point(), GetOutputSizePixel()).Contains(rPos).
+    """
+    if event is None or control is None:
+        return True
+    size = control.getOutputSize()
+    return 0 <= event.X < size.Width and 0 <= event.Y < size.Height
+
+
+def notify_record_mouse_released(send_listener: Any, event: Any = None) -> None:
     """Record mouseReleased: short click records once; long press already did."""
-    send_listener._voice.apply_record_gesture(gesture_release(send_listener._record_gesture))
+    inside = not send_listener._record_gesture.holding or _release_inside(send_listener.send_control, event)
+    send_listener._voice.apply_record_gesture(gesture_release(send_listener._record_gesture, inside=inside))
 
 
 def attach_record_mouse_listener(send_control: Any, send_listener: Any) -> None:
@@ -1792,7 +1805,7 @@ def attach_record_mouse_listener(send_control: Any, send_listener: Any) -> None:
             notify_record_mouse_pressed(send_listener)
 
         def mouseReleased(self, e: Any) -> None:  # noqa: N802 -- UNO signature
-            notify_record_mouse_released(send_listener)
+            notify_record_mouse_released(send_listener, e)
 
     _swap_mouse_listener(send_control, send_listener, "_record_mouse_listener", _RecordMouse(), "record")
 

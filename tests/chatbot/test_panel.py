@@ -21,6 +21,7 @@ from plugin.chatbot.panel import (
     QueryTextListener,
     SendButtonListener,
     StopButtonListener,
+    attach_record_mouse_listener,
     notify_record_mouse_pressed,
     notify_record_mouse_released,
     notify_stop_mouse_entered,
@@ -1590,6 +1591,55 @@ class TestHandsFreeRecord:
         listener.on_action_performed(MagicMock())
         assert listener.sidebar_state.send.is_busy
         assert listener.sidebar_state.send.is_recording is False
+
+    def test_drag_off_release_does_not_record_or_swallow_next_keyboard_action(self) -> None:
+        """Releasing Record outside the button cancels the click without SUPPRESS_ACTION."""
+        listener, _send_model = _hands_free_listener()
+        listener._voice._hold_waiter.cancel = MagicMock()
+        listener.send_control.getOutputSize.return_value = SimpleNamespace(Width=100, Height=30)
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(SimpleNamespace(X=50, Y=15))
+        rec_mouse.mouseReleased(SimpleNamespace(X=-5, Y=15))
+        assert listener.sidebar_state.send.is_recording is False
+        assert listener.audio_recorder.start_recording.call_count == 0
+        listener._voice._hold_waiter.cancel.assert_called_once()
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener.audio_recorder.start_recording.call_count == 1
+
+    def test_long_press_drag_off_release_lets_keyboard_stop_rec_send(self) -> None:
+        """Long press released outside the button keeps sticky and does not swallow Stop Rec."""
+        listener, send_model = _hands_free_listener()
+        listener.send_control.getOutputSize.return_value = SimpleNamespace(Width=100, Height=30)
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(SimpleNamespace(X=50, Y=15))
+        listener._voice._on_record_hold_elapsed()
+        assert listener._record_gesture.sticky is True
+        rec_mouse.mouseReleased(SimpleNamespace(X=100, Y=15))
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener._record_gesture.sticky is True
+        send_model.Label = "Stop Rec"
+        listener._button_action = ButtonAction.STOP_REC
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_busy is True
+        assert listener.sidebar_state.send.is_recording is False
+
+    def test_release_inside_still_records_once_and_swallows_action(self) -> None:
+        """A normal release inside the button keeps SUPPRESS_ACTION for its ActionEvent."""
+        listener, _send_model = _hands_free_listener()
+        listener.send_control.getOutputSize.return_value = SimpleNamespace(Width=100, Height=30)
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(SimpleNamespace(X=50, Y=15))
+        rec_mouse.mouseReleased(SimpleNamespace(X=99, Y=29))
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener.audio_recorder.start_recording.call_count == 1
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener.sidebar_state.send.is_busy is False
+        assert listener.audio_recorder.start_recording.call_count == 1
 
     def test_stop_rec_keeps_sticky_for_restart(self) -> None:
         listener, send_model = _hands_free_listener()
