@@ -3321,6 +3321,33 @@ class TestJ02Regression:
             listener.response_control.setText.assert_called_once_with("Existing: Hello delta")
             listener.response_control.setSelection.assert_called_once()
 
+    def test_append_response_paints_stop_tail_until_close(self) -> None:
+        """Stop abort still lets the drain fold the flushed batcher tail once."""
+        from plugin.chatbot.chat_session import ChatSession
+        from plugin.chatbot.tool_loop_actions import abort_turn, begin_send_turn
+
+        listener = _make_send_listener()
+        session = ChatSession("sys", session_id="stop-tail")
+        session.add_user_message("q")
+        listener.session = session
+        listener.rich_text_widget = None
+        listener.response_control = MagicMock()
+        listener.response_control.getModel.return_value = MagicMock()
+        listener.response_control.getText.return_value = "Hello "
+        turn = begin_send_turn(listener)
+        turn.fold_chunk(listener, "Hello ")
+        abort_turn(listener)
+        with patch("plugin.chatbot.dialogs.get_control_text", return_value="Hello "), patch(
+            "plugin.chatbot.dialogs.set_control_text"
+        ) as mock_set:
+            listener._append_response("world!")
+            mock_set.assert_called_once_with(listener.response_control, "Hello world!")
+        assert turn.open_text() == "Hello world!"
+        turn.close_stopped(listener, None)
+        with patch("plugin.chatbot.dialogs.set_control_text") as mock_late:
+            listener._append_response(" late")
+        mock_late.assert_not_called()
+
     def test_do_send_early_returns_restore_ask_text(self) -> None:
         """_do_send restores Ask text if an exception occurs before committing the user message."""
         listener = _make_send_listener()

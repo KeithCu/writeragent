@@ -1,3 +1,4 @@
+import dataclasses
 import pytest
 import json
 from contextlib import ExitStack, contextmanager
@@ -731,6 +732,7 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
     mock_bg.assert_called_once()
     mock_compact.assert_not_called()
     assert current_turn(test_instance).overflow_compact_attempts == 1
+    assert current_turn(test_instance).final_stream is False
     assert "Compacting conversation..." in test_instance.statuses
     assert not any(str(s).startswith("Thinking") for s in test_instance.statuses)
     assert send_outcome_terminal_display(test_instance) == ""
@@ -739,6 +741,29 @@ def test_overflow_respawns_worker_with_force_compact(test_instance):
     from plugin.framework.client.errors import local_model_overflow_message
 
     assert local_model_overflow_message() not in joined
+
+
+def test_final_stream_overflow_respawns_final_stream_with_force_compact(test_instance):
+    """Overflow on the wrap-up stream must retry spawn_final_stream, not re-enable tools."""
+    _prime_active_tool_loop(test_instance)
+    live = current_turn(test_instance)
+    live.final_stream = True
+    live.active_tools = [{"type": "function", "function": {"name": "lookup"}}]
+    test_instance.sidebar_state = dataclasses.replace(
+        test_instance.sidebar_state,
+        tool_loop=ToolLoopState(round_num=2, pending_tools=[], max_rounds=2),
+    )
+    test_instance.spawn_llm_worker = MagicMock()
+    test_instance.spawn_final_stream = MagicMock()
+
+    recovered = _handle_stream_error(test_instance, _overflow_payload())
+
+    assert recovered is StreamErrorOutcome.SPAWNED
+    test_instance.spawn_llm_worker.assert_not_called()
+    test_instance.spawn_final_stream.assert_called_once()
+    assert test_instance.spawn_final_stream.call_args.kwargs["tools"] == live.active_tools
+    assert test_instance.spawn_final_stream.call_args.kwargs["force_compact"] is True
+    assert live.overflow_compact_attempts == 1
 
 
 def test_overflow_attempt_3_falls_through(test_instance):

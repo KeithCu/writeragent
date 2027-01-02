@@ -845,6 +845,8 @@ class ToolCallingMixin:
         """Spawn a background thread that streams the LLM response into the batcher."""
         update_activity_state("tool_loop", round_num=round_num)
         bound_spawn = self._bind_spawn(client)
+        if bound_spawn.turn is not None:
+            bound_spawn.turn.final_stream = False
         if bound_spawn.session is not None:
             log.debug("Tool loop round %d: sending %d messages to API...", round_num, len(bound_spawn.session.messages))
         else:
@@ -891,14 +893,21 @@ class ToolCallingMixin:
         client: LlmClient,
         max_tokens: int,
         tools: list[dict[str, Any]] | None = None,
+        force_compact: bool = False,
     ) -> None:
         """Spawn a background thread for a final stream into the batcher."""
         update_activity_state("exhausted_rounds")
         finishing = _("Finishing...")
-        self._panel._set_status(finishing)
-        self._panel._append_response("\nAI: ")
+        # Overflow retry already set "Compacting conversation..." on the drain
+        # thread. Host Finishing here would flash over that ack, and a second
+        # "AI:" prefix would land on the wrap-up reply.
+        if not force_compact:
+            self._panel._set_status(finishing)
+            self._panel._append_response("\nAI: ")
 
         bound_spawn = self._bind_spawn(client)
+        if bound_spawn.turn is not None:
+            bound_spawn.turn.final_stream = True
 
         def stream_call(sess: ChatSession, content_cb: Any, thinking_cb: Any, status_cb: Any, scope: Any) -> Any:
             last_streamed: list[str] = []
@@ -927,6 +936,7 @@ class ToolCallingMixin:
                 client=client,
                 max_tokens=max_tokens,
                 tools=tools,
+                force=force_compact,
                 resume_status=finishing,
                 stream_call=stream_call,
                 done_kind=StreamQueueKind.FINAL_DONE,
@@ -1111,14 +1121,27 @@ class ToolCallingMixin:
             ):
                 live_turn.overflow_compact_attempts += 1
                 self._panel._set_status(_("Compacting conversation..."))
-                self.spawn_llm_worker(
-                    retry_q,
-                    live_turn.active_client,
-                    live_turn.active_max_tokens,
-                    live_turn.active_tools or [],
-                    self._sm_state.round_num,
-                    force_compact=True,
-                )
+                retry_tools = live_turn.active_tools or []
+                if live_turn.final_stream:
+                    # The wrap-up stream already ran with tool_choice="none".
+                    # Respawning spawn_llm_worker would re-enable tools past
+                    # max_tool_rounds.
+                    self.spawn_final_stream(
+                        retry_q,
+                        live_turn.active_client,
+                        live_turn.active_max_tokens,
+                        tools=retry_tools,
+                        force_compact=True,
+                    )
+                else:
+                    self.spawn_llm_worker(
+                        retry_q,
+                        live_turn.active_client,
+                        live_turn.active_max_tokens,
+                        retry_tools,
+                        self._sm_state.round_num,
+                        force_compact=True,
+                    )
                 return StreamErrorOutcome.SPAWNED
         # Issue #570: llama-server died / prompt overflow. Plain sentence only —
         # never dump the format_error_payload dict into the sidebar.

@@ -146,7 +146,7 @@ class BatchingStreamQueue:
         kind, data = split_stream_item(item)
         if isinstance(item, (list, tuple)) and (kind is StreamQueueKind.CHUNK or kind is StreamQueueKind.THINKING):
             with self._lock:
-                # Abort discarded this batcher. A later put must not arm the timer.
+                # Abort sealed this batcher. A later put must not arm the timer.
                 if self._dropped:
                     return
                 self._append_display_locked(kind, data or "")
@@ -154,10 +154,10 @@ class BatchingStreamQueue:
 
         # Any other kind (including bare kinds or control tuples) is a boundary.
         # Emit, the dropped check, and the put share this lock. Releasing the
-        # lock between flush and raw.put lets discard() set _dropped in that
-        # gap, and the control item (STREAM_DONE) still lands on the queue.
-        # discard() then either runs wholly before (item dropped) or wholly
-        # after (item already queued). Unbounded Queue.put does not take
+        # lock between flush and raw.put lets seal()/discard() set _dropped in
+        # that gap, and the control item (STREAM_DONE) still lands on the queue.
+        # seal()/discard() then either runs wholly before (item dropped) or
+        # wholly after (item already queued). Unbounded Queue.put does not take
         # this lock, so the timer flush cannot deadlock.
         with self._lock:
             if self._dropped:
@@ -166,16 +166,33 @@ class BatchingStreamQueue:
             self._raw.put(item)
 
     def flush(self) -> None:
-        """Force immediate emission of any pending display text (one joined string per contiguous run)."""
+        """Force immediate emission of any pending display text (one joined string per contiguous run).
+
+        Stop calls this after ``seal()`` so the 250 ms buffer still reaches
+        the drain. ``discard()`` clears ``_runs`` first, so a later flush
+        emits nothing.
+        """
         with self._lock:
             self._emit_pending_locked()
+
+    def seal(self) -> None:
+        """Reject later puts and stop the timer, but keep pending runs for ``flush()``.
+
+        Stop aborts the turn before the drain's ``flush_pending`` runs. Clearing
+        ``_runs`` here would drop that tail. The drain then flushes once, in
+        arrival order. ``drop_turn`` discards afterwards so a leftover timer
+        cannot emit onto a later send.
+        """
+        with self._lock:
+            self._dropped = True
+            self._timer.stop()
 
     def discard(self) -> None:
         """Drop pending display text without emitting it.
 
         The tool-loop ``finally`` can clear the host's batcher reference
-        while the 250 ms timer can still flush those runs. After Stop or a
-        new send that flush would apply the first turn's tail onto the next
+        while the 250 ms timer can still flush those runs. After the drain
+        finishes, that flush would apply the first turn's tail onto the next
         queue. Discard under the same lock as emit, and stay dropped so a
         later ``put`` cannot arm the timer again.
         """

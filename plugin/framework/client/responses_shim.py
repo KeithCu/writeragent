@@ -232,6 +232,8 @@ def responses_input(messages: list[dict[str, Any]], *, model_name: str | None) -
                         if isinstance(call_id, str) and call_id.strip():
                             dropped_tool_ids.add(call_id.strip())
                         continue
+                    # A later valid call may reuse an id that an earlier turn dropped.
+                    dropped_tool_ids.discard(call_id.strip())
                     wire_id = wire_ids.for_call(call_id.strip())
                     fc_items.append({
                         "type": "function_call",

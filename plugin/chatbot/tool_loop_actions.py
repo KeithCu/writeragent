@@ -303,9 +303,10 @@ class TurnController:
     those queues. The queue, the HTML stripper, and the document
     model captured at spawn live here. The host does not keep a second copy.
     Workers enqueue on this object and do not append to ``session.messages``.
-    ``abort`` makes later ``put`` calls no-ops and drops any text still in
-    the batcher. The host holds at most one (``_turn``). The sidebar paints
-    ``session.messages``; streamed tokens are the open row on that list.
+    ``abort`` makes later ``put`` calls no-ops and seals the batcher so
+    Stop can still flush the 250 ms tail once. The host holds at most one
+    (``_turn``). The sidebar paints ``session.messages``; streamed tokens
+    are the open row on that list.
     """
 
     session: ChatSession | None
@@ -332,6 +333,7 @@ class TurnController:
     active_execute_tool_fn: Callable[..., Any] | None
     active_query_text: str | None
     slash_sidebar_only: bool
+    final_stream: bool
     outcome: SendOutcome | None
     external_mcp_result_seen: bool
     selection_pin: SelectionPin | None
@@ -366,6 +368,7 @@ class TurnController:
         self.active_execute_tool_fn = None
         self.active_query_text = None
         self.slash_sidebar_only = False
+        self.final_stream = False
         self.outcome = None
         self.external_mcp_result_seen = False
 
@@ -403,9 +406,20 @@ class TurnController:
     def abort(self) -> None:
         """Refuse later callbacks. Idempotent."""
         self.alive = False
-        # Drop a pending batch so its timer cannot emit after the turn is gone.
+        # Keep the 250 ms buffer so Stop's flush_pending can emit it once.
+        # seal() stops the timer and rejects later puts.
         if self.batcher is not None:
-            self.batcher.discard()
+            self.batcher.seal()
+
+    def can_paint_stream(self, host: Any) -> bool:
+        """True when the drain may still fold a chunk onto this turn.
+
+        Stop aborts before ``flush_pending`` runs, so the drain still has to
+        paint that tail. After ``close_stopped`` a later chunk must not land.
+        """
+        if not self.can_write(host):
+            return False
+        return self.alive or not self._stop_committed
 
     def open_text(self) -> str:
         """Assistant bytes already folded into this turn's message list."""
@@ -652,6 +666,8 @@ def drop_turn(host: Any) -> None:
     if turn.outcome is not None:
         host._orphan_send_outcome = turn.outcome
     turn.abort()
+    if turn.batcher is not None:
+        turn.batcher.discard()
     host._turn = None
 
 
@@ -664,6 +680,8 @@ def begin_send_turn(host: Any) -> TurnController:
     previous = current_turn(host)
     if previous is not None:
         previous.abort()
+        if previous.batcher is not None:
+            previous.batcher.discard()
     turn = TurnController(host.session)
     orphan = host._orphan_send_outcome
     if orphan is not None:

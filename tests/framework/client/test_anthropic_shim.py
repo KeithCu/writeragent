@@ -183,6 +183,43 @@ def test_tool_result_name_is_not_a_tool_use_id():
     assert "search" not in result_ids
 
 
+def test_reused_tool_id_keeps_later_valid_result():
+    """A dropped call_0 must not hide a later valid call_0 and its result."""
+    shim = _shim()
+    messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_0", "function": {"name": "lookup", "arguments": "{bad"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "dropped"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_0", "function": {"name": "lookup", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "kept"},
+    ]
+    _method, _path, body, _headers = shim.build_chat_request(
+        messages, 100, None, None, False, "claude-sonnet-4-5", None, None
+    )
+    msg_list = _message_blocks(body)
+    tool_uses = [
+        block["id"]
+        for msg in msg_list
+        if msg.get("role") == "assistant"
+        for block in msg.get("content", [])
+        if isinstance(block, dict) and block.get("type") == "tool_use"
+    ]
+    tool_results = [
+        (block["tool_use_id"], block["content"])
+        for msg in msg_list
+        if msg.get("role") == "user"
+        for block in msg.get("content", [])
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+    assert tool_uses == ["call_0"]
+    assert tool_results == [("call_0", [{"type": "text", "text": "kept"}])]
+
+
 def test_developer_joins_system_and_unknown_role_is_skipped():
     shim = _shim()
     messages = [
