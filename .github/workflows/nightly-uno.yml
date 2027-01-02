@@ -208,8 +208,8 @@ jobs:
   compute-fuzz:
     name: Compute Service Fuzz (ubuntu-26.04)
     runs-on: ubuntu-26.04
-    # Compute fuzz (20m) + chat fuzz (20m) + mix (10m) + storm/restart (5m) + setup/upload headroom.
-    timeout-minutes: 60
+    # Compute fuzz (20m) + chat fuzz (20m) + mix (10m) + storm/restart/parity (10m) + setup/upload headroom.
+    timeout-minutes: 65
 
     defaults:
       run:
@@ -287,9 +287,9 @@ jobs:
           fi
           exit $rc
 
-      - name: Run compute-service storm and restart tests
+      - name: Run compute-service storm, restart and parity tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           set -o pipefail
           seed="${{ github.run_number }}"
@@ -300,9 +300,10 @@ jobs:
             --basetemp=build/compute-real \
             tests/compute_service/test_recalc_storm.py \
             tests/compute_service/test_server_restart.py \
+            tests/compute_service/test_random_results.py::test_real_server_four_ways_in_parity_and_limits \
             | tee "$RUNNER_TEMP/compute-real-tests-report.txt" || rc=$?
           {
-            echo "### Compute service storm and restart (restart seed $seed)"
+            echo "### Compute service storm, restart and parity (restart seed $seed)"
             echo '```'
             cat "$RUNNER_TEMP/compute-real-tests-report.txt"
             echo '```'

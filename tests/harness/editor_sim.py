@@ -457,8 +457,10 @@ class EditorWorld:
         prev_session = str(self.page_state.get("session") or "")
         # Check replacements against typing on the buffer that is about to change.
         excused_replace = False
+        just_loaded: str | None = None
         for item in reply.get("replaced") or []:
-            self._check_replace(item)
+            self._check_replace(item, just_loaded=just_loaded)
+            just_loaded = str(item.get("new") or "")
             if str(item.get("old") or "") and (self.discarded or self.deleted or self.closed_window):
                 excused_replace = True
         # Don't save, Delete, and Close only excuse the replace of the buffer they left.
@@ -564,7 +566,7 @@ class EditorWorld:
             stored[("", f"{SAMPLES_DISPLAY_PREFIX}{name}")] = code
         return stored
 
-    def _check_replace(self, item: dict[str, Any]) -> None:
+    def _check_replace(self, item: dict[str, Any], just_loaded: str | None = None) -> None:
         old = str(item.get("old") or "")
         unsaved = bool(item.get("unsaved"))
         if not unsaved:
@@ -578,7 +580,7 @@ class EditorWorld:
             return
         stored_texts = set(self.stored_map().values())
         stored_texts.update(doc.cell_code for doc in self.docs)
-        if old in stored_texts or old == self.loaded_text or old == _NEW_TEMPLATE:
+        if old in stored_texts or old in (self.loaded_text, just_loaded, _NEW_TEMPLATE):
             return
         self.fail(f"window text replaced while unsaved and not stored: {old!r}")
 

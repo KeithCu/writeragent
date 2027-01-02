@@ -16,7 +16,8 @@ across ``spawn`` worker processes:
 
 ``python scripts/fuzz_orders.py chat`` takes turns between every ``test_*_orders``
 scenario in the main-thread, chat, chat-mode (including ``voice_rec_*``),
-compaction, chat-failure, sub-agent, MCP-server, and MCP-client test files, with
+compaction, chat-failure, sub-agent, ACP agent backend (prefixed ``acp_``),
+MCP-server, MCP-client, and (on Linux) MCP-tunnel test files, with
 new seeds. For the scheduler-based scenarios, one order in four runs with line
 switching; one in ten also uses ``early_jump=0.03``.
 
@@ -49,6 +50,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import typing
 from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
@@ -78,6 +80,8 @@ SCENARIO_MAIN_THREAD = "main_thread"
 SCENARIO_SUB_AGENT = "sub_agent"
 SCENARIO_MCP_SERVER = "mcp_server"
 SCENARIO_MCP_CLIENT = "mcp_client"
+SCENARIO_TUNNEL = "tunnel"
+_ACP_PREFIX = "acp_"
 
 SCENARIOS: tuple[str, ...] = (
     SCENARIO_EVENT_PAIRS,
@@ -388,7 +392,7 @@ def order_scenarios_from_module(module: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[OrderRun, bool, float], Any]], Callable[..., Any]]:
+def _import_chat_order_modules() -> tuple[tuple[str, ...], dict[str, Callable[[OrderRun, bool, float], Any]], Callable[..., Any]]:
     """Write the plugin manifest and load the chat-order test modules.
 
     Chat simulation imports the sidebar, which imports ``com.sun.star``. The
@@ -398,6 +402,7 @@ def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[O
     """
     _ensure_plugin_manifest()
     importlib.import_module("tests.conftest")
+    from tests.acp import test_acp_orders
     from tests.chatbot import (
         test_chat_failure_orders,
         test_chat_mode_orders,
@@ -406,11 +411,12 @@ def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[O
         test_sub_agent_orders,
     )
     from tests.framework import test_main_thread_orders
+    from tests.harness.acp_sim import run_acp_order
     from tests.harness.chat_sim import run_chat_order
     from tests.mcp_client import test_mcp_client_orders
     from tests.mcp_server import test_mcp_server_orders
 
-    modules = (
+    modules: tuple[Any, ...] = (
         test_main_thread_orders,
         test_chat_orders,
         test_chat_mode_orders,
@@ -420,6 +426,9 @@ def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[O
         test_mcp_server_orders,
         test_mcp_client_orders,
     )
+    scenarios: list[str] = []
+    for module in modules:
+        scenarios.extend(order_scenarios_from_module(module))
     direct_runners: dict[str, Callable[[OrderRun, bool, float], Any]] = {
         SCENARIO_MAIN_THREAD: lambda run, line_trace, early_jump: test_main_thread_orders.run_main_thread_order(
             random_chooser(run.seed),
@@ -431,16 +440,27 @@ def _import_chat_order_modules() -> tuple[tuple[Any, ...], dict[str, Callable[[O
         SCENARIO_MCP_SERVER: lambda run, _line_trace, _early_jump: test_mcp_server_orders.run_server_order(run),
         SCENARIO_MCP_CLIENT: lambda run, _line_trace, _early_jump: test_mcp_client_orders.run_client_order(run),
     }
-    return modules, direct_runners, run_chat_order
+    # Prefix ACP scenarios because two and close collide with chat/chat-mode names.
+    for acp_name in order_scenarios_from_module(test_acp_orders):
+        prefixed = f"{_ACP_PREFIX}{acp_name}"
+        scenarios.append(prefixed)
+        direct_runners[prefixed] = lambda run, _line_trace, _early_jump, _s=acp_name: run_acp_order(run, _s)
+    if sys.platform.startswith("linux"):
+        from tests.mcp_server import test_tunnel_orders
+
+        def _run_tunnel_order(run: OrderRun) -> None:
+            with tempfile.TemporaryDirectory(prefix="wa-tunnel-fuzz-") as tmp:
+                test_tunnel_orders.run_order(run, Path(tmp), settle=9)
+
+        scenarios.append(SCENARIO_TUNNEL)
+        direct_runners[SCENARIO_TUNNEL] = lambda run, _line_trace, _early_jump: _run_tunnel_order(run)
+    return tuple(scenarios), direct_runners, run_chat_order
 
 
 def chat_order_scenarios() -> tuple[str, ...]:
     """Collect chat-order scenarios from the order test files so a new one is included."""
-    modules, _direct_runners, _run_chat_order = _import_chat_order_modules()
-    names: list[str] = []
-    for module in modules:
-        names.extend(order_scenarios_from_module(module))
-    return tuple(names)
+    scenarios, _direct_runners, _run_chat_order = _import_chat_order_modules()
+    return scenarios
 
 
 class ComputeSuite:

@@ -27,11 +27,14 @@ Normalisations (and nothing else):
 - Autostyle names (``P1``, ``T1``) are omitted, and automatic numbering style names not present in
   the document's ``NumberingStyles`` family (other than ``"Outline"``) are normalised to ``"<auto>"``.
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
-- A ``ContentControl`` is recorded with a start marker, its inner portions, and an end marker.
-  Without the end marker, text at the end of the control reads the same inside and outside.
+- A container portion (``ContentControl``, ``InContentMetadata``, or ``MetadataField``, via
+  ``nested_portions``) is recorded with a start marker (or the ``TextField`` entry for a
+  ``MetadataField``), its inner portions, and an end marker.
+  Without the end marker, text at the end of the container reads the same inside and outside.
   LibreOffice leaves the outer portion's string empty and puts those inner runs in a child
-  enumeration (``lcl_ExportHints``, ``sw/source/core/unocore/unoportenum.cxx:818-846``;
-  ``SwXContentControl::createEnumeration``, ``unocontentcontrol.cxx:1393``).
+  enumeration (``lcl_ExportHints`` and ``lcl_CreateMetaPortion``,
+  ``sw/source/core/unocore/unoportenum.cxx``; ``SwXContentControl::createEnumeration``,
+  ``unocontentcontrol.cxx:1393``; ``SwXMeta::createEnumeration``, ``unorefmk.cxx``).
 - ``uno.Enum`` and ``uno.Char`` values are compared by ``.value``; UNO structs are flattened to
   tuples; ``NaN`` is normalised so equal ``NaN`` cell values compare equal.
 - Regenerated annotation ``Name``/``ParentName`` ids are omitted in favour of resolving each reply's
@@ -78,7 +81,7 @@ from com.sun.star.uno import RuntimeException
 from com.sun.star.util import Date, DateTime, DateTimeWithTimezone, DateWithTimezone, Duration, Time
 
 from plugin.app import get_tools
-from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
+from plugin.doc.text_helpers import nested_portions, normalize_linebreaks, read_visible_body
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from plugin.writer.page import REGION_PROPS, region_mirrors_shared
@@ -968,7 +971,7 @@ class _SnapshotState:
 
 
 def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]:
-    """Runs of one paragraph or content-control portion enumeration."""
+    """Runs of one paragraph or container portion enumeration."""
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
     while enum_has_more(portions):
@@ -991,6 +994,10 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
         elif kind == "TextField":
             field = portion.getPropertyValue("TextField")
             runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
+            if (inner := nested_portions(portion, kind)) is not None:
+                runs.extend(_collect_runs(inner, state))
+                # End marker: without it, text at the end of the field reads the same inside and outside.
+                runs.append(("MetadataField", "", False, None))
         elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
             runs.append((
@@ -1000,12 +1007,12 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
                 bool(_get(field, "ParentName")),
                 bool(_get(field, "Resolved")),
             ))
-        elif kind == "ContentControl":
-            # Start marker: unwrapping the control is still a snapshot change. Inner runs
+        elif (inner := nested_portions(portion, kind)) is not None:
+            # Start marker: unwrapping the container is still a snapshot change. Inner runs
             # follow, because LibreOffice leaves the outer portion's string empty.
             runs.append((kind, "", True, None))
-            runs.extend(_collect_runs(portion.getPropertyValue("ContentControl").createEnumeration(), state))
-            # End marker: without it, text at the end of the control reads the same inside and outside.
+            runs.extend(_collect_runs(inner, state))
+            # End marker: without it, text at the end of the container reads the same inside and outside.
             runs.append((kind, "", False, None))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
@@ -1444,7 +1451,7 @@ _VISIBLE_TABLE = (
 # Character looks that show on a blank, such as the underlined tab of a signature line.
 _MARKS_BLANKS = {"CharUnderline", "CharStrikeout", "background"}
 # Portions that mark a place in the text without showing anything.
-_UNSEEN_PORTIONS = frozenset({"Bookmark", "ReferenceMark", "DocumentIndexMark", "InContentMetadata", "ContentControl", "Redline"})
+_UNSEEN_PORTIONS = frozenset({"Bookmark", "ReferenceMark", "DocumentIndexMark", "InContentMetadata", "MetadataField", "ContentControl", "Redline"})
 
 
 def _visible_look(look: tuple[Any, ...], text: str) -> tuple[tuple[str, Any], ...]:

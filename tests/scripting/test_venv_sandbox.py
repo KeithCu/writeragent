@@ -766,7 +766,6 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Thread-pool fallback (Windows / non-main thread) must write EXECUTION_TIMEOUT before draining."""
-    import time
     from plugin.framework.ipc import pack_pickle_frame, read_pickle_frame
     import plugin.scripting.venv.worker_harness as harness
 
@@ -791,17 +790,21 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
     monkeypatch.setattr(harness, "claim_ipc_stdin", lambda: stdin)
     monkeypatch.setattr(harness, "claim_ipc_channel", lambda: stdout)
 
-    start = time.monotonic()
-    write_elapsed: float | None = None
+    events: list[str] = []
     real_write = harness.write_child_ipc_frame
+    real_drain = harness.RUNNER.drain
 
-    def _timed_write(stream: object, payload: object, **kwargs: object) -> None:
-        nonlocal write_elapsed
+    def _recorded_write(stream: object, payload: object, **kwargs: object) -> None:
         if isinstance(payload, dict) and payload.get("status") == "error":
-            write_elapsed = time.monotonic() - start
+            events.append("write_error")
         real_write(stream, payload, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(harness, "write_child_ipc_frame", _timed_write)
+    def _recorded_drain() -> bool:
+        events.append("drain")
+        return real_drain()
+
+    monkeypatch.setattr(harness, "write_child_ipc_frame", _recorded_write)
+    monkeypatch.setattr(harness.RUNNER, "drain", _recorded_drain)
 
     try:
         harness.main()
@@ -810,8 +813,7 @@ def test_harness_writes_execution_timeout_before_finalizing_thread_pool(
 
         set_process_role(None)
 
-    assert write_elapsed is not None
-    assert write_elapsed < 1.4
+    assert events == ["write_error", "drain"]
     assert exit_calls == []
     assert RUNNER._pending is None
     stdout.seek(0)

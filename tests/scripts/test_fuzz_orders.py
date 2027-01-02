@@ -488,15 +488,24 @@ def test_pair_failure_carries_order_run() -> None:
 
 
 def test_chat_scenarios_come_from_order_test_functions() -> None:
+    from tests.acp import test_acp_orders
     from tests.harness.chat_sim import SCENARIOS
     from tests.harness.voice_sim import VOICE_SCENARIOS
 
+    expected = (
+        {"main_thread", "sub_agent", "mcp_server", "mcp_client"}
+        | set(SCENARIOS)
+        | set(VOICE_SCENARIOS)
+        | {f"acp_{name}" for name in fuzzer.order_scenarios_from_module(test_acp_orders)}
+    )
+    if sys.platform.startswith("linux"):
+        expected.add("tunnel")
     names = fuzzer.chat_order_scenarios()
     assert len(names) == len(set(names))
-    assert set(names) == {"main_thread", "sub_agent", "mcp_server", "mcp_client"} | set(SCENARIOS) | set(VOICE_SCENARIOS)
+    assert set(names) == expected
 
 
-@pytest.mark.parametrize("scenario", ["sub_agent", "mcp_server", "mcp_client"])
+@pytest.mark.parametrize("scenario", ["sub_agent", "mcp_server", "mcp_client", "acp_calm"])
 def test_chat_run_one_direct_scenarios(scenario: str, capsys: pytest.CaptureFixture[str]) -> None:
     res = fuzzer.ChatSuite().run_one(scenario, {"early_jump": 0.0}, seed=0, use_line_trace=False)
     assert res is None, res

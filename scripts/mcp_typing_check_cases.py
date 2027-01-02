@@ -262,6 +262,7 @@ _CALC_EDITS: list[Call] = [
     ("sheet_apply_filter", {"range": "C1:E5", "has_header": True, "criteria": [{"field": 1, "operator": "greater", "value": 2, "is_numeric": True}]}),
     ("image_insert", {"path": "@PNG@", "width_mm": 12}),
     ("chart_upsert", {"name": "CHART2", "chart_type": "bar", "data_range": "C1:D5"}),
+    ("math_run_symbolic", {"helper": "symbolic_simplify", "params": {"expression": "x + x"}}),
 ]
 _CALC_KEEPS: list[Call] = [
     ("style_list", {}),
@@ -385,7 +386,6 @@ LEFT_OUT: dict[str, str] = {
     "research_search_nearby_files": "needs the embeddings setting, and only reads",
     "mail_merge_register_source": "needs a database and changes LibreOffice's settings",
     "mail_merge_run": "needs a database",
-    "calc:math_run_symbolic": "writes where the user is on purpose",
 }
 
 _TYPING = ("cursor", "selection")
