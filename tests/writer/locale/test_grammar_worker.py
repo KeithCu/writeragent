@@ -1670,3 +1670,75 @@ def test_switch_to_harper_during_first_llm_call_keeps_harper_cache_and_skips_sec
             assert persistence.get(sentence_identity_fp(second.text), "en-US") is None
     finally:
         _clear_sentence_cache()
+
+
+def test_run_grammar_check_retags_only_kept_items_when_superseded() -> None:
+    """A superseded item in a retargeted batch is neither cached nor language-retagged."""
+    gq = GrammarWorkQueue()
+    kept = _item(
+        "Bonjour un.",
+        doc_id="d-retag-superseded",
+        seq=1,
+        inflight_key="k-kept",
+        grammar_bcp47="fr-FR",
+        original_bcp47="en-US",
+        provider="llm",
+        checker_identity=_SUPERSEDE_IDENT,
+    )
+    superseded = _item(
+        "Bonjour deux.",
+        doc_id="d-retag-superseded",
+        seq=1,
+        inflight_key="k-superseded",
+        grammar_bcp47="fr-FR",
+        original_bcp47="en-US",
+        provider="llm",
+        checker_identity=_SUPERSEDE_IDENT,
+    )
+    gq.note_inflight_generation("k-superseded", 2, _SUPERSEDE_IDENT)
+    ec = _ec(gq=gq)
+
+    with (
+        patch("plugin.writer.locale.grammar_worker.call_grammar_llm", return_value=([[], []], 50)),
+        patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_SUPERSEDE_IDENT),
+        patch("plugin.writer.locale.grammar_proofread_cache.cache_put_sentence") as mock_put,
+        patch("plugin.writer.locale.grammar_proofread_cache.normalize_errors_for_text", return_value=[]),
+        patch("plugin.writer.locale.grammar_worker.apply_language_change", return_value=True) as mock_apply,
+        patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+    ):
+        run_grammar_check([(kept, kept.text), (superseded, superseded.text)], "fr-FR", "en-US", ec)
+
+    assert [(call.args[0], call.args[1]) for call in mock_put.call_args_list] == [
+        ("fr-FR", kept.text),
+        ("en-US", kept.text),
+    ]
+    assert [(call.args[1], call.args[2]) for call in mock_apply.call_args_list] == [
+        (kept.text, "fr-FR"),
+    ]
+
+
+def test_run_grammar_check_does_not_retag_when_checker_changed() -> None:
+    """An item dropped because the active checker changed is neither cached nor language-retagged."""
+    item = _item(
+        "Bonjour un.",
+        doc_id="d-retag-checker",
+        seq=1,
+        inflight_key="k1",
+        grammar_bcp47="fr-FR",
+        original_bcp47="en-US",
+        provider="llm",
+        checker_identity="llm:old-model",
+    )
+    ec = _ec()
+
+    with (
+        patch("plugin.writer.locale.grammar_worker.call_grammar_llm", return_value=([[]], 50)),
+        patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="harper"),
+        patch("plugin.writer.locale.grammar_proofread_cache.cache_put_sentence") as mock_put,
+        patch("plugin.writer.locale.grammar_worker.apply_language_change", return_value=True) as mock_apply,
+        patch("plugin.writer.locale.grammar_worker.get_grammar_status", return_value=MagicMock()),
+    ):
+        run_grammar_check([(item, item.text)], "fr-FR", "en-US", ec)
+
+    mock_put.assert_not_called()
+    mock_apply.assert_not_called()

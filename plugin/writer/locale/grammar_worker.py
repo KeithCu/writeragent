@@ -191,13 +191,14 @@ def process_grammar_results(
     original_bcp47: str,
     elapsed_ms: int,
     ec: GrammarWorkerContext,
-) -> None:
-    """Normalize errors, write sentence cache, emit done status."""
+) -> list[GrammarWorkItem]:
+    """Normalize errors, write sentence cache, emit done status, and return kept items."""
     summary = _BatchResultSummary()
     doc_id = chunk[0][0].doc_id
     ignore_set = IgnoreSet.for_document(doc_id) if doc_id else None
     current_ident: str | None = None
     checker_skipped = False
+    kept_items: list[GrammarWorkItem] = []
     for (item, text), errors in zip(chunk, results):
         if ec.gq.inflight_superseded(item.inflight_key, item.enqueue_seq):
             continue
@@ -217,6 +218,7 @@ def process_grammar_results(
             ignore_set=ignore_set,
         )
         summary.record(text, len(active_errors))
+        kept_items.append(item)
 
     if summary.n_written:
         preview_src = summary.preview_source()
@@ -232,6 +234,7 @@ def process_grammar_results(
     else:
         reason = "skipped (checker changed)" if checker_skipped else "skipped (superseded)"
         get_grammar_status().record_done_status("batch", result=reason, elapsed_ms=elapsed_ms)
+    return kept_items
 
 
 def run_single_sentence_provider(
@@ -455,10 +458,10 @@ def run_grammar_check(
                 for item, text in chunk:
                     _worker_process_chunk([(item, text)], ec, bcp47, original_bcp47=original_bcp47)
             return
-        process_grammar_results(chunk, results, bcp47, original_bcp47, elapsed_ms, ec)
+        kept_items = process_grammar_results(chunk, results, bcp47, original_bcp47, elapsed_ms, ec)
         grammar_obs("worker_grammar_done", chunk_len=len(chunk), results_len=len(results), elapsed_ms=elapsed_ms, bcp47=bcp47)
         if original_bcp47 and not grammar_bcp47_tags_match(original_bcp47, bcp47):
-            for item, _text in chunk:
+            for item in kept_items:
                 _apply_language_retag(item, bcp47)
 
 
