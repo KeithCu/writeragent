@@ -311,7 +311,7 @@ Returning a DataFrame (or named Series) uses the existing `dataframe` envelope (
 | MultiIndex **columns** | Flattened labels `A / x` (not `"('A', 'x')"`). Blank and `None` levels are omitted and parts are stripped; a pandas `NaN` level stays the word `nan`; an all-blank tuple name is `value`. |
 | MultiIndex **rows** / index | **Dropped** (`itertuples(index=False)`). Call `reset_index()` in the script if the index should appear as a column. |
 | Categorical columns | Category **labels** (strings or codes already in the Series), not a special dtype on the wire |
-| Iterators (`zip`, `map`, …), dict views, `deque`, pandas `Index` | Spilled as a list; an iterator longer than 1,048,576 items is an error (use `itertools.islice` to take part of it) |
+| Iterators (`zip`, `map`, …), dict views, `deque`, pandas `Index` | Spilled as a list; list-like results (and iterators) longer than 1,048,576 items return an error (for iterators, use `itertools.islice` to take part of it) |
 | `pd.Period` / `pd.Interval` (scalar, in an `Index`, `Series`, or `DataFrame`) | Converted to text (`str(val)`); `pd.Period("NaT")` stays empty (`None` / `""`) |
 
 Hierarchical Calc tables, object cards, and “include index by default” are **not** wire-codec work — see [Calc UX backlog](../enabling_numpy_in_libreoffice.md#calc-ux-backlog).

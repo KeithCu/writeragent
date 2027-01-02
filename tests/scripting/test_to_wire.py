@@ -750,3 +750,31 @@ def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: An
 def test_iterator_error_keeps_exception_type() -> None:
     with pytest.raises(ValueError, match="KeyError"):
         to_wire(map(lambda k: {}[k], ["x"]))
+
+
+def test_oversized_list_like_raises_too_many_items() -> None:
+    over = 1_048_577
+    for value in (
+        range(over),
+        range(10**20),
+        [0] * over,
+        (0,) * over,
+        [[0] * over],
+        collections.deque(itertools.repeat(0, over)),
+    ):
+        with pytest.raises(UnsupportedResultTypeError, match="too many items") as exc_info:
+            to_wire(value)
+        assert "_deal_shape_ok" not in str(exc_info.value)
+        assert "1,048,576" in str(exc_info.value)
+
+    np = pytest.importorskip("numpy")
+    for arr in (np.zeros(over, dtype=np.int8), np.zeros((1, over), dtype=np.int8)):
+        with pytest.raises(UnsupportedResultTypeError, match="too many items") as exc_info:
+            to_wire(arr)
+        assert "_deal_shape_ok" not in str(exc_info.value)
+
+    pd = pytest.importorskip("pandas")
+    for obj in (pd.RangeIndex(over), pd.Series(np.zeros(over, dtype=np.int8)), pd.DataFrame({"a": np.zeros(over, dtype=np.int8)})):
+        with pytest.raises(UnsupportedResultTypeError, match="too many items") as exc_info:
+            to_wire(obj)
+        assert "_deal_shape_ok" not in str(exc_info.value)

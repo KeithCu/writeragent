@@ -9,6 +9,7 @@ from __future__ import annotations
 import decimal
 import io
 import json
+import logging
 import os
 import pathlib
 import subprocess
@@ -32,6 +33,7 @@ from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
     serialize_result,
 )
+from plugin.scripting.venv_worker import PythonWorkerManager
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 
@@ -3196,3 +3198,33 @@ print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_f
     assert out["sk_first"]["result"] == "pandas"
     assert out["sk_second"]["status"] == "ok", out["sk_second"]
     assert out["sk_second"]["result"] == "default"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_msg", "expects_log"),
+    [
+        ("range(1_048_577)", "too many items", False),
+        ("from decimal import Decimal\nDecimal('sNaN')", "signaling NaN", True),
+        ("map(lambda x: 1/0, [1])", "ZeroDivisionError", True),
+    ],
+)
+def test_conversion_error_omits_internal_traceback_and_keeps_log(
+    code: str,
+    expected_msg: str,
+    expects_log: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mgr = PythonWorkerManager(exe="python", env={})
+    with caplog.at_level(logging.ERROR, logger="plugin.scripting.venv.venv_sandbox"):
+        raw = sandbox_run(code)
+    assert raw["status"] == "error", raw
+    assert expected_msg in raw["message"]
+    assert "traceback" not in raw
+    norm = mgr._normalize_response(raw)
+    assert expected_msg in norm["message"]
+    assert "Traceback" not in norm["message"]
+    assert ".py" not in norm["message"]
+    logged = [r for r in caplog.records if "serialize_result failed" in r.getMessage()]
+    assert bool(logged) is expects_log
+    if expects_log:
+        assert logged[0].exc_info is not None

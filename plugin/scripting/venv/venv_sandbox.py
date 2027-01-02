@@ -1642,12 +1642,24 @@ def _run_on_executor(
             serialized, extra_stdout = None, ""
         else:
             # A value of a script's own class runs its methods here.
-            with executor.time_limited(_time_left(deadline)):
-                serialized, extra_stdout = _serialize_cell_result(
-                    result,
-                    force=force,
-                    one_figure=one_figure,
-                    image_formats=image_formats,
+            # Return conversion errors without an internal traceback, matching InterpreterError.
+            try:
+                with executor.time_limited(_time_left(deadline)):
+                    serialized, extra_stdout = _serialize_cell_result(
+                        result,
+                        force=force,
+                        one_figure=one_figure,
+                        image_formats=image_formats,
+                    )
+            except Exception as e:
+                err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
+                return _fail_cell(
+                    executor,
+                    prior_result,
+                    message,
+                    code=err_code,
+                    stdout=print_outputs_from_state(executor.state),
+                    deadline=deadline,
                 )
 
         if is_split_grid(serialized):
@@ -1689,9 +1701,10 @@ def _run_on_executor(
             deadline=deadline,
         )
     except BaseException as e:
-        # An Exception here is a pickle-boundary failure, raised after the executor
-        # returns. The others are SystemExit, KeyboardInterrupt, GeneratorExit and a
-        # script's own BaseException subclass, which the executor does not catch.
+        # Conversion errors are handled around _serialize_cell_result above. What
+        # reaches here is an unexpected host exception or SystemExit,
+        # KeyboardInterrupt, GeneratorExit, or a script's own BaseException subclass,
+        # which the executor does not catch.
         # They must not leave run_sandboxed_code: after EXEC_STARTED a process
         # death is not replayed, and every shared session on that worker is
         # dropped. compute_service calls run_sandboxed_code directly, so this

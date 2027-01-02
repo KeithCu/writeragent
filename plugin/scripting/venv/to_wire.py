@@ -39,6 +39,12 @@ _MAX_DEPTH = 64
 _MAX_ITERATOR_ITEMS = 1_048_576  # One Calc sheet's rows.
 
 
+def _too_many_items_error() -> UnsupportedResultTypeError:
+    return UnsupportedResultTypeError(
+        f"Result has too many items to show in a cell (limit is {_MAX_ITERATOR_ITEMS:,})."
+    )
+
+
 def _set_or_list(original: set[Any] | frozenset[Any], elements: list[Any]) -> Any:
     """Rebuild *original*'s set type, or a list when an element is unhashable.
 
@@ -372,6 +378,8 @@ def to_wire(
 
         # 4. ndarray
         if np_mod is not None and isinstance(val, np_mod.ndarray):
+            if any(d > _MAX_ITERATOR_ITEMS for d in val.shape):
+                raise _too_many_items_error()
             kind = _dtype_kind(val)
             if kind in ("M", "m"):
                 py_tree = _temporal_ndarray_to_python(val, pd_mod)
@@ -429,11 +437,15 @@ def to_wire(
                     elements = [_walk(item, depth + 1, is_packing_root=True) for item in val]
                     return _set_or_list(val, elements)
                 if isinstance(val, list):
+                    if len(val) > _MAX_ITERATOR_ITEMS:
+                        raise _too_many_items_error()
                     rebuilt_list = [_walk(item, depth + 1, is_packing_root=False) for item in val]
                     if is_packing_root and not _tree_blocks_grid_pack(rebuilt_list):
                         return child_pack_result(rebuilt_list, force=force)
                     return rebuilt_list
                 if isinstance(val, tuple):
+                    if len(val) > _MAX_ITERATOR_ITEMS:
+                        raise _too_many_items_error()
                     rebuilt_tuple = tuple(
                         _walk(item, depth + 1, is_packing_root=False) for item in val
                     )
@@ -507,6 +519,12 @@ def to_wire(
                         "Use itertools.islice to take part of it."
                     )
                 return _walk(items, depth + 1, is_packing_root)
+            try:
+                too_long = len(seq) > _MAX_ITERATOR_ITEMS
+            except OverflowError:
+                too_long = True
+            if too_long:
+                raise _too_many_items_error()
             return _walk(list(seq), depth + 1, is_packing_root)
 
         converted_scalar = _temporal_cell_to_stdlib(val, pd_mod)
@@ -541,6 +559,8 @@ def to_wire(
     def _frame_body(val: Any, depth: int) -> Any:
         """Data of a non-empty DataFrame or Series: packed array when numeric, else an object grid."""
         assert pd_mod is not None
+        if any(d > _MAX_ITERATOR_ITEMS for d in val.shape):
+            raise _too_many_items_error()
         try:
             arr = val.to_numpy(copy=False)
             kind = _dtype_kind(arr)
