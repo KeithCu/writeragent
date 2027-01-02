@@ -194,23 +194,19 @@ def _skip_backslash(chunk: str, pos: int) -> int:
 
     When a run of backslashes immediately precedes ``$``, only a multiple of
     four leaves ``$`` unescaped: ``\\$`` in JSON decodes to LaTeX ``\$``,
-    whereas ``\\\\$`` decodes to ``\\`` followed by a delimiter ``$``.
+    whereas ``\\\\$`` decodes to ``\\`` followed by a delimiter ``$``. This
+    matches ``_json_string_shows_math`` in treating ``\\`` as JSON-escaped
+    rather than a raw LaTeX line break before a closing ``$``.
     """
     # crosshair: off
     length = len(chunk)
     end = pos
     while end < length and chunk[end] == "\\":
         end += 1
-    count = end - pos
     if end < length and chunk[end] == "$":
-        return end if count % 4 == 0 else end + 1
-    if end >= length:
-        return length
-    if count % 2 == 0:
-        return end
-    # Keep a trailing single backslash escape for the next iteration so inline
-    # scanning still inspects `\n` clash words and `\n`/`\t`/`\r` whitespace.
-    return pos + 2 if count == 1 else end - 1
+        return end if (end - pos) % 4 == 0 else end + 1
+    # Clamp a trailing lone backslash to length so chunk[j + 1] stays in bounds.
+    return min(pos + 2, length)
 
 
 def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ...]:

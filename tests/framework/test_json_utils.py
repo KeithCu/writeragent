@@ -158,6 +158,11 @@ def test_safe_json_loads_ignores_escaped_dollars_as_math_delimiters() -> None:
     assert safe_json_loads(r'{"a":"$a\ne b$"}') == {"a": "$a\\ne b$"}
     assert safe_json_loads(r'{"a":"$a\ne b\\\\$"}') == {"a": "$a\\ne b\\\\$"}
     assert safe_json_loads(r'{"a":"$a\\\\$\ne b"}') == {"a": "$a\\\\$\ne b"}
+    # Run of 6 backslashes decodes to `\\` + `\$`, so the dollar stays escaped.
+    assert safe_json_loads(r'{"a":"$a\ne b\\\\\\$ c\ne d$"}') == {"a": "$a\\ne b\\\\\\$ c\\ne d$"}
+    # Single-quoted payload and invalid-JSON single backslash `\$` (via literal_eval).
+    assert safe_json_loads(r"{'a': '$\\$5\ne\\$10$'}") == {"a": "$\\$5\\ne\\$10$"}
+    assert safe_json_loads(r'{"a":"$\$5\ne\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
     # Silent-corruption pass when the outer decoder already turned `\n` into a newline.
     assert safe_json_loads('{"a":"$\\\\$5\ne\\\\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
 
