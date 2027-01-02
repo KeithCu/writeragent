@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -227,6 +227,8 @@ def insert_inline_at_cursor(
     content: str,
     *,
     struck_bookmarks: frozenset[str] = frozenset(),
+    deleted_keep: Mapping[str, Any] | None = None,
+    deleted_mixed: Collection[str] = (),
 ) -> write_report.WriteReport:
     """Insert inline *content* at a collapsed *cursor* without splitting its paragraph.
 
@@ -234,9 +236,13 @@ def insert_inline_at_cursor(
     wraps it in ``<p>``: imported mid-paragraph, that ``<p>`` splits the host paragraph in
     two, so inserting "bem " before a word would leave "... bem" / "inteiro." as two paragraphs.
     Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
-    the same way ``replace_single_range_with_content`` handles inline replacements. Returns a
-    ``WriteReport`` carrying any unapplied ``data-lo-para`` names, formula outcomes, bookmark
-    diagnostics, and struck-bookmark marker spans.
+    the same way ``replace_single_range_with_content`` handles inline replacements, and takes
+    the direct character look shared by the characters on either side of the caret (or of the
+    single neighbour at a paragraph edge), as plain text does. *deleted_keep* and
+    *deleted_mixed* carry a replaced selection's direct look into the single
+    ``IsolateInlineImportCursor``. Returns a ``WriteReport`` carrying any unapplied
+    ``data-lo-para`` names, formula outcomes, bookmark diagnostics, and struck-bookmark marker
+    spans.
     """
     with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
@@ -252,7 +258,13 @@ def insert_inline_at_cursor(
         prepped = html_import.prep_import_html(swapped, model, struck_bookmarks=struck_bookmarks)
         text = cursor.getText()
         start_anchor = insert_start_anchor(text, cursor)
-        with html_import.IsolateInlineImportCursor(model, text, cursor) as iso:
+        with html_import.IsolateInlineImportCursor(
+            model,
+            text,
+            cursor,
+            deleted_keep=deleted_keep,
+            deleted_mixed=deleted_mixed,
+        ) as iso:
             missing_pictures = html_import.insert_raw_inline_html(
                 model, text, cursor, prepped.html, keep=iso.keep
             )
@@ -596,20 +608,18 @@ def _insert_at_selection(
             deleted_keep, deleted_mixed = html_import.uniform_direct_char_look(rng)
         _delete_selection(model, rng, recording=recording)
         start_anchor = insert_start_anchor(cursor.getText(), cursor) if extend_bms or kept_fields is not None else None
-        if needs_import:
-            # A selection has no old_content that could ask for emphasis to go, so bold,
-            # italic, underline, strikethrough, character style and superscript/subscript stay
-            # (new HTML can turn off direct bold, italic, underline and strikethrough, or switch sup/sub).
-            with html_import.IsolateInlineImportCursor(
-                model,
-                cursor.getText(),
-                cursor,
-                deleted_keep=deleted_keep,
-                deleted_mixed=deleted_mixed,
-            ):
-                report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
-        else:
-            report = insert_inline_at_cursor(model, ctx, cursor, content, struck_bookmarks=struck_bms)
+        # A selection has no old_content that could ask for emphasis to go, so bold,
+        # italic, underline, strikethrough, character style and superscript/subscript stay
+        # (new HTML can turn off direct bold, italic, underline and strikethrough, or switch sup/sub).
+        report = insert_inline_at_cursor(
+            model,
+            ctx,
+            cursor,
+            content,
+            struck_bookmarks=struck_bms,
+            deleted_keep=deleted_keep,
+            deleted_mixed=deleted_mixed,
+        )
         if kept_fields is not None and content:
             text_obj = cursor.getText()
             field_restore.restore_flattened_fields(

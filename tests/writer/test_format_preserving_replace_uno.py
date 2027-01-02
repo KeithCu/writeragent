@@ -1842,6 +1842,15 @@ def test_untracked_multi_para_replace_starting_with_empty_para_uno(ctx: Any, doc
     got = body_texts(text)
     assert got == ["A", "B", "Keep1", "C", "D", "E", "Keep2"], got
 
+    # 6. Range starting at the end of a non-empty paragraph (empty clipped first paragraph).
+    reset_body(doc, ctx, "Lead", "Keep2")
+    paras = body_paragraphs(text)
+    cur = text.createTextCursorByRange(paras[0].getEnd())
+    cur.gotoRange(paras[1].getEnd(), True)
+    assert replace_preserving_format(doc, cur, "First\nSecond\nKeep2") is True
+    got = body_texts(text)
+    assert got == ["LeadFirst", "Second", "Keep2"], got
+
 
 @native_test
 @with_native_doc("writer")

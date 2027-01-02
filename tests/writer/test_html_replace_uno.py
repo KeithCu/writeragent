@@ -1988,3 +1988,21 @@ def test_replace_single_range_untracked_preserves_table_name_uno(ctx: Any, doc: 
     tables = doc.getTextTables()
     assert tables.hasByName("ContractPrices"), list(tables.getElementNames())
     assert tables.getByName("ContractPrices").getCellByName("A1").getString() == "New"
+
+    # Partial-paragraph range calls clear_or_strike before import, so old names must be captured first.
+    reset_body(doc, ctx, "Intro", "Before", "After", "Outro")
+    text = doc.getText()
+    anchor = find_first(doc, "After")
+    insert_named_table(doc, "ContractPrices", 1, 1, {"A1": "Old"}, at=anchor.getStart())
+    partial = text.createTextCursorByRange(find_first(doc, "fore").getStart())
+    partial.gotoRange(find_first(doc, "Aft").getEnd(), True)
+    replace_single_range_with_content(
+        doc,
+        partial,
+        "<p>X</p><table><tr><td>New</td></tr></table><p>Y</p>",
+        ctx,
+    )
+    tables = doc.getTextTables()
+    assert tables.hasByName("ContractPrices"), list(tables.getElementNames())
+    assert tables.getByName("ContractPrices").getCellByName("A1").getString() == "New"
+    assert body_texts(text) == ["Intro", "BeX", "Yer", "Outro"]

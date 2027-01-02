@@ -117,7 +117,7 @@ from .bookmark_restore import (
 from .html_export import strip_html_boilerplate
 from .images.image_tools import store_imported_pictures
 from .nbsp_normalize import normalize_imported_nbsp
-from .range_copy import is_list_rule, table_is_struck
+from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks, table_is_struck
 from .math.html_math_segment import (
     MATH_TOKEN_RE,
     MathSegment,
@@ -1731,8 +1731,8 @@ class IsolateInlineImportCursor:
 
     @property
     def keep(self) -> Mapping[str, Any] | None:
-        """Direct character properties kept around the cursor, or ``None`` while recording."""
-        return None if self._mode == "noop" else self._keep
+        """Direct character properties kept around the cursor in ``"bracket"`` mode, or ``None``."""
+        return self._keep if self._mode == "bracket" else None
 
     @property
     def right_mark(self) -> Any:
@@ -1776,11 +1776,33 @@ class IsolateInlineImportCursor:
         left_pos = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
         left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
         if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
-            left_mark.setString("")
+            _remove_marker_keeping_point_bookmarks(self._model, self._text_obj, left_mark)
 
     def _remove_right_marker(self) -> None:
         if self._right_mark is not None and self._right_mark.getString() == "\u200b":
-            self._right_mark.setString("")
+            _remove_marker_keeping_point_bookmarks(self._model, self._text_obj, self._right_mark)
+
+
+def _remove_marker_keeping_point_bookmarks(model: Any, text_obj: Any, mark: Any) -> None:
+    """Delete a ``\\u200b`` isolation marker without losing point bookmarks at its start.
+
+    ``MarkManager::isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1046``) treats a collapsed
+    bookmark at the start of a deleted range as inside it. The ``hasByName`` check skips
+    re-attaching cross-reference heading or numbered-item bookmarks that ``isDeleteMark`` already
+    keeps inside one paragraph (``docbm.cxx:1025-1028``), which would otherwise create a duplicate
+    "Copy 1" bookmark.
+    """
+    names = [
+        bm.name
+        for para in iter_elements(mark.createEnumeration())
+        for bm in iter_paragraph_bookmarks(para)[0]
+        if bm.kind == "point" and bm.offset == 0
+    ]
+    mark.setString("")
+    bookmarks = model.getBookmarks()
+    for name in names:
+        if not bookmarks.hasByName(name):
+            attach_bookmark(model, text_obj, mark, None, name)
 
 
 def cursor_in_list(cursor: Any) -> bool:
