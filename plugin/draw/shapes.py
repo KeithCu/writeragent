@@ -3269,7 +3269,29 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         # Keep dotted group-child addresses out of tracked_entries, which
                         # overwrites entry["index"] with a page-level ZOrder after the batch.
                         shape_obj = edited if isinstance(idx_val, int) else None
-                        applied_edits.append(res.get("name") or idx_val)
+                        # Edits to shapes created in this batch are removed with them by drop_created,
+                        # so exclude them from applied_edits (which drives the error message and undo rollback).
+                        res_name = res.get("name")
+                        created_pos = (
+                            next(
+                                (
+                                    i
+                                    for i, (s_obj, c_name) in enumerate(created_shapes)
+                                    if (c_name and res_name == c_name) or (edited is not None and uno_same(s_obj, edited))
+                                ),
+                                -1,
+                            )
+                            if isinstance(idx_val, int) and created_shapes
+                            else -1
+                        )
+                        if created_pos >= 0:
+                            # Keep the entry's name current if the edit renamed the new shape.
+                            created_shapes[created_pos] = (
+                                edited if edited is not None else created_shapes[created_pos][0],
+                                res_name or created_shapes[created_pos][1],
+                            )
+                        else:
+                            applied_edits.append(res_name or idx_val)
                     entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
                     if shape_obj is not None:
                         tracked_entries.append((entry, shape_obj))
