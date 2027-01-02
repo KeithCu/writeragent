@@ -25,6 +25,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     normalize_linebreaks,
 )
+from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.draw import tables as draw_tables
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, append_warnings, format_error_payload, is_disposal, uno_read
@@ -1068,6 +1069,13 @@ class ManageTableStructure(ToolWriterTableBase):
                     check_table_band(band, action, idx, axis_arg)
                     bind_other_table_formulas(ctx.doc, name)
                     edit_table_band(band, action, idx, axis_arg)
+                    # NewInsertCol deletes and remakes this table's frames
+                    # (SwTable::NewInsertCol, sw/source/core/table/swnewtable.cxx).
+                    # GetBoxes then finds no layout for a referring range and a later
+                    # field refresh shows 0 (SwTableFormula::GetBoxes,
+                    # sw/source/core/fields/cellfml.cxx) until CalcLayout has run.
+                    if axis_arg == "column":
+                        flush_writer_layout(ctx.doc)
 
                 _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
                 formula_warnings.extend(zero_guard.warnings())

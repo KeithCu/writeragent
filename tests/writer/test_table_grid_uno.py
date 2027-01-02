@@ -802,6 +802,41 @@ def test_insert_merge_split_keep_other_table_totals_after_rename_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_column_insert_keeps_other_table_total_uno(ctx, doc):
+    """After a column insert, another table's total stays 60 once fields refresh, including Undo."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    um = doc.getUndoManager()
+
+    doc.getText().setString("Lead\n")
+    src, other = _src_other_after_rename(doc, "SrcCol", "OtherCol")
+    um.clear()
+
+    def _insert():
+        out = ManageTableStructure().execute(tool_ctx, action="insert", axis="column", name="SrcCol", index=0)
+        doc.getTextFields().refresh()
+        return (
+            out,
+            other.getCellByName("A1").getFormula(),
+            other.getCellByName("A1").getString(),
+            [src.getCellByName(n).getString() for n in ("C2", "C3", "C4")],
+        )
+
+    res, formula, value, costs = run_on_vcl_main(ctx, _insert)
+    assert res["status"] == "ok", res
+    assert costs == ["10", "20", "30"], costs
+    assert value == "60", (formula, value)
+
+    def _undo_insert():
+        um.undo()
+        doc.getTextFields().refresh()
+        return other.getCellByName("A1").getFormula(), other.getCellByName("A1").getString()
+
+    undo_formula, undo_value = run_on_vcl_main(ctx, _undo_insert)
+    assert undo_value == "60", (undo_formula, undo_value)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_refused_middle_row_delete_keeps_unrelated_word_amounts_uno(ctx, doc):
     """Protect-then-merge refuses a covered-row delete and keeps Word amounts; merge-then-protect lets LibreOffice delete that row."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
