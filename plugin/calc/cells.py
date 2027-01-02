@@ -45,6 +45,7 @@ from plugin.calc.manipulator import (
     SortKey,
     SortOutcome,
     check_editable,
+    check_sheet_bounds,
     count_filtered_rows,
     filtered_copy_note,
     parse_then_by,
@@ -534,12 +535,9 @@ class WriteCellRange(ToolBase):
                 dest_obj = br.resolve_range_or_address(dest)
                 dest_ra = dest_obj.getRangeAddress()
                 dest_sheet = dest_obj.getSpreadsheet()
-                return dest_sheet.getCellRangeByPosition(
-                    int(dest_ra.StartColumn),
-                    int(dest_ra.StartRow),
-                    int(dest_ra.StartColumn) + cols - 1,
-                    int(dest_ra.StartRow) + rows - 1,
-                )
+                sc, sr = int(dest_ra.StartColumn), int(dest_ra.StartRow)
+                check_sheet_bounds(sc, sr, rows, cols)
+                return dest_sheet.getCellRangeByPosition(sc, sr, sc + cols - 1, sr + rows - 1)
 
             def _plan_copy(dest: Any) -> Any:
                 # LibreOffice replaces an array the destination completely covers.

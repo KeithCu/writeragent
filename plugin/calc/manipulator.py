@@ -1158,6 +1158,17 @@ def looks_numeric_text(text: str) -> bool:
     return bool(_NUMBER_LIKE_RE.fullmatch(s) or _DATE_LIKE_RE.fullmatch(s))
 
 
+def _parse_finite_float(value: str) -> float | None:
+    """Parse *value* as a finite float, rejecting Python's underscore separators."""
+    if "_" in value:
+        return None
+    try:
+        num = float(value)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
+
+
 def _apostrophe_only_dropped(rest: str) -> bool:
     """Return True when a leading apostrophe protected nothing and was only stripped.
 
@@ -1171,11 +1182,7 @@ def _apostrophe_only_dropped(rest: str) -> bool:
     s = rest.strip()
     if match_iso_temporal(s) or match_iso_duration(s) or looks_numeric_text(s):
         return False
-    try:
-        float(rest)
-        return False
-    except ValueError:
-        return True
+    return _parse_finite_float(rest) is None
 
 
 def _text_write_notes(values: Sequence[Any], cell_metas: Sequence[_CellWrite]) -> tuple[list[int], list[int]]:
@@ -1381,11 +1388,8 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
         if isinstance(sent, (int, float)):
             return float(sent) == current_value
         if isinstance(sent, str) and not sent.startswith(("=", "'")):
-            try:
-                num = float(sent)
-            except ValueError:
-                return False
-            return math.isfinite(num) and num == current_value
+            num = _parse_finite_float(sent)
+            return num is not None and num == current_value
         return False
 
     if cell_type in WIRE_TEMPORAL_TYPES:
@@ -1544,6 +1548,20 @@ def check_editable(doc: Any, *, cell_range: Any = None, allow_unlocked: bool = T
                 "Ask the user before unprotecting it with sheet_protect.",
                 code="CELLS_PROTECTED",
             )
+
+
+def check_sheet_bounds(start_col: int, start_row: int, rows: int, cols: int) -> None:
+    """Refuse a rectangle whose bottom-right cell is past Calc's last column or row."""
+    if start_col + cols - 1 > MAX_COL:
+        raise CalcError(
+            f"{cols} column(s) starting at column {index_to_column(start_col)} passes Calc's last column ({index_to_column(MAX_COL)}).",
+            code="INVALID_PARAM",
+        )
+    if start_row + rows - 1 > MAX_ROW:
+        raise CalcError(
+            f"{rows} row(s) starting at row {start_row + 1} passes Calc's last row ({MAX_ROW + 1}).",
+            code="INVALID_PARAM",
+        )
 
 
 def not_editable_user_text(exc: BaseException) -> str | None:
@@ -2613,11 +2631,10 @@ class CellManipulator:
                 log.debug("ISO convert failed for %r: %s", stripped, e)
                 return _CellWrite(value, "", "text", None, None)
 
-        try:
-            num = float(value)
+        num = _parse_finite_float(value)
+        if num is not None:
             return _CellWrite(num, "", "number", None, None)
-        except ValueError:
-            return _CellWrite(value, "", "text", None, None)
+        return _CellWrite(value, "", "text", None, None)
 
     def _find_column_temporal_templates(
         self,
@@ -3297,8 +3314,9 @@ class CellManipulator:
                 if total == 1:
                     if bad_row is not None:
                         raise CalcError(grid_mismatch_message(range_str, values, 1, 1, start, bad_row))
-                    end = (start[0] + c_cnt - 1, start[1] + r_cnt - 1)
                     _check_write_cap(r_cnt * c_cnt)
+                    check_sheet_bounds(start[0], start[1], r_cnt, c_cnt)
+                    end = (start[0] + c_cnt - 1, start[1] + r_cnt - 1)
                     range_str = format_range(start[0], start[1], end[0], end[1])
                     expanded = True
                 values = [v for row in values for v in row]
@@ -3652,6 +3670,15 @@ class CellManipulator:
                 # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
                 self.raise_if_intersects_array(sheet, c1, r1, c1, r1)
 
+        # Clearing an existing array also modifies cells outside *target* when the new block is smaller.
+        if replaced_box is not None and (
+            replaced_box[0] < target.left
+            or replaced_box[1] < target.top
+            or replaced_box[2] > target.right
+            or replaced_box[3] > target.bottom
+        ):
+            check_editable(self.bridge.doc, cell_range=sheet.getCellRangeByPosition(*replaced_box))
+
         refuse_occupied_cells(
             sheet,
             target.left,
@@ -3726,6 +3753,7 @@ class CellManipulator:
 
             dest_col = int(dest_ra.StartColumn)
             dest_row = int(dest_ra.StartRow)
+            check_sheet_bounds(dest_col, dest_row, max(1, rows - filtered), cols)
             dest_cell = make_cell_address(dest_ra.Sheet, dest_col, dest_row)
             watch = _UndoAddedWatch()
             undo_mgr = self.bridge.doc.getUndoManager()

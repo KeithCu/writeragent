@@ -260,7 +260,7 @@ def test_rename_sheet_empty_name_error():
 def test_rename_sheet_case_only_rename_allowed():
     doc, sheets = _make_doc_with_sheets()
     sheet = MagicMock()
-    sheet.getName.return_value = "sheet1"
+    sheet.getName.side_effect = ["Sheet1", "sheet1"]
     ctx = SimpleNamespace(doc=doc)
 
     with patch("plugin.calc.sheets.CalcBridge") as bridge_cls, patch(
@@ -271,6 +271,24 @@ def test_rename_sheet_case_only_rename_allowed():
         assert res["status"] == "ok"
         sheet.setName.assert_called_once_with("sheet1")
         migrate_mock.assert_called_once_with(doc, "Sheet1", "sheet1")
+
+
+def test_rename_sheet_migrates_using_actual_sheet_name_case():
+    doc, _sheets = _doc_with_named_sheets("First", "Second")
+    sheet = doc.getSheets().getByName("Second")
+    sheet.getName.side_effect = ["Second", "SecondRenamed"]
+    ctx = SimpleNamespace(doc=doc)
+
+    with (
+        patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
+        patch("plugin.calc.sheets.migrate_sheet_rename") as migrate_mock,
+    ):
+        bridge_cls.return_value.get_sheet.return_value = sheet
+        res = calc_tool("sheet_rename").execute_safe(ctx, old_name="second", new_name="SecondRenamed")
+
+    assert res["status"] == "ok"
+    sheet.setName.assert_called_once_with("SecondRenamed")
+    migrate_mock.assert_called_once_with(doc, "Second", "SecondRenamed")
 
 
 def test_delete_sheet_last_visible_sheet_guard():
