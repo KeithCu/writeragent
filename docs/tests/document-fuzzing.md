@@ -55,7 +55,7 @@ Useful with all of them: `--workers 4`, `--known` (leave out known failures), `-
 
 The checks run inside LibreOffice, which is [many times faster](document-fuzzing-speed.md) than over its connection. A crash or a hang costs that one chain, and the next runs in a new LibreOffice. `--urp` goes over the connection instead, for bugs that only happen there; add it to a replay command when the failing run used it.
 
-**Where it runs by itself.** The `*_uno.py` suites here run in the [nightly workflow](../../.github/workflows/nightly-uno.yml), not on pull requests, because they take too long. They include every object edit alone in all four apps, saved and reopened in the native and the Office format. The plain unit tests beside them run on every pull request. The long runs are started by hand.
+**Where it runs by itself.** The `*_uno.py` suites here run in the [nightly workflow](../../.github/workflows/nightly-uno.yml), not on pull requests, because they take too long (about 37 minutes on 3 parallel workers; the four full object-edit suites take 3–9 minutes each). They include every object edit alone in all four apps, saved and reopened in the native and the Office format. The plain unit tests beside them run on every pull request. The long runs are started by hand.
 
 ## What was run
 

@@ -390,12 +390,19 @@ LEFT_OUT: dict[str, str] = {
 
 _TYPING = ("cursor", "selection")
 _ENTRY = "LibreOffice ends or misplaces an open cell entry"
-# Keys are (kind, tool, mode); modes are cursor, selection, cells (Calc only) and background.
-KNOWN: dict[tuple[str, str, str], str] = {
+_MOVES_A3 = (
+    ("insert_structure", (("structure_type", "rows"), ("start", 1))),
+    ("insert_structure", (("structure_type", "columns"), ("start", "A"))),
+    ("delete_structure", (("structure_type", "rows"), ("start", 1))),
+)
+# Keys are (kind, tool, mode), or (kind, tool, mode, ((arg, value), ...)) when
+# only calls matching those arguments hit the bug. Modes are cursor, selection,
+# cells (Calc only) and background.
+KnownKey = tuple[str, str, str] | tuple[str, str, str, tuple[tuple[str, Any], ...]]
+KNOWN: dict[KnownKey, str] = {
     **{("calc", tool, mode): _ENTRY + " when a sheet comes in front" for tool in ("sheet_create", "sheet_move") for mode in _TYPING},
-    **{("calc", tool, mode): _ENTRY + " when its row or column moves" for tool in ("insert_structure", "delete_structure") for mode in _TYPING},
+    **{("calc", tool, mode, match): _ENTRY + " when cell A3 moves" for tool, match in _MOVES_A3 for mode in _TYPING},
     **{("calc", tool, "background"): "LibreOffice's Undo in a spreadsheet works in the view of the one in front" for tool in ("document_undo", "document_redo")},
     **{(kind, "page_comment_add", mode): "LibreOffice ends an open text edit when a page gets a comment" for kind in ("draw", "impress") for mode in _TYPING},
     **{(kind, "document_export", "selection"): "LibreOffice's PDF export drops the selection in a text box" for kind in ("draw", "impress")},
-    ("writer", "image_insert", "background"): "LibreOffice looks for the paragraph of a picture before the page is laid out",
 }
