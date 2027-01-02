@@ -31,6 +31,7 @@ from plugin.calc.python.addin_values import (
     ERR_NA,
     SpillValue,
     coerce_spill_value,
+    py_addin_cell_value,
 )
 from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.diagnostics import diagnostics_workbook_key, get_diagnostics_store
@@ -881,6 +882,7 @@ def perform_deferred_spill(
     sheet: Any,
     code: str,
     key: str,
+    echo: dict[tuple[str, int, int], Any] | None = None,
 ) -> None:
     """Clear old spilled cells and write new values deferred after rechecking collisions.
 
@@ -916,58 +918,65 @@ def perform_deferred_spill(
             sheet, sheet_name = live
 
             reg_key = (sheet_name, formula_row, formula_col)
-
-            with sheet_modify_scope():
-                # Retry loading if prepare_auto_spill's load failed; without a loaded state, save below is skipped.
-                load_spill_registry_for_doc(doc, state)
-                # The modify pass may still be waiting: remap any moved record and clear or drop
-                # any record whose formula is no longer at this origin before this write decides
-                # what it owns.
-                previous_record = state.spills.get(reg_key)
-                foreign = previous_record is not None and not _origin_matches_record(
-                    sheet, formula_row, formula_col, previous_record, doc=doc
-                )
-                if foreign or _moved_record(state, sheet, sheet_name, formula_row, formula_col, doc=doc) is not None:
-                    cleanup_orphans(state, sheet, doc=doc, sheet_name=sheet_name)
-                before = _used_end(sheet)
-                previous_record = state.spills.get(reg_key)
-                delta = _used_end_delta(state, sheet, sheet_name)
-                num_rows = len(grid)
-                num_cols = max(len(row) for row in grid) if num_rows > 0 else 0
-                if num_rows == 0 or num_cols == 0:
-                    # Empty grid clears any owned tail; if cleanup_orphans already dropped the
-                    # record, _owned_rect returns (0, 0) so no stale 1 x 1 record is written.
-                    _clear_owned_and_shrink(
-                        state,
-                        doc,
-                        sheet,
-                        sheet_name,
-                        formula_row,
-                        formula_col,
-                        previous_record,
-                        delta,
-                        code=code,
+            prev_echo = state.spill_echo
+            next_echo = dict(echo) if echo else {}
+            if grid and grid[0]:
+                next_echo[reg_key] = py_addin_cell_value(grid[0][0])
+            state.spill_echo = next_echo
+            try:
+                with sheet_modify_scope():
+                    # Retry loading if prepare_auto_spill's load failed; without a loaded state, save below is skipped.
+                    load_spill_registry_for_doc(doc, state)
+                    # The modify pass may still be waiting: remap any moved record and clear or drop
+                    # any record whose formula is no longer at this origin before this write decides
+                    # what it owns.
+                    previous_record = state.spills.get(reg_key)
+                    foreign = previous_record is not None and not _origin_matches_record(
+                        sheet, formula_row, formula_col, previous_record, doc=doc
                     )
-                    return
-                if _spill_is_blocked(
-                    doc, code, sheet, sheet_name, formula_row, formula_col, num_rows, num_cols, previous_record, delta
-                ):
-                    _clear_blocked_spill(state, doc, sheet, sheet_name, formula_row, formula_col)
-                    return
-                owned_r, owned_c = _owned_rect(sheet, formula_row, formula_col, previous_record, delta)
-                if owned_r * owned_c > 1:
-                    _clear_rect(sheet, formula_row, formula_col, owned_r, owned_c)
+                    if foreign or _moved_record(state, sheet, sheet_name, formula_row, formula_col, doc=doc) is not None:
+                        cleanup_orphans(state, sheet, doc=doc, sheet_name=sheet_name)
+                    before = _used_end(sheet)
+                    previous_record = state.spills.get(reg_key)
+                    delta = _used_end_delta(state, sheet, sheet_name)
+                    num_rows = len(grid)
+                    num_cols = max(len(row) for row in grid) if num_rows > 0 else 0
+                    if num_rows == 0 or num_cols == 0:
+                        # Empty grid clears any owned tail; if cleanup_orphans already dropped the
+                        # record, _owned_rect returns (0, 0) so no stale 1 x 1 record is written.
+                        _clear_owned_and_shrink(
+                            state,
+                            doc,
+                            sheet,
+                            sheet_name,
+                            formula_row,
+                            formula_col,
+                            previous_record,
+                            delta,
+                            code=code,
+                        )
+                        return
+                    if _spill_is_blocked(
+                        doc, code, sheet, sheet_name, formula_row, formula_col, num_rows, num_cols, previous_record, delta
+                    ):
+                        _clear_blocked_spill(state, doc, sheet, sheet_name, formula_row, formula_col)
+                        return
+                    owned_r, owned_c = _owned_rect(sheet, formula_row, formula_col, previous_record, delta)
+                    if owned_r * owned_c > 1:
+                        _clear_rect(sheet, formula_row, formula_col, owned_r, owned_c)
 
-                settings = doc.getNumberFormatSettings()
-                nd = settings.getPropertyValue("NullDate")
-                null_dt = datetime.date(nd.Year, nd.Month, nd.Day)
+                    settings = doc.getNumberFormatSettings()
+                    nd = settings.getPropertyValue("NullDate")
+                    null_dt = datetime.date(nd.Year, nd.Month, nd.Day)
 
-                values = _classify_spill_grid(grid, num_cols, null_dt)
-                _write_spill_values(sheet, formula_row, formula_col, values)
-                _store_record(state, sheet, reg_key, code, num_rows, num_cols)
-                persist_spill_registry(doc, state)
-                _apply_spill_temporal_formats(doc, sheet, formula_row, formula_col, values)
-                _advance_used_end(state, sheet, sheet_name, before)
+                    values = _classify_spill_grid(grid, num_cols, null_dt)
+                    _write_spill_values(sheet, formula_row, formula_col, values)
+                    _store_record(state, sheet, reg_key, code, num_rows, num_cols)
+                    persist_spill_registry(doc, state)
+                    _apply_spill_temporal_formats(doc, sheet, formula_row, formula_col, values)
+                    _advance_used_end(state, sheet, sheet_name, before)
+            finally:
+                state.spill_echo = prev_echo
 
     except Exception:
         log.exception("Error in perform_deferred_spill")
@@ -1245,6 +1254,7 @@ def queue_deferred_spill_write(state: WorkbookState, doc: Any, prepared: Prepare
     reg_key = (prepared.sheet_name, prepared.formula_row, prepared.formula_col)
     gen = state.queue_pending_spill(reg_key)
     token = _spill_token(*reg_key)
+    echo = dict(state.spill_echo)
 
     def _write() -> None:
         live_name = uno_read(prepared.sheet.getName, "") or prepared.sheet_name
@@ -1259,6 +1269,7 @@ def queue_deferred_spill_write(state: WorkbookState, doc: Any, prepared: Prepare
             sheet=prepared.sheet,
             code=prepared.code,
             key=prepared.key,
+            echo=echo,
         )
 
     state.debounce.schedule(token, SETTLE_DELAY_SEC, _write)
