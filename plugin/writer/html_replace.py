@@ -375,15 +375,16 @@ def replace_single_range_with_content(
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
+    placeholders = image_placeholders.keep_placeholder_images(
+        model,
+        content,
+        ctx=ctx,
+        target_range=text_range,
+        unshown_frames_range=None if whole_text else text_range,
+    )
     with (
         TablesKeptApart(model, content),
-        image_placeholders.keep_placeholder_images(
-            model,
-            content,
-            ctx=ctx,
-            target_range=text_range,
-            unshown_frames_range=None if whole_text else text_range,
-        ) as swapped,
+        placeholders as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
@@ -413,7 +414,9 @@ def replace_single_range_with_content(
             if not html_import.within_one_paragraph(text_range):
                 _dispose_at_para_pictures(text_range)
         if not recording:
-            image_placeholders.dispose_rebuilt_frames(text_range, prepared)
+            image_placeholders.dispose_rebuilt_frames(
+                text_range, prepared, keep=placeholders.kept_originals,
+            )
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
         # Block/rich HTML import into a cell's nested XText can raise an empty RuntimeException; this

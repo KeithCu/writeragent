@@ -1039,6 +1039,7 @@ def test_dispose_rebuilt_frames_disposes_matching_and_keeps_others() -> None:
         return obj
 
     at_para_match = _named_obj("Keep Box")
+    at_para_kept = _named_obj("Keep Box")
     at_para_other = _named_obj("OtherBox")
     unnamed = _named_obj("")
     at_char_match = _named_obj("CharBox")
@@ -1049,7 +1050,7 @@ def test_dispose_rebuilt_frames_disposes_matching_and_keeps_others() -> None:
 
     para = MagicMock()
     para.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
-    para.createContentEnumeration.return_value = FakeUnoEnum([at_para_match, at_para_other, unnamed])
+    para.createContentEnumeration.return_value = FakeUnoEnum([at_para_match, at_para_kept, at_para_other, unnamed])
     para.createEnumeration.return_value = FakeUnoEnum([frame_portion])
 
     rng = MagicMock()
@@ -1066,9 +1067,11 @@ def test_dispose_rebuilt_frames_disposes_matching_and_keeps_others() -> None:
         '<div id="CharBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Edited 2</p></div></div>'
         '<div id="unnamed"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>No match</p></div></div>'
     )
-    image_placeholders.dispose_rebuilt_frames(rng, prepared)
+    with patch.object(image_placeholders, "uno_same", side_effect=lambda a, b: a is b):
+        image_placeholders.dispose_rebuilt_frames(rng, prepared, keep=(at_para_kept,))
 
     at_para_match.dispose.assert_called_once_with()
     at_char_match.dispose.assert_called_once_with()
+    at_para_kept.dispose.assert_not_called()
     at_para_other.dispose.assert_not_called()
     unnamed.dispose.assert_not_called()
