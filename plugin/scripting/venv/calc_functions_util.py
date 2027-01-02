@@ -277,8 +277,12 @@ def as_2d(arr: Any, dtype: Any = object) -> np.ndarray:
 
 
 def shaped_grid(array: Any) -> np.ndarray | float:
-    """Normalize an array-shaping input with ``as_2d``, returning ``ILLEGAL_ARGUMENT_NAN`` (Err:502) for an empty grid."""
-    grid = as_2d(array)
+    """Normalize an array-shaping input with ``as_2d``, returning ``ILLEGAL_ARGUMENT_NAN`` (Err:502) for an empty grid.
+
+    A blank of a multi-cell ``CalcRange`` is restored to ``None`` so TAKE, CHOOSEROWS and the
+    other shaping helpers return it as a blank rather than a plain NaN.
+    """
+    grid = as_2d(arg_cells(array))
     return ILLEGAL_ARGUMENT_NAN if grid.size == 0 else grid
 
 
@@ -413,11 +417,12 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     ``map_over_range`` does not fit here: it iterates a primary vector and returns lists with
     ``"#VALUE!"`` strings, whereas this helper does elementwise 2-D broadcasting and keeps the
     output as a float ndarray carrying coded NaNs. Callers are ``@propagate_errors``, which
-    already returns a range's first coded error before ``fn`` runs, so any NaN element reaching
-    here is a blank (mapped to ``None``). Per-element ``ValueError`` / ``TypeError`` becomes
-    ``VALUE_NAN`` (``#VALUE!``).
+    already returns a range's first coded error before ``fn`` runs. A blank in a multi-cell
+    numeric ``CalcRange`` arrives as a plain NaN and is mapped to ``None``; a NaN in a computed
+    array or a one-cell range is that element's error and stays. Per-element ``ValueError`` /
+    ``TypeError`` becomes ``VALUE_NAN`` (``#VALUE!``).
     """
-    arrays = [np.asarray(a, dtype=object) for a in args]
+    arrays = [arg_cells(a) for a in args]
     if all(a.ndim == 0 for a in arrays):
         return fn(*args)
     broadcasted = np.broadcast_arrays(*arrays)
@@ -425,7 +430,7 @@ def map_scalar_args(fn: Callable[..., float], *args: Any) -> float | np.ndarray:
     out = np.empty(shape, dtype=float)
     for idx in np.ndindex(shape):
         elems = [
-            None if is_range_blank(v) else v
+            None if v is None or isinstance(v, EmptyCell) else v
             for v in (a[idx] for a in broadcasted)
         ]
         try:
@@ -456,7 +461,7 @@ def map_number_args(fn: Callable[..., float], *args: Any) -> float | str | np.nd
         return err
     # A blank in a large numeric range arrives as a plain NaN; it is 0 like a None blank. A NaN in a
     # computed array is that element's error and stays.
-    arrays = [_range_blanks_as_none(a) if isinstance(a, CalcRange) else np.asarray(a, dtype=object) for a in one]
+    arrays = [arg_cells(a) for a in one]
     if all(a.ndim == 0 for a in arrays):
         return _number_call(fn, one)
     broadcasted = np.broadcast_arrays(*arrays)
@@ -474,6 +479,11 @@ def _range_blanks_as_none(rng: CalcRange) -> np.ndarray:
         if is_range_blank(arr[idx]):
             out[idx] = None
     return out
+
+
+def arg_cells(arg: Any) -> np.ndarray:
+    """An argument's cells as an object array; a blank of a multi-cell CalcRange (None or a plain NaN) is None."""
+    return _range_blanks_as_none(arg) if isinstance(arg, CalcRange) and arg.shape != (1, 1) else np.asarray(arg, dtype=object)
 
 
 def _number_call(fn: Callable[..., float], values: list[Any]) -> float:
@@ -952,16 +962,6 @@ def approx_value(x: float) -> float:
     return round_sig(x, 15)
 
 
-def approx_equal(a: float, b: float) -> bool:
-    """rtl::math::approxEqual (include/rtl/math.hxx): equal to within about 48 bits."""
-    if a == b:
-        return True
-    if a == 0.0 or b == 0.0:
-        return False
-    d = abs(a - b)
-    return math.isfinite(d) and d < abs(a) * 2.0**-48 and d < abs(b) * 2.0**-48
-
-
 def approx_floor(x: float) -> int:
     """Floor with Calc's approximate-value nudge (rtl::math::approxFloor, include/rtl/math.hxx)."""
     # inf raises OverflowError (#NUM!), NaN raises ValueError, like int().
@@ -1383,6 +1383,8 @@ def is_range_blank(val: Any) -> bool:
 
 def is_coded_error(val: Any) -> bool:
     """True for a Calc error token string or a NaN carrying a non-zero FormulaError code."""
+    if isinstance(val, CalcText):
+        return False  # a quoted "#N/A" in the formula is text
     if isinstance(val, str):
         return is_error_token(val)
     return isinstance(val, (float, np.floating)) and math.isnan(float(val)) and nan_error_code(float(val)) != 0
@@ -1450,9 +1452,10 @@ def clean_paired_arrays(data1: Any, data2: Any) -> tuple[np.ndarray, np.ndarray]
 
 def _paired_cell(val: Any) -> float | str | None:
     """One cell for CalculatePearsonCovar: finite number, error (token or NaN), or None to skip."""
-    if not isinstance(val, CalcText) and is_coded_error(val):
+    if is_coded_error(val):
         return val.strip() if isinstance(val, str) else float(val)
-    if isinstance(val, _NUMERIC_TYPES) and not is_range_blank(val):
+    if isinstance(val, _NUMERIC_TYPES):
+        # A remaining plain NaN is a computed error; multi-cell CalcRange blanks were already None.
         return finite_or_nan(float(val))
     return None
 
@@ -1460,7 +1463,9 @@ def _paired_cell(val: Any) -> float | str | None:
 def pearson_covar(data1: Any, data2: Any, *, correlation: bool, sample: bool = False) -> float | str:
     """Correlation (PEARSON/CORREL) or covariance (COVAR / COVARIANCE.S) of paired numeric cells.
 
-    Matches ScInterpreter::CalculatePearsonCovar (sc/source/core/tool/interpr3.cxx):
+    Follows ScInterpreter::CalculatePearsonCovar (sc/source/core/tool/interpr3.cxx), except
+    that PEARSON, CORREL and RSQ return the true correlation when the product of the two
+    variance sums overflows or underflows (Calc shows 0 on overflow and #NUM! on underflow):
     scalar or one-cell error arguments propagate first (second argument first, matching
     Calc's popped stack order). Both arguments must otherwise share the same 2-D shape
     (Err:502 on mismatch). Column-major scanning skips any pair where either cell is blank
@@ -1475,8 +1480,8 @@ def pearson_covar(data1: Any, data2: Any, *, correlation: bool, sample: bool = F
     if scalar_err is not None:
         return scalar_err
 
-    g1 = as_2d(data1, dtype=object)
-    g2 = as_2d(data2, dtype=object)
+    g1 = as_2d(arg_cells(data1))
+    g2 = as_2d(arg_cells(data2))
     if g1.shape != g2.shape:
         return ILLEGAL_ARGUMENT_NAN
     if g1.size == 0:
@@ -1515,11 +1520,19 @@ def pearson_covar(data1: Any, data2: Any, *, correlation: bool, sample: bool = F
         syy = math.fsum((y - my) * (y - my) for y in ys)
     except (OverflowError, ValueError):
         return float("nan")
-    # CalculatePearsonCovar (interpr3.cxx, tdf#94962): sums below DBL_MIN produce #DIV/0!;
-    # dividing by sqrt(sxx * syy) matches Calc and keeps exact 1.0 on linear pairs.
+    # CalculatePearsonCovar (interpr3.cxx, tdf#94962): sums below DBL_MIN produce #DIV/0!.
+    # When the product of the two sums overflows or underflows, the denominator is
+    # sqrt(sxx) * sqrt(syy) and the result is the true correlation. That is a deliberate
+    # difference from Calc, which divides by sqrt(sxx * syy) and shows 0 on overflow and
+    # #NUM! on underflow (CalculatePearsonCovar, sc/source/core/tool/interpr3.cxx).
+    # A single non-finite sum is #NUM!, as in Calc.
     if sxx < sys.float_info.min or syy < sys.float_info.min:
         return DIV0_NAN
-    return finite_or_nan(sxy / math.sqrt(sxx * syy))
+    if not (math.isfinite(sxx) and math.isfinite(syy)):
+        return float("nan")
+    product = sxx * syy
+    denom = math.sqrt(sxx) * math.sqrt(syy) if product == 0.0 or not math.isfinite(product) else math.sqrt(product)
+    return finite_or_nan(sxy / denom)
 
 
 def _orient_columns(arr: np.ndarray, known_y: np.ndarray, size: int, axis: int) -> np.ndarray:
@@ -2116,7 +2129,7 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
         num = number(v)
         if num is None:
             return False, False
-        eq = approx_equal(num, query)
+        eq = _approx_equal(num, query)
         return (eq or (op == "<=" and num < query)), eq
 
     def perform(start: int, op: str, range_lookup: bool, ignore_strings: bool) -> tuple[int | None, bool]:
@@ -2180,14 +2193,14 @@ def sorted_lookup(lookup_val: Any, keys: Sequence[Any], *, by_row: bool = True) 
             elif not is_text(v) and not by_text:
                 num = number(v)
                 num = 0.0 if num is None else num
-                if num < query and not approx_equal(num, query):
+                if num < query and not _approx_equal(num, query):
                     res = -1
                     if last_value <= num:
                         last_value, last_in_range = num, mid
                     else:
                         order_broken = True
                         break
-                elif num > query and not approx_equal(num, query):
+                elif num > query and not _approx_equal(num, query):
                     res = 1
                 else:
                     res = 0
@@ -2250,7 +2263,7 @@ def _parse_criterion(crit: Any) -> Callable[[Any], bool]:
         return is_blank_input
 
     if isinstance(crit, str):
-        m = re.match(r"^(<=|>=|<>|<|>|==|=)(?![<>=])(.*)$", crit)
+        m = re.match(r"^(<=|>=|<>|<|>|==|=)(?![<>=])(.*)$", crit, re.DOTALL)
         if m:
             return value_matcher("=" if m.group(1) == "==" else m.group(1), m.group(2))
     return value_matcher("=", crit)
@@ -2614,11 +2627,13 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
     scalar is walked instead. Calc (ScInterpreter::ScAnd/ScOr/ScXor, interpr1.cxx)
     skips text and blanks inside a range, rejects a text argument with #VALUE!,
     propagates an error token or coded NaN from a cell, and returns #VALUE! when
-    nothing was a number or a logical.
+    nothing was a number or a logical. A plain NaN is a blank only in a multi-cell
+    CalcRange; in a computed array or a one-cell range it is an error.
     """
     bits: list[bool] = []
     for arg in args:
         in_range = is_range_like(arg)
+        range_blanks = isinstance(arg, CalcRange) and arg.shape != (1, 1)
         values = flatten_range(arg) if in_range else (arg,)
         for val in values:
             if val is not None and aggregate_value(val) is None:
@@ -2631,7 +2646,7 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
                 bits.append(val != 0)
             elif isinstance(val, (float, np.floating)):
                 number = float(val)
-                if in_range and is_range_blank(number):
+                if range_blanks and is_range_blank(number):
                     # A blank of a numeric range can arrive as a plain NaN (docs/calc/py-data-shapes.md).
                     continue
                 if math.isnan(number):
@@ -2640,7 +2655,7 @@ def logical_bits(args: tuple[Any, ...]) -> list[bool] | float | str:
                     # Calc has no infinity; the overflow that made it is #NUM! there.
                     return float("nan")
                 bits.append(number != 0.0)
-            elif isinstance(val, str) and is_error_token(val):
+            elif isinstance(val, str) and not isinstance(val, CalcText) and is_error_token(val):
                 return val.strip()
             elif in_range and (val is None or isinstance(val, str)):
                 continue

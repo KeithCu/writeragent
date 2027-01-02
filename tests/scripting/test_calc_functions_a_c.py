@@ -586,10 +586,14 @@ def test_and_skips_text_and_blanks_in_ranges():
 
 def test_and_skips_plain_nan_blanks_and_rejects_infinity():
     # Numeric ranges of 100+ cells send blanks as plain NaN; a coded NaN is still an error.
-    assert calc.and_([1.0, float("nan"), 1.0]) is True
+    assert calc.and_(CalcRange([[1.0], [float("nan")], [1.0]])) is True
     assert nan_error_code(calc.and_([1.0, DIV0_NAN])) == nan_error_code(DIV0_NAN)
     assert math.isnan(calc.and_(float("nan")))
     assert math.isnan(calc.and_(float("inf")))
+    # A computed NaN, a one-cell range NaN, and quoted error text are not blanks.
+    assert math.isnan(calc.and_(np.array([math.nan, 2.0])))
+    assert math.isnan(calc.and_(CalcRange([[math.nan]]), True))
+    assert calc.and_(CalcText("#N/A")) == "#VALUE!"
 
 
 def test_compare_follows_calc_for_blanks_text_and_errors():

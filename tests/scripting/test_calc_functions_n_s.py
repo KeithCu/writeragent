@@ -26,7 +26,7 @@ import pytest
 import plugin.scripting.calc_functions as calc
 from plugin.contrib.compiled_python_executor._gates import InterpreterError
 from plugin.scripting.calc_range import CalcRange
-from plugin.scripting.venv.calc_functions_util import DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
+from plugin.scripting.venv.calc_functions_util import CalcText, DIV0_NAN, NA_NAN, VALUE_NAN, nan_error_code
 
 _INF = float("inf")
 
@@ -373,8 +373,12 @@ def test_sort_sortby_dtype_object_and_ties():
 
 
 def test_rsq_slope_steyx_paired_clean():
-    # Clean paired arrays mask out NaNs consistently across rsq, slope, steyx
-    assert calc.rsq([2, 4, float("nan"), 8], [1, 2, 5, 4]) == 1.0
+    # rsq follows pearson_covar (a NaN in a list is an error, a blank of a multi-cell range is skipped); slope and steyx use clean_paired_arrays.
+    assert calc.rsq(
+        CalcRange([[2.0], [4.0], [float("nan")], [8.0]]),
+        CalcRange([[1.0], [2.0], [5.0], [4.0]]),
+    ) == 1.0
+    assert math.isnan(calc.rsq([2, 4, float("nan"), 8], [1, 2, 5, 4]))
     assert calc.rsq([1, 2, 3], [3, 2, 1]) == 1.0
     assert calc.slope([2, 4, float("nan"), 8], [1, 2, 5, 4]) == 2.0
     assert calc.steyx([2, 4, float("nan"), 8], [1, 2, 5, 4]) == 0.0
@@ -757,7 +761,9 @@ def test_quotient():
     mixed = calc.quotient(["x", 4.0], 2)
     assert nan_error_code(mixed[0]) == 519
     assert mixed[1] == 2.0
-    assert calc.quotient([float("nan"), 4.0], 2)[0] == 0.0
+    assert nan_error_code(calc.quotient([float("nan"), 4.0], 2)[0]) == 502
+    blanks = calc.quotient(CalcRange([[float("nan")], [4.0]]), 2)
+    assert blanks[0][0] == 0.0 and blanks[1][0] == 2.0
 
 
 def test_right():
@@ -1134,6 +1140,7 @@ def test_sumifs_error_sum_range():
     assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1))
     assert math.isnan(calc.sumifs("#DIV/0!", [1, 2], 1, [1], 1))
     assert calc.sumifs("not-a-number", [1], 1) == 0.0
+    assert calc.sumifs(CalcText("#N/A"), ["a"], "a") == 0.0
     assert math.isnan(calc.sumifs("#DIV/0!", [1]))
 
 

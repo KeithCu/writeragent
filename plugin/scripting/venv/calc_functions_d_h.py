@@ -29,6 +29,7 @@ from .calc_functions_util import (
     OMITTED,
     VALUE_NAN,
     approx_floor,
+    arg_cells,
     as_nonzero,
     base_to_dec,
     cell_text,
@@ -885,7 +886,8 @@ def filter(range_arr: Any, criteria: Any, if_empty: Any = NESTED_ARRAY_NAN) -> A
     # include filters columns.
     try:
         # dtype=object: mixed grids such as [[1, "a"]] or [1, ""] would otherwise coerce numbers to text.
-        arr = np.asarray(range_arr, dtype=object)
+        # A blank of a multi-cell CalcRange is None so a later QUOTIENT or PEARSON still sees a blank.
+        arr = arg_cells(range_arr)
         crit = np.asarray(criteria, dtype=object)
         # ScFilter (interpr1.cxx) checks 2-D include first (#VALUE!), then evaluates
         # include errors and checks for an empty match before checking shape (Err:504).
