@@ -719,8 +719,13 @@ def mark_untitled_document_modified(model: Any, session: ChatSession) -> None:
     with suppress_disposed("mark untitled document modified", logger=log):
         if model.getURL():
             return
-        if not model.isModified():
-            model.setModified(True)
+        # Writer resets modified when Undo returns to its save mark
+        # (UndoManager::impl_DoUndoRedo, sw/source/core/undo/docundo.cxx:732-742),
+        # and SwDocShell::SetModified drops that mark only on an
+        # unmodified-to-modified change (sw/source/uibase/app/docsh2.cxx:1454-1461).
+        if model.isModified():
+            model.setModified(False)
+        model.setModified(True)
 
 
 def spawn_queue(turn: TurnController) -> Any:

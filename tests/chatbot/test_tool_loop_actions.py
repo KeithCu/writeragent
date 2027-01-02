@@ -2463,7 +2463,7 @@ def test_mark_untitled_document_modified_marks_clean_untitled_doc():
     assert doc.set_calls == [True]
 
 
-def test_mark_untitled_document_modified_leaves_saved_and_modified_docs_alone():
+def test_mark_untitled_document_modified_leaves_saved_doc_alone():
     from plugin.chatbot.tool_loop_actions import mark_untitled_document_modified
 
     session = ChatSession(session_id="doc-session-2")
@@ -2475,7 +2475,6 @@ def test_mark_untitled_document_modified_leaves_saved_and_modified_docs_alone():
     already_dirty = _FakeModifiableDoc(url="", modified=True)
     mark_untitled_document_modified(already_dirty, session)
     assert already_dirty.isModified() is True
-    assert already_dirty.set_calls == []
 
 
 def test_mark_untitled_document_modified_skips_librarian_and_none():
