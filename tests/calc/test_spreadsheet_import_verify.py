@@ -29,6 +29,34 @@ def test_values_equal_string():
     assert ok
 
 
+def test_values_equal_distinguishes_formula_errors():
+    assert not _values_equal("#N/A", "#VALUE!")[0]
+    assert not _values_equal("#N/A", "#DIV/0!")[0]
+    assert not _values_equal("#N/A", None)[0]
+    assert not _values_equal("#N/A", 0.0)[0]
+    assert _values_equal("#N/A", "#N/A")[0]
+    assert _values_equal("#n/a", "#N/A")[0]
+
+
+def test_verify_converted_cells_rejects_mismatched_formula_error():
+    model = ingest_from_arrays(
+        sheet_name="S",
+        start_col=0,
+        start_row=0,
+        data_array=[[None]],
+        formula_array=[["=VLOOKUP(1;A2:B3;2;0)"]],
+        error_at=lambda _c, _r: "#N/A",
+    )
+    report = ConversionReport(converted=["A1"])
+    formulas = {"A1": '=PY("calc.vlookup(1, data, 2, 0)";A2:B3)'}
+
+    assert verify_converted_cells(model, formulas, report, actual_values={"A1": "#N/A"}) == []
+    failed = verify_converted_cells(model, formulas, report, actual_values={"A1": "#VALUE!"})
+    assert len(failed) == 1
+    assert failed[0].address == "A1"
+    assert (failed[0].expected, failed[0].actual) == ("#N/A", "#VALUE!")
+
+
 def _build_sample() -> tuple[SheetModel, dict[str, str], ConversionReport]:
     data = [
         ["", 1000.0, 0.1, 1100.0],

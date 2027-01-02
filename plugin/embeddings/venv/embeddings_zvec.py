@@ -216,26 +216,6 @@ def zvec_ingest_rows(collection_path: str, meta_path: str, model_name: str, rows
     return {"indexed": len(docs), "upserted": upserted, "dim": dim, "storage_backend": "zvec"}
 
 
-def zvec_delete_keys(collection_path: str, keys: list[dict[str, Any]]) -> int:
-    """Delete docs by the stable ids derived from the same row key dicts used for ingest."""
-    if not keys:
-        return 0
-    if not HAS_ZVEC or zvec is None:
-        return 0
-    coll = _open_for_search(collection_path)
-    ids = [_stable_doc_id(k) for k in keys]
-
-    # zvec delete accepts str or list[str]
-    res = coll.delete(ids)
-    try:
-        coll.flush()
-    except Exception as e:
-        log.warning("zvec flush failed: %s", e)
-    if isinstance(res, list):
-        return sum(1 for r in res if getattr(r, "ok", True))
-    return 1 if getattr(res, "ok", True) else 0
-
-
 def _embed_query(model_name: str, query_text: str) -> list[float]:
     vecs = _embed_texts(model_name, [query_text], normalize=True)
     return vecs[0] if vecs else []
@@ -269,7 +249,7 @@ def zvec_knn_search(collection_path: str, query_text: str, k: int, *, model_name
         topk=int(k or 5),
         include_vector=False,
         output_fields=out_fields,
-        filter=f'doc_url == "{doc_url_filter}"' if doc_url_filter else None,
+        filter=f'doc_url = "{doc_url_filter}"' if doc_url_filter else None,
     )
 
     hits = [_shape_hit(d) for d in (docs or [])]
@@ -296,7 +276,7 @@ def zvec_hybrid_search(collection_path: str, query_text: str, k: int, *, model_n
     qs.append(zvec.Query(field_name="body", fts=zvec.Fts(match_string=query_text)))  # type: ignore[attr-defined]
 
     out_fields = ["doc_url", "body", "para_index", "content_hash"]
-    flt = f'doc_url == "{doc_url_filter}"' if doc_url_filter else None
+    flt = f'doc_url = "{doc_url_filter}"' if doc_url_filter else None
 
     reranker = None
     try:
@@ -379,15 +359,22 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
         storage_backend="zvec",
     ).save(meta_path)
 
-    # Purge deleted files
+    # Purge deleted files and track indexed files in corpus.db.
     current_urls = {entry.url for entry in files}
     db_path = str(Path(root) / "writeragent_embeddings" / "corpus.db")
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, file_mtime_is_stale, get_all_indexed_urls_in_db, remove_file_from_index_in_db
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        file_mtime_is_stale,
+        get_all_indexed_urls_in_db,
+        mark_file_indexed_in_db,
+        remove_file_from_index_in_db,
+    )
 
     conn = connect_corpus_db(db_path)
     try:
         ensure_schema(conn, with_fts=False, with_vec=False)
-        indexed_urls = get_all_indexed_urls_in_db(conn)
+        indexed_urls = set(get_all_indexed_urls_in_db(conn))
 
         coll = None
         if coll_path in _COLL_CACHE or Path(coll_path).exists():
@@ -401,80 +388,84 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
                 continue
             if coll is not None:
                 try:
-                    coll.delete_by_filter(f'doc_url == "{url}"')
+                    coll.delete_by_filter(f'doc_url = "{url}"')
                 except Exception as e:
                     log.warning("zvec delete failed for stale %s: %s", url, e)
                     continue
             remove_file_from_index_in_db(conn, url)
-    finally:
-        conn.close()
 
-    for idx, entry in enumerate(files):
-        _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
+        for idx, entry in enumerate(files):
+            _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
 
-        try:
-            coll = _open_for_search(coll_path)
-            file_docs = coll.query(filter=f'doc_url == "{entry.url}"', include_vector=False, topk=1)
-            if file_docs:
-                d = file_docs[0]
-                mtime = d.field("file_mtime") if hasattr(d, "field") else (getattr(d, "fields", None) or (d if isinstance(d, dict) else {})).get("file_mtime")
-                if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
-                    continue
-        except Exception as e:
-            # zvec Doc has .field() or .fields, not .get(). Calling .get()
-            # raises AttributeError; swallowing it re-embeds every file every
-            # tick. Log a probe failure instead.
-            log.warning("zvec incremental probe failed for %s: %s", entry.name, e)
-
-        try:
-            paragraph_count, chunks = indexable_chunks_from_path(entry.path, doc_url=entry.url, file_mtime=entry.modified)
-        except Exception as e:
-            log.debug("zvec extract failed for %s: %s", entry.name, e)
-            continue
-
-        if chunks is None:
-            # Failed extract is not an empty document. Do not purge stored rows.
-            continue
-
-        rows = [{"doc_url": c.doc_url, "para_index": c.para_index, "char_start": c.char_start, "char_end": c.char_end, "content_hash": c.content_hash, "text": c.text, "file_mtime": c.file_mtime} for c in chunks]
-
-        _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "zvec"}, immediate=True)
-
-        if rows:
-            # Probe outside the per-file guard so a broken embedder stops before
-            # deleting this file's existing rows and stripping the rest of the index.
-            _embed_texts(embedding_model, ["probe"])
-
-        # For clean per-file refresh, remove any previous docs for this doc_url.
-        if coll_path in _COLL_CACHE or Path(coll_path).exists():
             try:
                 coll = _open_for_search(coll_path)
-                coll.delete_by_filter(f'doc_url == "{entry.url}"')
+                file_docs = coll.query(filter=f'doc_url = "{entry.url}"', include_vector=False, topk=1)
+                if file_docs:
+                    d = file_docs[0]
+                    mtime = d.field("file_mtime") if hasattr(d, "field") else (getattr(d, "fields", None) or (d if isinstance(d, dict) else {})).get("file_mtime")
+                    if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
+                        if entry.url not in indexed_urls:
+                            mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                            indexed_urls.add(entry.url)
+                        continue
             except Exception as e:
-                # Bug B1: failed delete leaves stale/duplicate chunks if re-ingested.
-                # Skip re-ingest for this file so next run can retry.
-                log.warning("zvec delete failed for %s: %s", entry.name, e)
+                # zvec Doc has .field() or .fields, not .get(). Calling .get()
+                # raises AttributeError; swallowing it re-embeds every file every
+                # tick. Log a probe failure instead.
+                log.warning("zvec incremental probe failed for %s: %s", entry.name, e)
+
+            try:
+                paragraph_count, chunks = indexable_chunks_from_path(entry.path, doc_url=entry.url, file_mtime=entry.modified)
+            except Exception as e:
+                log.debug("zvec extract failed for %s: %s", entry.name, e)
                 continue
 
-        if not rows:
-            # Nothing to index for this file; still "touch" it in meta sense by ensuring collection exists.
-            continue
+            if chunks is None:
+                # Failed extract is not an empty document. Do not purge stored rows.
+                continue
 
-        try:
-            res = zvec_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
-        except ImportError:
-            # A missing package breaks every file.
-            raise
-        except Exception:
-            log.exception("zvec ingest failed for %s", entry.name)
-            failed_files.append(entry.name)
-            # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
-            continue
-        up = int(res.get("upserted") or res.get("indexed") or 0)
-        upserted_total += up
-        indexed += len(rows)
+            rows = [{"doc_url": c.doc_url, "para_index": c.para_index, "char_start": c.char_start, "char_end": c.char_end, "content_hash": c.content_hash, "text": c.text, "file_mtime": c.file_mtime} for c in chunks]
 
-        _hb.emit({"phase": "index", "file": entry.name, "paragraphs": paragraph_count, "chunks": up, "upserted": up, "mode": "zvec"}, immediate=True)
+            _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "zvec"}, immediate=True)
+
+            if rows:
+                # Probe outside the per-file guard so a broken embedder stops before
+                # deleting this file's existing rows and stripping the rest of the index.
+                _embed_texts(embedding_model, ["probe"])
+
+            # For clean per-file refresh, remove any previous docs for this doc_url.
+            if coll_path in _COLL_CACHE or Path(coll_path).exists():
+                try:
+                    coll = _open_for_search(coll_path)
+                    coll.delete_by_filter(f'doc_url = "{entry.url}"')
+                except Exception as e:
+                    # Bug B1: failed delete leaves stale/duplicate chunks if re-ingested.
+                    # Skip re-ingest for this file so next run can retry.
+                    log.warning("zvec delete failed for %s: %s", entry.name, e)
+                    continue
+
+            if not rows:
+                mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+                continue
+
+            try:
+                res = zvec_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+            except ImportError:
+                # A missing package breaks every file.
+                raise
+            except Exception:
+                log.exception("zvec ingest failed for %s", entry.name)
+                failed_files.append(entry.name)
+                # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
+                continue
+            mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
+            up = int(res.get("upserted") or res.get("indexed") or 0)
+            upserted_total += up
+            indexed += len(rows)
+
+            _hb.emit({"phase": "index", "file": entry.name, "paragraphs": paragraph_count, "chunks": up, "upserted": up, "mode": "zvec"}, immediate=True)
+    finally:
+        conn.close()
 
     # Final meta + flush
     try:
@@ -506,4 +497,4 @@ def zvec_clear_cache(collection_path: str) -> None:
     _COLL_CACHE.pop(collection_path, None)
 
 
-__all__ = ["HAS_ZVEC", "maintain_folder_zvec", "zvec_clear_cache", "zvec_delete_keys", "zvec_hybrid_search", "zvec_ingest_rows", "zvec_knn_search"]
+__all__ = ["HAS_ZVEC", "maintain_folder_zvec", "zvec_clear_cache", "zvec_hybrid_search", "zvec_ingest_rows", "zvec_knn_search"]

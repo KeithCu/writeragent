@@ -389,6 +389,22 @@ def test_set_header_first_while_header_off_skips_without_enabling_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_empty_header_write_on_disabled_region_is_noop_uno(ctx, doc):
+    """content='' on a header that is already off leaves it off and keeps undo."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", False)
+    text = doc.getText()
+    text.insertString(text.getEnd(), "seed", False)
+    before = undo_titles(doc)
+    res = _set(doc, ctx, "header", "")
+    assert res["status"] == "ok", res
+    assert res["updated"] is False
+    assert style.getPropertyValue("HeaderIsOn") is False
+    assert undo_titles(doc) == before
+
+
+@native_test
+@with_native_doc("writer")
 def test_replace_emoji_in_header_uno(ctx, doc):
     from plugin.writer.page import PageReplaceHeaderFooterText
 

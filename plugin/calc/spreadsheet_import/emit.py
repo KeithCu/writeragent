@@ -55,7 +55,13 @@ def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: s
     try:
         formula = resolve_this_row(formula, addr, model.sheet_name, model.tables)
         return translate_formula(
-            formula, cell_addr=addr, functions_only=True, search_mode=model.search_mode, names=model.names, text_cells=text_cells
+            formula,
+            cell_addr=addr,
+            functions_only=True,
+            search_mode=model.search_mode,
+            names=model.names,
+            text_cells=text_cells,
+            sheet_name=model.sheet_name,
         )
     except Exception:
         # parse/_emit recurse the AST; RecursionError escapes translate_formula

@@ -46,6 +46,7 @@ from tests.writer.doc_builders import (
     body_texts,
     clear_bookmarks,
     find_first,
+    insert_named_table,
     numbering_style_name,
     reject_all_changes,
     reset_body,
@@ -1966,3 +1967,42 @@ def test_inline_html_replace_keeps_char_style_and_superscript_uno(ctx: Any, doc:
     after_two = find_first(doc, "two")
     assert int(after_two.getPropertyValue("CharEscapement")) == 0
     assert float(after_two.getPropertyValue("CharWeight")) >= 150.0
+
+
+@native_test
+@with_native_doc("writer")
+def test_replace_single_range_untracked_preserves_table_name_uno(ctx: Any, doc: Any) -> None:
+    """Untracked replace_single_range_with_content keeps the replaced table's name."""
+    reset_body(doc, ctx, "Intro", "Before", "After", "Outro")
+    text = doc.getText()
+    anchor = find_first(doc, "After")
+    insert_named_table(doc, "ContractPrices", 1, 1, {"A1": "Old"}, at=anchor.getStart())
+    rng = text.createTextCursorByRange(find_first(doc, "Before").getStart())
+    rng.gotoRange(find_first(doc, "After").getEnd(), True)
+    replace_single_range_with_content(
+        doc,
+        rng,
+        "<p>Before</p><table><tr><td>New</td></tr></table><p>After</p>",
+        ctx,
+    )
+    tables = doc.getTextTables()
+    assert tables.hasByName("ContractPrices"), list(tables.getElementNames())
+    assert tables.getByName("ContractPrices").getCellByName("A1").getString() == "New"
+
+    # Partial-paragraph range calls clear_or_strike before import, so old names must be captured first.
+    reset_body(doc, ctx, "Intro", "Before", "After", "Outro")
+    text = doc.getText()
+    anchor = find_first(doc, "After")
+    insert_named_table(doc, "ContractPrices", 1, 1, {"A1": "Old"}, at=anchor.getStart())
+    partial = text.createTextCursorByRange(find_first(doc, "fore").getStart())
+    partial.gotoRange(find_first(doc, "Aft").getEnd(), True)
+    replace_single_range_with_content(
+        doc,
+        partial,
+        "<p>X</p><table><tr><td>New</td></tr></table><p>Y</p>",
+        ctx,
+    )
+    tables = doc.getTextTables()
+    assert tables.hasByName("ContractPrices"), list(tables.getElementNames())
+    assert tables.getByName("ContractPrices").getCellByName("A1").getString() == "New"
+    assert body_texts(text) == ["Intro", "BeX", "Yer", "Outro"]

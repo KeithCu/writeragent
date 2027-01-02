@@ -117,7 +117,7 @@ from .bookmark_restore import (
 from .html_export import strip_html_boilerplate
 from .images.image_tools import store_imported_pictures
 from .nbsp_normalize import normalize_imported_nbsp
-from .range_copy import is_list_rule, table_is_struck
+from .range_copy import attach_bookmark, bookmark_portion_kind, is_list_rule, table_is_struck
 from .math.html_math_segment import (
     MATH_TOKEN_RE,
     MathSegment,
@@ -1730,6 +1730,11 @@ class IsolateInlineImportCursor:
         return self
 
     @property
+    def keep(self) -> Mapping[str, Any] | None:
+        """Direct character properties kept around the cursor in ``"bracket"`` mode, or ``None``."""
+        return self._keep if self._mode == "bracket" else None
+
+    @property
     def right_mark(self) -> Any:
         """Range spanning the trailing ``\\u200b`` bracket marker, or ``None``."""
         return self._right_mark
@@ -1771,11 +1776,33 @@ class IsolateInlineImportCursor:
         left_pos = insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
         left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
         if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
-            left_mark.setString("")
+            _remove_marker_keeping_point_bookmarks(self._model, self._text_obj, left_mark)
 
     def _remove_right_marker(self) -> None:
         if self._right_mark is not None and self._right_mark.getString() == "\u200b":
-            self._right_mark.setString("")
+            _remove_marker_keeping_point_bookmarks(self._model, self._text_obj, self._right_mark)
+
+
+def _remove_marker_keeping_point_bookmarks(model: Any, text_obj: Any, mark: Any) -> None:
+    """Delete a ``\\u200b`` isolation marker without losing point bookmarks at its start.
+
+    ``MarkManager::isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1046``) treats a collapsed
+    bookmark at the start of a deleted range as inside it. The marker's whole paragraph is read
+    because a clipped enumeration shifts right past supplementary-plane characters earlier in
+    the paragraph (``lcl_CreatePortions``, ``sw/source/core/unocore/unoportenum.cxx:1361``),
+    the same bug ``format_preserving_replace._replace_untracked_astral_clipped`` works around.
+    """
+    names = [
+        portion.getPropertyValue("Bookmark").getName()
+        for para in iter_elements(paragraph_cursor(text_obj, mark).createEnumeration())
+        for portion, ptype in iter_portions(para.createEnumeration())
+        if ptype == "Bookmark"
+        and bookmark_portion_kind(portion) == "point"
+        and text_obj.compareRegionStarts(portion.getStart(), mark.getStart()) == 0
+    ]
+    mark.setString("")
+    for name in names:
+        attach_bookmark(model, text_obj, mark, None, name)
 
 
 def cursor_in_list(cursor: Any) -> bool:
@@ -2861,8 +2888,19 @@ def _edge_inline_ws(run: str) -> str:
     return "" if ("\n" in run or "\r" in run) else run
 
 
-def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str) -> list[str]:
+def insert_raw_inline_html(
+    model: Any,
+    text: Any,
+    cursor: Any,
+    inline_html: str,
+    *,
+    keep: Mapping[str, Any] | None = None,
+) -> list[str]:
     """Import *inline_html* raw at *cursor*, keeping horizontal edge whitespace and leaving *cursor* at the end.
+
+    When *keep* is given, trailing horizontal whitespace is matched to *keep* via
+    ``_isolate_marker_char_formatting`` so direct paragraph font and size survive (including
+    across Undo) while emphasis from the end of *inline_html* is cleared.
 
     Returns the picture files that could not be loaded, as ``insert_html_fragment_at_cursor`` does.
     """
@@ -2929,7 +2967,10 @@ def insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str)
             # Clear direct char formatting inherited from the end of *core* (e.g. "<b>bold</b> ")
             # without creating a Format redline when RecordChanges is on.
             with record_changes.record_changes(model, False):
-                reset_direct_char_formatting(trail_cur)
+                if keep is None:
+                    reset_direct_char_formatting(trail_cur)
+                else:
+                    _isolate_marker_char_formatting(model, trail_cur, keep)
             cursor.gotoRange(trail_cur.getEnd(), False)
     return missing_pictures
 

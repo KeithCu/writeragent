@@ -391,13 +391,13 @@ class SearchSlides(ToolBase):
                     break
                 for hit in shape_text_hits(unit_text, pattern, use_regex, case_sensitive):
                     append_hit(page_idx, shape_name, hit, addr)
-                    if total_count >= MAX_SEARCH_HITS or len(matches) >= max_results:
+                    if total_count >= MAX_SEARCH_HITS:
                         break
             notes = notes_text(page)
             if notes and total_count < MAX_SEARCH_HITS:
                 for hit in shape_text_hits(notes, pattern, use_regex, case_sensitive):
                     append_hit(page_idx, "Notes", hit, None)
-                    if total_count >= MAX_SEARCH_HITS or len(matches) >= max_results:
+                    if total_count >= MAX_SEARCH_HITS:
                         break
 
         result: dict[str, Any] = {

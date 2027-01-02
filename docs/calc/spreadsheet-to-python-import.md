@@ -50,7 +50,7 @@ J15, AO21:AO107 (88): ISNA is not converted here
 
 Long lists are cut. When verify put formulas back, those cells are in the list too, and the first one's two values are shown.
 
-Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. A spreadsheet that is open read-only has to be switched to Edit Mode first, because Calc does not copy its sheets.
+Only cells that convert are written. Formats, colors, widths, names, charts and pivot tables stay as they were. Any conversion is refused when the workbook is read-only (turn on Edit Mode first), and in-place conversion is refused when the sheet is protected and a cell to be written is locked.
 
 A conversion is one undo step, and one that fails partway is rolled back.
 
@@ -80,7 +80,7 @@ These keep their Calc formula. In the first group that is a choice, because a Py
 
 | Formula | Why |
 | --- | --- |
-| `ISTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, a named single cell tested for blank or passed to `SWITCH` (except when the switched value is logical, as in `SWITCH(TRUE();RATE;…)`), more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
+| `ISTEXT`, `ISNONTEXT` or `ISLOGICAL` of one cell, `=ISBLANK(A1)` alone, `COUNTBLANK` of a named range, a named single cell tested for blank or passed to `SWITCH` (except when the switched value is logical, as in `SWITCH(TRUE();RATE;…)`), more than three `ISBLANK` tests of single cells in one formula | One empty cell reaches `=PY()` as `0` |
 | `IFERROR(A1;…)`, `IFNA(A1;…)`, `ISERROR(A1)`, `ISERR(A1)`, `ISNA(A1)` | An error in `A1` stops `=PY()` before the code runs. `IFERROR(A1/B1;0)` converts, and catches the errors its own calculation makes |
 | `SUBTOTAL`, and `AGGREGATE` with options other than 4 and 6 | They skip filtered rows and other subtotals, which `=PY()` cannot see |
 | Text written straight into `SUM`, `PRODUCT`, `MAXA` and similar; `COUNT` of a calculated range | Calc's rules there differ from those for cells |
@@ -149,10 +149,10 @@ The code is in [`plugin/calc/spreadsheet_import/`](../../plugin/calc/spreadsheet
 2. **Translate** (`table_refs.py`, `preprocess.py`, `translate.py`): table references become cells, the formula is parsed, and the tree becomes one Python expression plus the ranges it reads. Formulas arrive in Calc's API grammar, so functions are looked up by those names (`ZGZ` is `RRI`, and `DURATION` is `PDURATION`).
 3. **Share columns** (`vectorize.py`): a filled-down column that applies the same element-by-element math to one numeric cell per row passes the whole column. A column whose shared code would pass Python's 200-level bracket limit keeps separate code in each cell.
 4. **Name the inputs** (`input_names.py`): for non-vectorized formulas with two or more inputs, each named range or table column uses its own name, a cell or one-column/one-row range takes the header above it or the label at its left, and a multi-column, multi-row block takes `table` (or the other sheet's name). Every cell of a filled run shares the names of its first cell: inputs that move down take headers above, and inputs that move right take labels at the left. Each referenced sheet is read once from `A1` to its furthest named-able input (clipped to the used area) and skipped above 1,000,000 cells; shared kernel mode skips naming altogether so cell assignments cannot pollute workbook globals. This gate checks the mode at conversion time only, so a workbook converted with names should not later be run in shared kernel mode. A formula keeps `data[i]` when fewer than half of its inputs get a name or when a chosen name is already used in the code.
-5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named, and top-level `IF`/`IFS` as an `if`/`elif`/`else` block; `run_sheet_conversion(statements=False)` keeps one expression), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written.
+5. **Write** (`emit.py`, `pretty.py`, `range_clip.py`, `preserve.py`): the code is laid out (with the unpacking first line when inputs are named, and top-level `IF`/`IFS` as an `if`/`elif`/`else` block; `run_sheet_conversion(statements=False)` keeps one expression), whole-column references are cut to the used area, the sheet is copied unless it is converted in place, and the new formulas are written. On a copy, formulas, sheet-local names, conditional formats and validations are pointed back at the sheets the source uses.
 6. **Verify** (`verify.py`): Calc recalculates everything. A converted cell must match within 1e-13 of its size, or 1e-9; text must be equal. A cell that does not match gets its Calc formula back, and the rest is checked again, until nothing changes.
 
-Verify has two blind spots. It sees today's inputs only, which is why the first group above stays native. And it does not tell one error value from another. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
+Verify sees today's inputs only, which is why the first group above stays native. It compares the error value, so a cell whose `=PY()` error differs from Calc's gets its formula back. Formulas that change by themselves (`NOW`, `RAND`) rarely match, so they normally stay native. Excel's trim references (`A1:.A10`) convert, but Calc shows `#NAME?` for them, so verify always puts them back; turn verify off to keep them.
 
 The report gives each cell that stayed native a reason: `UNSUPPORTED_FUNCTION`, `UNSUPPORTED_ARITY`, `PARSE_ERROR`, `PROMPT`, `ARRAY_FORMULA`, `CIRCULAR_REF`, `EMIT_ERROR` or `VERIFY_MISMATCH`.
 
