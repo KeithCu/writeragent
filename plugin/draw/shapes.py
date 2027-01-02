@@ -803,14 +803,19 @@ def _is_valid_size(size: Any, shape_type: str | None = None) -> bool:
 
     A ``LineShape`` may have one zero side (horizontal or vertical) and
     may have negative width or height (applied via ``PolyPolygon`` after
-    insertion so direction is preserved in all apps). Other shapes need
+    insertion so direction is preserved in all apps). A ``ConnectorShape``
+    may also have one zero side (horizontal or vertical). Other shapes need
     both sides positive. Both sides zero is always invalid.
     """
     width = size.Width
     height = size.Height
     if width == 0 and height == 0:
         return False
-    return _is_point_shape(shape_type) or (width > 0 and height > 0)
+    if _is_point_shape(shape_type):
+        return True
+    if shape_type and shape_type.endswith("ConnectorShape"):
+        return width >= 0 and height >= 0
+    return width > 0 and height > 0
 
 
 def create_shape(doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool) -> Any:
@@ -2010,6 +2015,17 @@ def _run_upsert_shape(
                 # (SdXMLConnectorShapeContext::startFastElement, xmloff/source/draw/ximpshap.cxx).
                 shape.setPropertyValue("StartPosition", Point(kwargs["x"], kwargs["y"]))
                 shape.setPropertyValue("EndPosition", Point(kwargs["x"] + kwargs["width"], kwargs["y"] + kwargs["height"]))
+                if writer:
+                    # Switch upright connectors to LINE and write their track back before
+                    # _apply_shape_properties so .docx export keeps them vertical while the final
+                    # position re-apply preserves origin='margin' (see _sync_writer_connector).
+                    shape.getPropertyValue("BoundRect")
+                    if _runs_upright(shape):
+                        shape.setPropertyValue("EdgeKind", _drawing_enum("ConnectorType", "LINE"))
+                        shape.getPropertyValue("BoundRect")
+                        poly = shape.getPropertyValue("PolyPolygonBezier")
+                        if poly is not None and poly.Coordinates:
+                            shape.setPropertyValue("PolyPolygonBezier", poly)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape, names=taken_names)
