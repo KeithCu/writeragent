@@ -1391,6 +1391,40 @@ def test_estimate_message_tokens_counts_reasoning_replay():
     assert C.estimate_message_tokens({"role": "assistant", "content": "", "reasoning": "", "reasoning_content": None, "reasoning_details": []}) == 1
 
 
+def _reasoning_history(pairs, old_text, old_reasoning, rounds, round_reasoning, tool_chars=400):
+    messages = [{"role": "system", "content": "s" * 4000}]
+    for _idx in range(pairs):
+        messages.append({"role": "user", "content": "q" * 200})
+        messages.append({"role": "assistant", "content": "a" * old_text, "reasoning_content": "r" * old_reasoning})
+    messages.append({"role": "user", "content": "Rewrite section 3."})
+    for round_idx in range(rounds):
+        cid = f"c{round_idx}"
+        messages.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": cid, "function": {"name": "get_content", "arguments": "{}"}}],
+            "reasoning_content": "r" * round_reasoning,
+        })
+        messages.append({"role": "tool", "tool_call_id": cid, "content": "t" * tool_chars})
+    return messages
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_compact_session_current_turn_reasoning_still_compacts_older_turns(force):
+    messages = _reasoning_history(20, 4000, 0, 3, 14000)
+    session = DummySession(messages)
+    result = C.compact_session(session, DummyClient(), window=32_768, force=force)
+    assert result.reason == "ok"
+    assert any(m.get("role") == "user" and m.get("content") == "Rewrite section 3." for m in C.messages_for_llm(session))
+
+
+def test_compact_session_old_turn_reasoning_still_counts_toward_cut():
+    messages = _reasoning_history(20, 400, 6000, 0, 0)
+    session = DummySession(messages)
+    result = C.compact_session(session, DummyClient(), window=32_768, force=True)
+    assert result.reason == "ok"
+
+
 def test_compaction_cut_on_dropped_assistant_keeps_ack():
     dangling = {
         "role": "assistant",

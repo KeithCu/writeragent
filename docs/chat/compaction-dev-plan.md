@@ -166,7 +166,7 @@ WriterAgent does not mutate `session.messages` in-place and does not rewrite SQL
 ```
 
 The document snapshot is not in this view; `messages_for_request` appends it after the view at request time. The summarizer still never sees index 0.
-The cache is dropped when `first_kept_index` is out of range or the row at that index is no longer the row that was published (e.g. after `clear()` or an in-place insert). Then `sanitize_tool_pairs` runs to prune orphaned tool calls or results. If `session.compaction is None`, it returns a sanitized copy of `session.messages`.
+The cache is dropped when `first_kept_index` is out of range or the row at that index is no longer the row that was published (e.g. after `clear()` or an in-place insert). The stubbed tail is passed through `sanitize_tool_pairs` before choosing whether to omit the summary ack, so a dropped empty assistant row cannot leave two user rows adjacent. If `session.compaction is None`, it returns a sanitized copy of `session.messages`.
 
 ### 4. Token Estimator (`estimate_tokens_rough`)
 
@@ -174,6 +174,7 @@ Uses Hermes Agent's rough token estimator adapted with standard library `re` and
 - ASCII text: `(len(text) + 3) // 4`
 - CJK / Hangul / Kana: 1 token per codepoint
 - Other non-ASCII (Cyrillic, Arabic, Greek): `(len(utf8_bytes) + 3) // 4`
+- Reasoning replay: `reasoning` and `reasoning_content` strings plus compact JSON-serialized `reasoning_details` (counted regardless of provider, so providers that strip these fields may estimate high).
 - Images & Audio: Fixed 2000 tokens per block.
 - Tool schemas: Dumped to compact JSON and token-estimated.
 
@@ -217,6 +218,7 @@ On small contexts (4k), exact fill of `n_ctx` causes generation overflow or Olla
 
 - `find_cut_index`: Walks backwards from newest messages until accumulated tokens exceed `keep_tokens`. Snaps forward to a legal boundary (`user` or `assistant` that reaches the LLM), ensuring tool results are not separated from their tool calls. Returns `None` when no row before the cut reaches the LLM (for example, only leading `_slash_local` or `_open_transcript` rows), so sidebar-only output never yields a slash-only summarizer slice.
 - `ensure_last_user_in_tail`: Pulls the cut point back so the last real user prompt remains in the verbatim tail. If doing so exceeds `keep_tokens`, tail pressure stubbing is invoked.
+- `_choose_cut` fallback: If the full pass finds no cut because reasoning in the current turn fills `keep_tokens`, it retries once with reasoning fields removed from the last real user row onward and cuts no earlier than that user so older turns can still be summarized (`before`, `after`, and the `after > window - reserve` check still count all reasoning).
 
 Every `failed` and `aborted` return in `compaction.py` logs its path (`WARNING`/`EXCEPTION` for failures, `INFO` for aborts, `DEBUG` for skips).
 

@@ -93,6 +93,7 @@ IMAGE_BLOCK_TOKENS = 2000  # OpenClaw IMAGE_BLOCK_TOKENS (compaction.ts:278; Her
 # https://github.com/NousResearch/hermes-agent/blob/v2026.9.7/agent/context_compressor.py#L661
 PRUNE_MIN_CHARS = 200
 MAX_TOOL_CALL_ARGS_CHARS = 4000  # _summary_lines / _format_tool_calls assistant tool_calls cap
+_REASONING_REPLAY_KEYS = ("reasoning", "reasoning_content", "reasoning_details")
 _SUMMARY_TRUNCATION_MARKER = "\n\n[Compaction summary truncated to fit budget]"
 _SUMMARIZER_TURN_TRUNCATION_MARKER = "\n[turn truncated to fit summarizer]"
 
@@ -282,6 +283,8 @@ def estimate_message_tokens(msg: dict[str, Any]) -> int:
         fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
         tokens += estimate_tokens_rough(fn.get("name"))
         tokens += estimate_tokens_rough(fn.get("arguments"))
+    # Counts replayed reasoning regardless of provider, so providers that strip
+    # these fields (e.g. Anthropic, OpenAI Chat Completions) may estimate high.
     for key in ("reasoning", "reasoning_content"):
         val = msg.get(key)
         if isinstance(val, str) and val:
@@ -379,11 +382,11 @@ def find_cut_index(messages: list[dict[str, Any]], keep_tokens: int, start_index
 
 
 def _is_legal_cut_row(msg: dict[str, Any]) -> bool:
-    """Rows that reach the LLM view.
+    """Rows that may start a compacted tail.
 
-    Slash and open-transcript rows are dropped by sanitize_tool_pairs, so a cut
-    on one would make messages_for_llm omit the ack and leave two user turns
-    adjacent (or orphan tool rows when an open row sits mid-turn).
+    A cut on a tool row, or on an open-transcript row inside a tool block,
+    would drop the tool results after it without summarizing them because
+    sanitize_tool_pairs strips orphaned tool rows from the tail.
     """
     return msg.get("role") in ("user", "assistant") and _reaches_llm(msg)
 
@@ -701,9 +704,9 @@ def messages_for_llm(session: ChatSession) -> list[dict[str, Any]]:
     state = _drop_stale_compaction(session, messages)
     if state is None:
         return sanitize_tool_pairs(list(messages))
-    tail = sanitize_tool_pairs(_apply_tail_stubs(messages, state.first_kept_index, state.stubbed_tool_call_ids))
     # Sanitize before checking role: a dropped empty assistant row (dangling or
     # phantom tool_calls) would otherwise set omit_ack and leave two user rows adjacent.
+    tail = sanitize_tool_pairs(_apply_tail_stubs(messages, state.first_kept_index, state.stubbed_tool_call_ids))
     omit_ack = bool(tail) and tail[0].get("role") == "assistant"
     return [messages[0]] + summary_pair(state.summary, omit_ack=omit_ack) + tail
 
@@ -763,26 +766,51 @@ def _temporal_anchoring_rule() -> str:
     )
 
 
+def _strip_reasoning_from(messages: list[dict[str, Any]], start: int) -> list[dict[str, Any]]:
+    return [
+        {k: v for k, v in m.items() if k not in _REASONING_REPLAY_KEYS}
+        if i >= start and any(k in m for k in _REASONING_REPLAY_KEYS)
+        else m
+        for i, m in enumerate(messages)
+    ]
+
+
 def _choose_cut(messages: list[dict[str, Any]], keep: int, prev_kept: int) -> tuple[int | None, tuple[Any, ...]]:
     """Ceiling walk, optional tail-pressure stub, then last-user snap.
 
     Returns ``(new_cut, stubbed_ids)`` or ``(None, stubbed_ids)``.
     """
-    def cut_for(msgs: list[dict[str, Any]]) -> int | None:
-        cut = find_cut_index(msgs, keep, start_index=prev_kept)
-        if cut is not None:
-            cut = ensure_last_user_in_tail(msgs, cut, prev_kept, keep)
-            if cut is not None and cut > prev_kept:
-                return cut
-        return None
+    def select(msgs: list[dict[str, Any]]) -> tuple[int | None, tuple[Any, ...]]:
+        def cut_for(candidate: list[dict[str, Any]]) -> int | None:
+            cut = find_cut_index(candidate, keep, start_index=prev_kept)
+            if cut is not None:
+                cut = ensure_last_user_in_tail(candidate, cut, prev_kept, keep)
+                if cut is not None and cut > prev_kept:
+                    return cut
+            return None
 
-    first = cut_for(messages)
-    if first is not None:
-        return first, ()
-    # #10896: the group fit keep, but last user + group did not. Stub once,
-    # then re-walk and re-snap; the stub fits the pair.
-    work, stubbed_ids = pressure_stub_newest_tool_group(messages, keep, prev_kept)
-    return cut_for(work), stubbed_ids
+        first = cut_for(msgs)
+        if first is not None:
+            return first, ()
+        # #10896: the group fit keep, but last user + group did not. Stub once,
+        # then re-walk and re-snap; the stub fits the pair.
+        work, stubbed_ids = pressure_stub_newest_tool_group(msgs, keep, prev_kept)
+        return cut_for(work), stubbed_ids
+
+    cut, stubbed_ids = select(messages)
+    if cut is not None:
+        return cut, stubbed_ids
+    # Reasoning cannot be stubbed and the current turn must stay; when its
+    # reasoning fills keep, retry with reasoning removed from the last real
+    # user onward and cut no earlier than that user so older turns are summarized.
+    last_user = max((i for i, m in enumerate(messages) if _is_real_user(m)), default=None)
+    if last_user is None:
+        return None, stubbed_ids
+    stripped = _strip_reasoning_from(messages, last_user)
+    if all(a is b for a, b in zip(stripped, messages)):
+        return None, stubbed_ids
+    cut, stubbed_ids = select(stripped)
+    return (None if cut is None else max(cut, last_user)), stubbed_ids
 
 
 def _summarizer_user_body(
