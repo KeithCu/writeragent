@@ -9248,6 +9248,60 @@ def test_empty_insert_before_page_break_adds_no_undo_uno(ctx: Any, doc: Any) -> 
 
 @native_test
 @with_native_doc("writer")
+def test_html_comments_with_markup_and_script_style_uno(ctx: Any, doc: Any) -> None:
+    """HTML comments with markup are not written as text or notes; lone script/style add no undo step."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    undo_mgr = doc.getUndoManager()
+    doc.setPropertyValue("RecordChanges", False)
+
+    def _annotation_count() -> int:
+        fields = doc.getTextFields().createEnumeration()
+        count = 0
+        while enum_has_more(fields):
+            if fields.nextElement().supportsService("com.sun.star.text.TextField.Annotation"):
+                count += 1
+        return count
+
+    for content, expected in (
+        ("Hello <!-- <br> --> world", ["Before", "Hello worldTarget", "After"]),
+        ("<p>Hello <!-- <br> --> world</p>", ["Before", "Hello world", "Target", "After"]),
+        ("<!-- <br> -->Hello", ["Before", "HelloTarget", "After"]),
+        ("Hello <!-- don't <br> > --> world", ["Before", "Hello worldTarget", "After"]),
+        ("Hello <!-- \n<br>\n --> world", ["Before", "Hello world", "Target", "After"]),
+    ):
+        reset_body(doc, ctx, "Before", "Target", "After")
+        res = tool.execute(tctx, target="search", old_content="Target", position="before", content=content)
+        assert res["status"] == "ok", (content, res)
+        assert body_texts(text) == expected, content
+        assert _annotation_count() == 0, content
+
+    for content in (
+        "<!-- <br> -->",
+        "<script>alert(1)</script>",
+        "<style>p{color:red}</style>",
+        "<p><script>x</script></p>",
+        "<p><style>p{}</style></p>",
+    ):
+        for kwargs in (
+            {"target": "search", "old_content": "Target", "position": "before"},
+            {"target": "search", "old_content": "Target", "position": "after"},
+            {"target": "beginning"},
+            {"target": "end"},
+        ):
+            reset_body(doc, ctx, "Before", "Target", "After")
+            undo_mgr.clear()
+            res = tool.execute(tctx, content=content, **kwargs)
+            assert res["status"] == "ok", (content, kwargs, res)
+            if "position" in kwargs:
+                assert res["inserted"] is False, (content, kwargs, res)
+            assert body_texts(text) == ["Before", "Target", "After"], (content, kwargs)
+            assert undo_mgr.isUndoPossible() is False, (content, kwargs, undo_mgr.getAllUndoActionTitles())
+
+
+@native_test
+@with_native_doc("writer")
 def test_angle_bracket_text_and_id_anchor_are_not_dropped_uno(ctx: Any, doc: Any) -> None:
     """Angle-bracket prose and an id bookmark are written; they are not treated as empty inserts."""
     tctx = native_writer_tool_context(doc, ctx)

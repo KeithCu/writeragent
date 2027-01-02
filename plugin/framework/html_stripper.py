@@ -98,6 +98,9 @@ class _Tag(NamedTuple):
     is_real: bool
 
 
+_COMMENT_TAG = _Tag(name="", is_close=False, is_empty=False, is_real=True)
+
+
 def _is_tag_start(ch: str) -> bool:
     """Character after ``<`` that can open a tag: a letter, ``/``, ``!``, or ``?``."""
     return ch.isalpha() or ch in "/!?"
@@ -180,6 +183,15 @@ def _scan_markup(
             if char == "<":
                 if run_start < i - 1:
                     yield text[run_start : i - 1], None
+                # Treat closed HTML comments as one opaque token so inner '<', '>',
+                # quotes, or length past _TAG_BUFFER_LIMIT do not split them into prose.
+                if text.startswith("<!--", i - 1):
+                    end = text.find("-->", i + 3)
+                    if end != -1:
+                        comment_end = end + 3
+                        yield text[i - 1 : comment_end], _COMMENT_TAG
+                        i = run_start = comment_end
+                        continue
                 tag_buf = "<"
                 skipped = 0
             continue
@@ -255,6 +267,21 @@ def mask_prose_angle_brackets(text: str) -> str:
     return _rewrite_prose_angle_brackets(text, "_", "_")
 
 
+def strip_html_comments_and_raw_bodies(text: str) -> str:
+    """Drop HTML comments whole and drop ``<script>`` / ``<style>`` element bodies.
+
+    Keeps the ``<script>`` / ``<style>`` tags themselves so callers still see that
+    markup was present while treating their bodies as non-visible.
+    """
+    if not text or "<" not in text:
+        return text
+    return "".join(
+        run
+        for run, tag in _scan_markup(text, _SEARCH_DISCARD_TAGS)
+        if tag is not _COMMENT_TAG
+    )
+
+
 class StreamingHTMLStripper:
     """Stateful, stream-friendly HTML tag stripper.
 
@@ -270,6 +297,8 @@ class StreamingHTMLStripper:
     _quote: str
     _skipped: int
     _exempt_quote: bool
+    # True while scanning an HTML comment (<!-- ... -->) outside script/style.
+    _in_comment: bool
     # ``script`` / ``style`` whose element text is discarded, else "".
     _discard_until: str
     # Body held until the close tag, a blank line, or _DISCARD_BODY_LIMIT.
@@ -283,6 +312,7 @@ class StreamingHTMLStripper:
         self._quote = ""
         self._skipped = 0
         self._exempt_quote = False
+        self._in_comment = False
         self._discard_until = ""
         self._discard_body = ""
         self._entity_tail = ""
@@ -340,7 +370,13 @@ class StreamingHTMLStripper:
         # crosshair: off
         out: list[str] = []
         for char in chunk:
-            if not self.tag_buffer:
+            if self._in_comment:
+                self.tag_buffer += char
+                if char == ">" and len(self.tag_buffer) >= 7 and self.tag_buffer.endswith("-->"):
+                    self.dropped_real_tag = True
+                    self.tag_buffer = ""
+                    self._in_comment = False
+            elif not self.tag_buffer:
                 if char == "<":
                     self.tag_buffer = "<"
                     self._skipped = 0
@@ -378,7 +414,11 @@ class StreamingHTMLStripper:
             elif char == ">":
                 self._end_tag(out)
             else:
-                self._push_tag_char(char, out)
+                if not self._discard_until and self.tag_buffer == "<!-" and char == "-":
+                    self.tag_buffer = "<!--"
+                    self._in_comment = True
+                else:
+                    self._push_tag_char(char, out)
         return "".join(out)
 
     def _note_discarded_body(self, text: str, out: list[str]) -> None:
@@ -425,6 +465,7 @@ class StreamingHTMLStripper:
         self._quote = ""
         self._skipped = 0
         self._exempt_quote = False
+        self._in_comment = False
         self._discard_until = ""
         self._discard_body = ""
         emitted = _unescape_entities(self._entity_tail + held)

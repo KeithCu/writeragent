@@ -73,7 +73,13 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, uno_write
-from plugin.framework.html_stripper import HTML_TAG_RE, escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
+from plugin.framework.html_stripper import (
+    HTML_TAG_RE,
+    escape_prose_angle_brackets,
+    html_to_search_text,
+    strip_html_comments_and_raw_bodies,
+    text_has_real_html_tag,
+)
 from plugin.framework.uno_context import create_property_value, supports_service
 from . import (
     field_restore,
@@ -3146,7 +3152,6 @@ def content_needs_html_import(content: str | None) -> bool:
     return content_has_markup(content) or (content is not None and html_fragment_contains_tex_math(content))
 
 
-_HTML_COMMENT_RE = re.compile(r"<!--(?:(?!-->)[\s\S])*-->")
 # Tags and attributes whose import adds a paragraph, object, field, or bookmark even
 # when the fragment has no visible text. A lone ``<li>`` is included: StarWriter
 # still opens a list item for it. ``id`` on any element becomes a bookmark
@@ -3165,21 +3170,23 @@ _IGNORABLE_IMPORT_WS = frozenset(" \r\n\f\v")
 def content_adds_nothing(content: str | None) -> bool:
     """Return True when importing *content* would add no text, paragraph, object, or bookmark.
 
-    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, and HTML comments,
-    but ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx:571-574``) still
-    splits the host paragraph. Insert callers skip that import so the document and undo
-    stack stay unchanged. Comments are removed first so a tag or ``$$`` inside them does
-    not count as content. Remaining prose angle brackets are escaped the same way the
-    import path does, so text such as ``<Client>`` is kept. A no-break space, tab, list
-    item, line break, table, picture, field, formula, or bookmark still counts as content.
-    Spaces around a comment stay content: the inline path writes them as text.
+    StarWriter drops empty blocks such as ``<p></p>``, empty wrappers, HTML comments,
+    and ``<script>`` / ``<style>`` bodies, but ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:571-574``) still splits the host paragraph.
+    Insert callers skip that import so the document and undo stack stay unchanged.
+    Comments and ``<script>`` / ``<style>`` bodies are removed first so a tag or ``$$``
+    inside them does not count as content. Remaining prose angle brackets are escaped
+    the same way the import path does, so text such as ``<Client>`` is kept. A no-break
+    space, tab, list item, line break, table, picture, field, formula, or bookmark still
+    counts as content. Spaces around a comment stay content: the inline path writes them
+    as text.
     """
     if not content:
         return True
-    without_comments = _HTML_COMMENT_RE.sub("", content)
-    if without_comments == "":
+    cleaned = strip_html_comments_and_raw_bodies(content)
+    if cleaned == "":
         return True
-    escaped = escape_prose_angle_brackets(without_comments)
+    escaped = escape_prose_angle_brackets(cleaned)
     if (
         _IMPORT_ADDS_MARKUP_RE.search(escaped)
         or html_fragment_contains_tex_math(escaped)
