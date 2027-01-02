@@ -216,14 +216,15 @@ class RenameSheet(ToolCalcSheetBase):
 
         doc = ctx.doc
         sheet = _user_sheet(doc, old_name, "rename")
-        err = _sheet_name_error(doc, new_name, exclude=old_name)
+        actual_old_name = str(sheet.getName())
+        err = _sheet_name_error(doc, new_name, exclude=actual_old_name)
         if err:
             return self._tool_error(err, code="INVALID_PARAM")
         sheet.setName(new_name)
         if sheet.getName() != new_name:
-            return self._tool_error(f"LibreOffice did not rename '{old_name}' (invalid name or read-only document).")
-        migrate_sheet_rename(doc, old_name, new_name)
-        log.info("Sheet renamed from '%s' to '%s'.", old_name, new_name)
+            return self._tool_error(f"LibreOffice did not rename '{actual_old_name}' (invalid name or read-only document).")
+        migrate_sheet_rename(doc, actual_old_name, new_name)
+        log.info("Sheet renamed from '%s' to '%s'.", actual_old_name, new_name)
         return make_tool_ok(message=f"Sheet renamed to '{new_name}'.")
 
 

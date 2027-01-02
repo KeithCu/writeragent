@@ -213,7 +213,7 @@ def test_inline_approval_card_keeps_waiting_status_past_watchdog():
     ev = threading.Event()
     try:
         shared["hung_shown"] = False
-        logging_mod.update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=panel.status_control)
+        logging_mod.update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=panel.status_control, owner=id(panel))
         controller.begin_inline_web_approval("python tutorial", ev)
         with shared["activity_lock"]:
             shared["activity"]["last_activity"] = time.monotonic() - 40
@@ -242,7 +242,7 @@ def test_inline_approval_does_not_restore_hung_label():
     ev = threading.Event()
     try:
         shared["hung_shown"] = False
-        logging_mod.update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=panel.status_control)
+        logging_mod.update_activity_state("tool_execute", 1, "delegate_to_subagent", status_control=panel.status_control, owner=id(panel))
         with shared["activity_lock"]:
             shared["activity"]["last_activity"] = time.monotonic() - 40
         with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
@@ -255,6 +255,53 @@ def test_inline_approval_does_not_restore_hung_label():
             logging_mod._watchdog_check(panel.status_control)
             assert panel.status_control.text == ""
     finally:
+        shared["hung_shown"] = saved
+        logging_mod.update_activity_state("")
+
+
+def test_two_panels_inline_approval_waiting_isolated():
+    import time
+    import plugin.framework.logging as logging_mod
+
+    panel1 = DummyEventsPanel()
+    panel2 = DummyEventsPanel()
+    controller1 = PanelEventsController(panel1)
+    controller2 = PanelEventsController(panel2)
+    panel1._events = controller1
+    panel2._events = controller2
+    shared = logging_mod._shared()
+    saved = shared["hung_shown"]
+    ev1 = threading.Event()
+    ev2 = threading.Event()
+    try:
+        shared["hung_shown"] = False
+        logging_mod.update_activity_state(
+            "tool_execute", 1, "web_search", status_control=panel2.status_control, owner=id(panel2)
+        )
+        controller1.begin_inline_web_approval("query 1", ev1)
+        controller2.begin_inline_web_approval("query 2", ev2)
+
+        controller1.finish_inline_web_approval(True)
+        with shared["activity_lock"]:
+            shared["activity"]["last_activity"] = time.monotonic() - 40
+        with patch("plugin.framework.queue_executor.main.post", side_effect=lambda fn, *a, **kw: fn(*a, **kw)):
+            logging_mod._watchdog_check(panel2.status_control)
+            assert panel2.status_control.text == "Waiting for approval…"
+
+            # A phase advance on panel1 must not clear panel2's waiting state
+            # and must report Hung on panel1's control only.
+            logging_mod.update_activity_state(
+                "tool_loop", 2, status_control=panel1.status_control, owner=id(panel1)
+            )
+            assert id(panel2) in shared["activity"]["waiting_for_user"]
+            with shared["activity_lock"]:
+                shared["activity"]["last_activity"] = time.monotonic() - 40
+            logging_mod._watchdog_check(panel1.status_control)
+            assert panel1.status_control.text.startswith("Hung:")
+            assert panel2.status_control.text == "Waiting for approval…"
+    finally:
+        controller1.finish_inline_web_approval(False)
+        controller2.finish_inline_web_approval(False)
         shared["hung_shown"] = saved
         logging_mod.update_activity_state("")
 

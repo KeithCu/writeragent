@@ -142,6 +142,31 @@ def test_safe_json_loads_ignores_lone_dollar_and_outside_dollar_math() -> None:
     assert safe_json_loads(json.dumps({"text": price_then_math})) == {"text": price_then_math}
 
 
+def test_safe_json_loads_ignores_escaped_dollars_as_math_delimiters() -> None:
+    """JSON-escaped LaTeX dollars (``\\\\$``) never open or close math spans."""
+    # Escaped currency inside real paired math keeps `\ne` intact.
+    assert safe_json_loads(r'{"a":"$\\$5\ne\\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+    # Escaped currency with no outer math pair leaves `\ne` as a newline.
+    assert safe_json_loads(r'{"a":"cost is \\$5\ne\\$10"}') == {"a": "cost is \\$5\ne\\$10"}
+    assert safe_json_loads(r'{"a":"cost is \\$x\ne y\\$"}') == {"a": "cost is \\$x\ne y\\$"}
+    # Plain currency without backslashes also leaves `\ne` as a newline.
+    assert safe_json_loads(r'{"a":"cost is $5\ne$10"}') == {"a": "cost is $5\ne$10"}
+    # Escaped dollars inside display math and before a lone `$` do not close early.
+    assert safe_json_loads(r'{"a":"$$\\$5\ne\\$10$$"}') == {"a": "$$\\$5\\ne\\$10$$"}
+    assert safe_json_loads(r'{"a":"$$x\ne y\\$$"}') == {"a": "$$x\ne y\\$$"}
+    # Normal paired math and a JSON-encoded LaTeX line break (`\\\\$`) still pair.
+    assert safe_json_loads(r'{"a":"$a\ne b$"}') == {"a": "$a\\ne b$"}
+    assert safe_json_loads(r'{"a":"$a\ne b\\\\$"}') == {"a": "$a\\ne b\\\\$"}
+    assert safe_json_loads(r'{"a":"$a\\\\$\ne b"}') == {"a": "$a\\\\$\ne b"}
+    # Run of 6 backslashes decodes to `\\` + `\$`, so the dollar stays escaped.
+    assert safe_json_loads(r'{"a":"$a\ne b\\\\\\$ c\ne d$"}') == {"a": "$a\\ne b\\\\\\$ c\\ne d$"}
+    # Single-quoted payload and invalid-JSON single backslash `\$` (via literal_eval).
+    assert safe_json_loads(r"{'a': '$\\$5\ne\\$10$'}") == {"a": "$\\$5\\ne\\$10$"}
+    assert safe_json_loads(r'{"a":"$\$5\ne\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+    # Silent-corruption pass when the outer decoder already turned `\n` into a newline.
+    assert safe_json_loads('{"a":"$\\\\$5\ne\\\\$10$"}') == {"a": "$\\$5\\ne\\$10$"}
+
+
 def test_safe_json_loads_scopes_dollar_math_in_single_quoted_payloads() -> None:
     """A ``$`` or math span in one single-quoted arg does not rewrite another."""
     assert safe_json_loads("{'price': '$5', 'code': 'total = 0\\ni = 0'}") == {

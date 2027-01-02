@@ -189,6 +189,26 @@ class _PayloadMathFlags(NamedTuple):
     whole_dollars: tuple[tuple[int, int], ...]
 
 
+def _skip_backslash(chunk: str, pos: int) -> int:
+    r"""Advance past a backslash escape at *pos*, skipping escaped ``$`` signs.
+
+    When a run of backslashes immediately precedes ``$``, only a multiple of
+    four leaves ``$`` unescaped: ``\\$`` in JSON decodes to LaTeX ``\$``,
+    whereas ``\\\\$`` decodes to ``\\`` followed by a delimiter ``$``. This
+    matches ``_json_string_shows_math`` in treating ``\\`` as JSON-escaped
+    rather than a raw LaTeX line break before a closing ``$``.
+    """
+    # crosshair: off
+    length = len(chunk)
+    end = pos
+    while end < length and chunk[end] == "\\":
+        end += 1
+    if end < length and chunk[end] == "$":
+        return end if (end - pos) % 4 == 0 else end + 1
+    # Clamp a trailing lone backslash to length so chunk[j + 1] stays in bounds.
+    return min(pos + 2, length)
+
+
 def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ...]:
     """Half-open content ranges of paired ``$...$`` and ``$$...$$`` in *chunk*."""
     # crosshair: off
@@ -199,7 +219,7 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
     length = len(chunk)
     while i < length:
         if chunk[i] == "\\":
-            i += 2
+            i = _skip_backslash(chunk, i)
             continue
         if chunk[i] != "$":
             i += 1
@@ -210,7 +230,7 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
             closed = -1
             while j < length:
                 if chunk[j] == "\\":
-                    j += 2
+                    j = _skip_backslash(chunk, j)
                     continue
                 if chunk.startswith("$$", j):
                     if chunk[body_start:j].strip():
@@ -243,9 +263,10 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
                 if "n" + chunk[word_start:k] not in _LATEX_CLASH_WORDS:
                     break
             if chunk[j] == "\\":
+                next_j = _skip_backslash(chunk, j)
                 # Raw `\n`, `\t`, and `\r` escapes count as whitespace before a closing `$`.
-                prev_was_space = j + 1 < length and chunk[j + 1] in "ntr"
-                j += 2
+                prev_was_space = next_j == j + 2 and chunk[j + 1] in "ntr"
+                j = next_j
                 continue
             if chunk[j] == "$":
                 # Reject `$$`, whitespace/escape before `$` (`from $5 to $10`), and a

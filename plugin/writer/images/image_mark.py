@@ -111,7 +111,19 @@ def _measured_size(actual_size: Any, graphic: Any) -> tuple[int, int] | None:
     return int(actual_size.Width), int(actual_size.Height)
 
 
-def visible_region(crop: Any, actual_size: Any, graphic: Any) -> Box:
+def has_positive_crop(crop: Any) -> bool:
+    """True when *crop* trims at least one edge (negative values only pad)."""
+    return crop is not None and (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0)
+
+
+def visible_region(
+    crop: Any,
+    actual_size: Any,
+    graphic: Any,
+    *,
+    mirror_h: bool = False,
+    mirror_v: bool = False,
+) -> Box:
     """The part of the picture a ``GraphicCrop`` leaves visible, as a pixel box.
 
     Baking keeps what the reader sees: a picture already cropped with ``crop_*_mm`` (or by hand)
@@ -119,18 +131,24 @@ def visible_region(crop: Any, actual_size: Any, graphic: Any) -> Box:
     ``ActualSize`` (Writer's own measure of the picture). The graphic's ``Size100thMM`` is not a
     substitute: it is 0 for a JPEG without a physical size, and Writer then measures the picture
     at the screen's DPI (about 92 on the Mac this was checked on), so assuming 96 DPI puts the crop
-    in the wrong place."""
+    in the wrong place.
+
+    When *mirror_h* or *mirror_v* is true, Writer swaps those crop edges when rendering
+    (``sw/source/core/graphic/ndgrf.cxx:795-808``), so swap them back to locate the visible pixels
+    inside the raw, unmirrored *graphic*."""
     width_px, height_px = visual_helpers.pixel_size(graphic)
-    if crop is None or not (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
+    if not has_positive_crop(crop):
         return 0, 0, width_px, height_px
     measured = _measured_size(actual_size, graphic)
     if measured is None:
         raise ValueError("This picture is cropped but its crop cannot be measured in pixels; pass crop_box.")
     actual_w, actual_h = measured
     sx, sy = width_px / actual_w, height_px / actual_h
+    crop_left, crop_right = (crop.Right, crop.Left) if mirror_h else (crop.Left, crop.Right)
+    crop_top, crop_bottom = (crop.Bottom, crop.Top) if mirror_v else (crop.Top, crop.Bottom)
     # Negative crop values pad the picture instead of cutting it; there is nothing to cut there.
-    left, top = max(0, crop.Left) * sx, max(0, crop.Top) * sy
-    right, bottom = max(0, crop.Right) * sx, max(0, crop.Bottom) * sy
+    left, top = max(0, crop_left) * sx, max(0, crop_top) * sy
+    right, bottom = max(0, crop_right) * sx, max(0, crop_bottom) * sy
     return to_pixel_box([left, top, width_px - left - right, height_px - top - bottom], "px", width_px, height_px)
 
 

@@ -269,6 +269,15 @@ def execute_python_addin(ctx: Any, code: str, data: Any = None, *, doc: Any | No
 def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: Any | None = None) -> Any:
     on_main = main.is_current()
     cell_ctx = build_cell_context(ctx, doc, code, on_main=on_main, data=data)
+    if cell_ctx.origin is not None and cell_ctx.state is not None:
+        echo_key = (cell_ctx.origin.sheet_name, cell_ctx.origin.row, cell_ctx.origin.col)
+        if echo_key in cell_ctx.state.spill_echo:
+            # Each spill clear/write ends in ScDocShell::SetDocumentModified
+            # (sc/source/ui/docshell/docsh.cxx:2996), which broadcasts BCA_BRDCST_ALWAYS
+            # and re-interprets volatile formulas inside the UNO call. Without this
+            # echo return, a volatile spilling =PY() runs Python again and queues another
+            # spill forever, flickering #SPILL! while its own write is not yet recorded.
+            return cell_ctx.state.spill_echo[echo_key]
 
     try:
         args = split_python_addin_data_args(data)
