@@ -39,7 +39,7 @@ from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch, supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
-from .html_import_prep import strip_export_list_labels
+from .html_import_prep import strip_export_heading_numbers, strip_export_list_labels
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
@@ -690,7 +690,9 @@ class _MarkupSkeletonParser(HTMLParser):
 
 def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
     """Return a formatting/style tag and text-run skeleton for *inner_html* with layout classes removed."""
-    cleaned = strip_export_list_labels(_HTML_COMMENT_RE.sub("", inner_html))
+    cleaned = strip_export_list_labels(
+        strip_export_heading_numbers(_HTML_COMMENT_RE.sub("", inner_html))
+    )
     parser = _MarkupSkeletonParser()
     parser.feed(cleaned)
     parser.close()
@@ -801,11 +803,14 @@ def _frame_inner_unchanged(
 ) -> bool:
     """True when a text frame or text shape's written inner HTML matches its live content.
 
-    Checks plain text against UNO first; when *get_exported_inner* returns the fresh document
-    export of the same frame (with image data), also compares the formatting/style tag skeleton
-    along with ordered text runs and ``img`` wrapper ids and ``src`` values (treating a blank
-    written ``src`` as matching the live picture for that wrapper id) so formatting-only edits
-    (such as moved bold or changing ``data-lo-style`` / lists) and picture edits are not discarded.
+    When *get_exported_inner* returns the fresh document export of the same frame (with image
+    data), ``_same_markup`` decides alone: it compares the formatting/style tag skeleton along
+    with ordered text runs and ``img`` wrapper ids and ``src`` values (treating a blank written
+    ``src`` as matching the live picture for that wrapper id) so formatting-only edits (such as
+    moved bold or changing ``data-lo-style`` / lists) and picture edits are not discarded.
+    UNO plain text can differ from that export even when the wrapper was not edited (content
+    controls, recalculated caption or page numbers), so plain text is compared against UNO
+    only when there is no export.
     """
     xtext = None
     if kind == "shape" and uno_read(lambda: obj.getPropertyValue("TextBox"), False) is True:
@@ -816,12 +821,10 @@ def _frame_inner_unchanged(
         xtext = uno_read(lambda: obj.getText(), None)
     if xtext is None:
         return False
-    if _html_plain_text(inner_html) != _xtext_plain_text(xtext):
-        return False
     exported_inner = get_exported_inner() if get_exported_inner is not None else None
-    if exported_inner is not None and not _same_markup(inner_html, exported_inner):
-        return False
-    return True
+    if exported_inner is not None:
+        return _same_markup(inner_html, exported_inner)
+    return _html_plain_text(inner_html) == _xtext_plain_text(xtext)
 
 
 def _strip_math_delimiters(tex: str) -> str:
@@ -1092,7 +1095,9 @@ def _capture_unshown_frames(
     """Capture AT_PARAGRAPH text frames and drawing shapes in *target_range* that *content* does not carry.
 
     Selection and range reads clone pictures into the scratch document (``range_copy.clone_graphics``)
-    but never text frames or drawing shapes, and even full reads omit plain drawing shapes. Clearing
+    but never text frames or drawing shapes. Full reads rewrite a named custom shape with text as a
+    frame when its encoded id is unique and it is not nested in a text frame; unnamed, repeated-id,
+    and nested custom shapes stay out of the read, as do other drawing shapes with no text. Clearing
     a multi-paragraph range deletes any ``FLY_AT_PARA`` object on an interior paragraph, on a first
     paragraph covered from offset 0, or on a fully covered last paragraph, and moves a partly
     covered last paragraph's object onto the first paragraph when the paragraphs join
@@ -1315,9 +1320,13 @@ def _capture_frame_wrappers(
     Runs before image-placeholder swapping so an image inside an unchanged caption frame or
     nested frame travels with its outer frame rather than being treated as a standalone body
     image. Wrappers whose inner text, formatting/style skeleton, or formula was edited are left
-    untouched so the edit imports normally instead of being silently discarded. Page-anchored
-    wrappers with unchanged content are dropped outright without a marker so they neither
-    duplicate nor leave a leading empty paragraph.
+    untouched so a native frame edit imports normally instead of being silently discarded.
+    An edited CustomShape wrapper in the replaced range (or anywhere, for ``full_document``)
+    is refused with ``OBJECT_IN_REPLACE_RANGE``: StarWriter would import that wrapper as a
+    plain TextFrame and drop the shape's geometry, fill, border and position. The refusal
+    asks the caller to keep the text-box wrapper as it was read, or to edit the box with
+    ``shape_upsert``. Page-anchored wrappers with unchanged content are dropped outright
+    without a marker so they neither duplicate nor leave a leading empty paragraph.
     """
     pending: list[tuple[str, str, FrameKind, Any, Any, bool]] = []
     swapped = content
@@ -1376,6 +1385,23 @@ def _capture_frame_wrappers(
             if not _frame_inner_unchanged(
                 obj, kind, inner_html, get_exported_inner=partial(_exported_inner_for, raw_id),
             ):
+                if (
+                    kind == "shape"
+                    and uno_read(lambda: obj.getShapeType(), "") == "com.sun.star.drawing.CustomShape"
+                    and (full_document or _obj_in_range_paragraphs(obj, target_range))
+                ):
+                    where = (
+                        "the document with target='full_document'"
+                        if full_document
+                        else "this range"
+                    )
+                    raise ToolExecutionError(
+                        f"Cannot replace {where} because it contains drawing shape {real_name!r} "
+                        "(Frame), whose text or formatting the replacement would rebuild as a "
+                        "plain frame. Nothing was changed. Keep the text-box wrapper as it was "
+                        "read, or edit the box with shape_upsert.",
+                        code="OBJECT_IN_REPLACE_RANGE",
+                    )
                 continue
             chunks.append(swapped[pos:match.start()])
             if anchor.value != "AT_PAGE":
