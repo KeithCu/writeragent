@@ -2490,9 +2490,12 @@ def preserve_prev_char_values_on_empty(empty_para: Any, prev_para: Any) -> None:
     *prev_para*'s direct Char* onto *empty_para* first hits case 4 in the non-empty case
     and preserves the same values in the empty case, leaving mixed run formatting untouched.
     """
-    kept_chars = field_restore.direct_char_values(prev_para)
+    # Drop None entries: SvxBoxItem::QueryValue (editeng/source/items/frmitems.cxx) returns None
+    # for Char*BorderComplexColor on borderless sides, and writing None back raises
+    # IllegalArgumentException (the matching Char*Border already carries that side).
+    kept_chars = {n: v for n, v in field_restore.direct_char_values(prev_para) if v is not None}
     if kept_chars:
-        set_para_props(empty_para, dict(kept_chars))
+        set_para_props(empty_para, kept_chars)
 
 
 def drop_leftover_paragraph(
@@ -2561,10 +2564,10 @@ def drop_leftover_paragraph(
     if joined:
         if at_paragraph_start:
             text_obj = leftover.getText()
-            preserve_prev_char_values_on_empty(
-                paragraph_at(text_obj, leftover.getEnd()),
-                paragraph_at(text_obj, leftover.getStart()),
-            )
+            empty_para = paragraph_at(text_obj, leftover.getEnd())
+            prev_para = paragraph_at(text_obj, leftover.getStart())
+            if empty_para is not None and prev_para is not None:
+                preserve_prev_char_values_on_empty(empty_para, prev_para)
         leftover.setString("")
     if joined and crossref_bms and model is not None:
         # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
