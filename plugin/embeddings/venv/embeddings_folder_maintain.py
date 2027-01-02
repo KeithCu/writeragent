@@ -150,6 +150,7 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
     indexed = 0
     deleted = 0
     files_touched = 0
+    failed_files: list[str] = []
     total = len(files)
 
     current_urls = {entry.url for entry in files}
@@ -165,7 +166,12 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
             if to_delete:
                 file_name = url.split("/")[-1]
                 hb.emit({"phase": "delete", "file": file_name, "keys": len(to_delete)}, immediate=True)
-                _ingest_rows(listing_root, embedding_model, [], delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                try:
+                    _ingest_rows(listing_root, embedding_model, [], delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                except Exception:
+                    log.exception("Ingest failed while deleting %s", file_name)
+                    failed_files.append(file_name)
+                    continue
                 deleted += len(to_delete)
             remove_file_from_index_in_db(conn, url)
             files_touched += 1
@@ -196,10 +202,16 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
             if to_delete or to_index:
                 if to_delete:
                     hb.emit({"phase": "delete", "file": entry.name, "keys": len(to_delete)}, immediate=True)
-                    deleted += len(to_delete)
 
                 phase = "embed" if build_vectors and to_index else "index"
-                result = _ingest_rows(listing_root, embedding_model, to_index, delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                try:
+                    result = _ingest_rows(listing_root, embedding_model, to_index, delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                except Exception:
+                    log.exception("Ingest failed for %s", entry.name)
+                    failed_files.append(entry.name)
+                    continue
+                if to_delete:
+                    deleted += len(to_delete)
                 if to_index:
                     file_upserted = int(result.get("upserted") or result.get("indexed") or 0)
                     hb.emit({"phase": phase, "file": entry.name, "paragraphs": paragraph_count, "chunks": file_upserted, "upserted": file_upserted, "mode": "incremental"}, immediate=True)
@@ -231,7 +243,7 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
 
     CorpusMeta.write_row_count(listing_root, row_count, embedding_model=embedding_model)
 
-    return {"mode": "incremental", "indexed_paragraphs": indexed, "deleted_paragraphs": deleted, "files_touched": files_touched, "files": total, "row_count": row_count}
+    return {"mode": "incremental", "indexed_paragraphs": indexed, "deleted_paragraphs": deleted, "files_touched": files_touched, "files": total, "row_count": row_count, "failed_files": failed_files}
 
 
 def maintain_folder_corpus(listing_root: str, *, embedding_model: str = "", search_mode: str = "embeddings", mode: MaintainMode = "auto", heartbeat_fn: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:

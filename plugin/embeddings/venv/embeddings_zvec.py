@@ -381,7 +381,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
     # Purge deleted files
     current_urls = {entry.url for entry in files}
     db_path = str(Path(root) / "writeragent_embeddings" / "corpus.db")
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, get_all_indexed_urls_in_db, remove_file_from_index_in_db
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, file_mtime_is_stale, get_all_indexed_urls_in_db, remove_file_from_index_in_db
 
     conn = connect_corpus_db(db_path)
     try:
@@ -417,7 +417,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
             if file_docs:
                 d = file_docs[0]
                 mtime = d.field("file_mtime") if hasattr(d, "field") else (getattr(d, "fields", None) or (d if isinstance(d, dict) else {})).get("file_mtime")
-                if mtime is not None and abs(mtime - entry.modified) < 1.0:
+                if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
                     continue
         except Exception as e:
             # zvec Doc has .field() or .fields, not .get(). Calling .get()

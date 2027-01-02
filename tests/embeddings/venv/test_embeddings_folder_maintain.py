@@ -728,3 +728,128 @@ def test_maintain_fts_reindexes_file_replaced_with_older_mtime(tmp_path: Path):
         second = embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), search_mode="fts")
     extract_mock.assert_not_called()
     assert second["indexed_paragraphs"] == 0
+
+
+def test_incremental_refresh_continues_past_ingest_failure(tmp_path: Path):
+    """An ingest failure on one file leaves it stale, reports it, and still indexes later files."""
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        get_file_index_info,
+        insert_paragraph_rows,
+        mark_file_indexed_in_db,
+    )
+
+    bad = tmp_path / "bad.odt"
+    good = tmp_path / "good.odt"
+    _write_min_odt(bad, "bad updated")
+    _write_min_odt(good, "good content")
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir(parents=True)
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        mark_file_indexed_in_db(conn, bad.as_uri(), 0.0, indexed_at=0.0)
+        insert_paragraph_rows(
+            conn,
+            [{"text": "old bad text", "doc_url": bad.as_uri(), "para_index": 0, "content_hash": "old"}],
+            with_fts=True,
+        )
+    finally:
+        conn.close()
+
+    entries = [
+        WriterFileEntry(path=str(bad), url=bad.as_uri(), modified=10.0, name="bad.odt"),
+        WriterFileEntry(path=str(good), url=good.as_uri(), modified=20.0, name="good.odt"),
+    ]
+
+    def fake_ingest(_root, _model, rows, **_kwargs):
+        if any(r["doc_url"] == bad.as_uri() for r in rows):
+            raise RuntimeError("ingest boom")
+        return {"indexed": len(rows), "upserted": len(rows)}
+
+    with (
+        patch.object(embeddings_folder_maintain, "_ingest_rows", side_effect=fake_ingest),
+        patch.object(embeddings_folder_maintain.CorpusMeta, "write_row_count"),
+    ):
+        result = embeddings_folder_maintain._incremental_refresh(
+            str(tmp_path),
+            "all-MiniLM-L6-v2",
+            entries,
+            HeartbeatThrottle(None),
+            build_fts=True,
+            build_vectors=False,
+        )
+
+    assert result["failed_files"] == ["bad.odt"]
+    assert result["indexed_paragraphs"] == 1
+    assert result["deleted_paragraphs"] == 0
+    assert result["files_touched"] == 1
+
+    conn = connect_corpus_db(db_path)
+    try:
+        assert get_file_index_info(conn, bad.as_uri())["file_mtime"] == 0.0
+        assert get_file_index_info(conn, good.as_uri())["file_mtime"] == 20.0
+    finally:
+        conn.close()
+
+
+def test_incremental_refresh_continues_past_deleted_file_ingest_failure(tmp_path: Path):
+    """A delete failure for a removed file keeps its index row, reports it, and still indexes remaining files."""
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        get_all_indexed_urls_in_db,
+        get_file_index_info,
+        insert_paragraph_rows,
+        mark_file_indexed_in_db,
+    )
+
+    removed_url = (tmp_path / "removed.odt").as_uri()
+    good = tmp_path / "good.odt"
+    _write_min_odt(good, "good content")
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir(parents=True)
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        mark_file_indexed_in_db(conn, removed_url, 1.0, indexed_at=1.0)
+        insert_paragraph_rows(
+            conn,
+            [{"text": "gone", "doc_url": removed_url, "para_index": 0, "content_hash": "gone"}],
+            with_fts=True,
+        )
+    finally:
+        conn.close()
+
+    entries = [WriterFileEntry(path=str(good), url=good.as_uri(), modified=20.0, name="good.odt")]
+
+    def fake_ingest(_root, _model, rows, *, delete_keys=None, **_kwargs):
+        if delete_keys:
+            raise RuntimeError("delete boom")
+        return {"indexed": len(rows), "upserted": len(rows)}
+
+    with (
+        patch.object(embeddings_folder_maintain, "_ingest_rows", side_effect=fake_ingest),
+        patch.object(embeddings_folder_maintain.CorpusMeta, "write_row_count"),
+    ):
+        result = embeddings_folder_maintain._incremental_refresh(
+            str(tmp_path),
+            "all-MiniLM-L6-v2",
+            entries,
+            HeartbeatThrottle(None),
+            build_fts=True,
+            build_vectors=False,
+        )
+
+    assert result["failed_files"] == ["removed.odt"]
+    assert result["deleted_paragraphs"] == 0
+    assert result["indexed_paragraphs"] == 1
+    assert result["files_touched"] == 1
+
+    conn = connect_corpus_db(db_path)
+    try:
+        assert removed_url in get_all_indexed_urls_in_db(conn)
+        assert get_file_index_info(conn, good.as_uri())["file_mtime"] == 20.0
+    finally:
+        conn.close()

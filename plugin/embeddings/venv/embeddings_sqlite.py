@@ -870,23 +870,30 @@ def get_file_index_info(conn: sqlite3.Connection, doc_url: str) -> dict[str, flo
     }
 
 
+def file_mtime_is_stale(stored_mtime: float, current_mtime: float) -> bool:
+    """True when *current_mtime* is newer than *stored_mtime*, or older by >= 1 s.
+
+    Only older dates get the 1-second tolerance for filesystems that round
+    timestamps: a newer edit saved within the same second must still re-index,
+    while restoring an older file over a newer one updates the index.
+    """
+    stored = float(stored_mtime)
+    current = float(current_mtime)
+    return current > stored or stored - current >= 1.0
+
+
 def file_is_stale_in_db(conn: sqlite3.Connection, doc_url: str, file_mtime: float) -> bool:
     """True when *file_mtime* is newer than stored ``file_mtime``, or older by >= 1 s.
 
     Compare against the stored ``file_mtime`` captured from the file when it
-    was indexed. Only older dates get the 1-second tolerance for filesystems
-    that round timestamps: a newer edit saved within the same second must
-    still re-index, while restoring an older file over a newer one updates
-    the index. ``last_indexed_at`` is wall-clock ``time.time()`` at write time,
+    was indexed. ``last_indexed_at`` is wall-clock ``time.time()`` at write time,
     so comparing a file mtime against that clock would misclassify restored or
     future-dated files.
     """
     info = get_file_index_info(conn, doc_url)
     if info["chunk_count"] == 0:
         return True
-    stored = float(info["file_mtime"])
-    current = float(file_mtime)
-    return current > stored or stored - current >= 1.0
+    return file_mtime_is_stale(float(info["file_mtime"]), float(file_mtime))
 
 
 def mark_file_indexed_in_db(
@@ -1018,6 +1025,7 @@ __all__ = [
     "diff_chunk_rows_in_db",
     "ensure_schema",
     "file_is_stale_in_db",
+    "file_mtime_is_stale",
     "fts_corpus_search",
     "get_all_indexed_urls_in_db",
     "get_file_index_info",

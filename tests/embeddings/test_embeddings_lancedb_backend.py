@@ -141,3 +141,61 @@ def test_lancedb_dimension_read_list_size():
     assert res == tbl_mock
     # create_table should not be called
     db_mock.create_table.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stored_delta", "expect_ingest"),
+    [
+        (-0.5, True),  # file is newer by < 1 s: must re-index
+        (0.5, False),  # file is older by < 1 s: within rounding tolerance
+        (1.0, True),  # file is older by >= 1 s: must re-index
+    ],
+)
+def test_lancedb_maintain_mtime_staleness_rule(tmp_path, stored_delta, expect_ingest):
+    """maintain_folder_lancedb matches file_is_stale_in_db's asymmetric 1 s tolerance."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "note.odt"
+    doc.write_text("x", encoding="utf-8")
+    current_mtime = 100.0
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=current_mtime, name="note.odt")
+    chunk = ParagraphChunk(
+        doc_url=entry.url,
+        para_index=0,
+        char_start=0,
+        char_end=5,
+        text="hello",
+        content_hash="abc",
+        file_mtime=current_mtime,
+        doc_path=str(doc),
+    )
+
+    mock_tbl = MagicMock()
+    mock_tbl.search.return_value.where.return_value.limit.return_value.to_list.return_value = [
+        {"file_mtime": current_mtime + stored_delta}
+    ]
+    mock_tbl.__len__.return_value = 1
+
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", return_value=mock_tbl),
+        patch.object(ld, "_embed_texts", return_value=[[0.1, 0.2]]),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(1, [chunk])),
+        patch.object(ld, "lancedb_ingest_rows", return_value={"upserted": 1, "indexed": 1}) as mock_ingest,
+    ):
+        ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    assert (mock_ingest.call_count == 1) is expect_ingest

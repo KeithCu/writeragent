@@ -91,3 +91,60 @@ def test_zvec_clear_cache_invalidates():
     zvec_clear_cache(test_path)
 
     assert test_path not in _COLL_CACHE
+
+
+@pytest.mark.parametrize(
+    ("stored_delta", "expect_ingest"),
+    [
+        (-0.5, True),  # file is newer by < 1 s: must re-index
+        (0.5, False),  # file is older by < 1 s: within rounding tolerance
+        (1.0, True),  # file is older by >= 1 s: must re-index
+    ],
+)
+def test_zvec_maintain_mtime_staleness_rule(tmp_path, stored_delta, expect_ingest):
+    """maintain_folder_zvec matches file_is_stale_in_db's asymmetric 1 s tolerance."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "note.odt"
+    doc.write_text("x", encoding="utf-8")
+    current_mtime = 100.0
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=current_mtime, name="note.odt")
+    chunk = ParagraphChunk(
+        doc_url=entry.url,
+        para_index=0,
+        char_start=0,
+        char_end=5,
+        text="hello",
+        content_hash="abc",
+        file_mtime=current_mtime,
+        doc_path=str(doc),
+    )
+
+    mock_coll = MagicMock()
+    mock_coll.query.return_value = [{"file_mtime": current_mtime + stored_delta}]
+    mock_coll.stats = SimpleNamespace(doc_count=1)
+    coll_path = str(meta_dir / "zvec_collection")
+
+    with (
+        patch.object(zv, "HAS_ZVEC", True),
+        patch.object(zv, "zvec", MagicMock()),
+        patch.object(zv, "_COLL_CACHE", {coll_path: mock_coll}),
+        patch.object(zv, "_embed_texts", return_value=[[0.1, 0.2]]),
+        patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(1, [chunk])),
+        patch.object(zv, "zvec_ingest_rows", return_value={"upserted": 1, "indexed": 1}) as mock_ingest,
+    ):
+        zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
+
+    assert (mock_ingest.call_count == 1) is expect_ingest
