@@ -16,6 +16,7 @@ from plugin.calc.formula_dialect import (
     API_LANGUAGE,
     CONV_OOO,
     CONV_XL_A1,
+    CONV_XL_R1C1,
     FormulaDialects,
     GROUP_ALL_EXCEPT_SPECIAL,
     GROUP_ARRAY_SEPARATORS,
@@ -24,6 +25,7 @@ from plugin.calc.formula_dialect import (
     XL_ENGLISH,
     accepted,
     make_cell_address,
+    make_formula_parser,
     needs_dialect_check,
     strip_xlfn,
     to_api,
@@ -236,6 +238,34 @@ def test_to_api_skips_create_instance_for_plain_formula() -> None:
 def test_make_cell_address_sets_fields() -> None:
     addr = make_cell_address(2, 3, 4)
     assert (addr.Sheet, addr.Column, addr.Row) == (2, 3, 4)
+
+
+@pytest.mark.parametrize(
+    ("probe_text", "expected_conv"),
+    [
+        ("$Sheet1.$A$1", CONV_OOO),
+        ("$'Bob's'.$A$1", CONV_OOO),
+        ("Sheet1!$A$1", CONV_XL_A1),
+        ("'Bob's'!$A$1", CONV_XL_A1),
+        ("Sheet1!R1C1", CONV_XL_R1C1),
+    ],
+)
+def test_make_formula_parser_detects_document_convention(probe_text: str, expected_conv: int) -> None:
+    native = _ScriptedParser(lambda _t: [], print_fn=lambda _toks: probe_text)
+    got = make_formula_parser(_FakeDoc([native]), english=False)
+    assert got is native
+    assert native.FormulaConvention == expected_conv
+    assert native.CompileEnglish is False
+    assert len(native.print_calls) == 1
+
+
+def test_make_formula_parser_english_sets_ooo_without_probing() -> None:
+    api = _ScriptedParser(lambda _t: [])
+    got = make_formula_parser(_FakeDoc([api]), english=True)
+    assert got is api
+    assert api.FormulaConvention == CONV_OOO
+    assert api.CompileEnglish is True
+    assert api.print_calls == []
 
 
 def test_references_extracts_single_and_range_refs_on_sheet() -> None:

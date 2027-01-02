@@ -9,9 +9,13 @@
 # (at your option) any later version.
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
+import uno
 
+from plugin.calc.formula_dialect import CONV_OOO, CONV_XL_A1
+from plugin.calc.sheets import _restore_copied_conditional_formats
 from plugin.framework.errors import DocumentDisposedError
 from plugin.framework.tool import prepare_tool_call
 from plugin.calc.bridge import filter_agent_sheet_names, is_agent_visible_sheet
@@ -603,3 +607,64 @@ def test_sheet_copy_names_unfixed_and_unchecked_references_separately():
     assert "formula B10" in res["message"]
     assert "(and 2 more)" in res["message"]
     assert "Could not check formula thresholds in: color scale conditional format on Copy.D1:D2" in res["message"]
+
+
+@pytest.mark.parametrize(
+    ("conv", "src_formula", "dst_formula"),
+    [
+        (CONV_OOO, "$Sales.A1>0", "$CopyZero.A1>0"),
+        (CONV_XL_A1, "Sales!A1>0", "CopyZero!A1>0"),
+    ],
+)
+def test_restore_copied_conditional_formats_retargets_absolute_ref_at_position_zero(
+    conv: int,
+    src_formula: str,
+    dst_formula: str,
+) -> None:
+    """A single non-overlapping rule with an absolute cross-sheet ref keeps pointing at the original sheet at pos 0."""
+    addr_src = SimpleNamespace(Sheet=2, StartColumn=0, StartRow=0, EndColumn=0, EndRow=1)
+    addr_dst = SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=0, EndRow=1)
+
+    def _entry(formula1: str) -> MagicMock:
+        e = MagicMock()
+        e.getType.return_value = 0
+        props = {"Formula1": formula1, "Formula2": ""}
+        e.getPropertyValue.side_effect = props.__getitem__
+        e.setPropertyValue.side_effect = props.__setitem__
+        e._props = props
+        return e
+
+    def _cf(entry: MagicMock, addr: SimpleNamespace, label: str) -> MagicMock:
+        cf = MagicMock()
+        cf.getCount.return_value = 1
+        cf.getByIndex.return_value = entry
+        cf.Range.getRangeAddresses.return_value = (addr,)
+        cf.Range.getRangeAddressesAsString.return_value = label
+        return cf
+
+    src_entry = _entry(src_formula)
+    dst_entry = _entry(dst_formula)
+    src_sheet = MagicMock()
+    src_sheet.ConditionalFormats.getLength.return_value = 1
+    src_sheet.ConditionalFormats.getConditionalFormats.return_value = [_cf(src_entry, addr_src, "Costs.A1:A2")]
+    dst_sheet = MagicMock()
+    dst_sheet.isProtected.return_value = False
+    dst_sheet.ConditionalFormats.getConditionalFormats.return_value = [_cf(dst_entry, addr_dst, "CopyZero.A1:A2")]
+
+    def _ref_tok(sheet_idx: int) -> Any:
+        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Sheet=sheet_idx, Flags=64)
+        return uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
+
+    class _NativeParser:
+        FormulaConvention = conv
+
+        def parseFormula(self, text: str, _pos: Any) -> tuple[Any, ...]:
+            return (_ref_tok(1 if text == src_formula else 0),)
+
+        def printFormula(self, tokens: Any, _pos: Any) -> str:
+            return src_formula if int(tokens[0].Data.Sheet) == 1 else dst_formula
+
+    unfixed, unchecked = _restore_copied_conditional_formats(src_sheet, dst_sheet, 2, 0, _NativeParser())
+    assert unfixed == []
+    assert unchecked == []
+    assert dst_entry._props["Formula1"] == src_formula

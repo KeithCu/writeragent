@@ -58,12 +58,14 @@ XL_ENGLISH = 4  # com.sun.star.sheet.FormulaLanguage.XL_ENGLISH
 API_LANGUAGE = 6  # com.sun.star.sheet.FormulaLanguage.API (LibreOffice 5.3+)
 CONV_OOO = 0  # com.sun.star.sheet.AddressConvention.OOO
 CONV_XL_A1 = 1  # com.sun.star.sheet.AddressConvention.XL_A1
+CONV_XL_R1C1 = 2  # com.sun.star.sheet.AddressConvention.XL_R1C1
 GROUP_SPECIAL = 0  # com.sun.star.sheet.FormulaMapGroup.SPECIAL
 GROUP_ARRAY_SEPARATORS = 2  # com.sun.star.sheet.FormulaMapGroup.ARRAY_SEPARATORS
 GROUP_FUNCTIONS = 16  # com.sun.star.sheet.FormulaMapGroup.FUNCTIONS
 GROUP_ALL_EXCEPT_SPECIAL = 0x7FFFFFFF  # com.sun.star.sheet.FormulaMapGroup.ALL_EXCEPT_SPECIAL
 SPECIAL_BAD = 7  # com.sun.star.sheet.FormulaMapGroupSpecialOffset.BAD
 _SHEET_RELATIVE = 16  # com.sun.star.sheet.ReferenceFlags.SHEET_RELATIVE
+_SHEET_3D = 64  # com.sun.star.sheet.ReferenceFlags.SHEET_3D
 
 _XLFN_RE = re.compile(r"_xlfn\.(?:_xlws\.)?|_xlws\.", re.IGNORECASE)
 
@@ -102,6 +104,29 @@ def accepted(
 def make_cell_address(sheet: int = 0, column: int = 0, row: int = 0) -> Any:
     """Create a ``com.sun.star.table.CellAddress`` UNO struct."""
     return uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=sheet, Column=column, Row=row)
+
+
+def make_formula_parser(doc: Any, *, english: bool) -> Any:
+    """Create a ``FormulaParser`` for English API grammar (*english=True*) or the document's native grammar.
+
+    ``ScConditionEntryObj`` compiles and returns formulas in ``GetDocument().GetGrammar()``
+    (``sc/source/ui/unoobj/condformatuno.cxx:716-718``). Setting ``FormulaConvention``
+    explicitly to the document's own convention makes ``ScCompiler::GetSetupTabNames``
+    (``sc/source/core/tool/compiler.cxx:486``) quote sheet names with apostrophes properly
+    in Calc A1, Excel A1, and Excel R1C1.
+    """
+    parser = doc.createInstance("com.sun.star.sheet.FormulaParser")
+    if english:
+        parser.FormulaConvention = CONV_OOO
+    else:
+        ref = uno.createUnoStruct("com.sun.star.sheet.SingleReference", Flags=_SHEET_3D)
+        tok = uno.createUnoStruct("com.sun.star.sheet.FormulaToken", OpCode=0, Data=ref)
+        text = str(parser.printFormula((tok,), make_cell_address()))
+        parser.FormulaConvention = (
+            CONV_OOO if text.endswith(".$A$1") else CONV_XL_A1 if text.endswith("!$A$1") else CONV_XL_R1C1
+        )
+    parser.CompileEnglish = english
+    return parser
 
 
 class FormulaDialects:

@@ -416,6 +416,19 @@ def test_sheet_copy_preserves_cross_sheet_refs_at_end_and_position_zero_uno(ctx,
     )
     rng_cf2.setPropertyValue("ConditionalFormat", cf2)
 
+    e1_pos = uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=1, Column=4, Row=0)
+    rng_cf3 = costs.getCellRangeByName("E1:E2")
+    cf3 = rng_cf3.getPropertyValue("ConditionalFormat")
+    cf3.addNew(
+        (
+            create_property_value("Operator", cond_formula),
+            create_property_value("Formula1", "$Sales.A1>0"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value("SourcePosition", e1_pos),
+        )
+    )
+    rng_cf3.setPropertyValue("ConditionalFormat", cf3)
+
     # Validations including ';' argument separators (cross-sheet and self-sheet).
     val_list = uno.Enum("com.sun.star.sheet.ValidationType", "LIST")
     val_whole = uno.Enum("com.sun.star.sheet.ValidationType", "WHOLE")
@@ -500,6 +513,8 @@ def test_sheet_copy_preserves_cross_sheet_refs_at_end_and_position_zero_uno(ctx,
         assert copied_cf1.getByIndex(1).getFormula1() == f"Sales.A1+{copy_name}.A1>10", copy_name
         copied_cf2 = copied.getCellRangeByName("D1:D2").getPropertyValue("ConditionalFormat")
         assert copied_cf2.getByIndex(0).getFormula1() == "IF(Sales.A1>1;1;0)", copy_name
+        copied_cf3 = copied.getCellRangeByName("E1:E2").getPropertyValue("ConditionalFormat")
+        assert copied_cf3.getByIndex(0).getFormula1() == "$Sales.A1>0", copy_name
 
         v1 = copied.getCellRangeByName("F1").getPropertyValue("Validation")
         v2 = copied.getCellRangeByName("F2").getPropertyValue("Validation")
@@ -865,7 +880,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
         finally:
             TestingFactory.close_doc(doc)
 
-        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; external-file rule; apostrophe copy name.
+        # Excel A1: SUM(Sales.A1:B2)+Costs.A1>1 at end & 0; non-overlapping $Sales.A1>0 at 0; external-file rule; apostrophe copy name.
         _set_grammar(1)
         doc, sheets, costs = _new_book()
         try:
@@ -873,6 +888,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
             _add_overlapping_formula_cf(
                 doc, costs, 10, api_formula=f"'{ext_uri}'#$Sheet1.A1+Costs.A1>0"
             )
+            _add_cf_entries(doc, costs, "E1:E2", [("Sales!A1>0", "Accent")])
             for name, extra in (("CopyEnd", {}), ("CopyZero", {"position": 0})):
                 res = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": name, **extra})
                 assert res.get("status") == "ok", res
@@ -880,6 +896,7 @@ def test_sheet_copy_overlapping_conditional_formats_keep_document_syntax_uno(ctx
                 got = _cf_formulas_by_row(sheets.getByName(name))
                 assert got[0] == f"SUM(Sales!A1:B2)+{name}!A1>1", (name, got[0])
                 assert got[10] == f"['{ext_uri}']Sheet1!A1+{name}!A1>0", (name, got[10])
+                assert _cf_formula_by_range_str(sheets.getByName(name), "E1:E2") == "Sales!A1>0", name
 
             res_ap = _execute_calc_tool(doc, ctx, "sheet_copy", {"source": "Costs", "new_name": "Costs' copy"})
             assert res_ap.get("status") == "ok", res_ap
