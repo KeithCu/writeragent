@@ -508,7 +508,9 @@ def pack_pickle_frame(
     """Return one Pickle5 message framed with a 4-byte big-endian length prefix."""
     payload = pickle.dumps(message, protocol=PICKLE_PROTOCOL)
     if len(payload) > max_payload_bytes:
-        raise IpcPayloadSizeError(f"Pickle frame exceeds maximum payload size: {len(payload)}")
+        raise IpcPayloadSizeError(
+            f"This data is too large to send ({len(payload):,} bytes; limit is {max_payload_bytes:,} bytes)."
+        )
     return struct.pack("!I", len(payload)) + payload
 
 

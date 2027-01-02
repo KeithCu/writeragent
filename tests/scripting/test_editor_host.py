@@ -3705,7 +3705,7 @@ def test_send_oversize_payload_raises_valueerror_and_preserves_proc(monkeypatch)
         pe.send({"type": "load", "code": "x" * 100})
 
     msg = str(excinfo.value)
-    assert "exceeds maximum payload size" in msg
+    assert "too large to send" in msg
     assert any(char.isdigit() for char in msg)
     assert proc.stdin.getvalue() == b""
     assert pe._proc is proc

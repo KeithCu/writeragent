@@ -33,7 +33,6 @@ from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
     serialize_result,
 )
-from plugin.scripting.venv_worker import PythonWorkerManager
 from tests.scripting.sandbox_support import refuse_sigalrm, sandbox_run
 
 
@@ -3201,30 +3200,66 @@ print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_f
 
 
 @pytest.mark.parametrize(
-    ("code", "expected_msg", "expects_log"),
+    ("code", "expected_msg", "expected_user_tb", "expects_log"),
     [
-        ("range(1_048_577)", "too many items", False),
-        ("from decimal import Decimal\nDecimal('sNaN')", "signaling NaN", True),
-        ("map(lambda x: 1/0, [1])", "ZeroDivisionError", True),
+        ("class Foo: pass\nFoo()", "A cell can't show a Foo.", None, False),
+        ("from decimal import Decimal\nDecimal('sNaN')", "ValueError: cannot convert signaling NaN to float", None, True),
+        (
+            "class D(dict):\n    def items(self):\n        raise RuntimeError()\nD(a=1)",
+            "RuntimeError",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        return {}['price']\nD(a=1)",
+            "KeyError: 'price'",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "class D(dict):\n    def items(self):\n        import socket\nD(a=1)",
+            "Allow network access",
+            "<sandbox>",
+            True,
+        ),
+        (
+            "x = 1\ny = 2\nmap(lambda v: 1/0, [1])",
+            "Reading the map failed: ZeroDivisionError: division by zero",
+            'File "<sandbox>", line 3',
+            True,
+        ),
+        (
+            "import matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.title(r'$\\frac{$')\nplt.gcf()",
+            "ValueError:",
+            None,
+            True,
+        ),
     ],
+    ids=["unsupported", "snan", "empty_runtime", "keyerror", "import_hint", "map_div0", "mathtext_plot"],
 )
 def test_conversion_error_omits_internal_traceback_and_keeps_log(
     code: str,
     expected_msg: str,
+    expected_user_tb: str | None,
     expects_log: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    mgr = PythonWorkerManager(exe="python", env={})
+    if "matplotlib" in code:
+        pytest.importorskip("matplotlib.pyplot")
     with caplog.at_level(logging.ERROR, logger="plugin.scripting.venv.venv_sandbox"):
         raw = sandbox_run(code)
     assert raw["status"] == "error", raw
     assert expected_msg in raw["message"]
     assert "traceback" not in raw
-    norm = mgr._normalize_response(raw)
-    assert expected_msg in norm["message"]
-    assert "Traceback" not in norm["message"]
-    assert ".py" not in norm["message"]
-    logged = [r for r in caplog.records if "serialize_result failed" in r.getMessage()]
-    assert bool(logged) is expects_log
+    assert "Traceback" not in raw["message"]
+    assert ".py" not in raw["message"]
+    user_tb = raw.get("user_traceback", "")
+    assert ".py" not in user_tb
+    if expected_user_tb is None:
+        assert not user_tb
+    else:
+        assert expected_user_tb in user_tb
+    logged = [r for r in caplog.records if "result conversion failed" in r.getMessage()]
+    assert len(logged) == (1 if expects_log else 0)
     if expects_log:
         assert logged[0].exc_info is not None

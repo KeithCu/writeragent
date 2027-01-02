@@ -163,7 +163,7 @@ def test_truncated_pickle_frame_returns_none():
         ),
         (
             lambda: pack_pickle_frame({"text": "x" * (DEFAULT_MAX_PAYLOAD_BYTES + 10)}),
-            "maximum payload",
+            "too large to send",
         ),
     ],
     ids=["read_frame_payload_limit", "read_pickle_frame_default_cap", "pack_pickle_frame_default_cap"],

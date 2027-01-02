@@ -65,7 +65,7 @@ from plugin.scripting.excel_xl import make_xl
 from plugin.scripting.named_scripts import named_scripts_for
 from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image_payload, to_wire
 from plugin.scripting.venv import optional_import
-from plugin.contrib.compiled_python_executor.executor import SandboxExecutor
+from plugin.contrib.compiled_python_executor.executor import SandboxExecutor, format_user_traceback
 from plugin.contrib.compiled_python_executor._validate import refused_import
 from plugin.scripting.venv.doc_settings import DocSettings, reset_doc_settings, set_doc_settings
 from plugin.framework.ipc import UserStopped
@@ -737,17 +737,7 @@ def serialize_result(
     binary grid fast path instead of a list of row dicts.
     *image_formats* ``None`` leaves a nested matplotlib figure as SVG.
     """
-    try:
-        return to_wire(obj, force=force, image_formats=image_formats)
-    except UnsupportedResultTypeError:
-        # The caller shows an open figure instead, or the cell error names the type; neither is a host fault to log.
-        raise
-    except Exception:
-        log.exception(
-            "venv_sandbox serialize_result failed for value %s",
-            describe_wire_value(obj),
-        )
-        raise
+    return to_wire(obj, force=force, image_formats=image_formats)
 
 
 def _figure_is_blank(fig: Any) -> bool:
@@ -909,6 +899,25 @@ def _arm_alarm(executor: SandboxExecutor, deadline: float, timeout_sec: int) -> 
         return error_result("EXECUTION_TIMEOUT", _timeout_message(timeout_sec))
     executor.timeout_seconds = math.ceil(max(left, _EXECUTOR_ALARM_MIN_SEC))
     return None
+
+
+_PLAIN_WIRE_MESSAGE_PREFIXES = (
+    "A cell can't show ",
+    "Result is too deeply nested",
+    "Reading the ",
+    "numpy.timedelta64 value ",
+    "numpy.clongdouble cannot cross",
+)
+
+
+def _format_conversion_error(exc: Exception, message: str) -> str:
+    """Include the exception type unless *exc* already carries a plain wire message."""
+    if isinstance(exc, UnsupportedResultTypeError) or (
+        type(exc) is ValueError and message.startswith(_PLAIN_WIRE_MESSAGE_PREFIXES)
+    ):
+        return message
+    exc_type = type(exc).__name__
+    return f"{exc_type}: {message}" if message and message != exc_type else exc_type
 
 
 def _format_base_exception(executor: SandboxExecutor, exc: BaseException, deadline: float, timeout_sec: int) -> tuple[str | None, str]:
@@ -1652,13 +1661,28 @@ def _run_on_executor(
                         image_formats=image_formats,
                     )
             except Exception as e:
+                if not isinstance(e, UnsupportedResultTypeError):
+                    log.exception(
+                        "venv_sandbox result conversion failed for value %s",
+                        describe_wire_value(result),
+                    )
                 err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
+                user_tb = ""
+                if err_code is None:
+                    message = _format_conversion_error(e, message)
+                    message, hint = _with_fix_hint(message)
+                    user_tb = format_user_traceback(e, code)
+                    if not user_tb and e.__cause__ is not None:
+                        user_tb = format_user_traceback(e.__cause__, code)
+                    if user_tb and hint:
+                        user_tb = f"{user_tb}\nHint: {hint}"
                 return _fail_cell(
                     executor,
                     prior_result,
                     message,
                     code=err_code,
                     stdout=print_outputs_from_state(executor.state),
+                    user_traceback=user_tb,
                     deadline=deadline,
                 )
 

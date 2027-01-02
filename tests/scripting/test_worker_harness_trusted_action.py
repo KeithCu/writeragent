@@ -104,7 +104,7 @@ def _run_heartbeat_frame_request(req_id: str, data: dict) -> tuple[dict, BytesIO
 @pytest.mark.parametrize(
     ("bad_result", "expected_msg_substr"),
     [
-        ({"large": "x" * 17_000_000}, "maximum payload size"),
+        ({"large": "x" * 17_000_000}, "too large to send"),
         ({"bad": lambda: None}, None),
     ],
     ids=["oversized", "unpicklable"],
