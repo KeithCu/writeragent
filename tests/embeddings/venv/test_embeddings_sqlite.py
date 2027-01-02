@@ -674,3 +674,91 @@ def test_delete_chunk_ids_cleans_existing_vec_rows_even_when_with_vec_false(tmp_
         conn.close()
 
     assert [h["snippet"] for h in hits] == ["live0", "live1", "live2"]
+
+
+def test_fts_corpus_search_lowercase_boolean_words(tmp_path):
+    """Lowercase and/or/not are ordinary search words, not FTS5 boolean operators."""
+    db_path = tmp_path / "corpus.db"
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.ensure_schema(conn, with_fts=True, with_vec=False)
+        embeddings_sqlite.insert_paragraph_rows(
+            conn,
+            [
+                {"text": "The terms and conditions apply.", "doc_url": "file:///a.odt", "para_index": 0, "content_hash": "h0"},
+                {"text": "See section 2.1 and 2.2 for details.", "doc_url": "file:///a.odt", "para_index": 1, "content_hash": "h1"},
+                {"text": "Reported profit or loss: net positive.", "doc_url": "file:///a.odt", "para_index": 2, "content_hash": "h2"},
+                {"text": "Total is not less than $50,000.", "doc_url": "file:///a.odt", "para_index": 3, "content_hash": "h3"},
+                {"text": "We love rock-and-roll music.", "doc_url": "file:///a.odt", "para_index": 4, "content_hash": "h4"},
+            ],
+            with_fts=True,
+        )
+        embeddings_sqlite.rebuild_fts_corpus_index(conn)
+
+        for query, expected_para in [
+            ("terms and conditions?", 0),
+            ("section 2.1 and 2.2", 1),
+            ("profit or loss: net", 2),
+            ("not less than $50,000", 3),
+            ("rock-and-roll", 4),
+        ]:
+            hits = embeddings_sqlite.fts_corpus_search(conn, query, k=5, near_slop=10)
+            assert [h["para_index"] for h in hits] == [expected_para], query
+
+        upper_and = embeddings_sqlite.fts_corpus_search(conn, "terms AND conditions", k=5, near_slop=10)
+        assert [h["para_index"] for h in upper_and] == [0]
+        upper_or = embeddings_sqlite.fts_corpus_search(conn, "profit OR rock", k=5, near_slop=10)
+        assert {h["para_index"] for h in upper_or} == {2, 4}
+    finally:
+        conn.close()
+
+
+def test_insert_paragraph_rows_preserves_char_offsets(tmp_path):
+    """FTS-only inserts keep sub-chunk char offsets so duplicates and ordering stay intact."""
+    db_path = tmp_path / "corpus.db"
+    conn = embeddings_sqlite.connect_corpus_db(db_path)
+    try:
+        embeddings_sqlite.ensure_schema(conn, with_fts=True, with_vec=False)
+        inserted = embeddings_sqlite.insert_paragraph_rows(
+            conn,
+            [
+                {
+                    "text": "second",
+                    "doc_url": "file:///p.odt",
+                    "para_index": 0,
+                    "char_start": 100,
+                    "char_end": 106,
+                    "content_hash": "dup",
+                },
+                {
+                    "text": "first",
+                    "doc_url": "file:///p.odt",
+                    "para_index": 0,
+                    "char_start": 0,
+                    "char_end": 5,
+                    "content_hash": "dup",
+                },
+                {
+                    "text": "first",
+                    "doc_url": "file:///p.odt",
+                    "para_index": 0,
+                    "char_start": 200,
+                    "char_end": 205,
+                    "content_hash": "dup",
+                },
+            ],
+            with_fts=True,
+        )
+        assert inserted == 3
+        rows = conn.execute(
+            "SELECT char_start, char_end, body FROM chunks WHERE doc_url = ? AND para_index = 0 ORDER BY char_start",
+            ("file:///p.odt",),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert [(r["char_start"], r["char_end"], r["body"]) for r in rows] == [
+        (0, 5, "first"),
+        (100, 106, "second"),
+        (200, 205, "first"),
+    ]

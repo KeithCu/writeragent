@@ -632,18 +632,20 @@ def insert_paragraph_rows(
     *,
     with_fts: bool,
 ) -> int:
-    """Insert paragraph-level rows (FTS-only path; no sub-chunk split)."""
+    """Insert sub-chunk rows with their own char_start/char_end (FTS-only path; no vectors)."""
     inserted = 0
     for row in rows:
         text = str(row.get("text") or "").strip()
         if not text:
             continue
+        char_start = int(row.get("char_start") or 0)
+        char_end = int(row.get("char_end") or (char_start + len(text)))
         _insert_chunk_row(
             conn,
             doc_url=str(row.get("doc_url") or ""),
             para_index=int(row.get("para_index") or 0),
-            char_start=0,
-            char_end=len(text),
+            char_start=char_start,
+            char_end=char_end,
             content_hash=str(row.get("content_hash") or ""),
             body=text,
             file_mtime=float(row.get("file_mtime") or 0.0),
@@ -720,7 +722,9 @@ def vec0_search(
 
 _NEAR_SLASH_RE = re.compile(r"(.+?)\s+NEAR\s*/\s*(\d+)\s+(.+)", re.IGNORECASE)
 _FTS5_NEAR_CALL_RE = re.compile(r"\bNEAR\s*\(", re.IGNORECASE)
-_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b", re.IGNORECASE)
+# Case-sensitive: FTS5 treats only uppercase AND, OR, and NOT as operators (sqlite.org/fts5.html, "FTS5 Strings").
+# Lowercase ones are ordinary words in a user's query and must be quoted like any other token.
+_BOOL_RE = re.compile(r"\b(AND|OR|NOT)\b")
 
 
 def _escape_fts_token(token: str) -> str:
