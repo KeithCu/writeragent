@@ -25,6 +25,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     normalize_linebreaks,
 )
+from plugin.doc.visual_helpers import flush_writer_layout
 from plugin.draw import tables as draw_tables
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, append_warnings, format_error_payload, is_disposal, uno_read
@@ -1068,6 +1069,14 @@ class ManageTableStructure(ToolWriterTableBase):
                     check_table_band(band, action, idx, axis_arg)
                     bind_other_table_formulas(ctx.doc, name)
                     edit_table_band(band, action, idx, axis_arg)
+                    # Insert, merge, and split delete and remake the frames of the
+                    # rows they touch (SwTable::InsertRow / NewInsertCol / NewSplitRow,
+                    # sw/source/core/table/swnewtable.cxx; SwTable::NewMerge via
+                    # DeleteSel, sw/source/core/doc/tblrwcl.cxx). GetBoxes then finds
+                    # no finished layout for a referring range whose ends sat in those
+                    # rows, and a later field refresh shows 0 (SwTableFormula::GetBoxes,
+                    # sw/source/core/fields/cellfml.cxx) until CalcLayout has run.
+                    flush_writer_layout(ctx.doc)
 
                 _unused, tracked = record_write(ctx.doc, uno_ctx, _insert)
                 formula_warnings.extend(zero_guard.warnings())
@@ -1222,6 +1231,8 @@ class TableMergeCells(ToolWriterTableBase):
                         "Leave the cells as they are and edit their text with table_set_cell."
                         % (first, last, name)
                     )
+                # Same remade-frame layout as insert: merge rebuilds the rows it covers.
+                flush_writer_layout(ctx.doc)
         except ToolExecutionError as exc:
             # Refresh only after a formula write: a refresh turns Word currency totals into 0 by itself.
             return format_error_payload(_with_zeroed_totals(exc, zero_guard.warnings(refresh=rewrote)))
@@ -1306,6 +1317,8 @@ class TableSplitCell(ToolWriterTableBase):
                     "Leave the cells as they are and edit their text with table_set_cell."
                     % (cell_name, name)
                 )
+            # Same remade-frame layout as insert: split rebuilds the row it splits.
+            flush_writer_layout(ctx.doc)
 
         try:
             _split_unused, recorded = record_write(ctx.doc, resolve_uno_context(ctx), _split)

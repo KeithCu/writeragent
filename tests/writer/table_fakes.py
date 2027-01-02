@@ -165,7 +165,10 @@ class FakeWriterDoc:
     def getCurrentController(self):
         if self._view_error is not None:
             raise self._view_error
-        return SimpleNamespace(getViewCursor=lambda: self._view_cursor)
+        return SimpleNamespace(
+            getViewCursor=lambda: self._view_cursor,
+            getPropertyValue=lambda _p: 1,
+        )
 
     def getUndoManager(self):
         if not hasattr(self, "_undo_manager"):
