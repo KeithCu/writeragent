@@ -13,7 +13,10 @@ native-audio fallback, and the TTS sentence queue run on
 
 from __future__ import annotations
 
+from pathlib import Path
+import threading
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -101,12 +104,45 @@ def test_planted_stt_drops_pre_record_text() -> None:
     )
 
 
-def test_planted_discarded_take_does_not_report() -> None:
-    _plant_is_caught(
-        AudioRecorder,
-        "_finish_stop",
-        "        if committed:\n            delivered = None if discard else path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
-        "        if committed and not discard:\n            delivered = path\n            callback = self._on_capture_stopped\n            if callback is not None:\n                best_effort(lambda: callback(delivered), \"on_capture_stopped\")",
-        "voice_rec_two",
-        60,
+def test_planted_discarded_take_does_not_report(tmp_path: Path) -> None:
+    old = (
+        "        if committed:\n"
+        "            delivered = None if discard else path\n"
+        "            callback = self._on_capture_stopped\n"
+        "            if callback is not None:\n"
+        '                best_effort(lambda: callback(delivered), "on_capture_stopped")'
     )
+    new = (
+        "        if committed and not discard:\n"
+        "            delivered = path\n"
+        "            callback = self._on_capture_stopped\n"
+        "            if callback is not None:\n"
+        '                best_effort(lambda: callback(delivered), "on_capture_stopped")'
+    )
+
+    def _check(name: str) -> None:
+        wav_path = tmp_path / name
+        wav_path.write_bytes(b"RIFF")
+        take_discard = threading.Event()
+        delivered: list[str | None] = []
+        recording = MagicMock()
+        recording.monitor_started = True
+
+        def _finish() -> str:
+            take_discard.set()
+            return str(wav_path)
+
+        recording.finish.side_effect = _finish
+        recorder = AudioRecorder()
+        recorder.set_auto_stop_callbacks(on_capture_stopped=delivered.append)
+        recorder._finish_stop(recording, None, str(wav_path), take_discard, committed=True)
+        assert not wav_path.exists()
+        assert delivered == [None]
+
+    # A committed take discarded during finish must delete the WAV and still
+    # report None so the waiting caller does not stay busy; the plant drops
+    # that None delivery.
+    _check("clean.wav")
+    with planted(AudioRecorder, "_finish_stop", old, new):
+        with pytest.raises(AssertionError):
+            _check("planted.wav")
