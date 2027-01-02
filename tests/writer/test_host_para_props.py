@@ -998,3 +998,35 @@ def test_restore_host_para_props_two_item_one_sided_margins():
     assert paras[0].direct == {"ParaTopMargin": 400}
     assert paras[1].direct == {}
     assert paras[2].direct == {"ParaBottomMargin": 500}
+
+
+def _restore_list_tops(hosts, new_items, stamped):
+    html = "<ol>" + "".join(f"<li>{item}</li>" for item in new_items) + "</ol>"
+    records = html_import_styles.extract_block_lo_styles(html, track_lists=True).records
+    paras = [_FakePara("Text body", item) for item in new_items]
+    _run_restore(paras, hosts, html, stamped=stamped, first_host_kept=True, list_records=records)
+    return [p.direct.get("ParaTopMargin") for p in paras]
+
+
+def test_restore_host_para_props_list_pairs_around_table_host():
+    """A table inside the replaced range is a None host; the list items around it still pair."""
+    spaced = {"ParaTopMargin": 300}
+    hosts = (
+        host_para_props.HostPara("Text body", spaced, "A"),
+        host_para_props.HostPara("Text body", spaced, "B"),
+        None,
+        host_para_props.HostPara("Text body", spaced, "C"),
+    )
+    assert _restore_list_tops(hosts, ("A", "B", "X", "Y", "C"), spaced) == [300, 300, 300, 300, 300]
+
+
+def test_restore_host_para_props_list_mixed_interior_styles_stay_unmapped():
+    """Old interior items with different paragraph styles give no shared host, so items between the ends stay unmapped."""
+    spaced = {"ParaTopMargin": 300}
+    hosts = (
+        host_para_props.HostPara("Text body", spaced, "A"),
+        host_para_props.HostPara("Text body", spaced, "B"),
+        host_para_props.HostPara("List 1", spaced, "C"),
+        host_para_props.HostPara("Text body", spaced, "D"),
+    )
+    assert _restore_list_tops(hosts, ("A", "B", "C", "D", "E"), spaced) == [300, None, None, None, 300]
