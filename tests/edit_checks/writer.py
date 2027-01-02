@@ -2271,25 +2271,72 @@ def _page_styles_for_save_compare(
     return out
 
 
+def _page_style_prop_changes(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    docx: bool,
+) -> list[tuple[str, str, Any]]:
+    """Page-style properties whose value changed between two snapshots that share style names."""
+    old = _page_styles_for_save_compare(before["styles"], docx=docx)
+    new = _page_styles_for_save_compare(after["styles"], docx=docx)
+    found: list[tuple[str, str, Any]] = []
+    for name, props in new.items():
+        if name not in old:
+            continue
+        for prop, value in props.items():
+            probe: list[str] = []
+            _save_style_diffs({prop: old[name].get(prop)}, {prop: value}, "", probe)
+            if probe:
+                found.append((name, prop, value))
+    return found
+
+
+def _saved_page_value_matches(
+    prop: str,
+    open_value: Any,
+    saved_value: Any,
+    *,
+    docx: bool,
+) -> bool:
+    """True when *saved_value* is the open new value, within save length and column-width tolerances."""
+    if docx:
+        saved_value = _absorb_column_drift({prop: open_value}, {prop: saved_value})[prop]
+    probe: list[str] = []
+    _save_style_diffs({prop: open_value}, {prop: saved_value}, "", probe)
+    return not probe
+
+
 def _append_save_page_diffs(
-    open_page: dict[str, Any],
-    saved_page: dict[str, Any],
+    open_init: dict[str, Any],
+    open_final: dict[str, Any],
+    s_init: dict[str, Any],
+    s_final: dict[str, Any],
     diffs: list[str],
     *,
     docx: bool,
 ) -> None:
-    """Compare a changed open page part with the saved copy, using save length tolerances."""
-    saved_cmp = _absorb_column_drift(open_page, saved_page) if docx else saved_page
-    if open_page["first"] != saved_cmp["first"]:
-        diffs.extend(
-            roundtrip_differences({"page.first": open_page["first"]}, {"page.first": saved_cmp["first"]})
-        )
-    _save_style_diffs(
-        _page_styles_for_save_compare(open_page["styles"], docx=docx),
-        _page_styles_for_save_compare(saved_cmp["styles"], docx=docx),
-        "page.styles",
-        diffs,
-    )
+    """Require the saved file to hold each page-property change the open document made.
+
+    A file that changed to a different value would pass a check that only asked
+    whether the file changed. Style names are not paired across the open document
+    and the saved copy: a ``.docx`` reload names the first section's style
+    ``Standard`` and later sections ``ConvertedN``
+    (``SectionPropertyMap::GetPageStyle``,
+    ``sw/source/writerfilter/dmapper/PropertyMap.cxx:484`` and ``:498``).
+    """
+    open_changes = _page_style_prop_changes(open_init, open_final, docx=docx)
+    if not open_changes:
+        # Added or removed styles, or a change only to ``first``: names cannot be
+        # compared, so keep asking whether the saved file changed at all.
+        if s_final == s_init:
+            diffs.append("page: open document changed but saved file matched unedited baseline")
+        return
+    saved_changes = _page_style_prop_changes(s_init, s_final, docx=docx)
+    for name, prop, value in open_changes:
+        saved_values = [saved for _n, saved_prop, saved in saved_changes if saved_prop == prop]
+        if not any(_saved_page_value_matches(prop, value, saved, docx=docx) for saved in saved_values):
+            diffs.append(f"page.styles.{name}.{prop}: {value!r} -> {saved_values or 'unchanged'!r}")
 
 
 def writer_save_differences(
@@ -2464,8 +2511,7 @@ def writer_save_differences(
             s_rem, s_add = _counter_delta(_text_lines(s_init), _text_lines(s_final))
             diffs.extend(_save_delta_diffs("frames", o_rem, o_add, s_rem, s_add))
         elif part_name == "page":
-            # The open page changed, so the saved copy must hold those same page values.
-            _append_save_page_diffs(open_part, s_final, diffs, docx=docx)
+            _append_save_page_diffs(open_init_part, open_part, s_init, s_final, diffs, docx=docx)
         else:
             if s_final == s_init:
                 diffs.append(f"{part_name}: open document changed but saved file matched unedited baseline")

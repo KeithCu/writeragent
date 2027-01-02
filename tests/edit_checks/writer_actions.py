@@ -74,7 +74,7 @@ KNOWN_FAILURES: dict[tuple[str, CheckName], str] = {
     ("remove the watermark", "undo"): "page_set_watermark leaves an empty undo list",
     ("remove the watermark", "save.docx"): "harmless: LibreOffice swaps the stacking order of the logo and the caption frame when it reopens a .docx with a watermark",
     ("clean up heading bookmarks", "undo"): "by design: cleanup_mcp_bookmarks runs inside _untracked, which locks undo",
-    ("set the page size", "save.docx"): "harmless: LibreOffice moves the tab stops of unused header, footer and index styles in .docx and gives unused page styles the new size",
+    ("set the page size", "save.docx"): "a page side over about 1155 mm is cut on .docx export (DocxAttributeOutput::FormatFrameSize, sw/source/filter/ww8/docxattributeoutput.cxx:9456-9460); LibreOffice also moves the tab stops of unused header, footer and index styles in .docx and gives unused page styles the new size",
     ("set the page margins", "save.docx"): "harmless: LibreOffice moves the tab stops of unused header, footer and index styles in .docx",
     ("set the page columns", "save.docx"): ".docx has one set of columns per section: the page's columns come back on text sections, and a section already there keeps only its own",
     ("add a watermark", "save.docx"): "harmless: the watermark is saved right; its text and the unused Endnote page style read back differently from .docx",
