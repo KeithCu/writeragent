@@ -456,8 +456,9 @@ def _branch_wire_names(props: dict[str, Any], args: dict[str, Any], root: Any) -
         sub = resolve_local_schema_ref(props[key], root)
         if wire in args and isinstance(sub, dict):
             allowed = [sub["const"]] if "const" in sub else sub.get("enum")
+            # True == 1 in Python, so a JSON true must not match the integer const/enum.
             if isinstance(allowed, list) and not any(
-                type(args[wire]) is type(item) and args[wire] == item for item in allowed
+                isinstance(args[wire], bool) == isinstance(item, bool) and args[wire] == item for item in allowed
             ):
                 fits = False
     return fits, names

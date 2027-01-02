@@ -840,3 +840,25 @@ def test_unrename_distinguishes_bool_from_int_const():
     }
     assert unrename_tool_args(schema, {"flag": True, "a_b": "v"}) == {"flag": True, "a$b": "v"}
     assert unrename_tool_args(schema, {"flag": 1, "a_b": "v"}) == {"flag": 1, "a/b": "v"}
+
+    number_schema = {
+        "type": "object",
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "n": {"const": 1},
+                    "a/b": {"type": "string"},
+                },
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "n": {"const": 2},
+                    "a$b": {"type": "string"},
+                },
+            },
+        ],
+    }
+    assert unrename_tool_args(number_schema, {"n": 2.0, "a_b": "v"}) == {"n": 2.0, "a$b": "v"}
+    assert unrename_tool_args(number_schema, {"n": 2, "a_b": "v"}) == {"n": 2, "a$b": "v"}

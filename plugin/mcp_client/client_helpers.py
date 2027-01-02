@@ -324,6 +324,7 @@ def restore_masked(edited: Any, original: Any, shown: Any) -> Any:
         }
     if isinstance(edited, list) and isinstance(original, list) and isinstance(shown, list) and len(edited) == len(original) == len(shown):
         return [restore_masked(e, o, s) for e, o, s in zip(edited, original, shown)]
+    # The leaf compare comes after the containers and checks the type, so an edit from 1 to true or 1.0 inside an otherwise equal dict is kept.
     if type(edited) is type(shown) and edited == shown:
         return original
     return edited

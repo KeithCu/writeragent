@@ -196,18 +196,19 @@ def resolve_token(server: dict[str, Any]) -> str:
 
 def _is_response(message: Any, request_id: int) -> bool:
     """True only when *message* is a JSON-RPC response matching *request_id* (never a server request)."""
-    msg_id = message.get("id") if isinstance(message, dict) else None
+    if not isinstance(message, dict) or "method" in message:
+        return False
+    msg_id = message.get("id")
+    # True == 1 in Python, so a JSON true must not match the integer id.
     return (
-        isinstance(message, dict)
-        and "method" not in message
-        and type(msg_id) is int
+        not isinstance(msg_id, bool)
         and msg_id == request_id
         and ("result" in message or "error" in message)
     )
 
 
 def _notify_cancelled(url: str, headers: dict[str, str], request_id: int) -> None:
-    """Send one best-effort ``notifications/cancelled`` on a pool thread when Stop aborts an in-flight call."""
+    """Send one best-effort ``notifications/cancelled`` on its own thread when Stop aborts an in-flight call; the send can block for about 15 s on a dead server, which must not hold one of the two shared pool workers."""
     def _send_cancel() -> None:
         transport: LlmHttpTransport | None = None
         try:
@@ -294,7 +295,8 @@ class McpServerConnection:
                 value.encode("latin-1")
             except UnicodeEncodeError as e:
                 raise McpClientError(
-                    f"MCP server '{self.name}': the value of header '{key}' contains non-Latin-1 characters that HTTP cannot send.",
+                    f"MCP server '{self.name}': the value of header '{key}' contains a character that HTTP headers "
+                    f"cannot carry, such as a curly quote or a long dash. Type it again with plain characters.",
                     code="MCP_CLIENT_CONFIG",
                 ) from e
         headers["Content-Type"] = "application/json"
@@ -571,6 +573,12 @@ class McpServerConnection:
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, timeout=self.connect_timeout, cancel=cancel)
         self._initialized = True
 
+    def _is_stale_session(self, exc: McpClientError) -> bool:
+        # TypeScript SDK src/examples/server/simpleStreamableHttp.ts (1.10-1.25) and Python SDK
+        # src/mcp/server/streamable_http_manager.py (v1.8-v1.20) answer 400 rather than 404 to
+        # an unknown session, refusing before dispatching any tool, so one retry is safe.
+        return exc.status in (400, 404) and bool(self._session_id)
+
     def _request_locked(
         self,
         method: str,
@@ -584,10 +592,7 @@ class McpServerConnection:
         try:
             return self._rpc(method, params, timeout=timeout, cancel=cancel)
         except McpClientError as e:
-            # TypeScript SDK src/examples/server/simpleStreamableHttp.ts (1.10-1.25) and Python SDK
-            # src/mcp/server/streamable_http_manager.py (v1.8-v1.20) answer 400 rather than 404 to
-            # an unknown session, refusing before dispatching any tool, so one retry is safe.
-            if e.status not in (400, 404) or not self._session_id:
+            if not self._is_stale_session(e):
                 raise
         self._initialize(cancel=cancel)
         return self._rpc(method, params, timeout=timeout, cancel=cancel)
@@ -613,9 +618,8 @@ class McpServerConnection:
                         cancel=cancel,
                     )
                 except McpClientError as e:
-                    # Match _request_locked's 400/404 session-rebuild rule, but restart from
-                    # page 1 instead of sending an old session's cursor to the new session.
-                    if rebuilt or e.status not in (400, 404) or not self._session_id:
+                    # Rebuild once on a stale session, restarting from page 1 instead of reusing the old cursor.
+                    if rebuilt or not self._is_stale_session(e):
                         raise
                     self._initialize(cancel=cancel)
                     rebuilt = True
@@ -627,6 +631,7 @@ class McpServerConnection:
                         log.warning(
                             "MCP server '%s' tools/list repeated cursor %r; stopping pagination", self.name, next_cursor
                         )
+                        # Drop this page on purpose: a server that ignores cursor returns page 1 again with the same nextCursor.
                         break
                     seen_cursors.add(next_cursor)
                 for t in result.get("tools") or []:
