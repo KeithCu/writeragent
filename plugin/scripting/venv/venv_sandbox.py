@@ -1642,12 +1642,25 @@ def _run_on_executor(
             serialized, extra_stdout = None, ""
         else:
             # A value of a script's own class runs its methods here.
-            with executor.time_limited(_time_left(deadline)):
-                serialized, extra_stdout = _serialize_cell_result(
-                    result,
-                    force=force,
-                    one_figure=one_figure,
-                    image_formats=image_formats,
+            try:
+                with executor.time_limited(_time_left(deadline)):
+                    serialized, extra_stdout = _serialize_cell_result(
+                        result,
+                        force=force,
+                        one_figure=one_figure,
+                        image_formats=image_formats,
+                    )
+            except Exception as e:
+                # Format conversion errors like script errors (no internal Python traceback).
+                # serialize_result already logs non-UnsupportedResultTypeError tracebacks locally.
+                err_code, message = _format_base_exception(executor, e, deadline, timeout_sec)
+                return _fail_cell(
+                    executor,
+                    prior_result,
+                    message,
+                    code=err_code,
+                    stdout=print_outputs_from_state(executor.state),
+                    deadline=deadline,
                 )
 
         if is_split_grid(serialized):

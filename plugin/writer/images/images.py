@@ -1195,7 +1195,13 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         try:
             width_px, height_px = visual_helpers.pixel_size(source)
             try:
-                visible: image_mark.Box | None = image_mark.visible_region(crop, actual_size, source)
+                if crop is not None and (crop.Left > 0 or crop.Top > 0 or crop.Right > 0 or crop.Bottom > 0):
+                    mirror_h, mirror_v = image_tools.writer_mirror_axes(ctx.doc, obj)
+                else:
+                    mirror_h = mirror_v = False
+                visible: image_mark.Box | None = image_mark.visible_region(
+                    crop, actual_size, source, mirror_h=mirror_h, mirror_v=mirror_v
+                )
             except ValueError:
                 if crop_box is None:
                     raise

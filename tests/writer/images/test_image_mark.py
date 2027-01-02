@@ -125,6 +125,23 @@ def test_visible_region_without_crop_is_whole_picture():
     assert image_mark.visible_region(zero, None, _graphic(hmm=(0, 0))) == (0, 0, 2000, 1000)
 
 
+@pytest.mark.parametrize(
+    ("mirror_h", "mirror_v", "expected"),
+    [
+        (False, False, (100, 200, 1700, 800)),
+        (True, False, (200, 200, 1700, 800)),
+        (False, True, (100, 0, 1700, 800)),
+        (True, True, (200, 0, 1700, 800)),
+    ],
+)
+def test_visible_region_swaps_crop_edges_when_mirrored(mirror_h, mirror_v, expected):
+    # 2000x1000 px over 20000x10000 (1/100 mm): 10 units/px.
+    # Left=100 px, Right=200 px, Top=200 px, Bottom=-50 px (padding, clamped after swap).
+    crop = SimpleNamespace(Left=1000, Top=2000, Right=2000, Bottom=-500)
+    graphic = _graphic(px=(2000, 1000), hmm=(20000, 10000))
+    assert image_mark.visible_region(crop, None, graphic, mirror_h=mirror_h, mirror_v=mirror_v) == expected
+
+
 def test_shown_size_excludes_negative_crop_padding():
     unmeasurable = _graphic(px=(300, 200), hmm=(0, 0))
     actual = SimpleNamespace(Width=6000, Height=4000)

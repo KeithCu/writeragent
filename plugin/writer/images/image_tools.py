@@ -936,6 +936,44 @@ def _store_graphic_to_bytes(gp: Any, graphic: Any, mime: str) -> bytes:
 # export_graphic_object_to_bytes raises RuntimeError when the context, ServiceManager
 # or GraphicProvider is missing. The checks are explicit raises, not assert, because
 # python -O strips asserts and the failure would surface later as an unclear AttributeError.
+def _writer_anchor_page(doc: Any, obj: Any) -> int | None:
+    """1-based page number of a Writer graphic's anchor, or None if unavailable."""
+    page_no = visual_helpers.safe_get_property(obj, "AnchorPageNo")
+    if isinstance(page_no, int) and not isinstance(page_no, bool) and page_no > 0:
+        return page_no
+    anchor = uno_read(lambda: obj.getAnchor(), None)
+    ctrl = uno_read(lambda: doc.getCurrentController(), None)
+    vc = uno_read(lambda: ctrl.getViewCursor(), None) if ctrl is not None else None
+    if anchor is None or ctrl is None or vc is None:
+        return None
+    with KeepViewSelection(ctrl):
+        start = uno_read(lambda: anchor.getStart(), None)
+        vc.gotoRange(start if start is not None else anchor, False)
+        p = int(vc.getPage())
+        return p if p > 0 else None
+
+
+def writer_mirror_axes(doc: Any, obj: Any) -> tuple[bool, bool]:
+    """Return ``(mirror_h, mirror_v)`` for a graphic object's crop edges.
+
+    Writer swaps Left/Right or Top/Bottom when applying ``GraphicCrop`` to a mirrored picture
+    (``sw/source/core/graphic/ndgrf.cxx:795-808``). When ``HoriMirroredOnEvenPages`` and
+    ``HoriMirroredOnOddPages`` differ, the anchor's page number picks which flag applies
+    (``sw/source/core/doc/notxtfrm.cxx:373``, ``sw/source/core/graphic/grfatr.cxx:43-55``).
+    Draw, Impress, and Calc shapes lack these properties and keep unswapped crop edges
+    (``svx/source/svdraw/svdograf.cxx:509-517``).
+    """
+    h_even = bool(visual_helpers.safe_get_property(obj, "HoriMirroredOnEvenPages", False))
+    h_odd = bool(visual_helpers.safe_get_property(obj, "HoriMirroredOnOddPages", False))
+    mirror_v = bool(visual_helpers.safe_get_property(obj, "VertMirrored", False))
+    if h_even == h_odd:
+        return h_odd, mirror_v
+    page = _writer_anchor_page(doc, obj)
+    if page is None:
+        raise ValueError("Cannot determine the page of this picture to apply its even/odd flip; pass crop_box.")
+    return (h_even if page % 2 == 0 else h_odd), mirror_v
+
+
 def export_graphic_object_to_bytes(
     ctx: Any,
     obj: Any,

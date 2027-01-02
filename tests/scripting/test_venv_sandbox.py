@@ -9,6 +9,7 @@ from __future__ import annotations
 import decimal
 import io
 import json
+import logging
 import os
 import pathlib
 import subprocess
@@ -3198,3 +3199,30 @@ print(json.dumps({"np_first": np_first, "np_second": np_second, "sk_first": sk_f
     assert out["sk_first"]["result"] == "pandas"
     assert out["sk_second"]["status"] == "ok", out["sk_second"]
     assert out["sk_second"]["result"] == "default"
+
+
+def test_range_over_limit_reports_too_many_items_without_traceback(caplog) -> None:
+    with caplog.at_level(logging.ERROR):
+        res = sandbox_run("range(1_048_577)")
+    assert res["status"] == "error", res
+    assert "too many items" in res["message"]
+    assert "_deal_shape_ok" not in res["message"]
+    assert "traceback" not in res
+    assert any(rec.levelno >= logging.ERROR and rec.exc_info for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("code", "log_expected"),
+    [
+        ("map(lambda k: {}[k], ['x'])", True),
+        ("import itertools; itertools.count()", False),
+    ],
+)
+def test_conversion_error_omits_internal_traceback(code: str, log_expected: bool, caplog) -> None:
+    with caplog.at_level(logging.ERROR):
+        res = sandbox_run(code)
+    assert res["status"] == "error", res
+    assert "traceback" not in res
+    assert "to_wire.py" not in res["message"]
+    if log_expected:
+        assert any(rec.levelno >= logging.ERROR and rec.exc_info for rec in caplog.records)

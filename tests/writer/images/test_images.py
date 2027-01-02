@@ -1395,6 +1395,48 @@ def test_image_crop_and_highlight_drops_negative_crop_padding(frame, crop, call_
     assert (res["width_mm"], res["height_mm"]) == expected
 
 
+@pytest.mark.parametrize(
+    ("h_even", "h_odd", "vert", "page_no", "expected_region"),
+    [
+        (True, True, False, 1, (20, 0, 20, 10)),
+        (False, False, True, 1, (0, 10, 20, 10)),
+        (True, True, True, 1, (20, 10, 20, 10)),
+        (True, False, False, 1, (0, 0, 20, 10)),
+        (True, False, False, 2, (20, 0, 20, 10)),
+        (False, True, False, 1, (20, 0, 20, 10)),
+        (False, True, False, 2, (0, 0, 20, 10)),
+    ],
+)
+def test_image_crop_and_highlight_uses_mirrored_crop_edges(h_even, h_odd, vert, page_no, expected_region):
+    ctx = TestingFactory.create_context(doc_type="writer")
+    obj = MagicMock()
+    obj.getSize.return_value = SimpleNamespace(Width=4000, Height=2000)
+    props = {
+        "GraphicCrop": SimpleNamespace(Left=0, Right=2000, Top=0, Bottom=1000),
+        "ActualSize": SimpleNamespace(Width=4000, Height=2000),
+        "HoriMirroredOnEvenPages": h_even,
+        "HoriMirroredOnOddPages": h_odd,
+        "VertMirrored": vert,
+        "AnchorPageNo": page_no,
+    }
+    obj.getPropertyValue.side_effect = props.get
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=obj),
+        patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
+        patch("plugin.doc.visual_helpers.pixel_size", return_value=(40, 20)),
+        patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()) as bake_mock,
+        patch("plugin.writer.images.images.commit_or_rollback_mutation", return_value=None),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", lambda w, h: SimpleNamespace(Width=w, Height=h)),
+    ):
+        hx, hy = expected_region[0] + 2, expected_region[1] + 2
+        res = ImageCropAndHighlight().execute(
+            ctx, name="Pic", highlights=[{"box": [hx, hy, 5, 4]}], units="px"
+        )
+    assert res["status"] == "ok", res
+    assert bake_mock.call_args.args[2] == expected_region
+
+
 def test_image_crop_reports_frame_failures():
     ctx = TestingFactory.create_context(doc_type="writer")
     obj = MagicMock()

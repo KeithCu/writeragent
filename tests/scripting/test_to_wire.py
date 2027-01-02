@@ -750,3 +750,19 @@ def test_endless_iterator_raises_unsupported_result_type_error(make_iterator: An
 def test_iterator_error_keeps_exception_type() -> None:
     with pytest.raises(ValueError, match="KeyError"):
         to_wire(map(lambda k: {}[k], ["x"]))
+
+
+@pytest.mark.parametrize(
+    "make_value",
+    [
+        pytest.param(lambda: range(1_048_577), id="range"),
+        pytest.param(lambda: range(10**9), id="huge-range"),
+        pytest.param(lambda: [0] * 1_048_577, id="list"),
+        pytest.param(lambda: (0,) * 1_048_577, id="tuple"),
+        pytest.param(lambda: collections.deque([0] * 1_048_577), id="deque"),
+        pytest.param(lambda: [[0] * 1_048_577], id="nested-list"),
+    ],
+)
+def test_oversized_list_like_raises_too_many_items(make_value: Any) -> None:
+    with pytest.raises(ValueError, match="too many items"):
+        to_wire(make_value())
