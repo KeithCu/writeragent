@@ -329,7 +329,10 @@ def run_order(run: OrderRun, folder: Path, settle: float) -> None:
                 MainThread.install(prev[0], designated=prev[1], poke=prev[2])
 
 
-def _run_tunnel_orders(seeds: int | list[int], tmp_path: Path, *, settle: float = 9, respect_env: bool = True) -> None:
+SETTLE_SEC = 9
+
+
+def _run_tunnel_orders(seeds: int | list[int], tmp_path: Path, *, settle: float = SETTLE_SEC, respect_env: bool = True) -> None:
     def one(run: OrderRun) -> None:
         folder = tmp_path / str(run.seed)
         folder.mkdir()

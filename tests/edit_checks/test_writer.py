@@ -723,7 +723,8 @@ def test_collect_runs_descends_into_all_nested_containers() -> None:
     meta_field = MagicMock()
     meta_field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.MetadataField"
     meta_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.MetadataField"]
-    meta_field.getPresentation.return_value = ""
+    # SwXMetaField::getPresentation(false) returns prefix + content + suffix.
+    meta_field.getPresentation.return_value = "meta-field"
     meta_field.getPropertyValue.side_effect = lambda _name: None
     meta_field.createEnumeration.side_effect = lambda: _fake_enum([_text_portion("meta-field")])
     meta_field_portion = MagicMock()
@@ -742,10 +743,12 @@ def test_collect_runs_descends_into_all_nested_containers() -> None:
         )
     texts = [run[2] for run in runs if run[0] == "text"]
     assert texts == ["cc", "meta", "meta-field", "after"]
+    assert not any(run[0] == "TextField" for run in runs)
     assert ("ContentControl", "", True, None) in runs
     assert ("ContentControl", "", False, None) in runs
     assert ("InContentMetadata", "", True, None) in runs
     assert ("InContentMetadata", "", False, None) in runs
+    assert ("MetadataField", "", True, None) in runs
     assert ("MetadataField", "", False, None) in runs
 
     para = {
@@ -758,4 +761,3 @@ def test_collect_runs_descends_into_all_nested_containers() -> None:
     with patch("tests.writer.roundtrip._visible_look", return_value=()):
         vis_runs = visible_elements([para])[0]["runs"]
     assert all(run[0] not in ("ContentControl", "InContentMetadata", "MetadataField") for run in vis_runs)
-    assert all(not (run[0] == "TextField" and run[1] == "") for run in vis_runs)

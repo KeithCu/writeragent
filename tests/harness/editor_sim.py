@@ -457,6 +457,8 @@ class EditorWorld:
         prev_session = str(self.page_state.get("session") or "")
         # Check replacements against typing on the buffer that is about to change.
         excused_replace = False
+        # Two loads can land in one page poll, and the first one's text is replaced
+        # before loaded_text is updated, so nothing typed is lost.
         just_loaded: str | None = None
         for item in reply.get("replaced") or []:
             self._check_replace(item, just_loaded=just_loaded)

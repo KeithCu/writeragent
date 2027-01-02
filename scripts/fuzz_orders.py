@@ -450,7 +450,7 @@ def _import_chat_order_modules() -> tuple[tuple[str, ...], dict[str, Callable[[O
 
         def _run_tunnel_order(run: OrderRun) -> None:
             with tempfile.TemporaryDirectory(prefix="wa-tunnel-fuzz-") as tmp:
-                test_tunnel_orders.run_order(run, Path(tmp), settle=9)
+                test_tunnel_orders.run_order(run, Path(tmp), settle=test_tunnel_orders.SETTLE_SEC)
 
         scenarios.append(SCENARIO_TUNNEL)
         direct_runners[SCENARIO_TUNNEL] = lambda run, _line_trace, _early_jump: _run_tunnel_order(run)
@@ -714,7 +714,7 @@ class ComputeSuite:
 
 
 class ChatSuite:
-    """Chat, main-thread, sub-agent, and MCP order scenarios, discovered from the test files."""
+    """Chat, main-thread, sub-agent, ACP agent backend, MCP, and tunnel order scenarios, discovered from the test files."""
 
     name = "chat"
     make_target = "chat-fuzz"
@@ -769,7 +769,7 @@ class ChatSuite:
         ovr = overrides or {}
         early_jump = float(mode_config.get("early_jump", 0.0) or 0.0)
         captured: list[OrderRun] = []
-        _modules, direct_runners, run_chat_order = _import_chat_order_modules()
+        _scenarios, direct_runners, run_chat_order = _import_chat_order_modules()
 
         def _run_scenario(run: OrderRun) -> None:
             captured.append(run)

@@ -28,8 +28,7 @@ Normalisations (and nothing else):
   the document's ``NumberingStyles`` family (other than ``"Outline"``) are normalised to ``"<auto>"``.
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
 - A container portion (``ContentControl``, ``InContentMetadata``, or ``MetadataField``, via
-  ``nested_portions``) is recorded with a start marker (or the ``TextField`` entry for a
-  ``MetadataField``), its inner portions, and an end marker.
+  ``nested_portions``) is recorded with a start marker, its inner portions, and an end marker.
   Without the end marker, text at the end of the container reads the same inside and outside.
   LibreOffice leaves the outer portion's string empty and puts those inner runs in a child
   enumeration (``lcl_ExportHints`` and ``lcl_CreateMetaPortion``,
@@ -991,13 +990,18 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
         elif kind == "Footnote":
             note = portion.getPropertyValue("Footnote")
             runs.append(("Footnote", note.getAnchor().getString(), note.getText().getString()))
+        elif (inner := nested_portions(portion, kind)) is not None:
+            # Start marker: unwrapping the container is still a snapshot change. Inner runs
+            # follow, because LibreOffice leaves the outer portion's string empty (and
+            # SwXMetaField::getPresentation already returns prefix + content + suffix).
+            marker = "MetadataField" if kind == "TextField" else kind
+            runs.append((marker, "", True, None))
+            runs.extend(_collect_runs(inner, state))
+            # End marker: without it, text at the end of the container reads the same inside and outside.
+            runs.append((marker, "", False, None))
         elif kind == "TextField":
             field = portion.getPropertyValue("TextField")
             runs.append(("TextField", _field_services(field), field.getPresentation(False), _field_key_props(field)))
-            if (inner := nested_portions(portion, kind)) is not None:
-                runs.extend(_collect_runs(inner, state))
-                # End marker: without it, text at the end of the field reads the same inside and outside.
-                runs.append(("MetadataField", "", False, None))
         elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
             runs.append((
@@ -1007,13 +1011,6 @@ def _collect_runs(portions: Any, state: _SnapshotState) -> list[tuple[Any, ...]]
                 bool(_get(field, "ParentName")),
                 bool(_get(field, "Resolved")),
             ))
-        elif (inner := nested_portions(portion, kind)) is not None:
-            # Start marker: unwrapping the container is still a snapshot change. Inner runs
-            # follow, because LibreOffice leaves the outer portion's string empty.
-            runs.append((kind, "", True, None))
-            runs.extend(_collect_runs(inner, state))
-            # End marker: without it, text at the end of the container reads the same inside and outside.
-            runs.append((kind, "", False, None))
         elif kind != "Text":
             runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
         elif text := portion.getString():
