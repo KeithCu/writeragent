@@ -10,6 +10,7 @@
 
 import dataclasses
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
@@ -3176,6 +3177,73 @@ class TestJ02Regression:
         with patch.object(listener._events, "finish_inline_web_approval") as mock_finish:
             listener.on_action_performed(MagicMock())
             mock_finish.assert_called_once_with(True)
+
+    def test_accept_double_click_ignores_second_queued_approval(self) -> None:
+        from plugin.chatbot.panel_events import APPROVAL_CLICK_GUARD_SEC
+
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        send_model.Enabled = True
+        send_model.Label = "Send"
+        listener.send_control.getModel.return_value = send_model
+
+        def run_double_click(*, interleaved: bool) -> None:
+            now = [100.0]
+            ev1 = threading.Event()
+            ev2 = threading.Event()
+
+            def on_done_1(_approved: bool) -> None:
+                listener._events.begin_inline_web_approval("cmd 2", ev2, allow_change=False)
+
+            with patch("plugin.chatbot.panel_events.time.monotonic", side_effect=lambda: now[0]):
+                listener._events.begin_inline_web_approval("cmd 1", ev1, allow_change=False, on_done=on_done_1)
+                now[0] += APPROVAL_CLICK_GUARD_SEC + 0.2
+                notify_record_mouse_pressed(listener)
+                notify_record_mouse_released(listener)
+                if interleaved:
+                    now[0] += 0.05
+                    notify_record_mouse_pressed(listener)
+                listener.on_action_performed(MagicMock())
+                assert ev1.is_set() and getattr(ev1, "approved", None) is True
+                assert listener._approval_event is ev2
+
+                now[0] += 0.05
+                if not interleaved:
+                    notify_record_mouse_pressed(listener)
+                notify_record_mouse_released(listener)
+                listener.on_action_performed(MagicMock())
+                assert not ev2.is_set()
+                assert listener._approval_event is ev2
+
+                now[0] += APPROVAL_CLICK_GUARD_SEC
+                notify_record_mouse_pressed(listener)
+                notify_record_mouse_released(listener)
+                listener.on_action_performed(MagicMock())
+                assert ev2.is_set() and getattr(ev2, "approved", None) is True
+
+        run_double_click(interleaved=False)
+        run_double_click(interleaved=True)
+
+    def test_accept_keyboard_activation_works_immediately(self) -> None:
+        now = [200.0]
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        send_model.Enabled = True
+        send_model.Label = "Send"
+        listener.send_control.getModel.return_value = send_model
+        ev1 = threading.Event()
+        ev2 = threading.Event()
+
+        def on_done_1(_approved: bool) -> None:
+            listener._events.begin_inline_web_approval("cmd 2", ev2, allow_change=False)
+
+        with patch("plugin.chatbot.panel_events.time.monotonic", side_effect=lambda: now[0]):
+            listener._events.begin_inline_web_approval("cmd 1", ev1, allow_change=False, on_done=on_done_1)
+            listener.on_action_performed(MagicMock())
+            assert ev1.is_set() and getattr(ev1, "approved", None) is True
+            assert listener._approval_event is ev2
+            listener.on_action_performed(MagicMock())
+            assert ev2.is_set() and getattr(ev2, "approved", None) is True
 
     def test_sticky_record_clicked_status_path(self) -> None:
         """Test that a sticky RECORD_CLICKED effect takes the hands-free status path

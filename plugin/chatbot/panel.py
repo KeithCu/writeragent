@@ -1091,6 +1091,8 @@ class SendButtonListener(BaseActionListener):
             return
 
         if self._button_action == ButtonAction.ACCEPT:
+            if self._events.accept_click_ignored():
+                return
             self._events.finish_inline_web_approval(True)
             return
 
@@ -1776,12 +1778,16 @@ def attach_stop_mouse_listener(stop_control: Any, send_listener: Any) -> None:
 
 def notify_record_mouse_pressed(send_listener: Any) -> None:
     """Record mousePressed: arm the 2s hold timer. Do not start capture yet."""
+    if send_listener._button_action == ButtonAction.ACCEPT:
+        send_listener._events.note_accept_mouse_event()
     label_is_record = send_listener._button_action == ButtonAction.RECORD
     send_listener._voice.apply_record_gesture(gesture_press(send_listener._record_gesture, label_is_record=label_is_record))
 
 
 def notify_record_mouse_released(send_listener: Any) -> None:
     """Record mouseReleased: short click records once; long press already did."""
+    if send_listener._button_action == ButtonAction.ACCEPT:
+        send_listener._events.note_accept_mouse_event()
     send_listener._voice.apply_record_gesture(gesture_release(send_listener._record_gesture))
 
 
