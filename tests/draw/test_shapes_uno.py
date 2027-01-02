@@ -6490,3 +6490,38 @@ def test_writer_centered_text_box_edit_undo_position_uno(ctx, doc):
         f"expected position ({before_pos.X}, {before_pos.Y}), got ({after_pos.X}, {after_pos.Y})"
     )
     assert shape.getSize().Height == before_h
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_draw_batch_failure_drops_edit_of_created_shape_uno(ctx, doc):
+    """A failed Draw batch that edited a shape it created removes that shape, leaves applied_edits empty, and keeps undo unchanged."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    old_res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="OLD",
+        x=1000,
+        y=1000,
+        width=2000,
+        height=1500,
+    )
+    assert old_res["status"] == "ok", old_res
+    undo_before = undo_titles(doc)
+
+    res = UpsertShapesMany().execute_safe(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "MA", "x": 4000, "y": 4000, "width": 2000, "height": 1500},
+            {"action": "edit", "name": "MA", "fill_color": "#336699"},
+            {"action": "edit", "name": "NoSuchShape", "x": 1, "y": 1},
+        ],
+    )
+    assert res["status"] == "error", res
+    assert res["details"]["applied_edits"] == [], res
+    assert "earlier edits remain" not in res["message"], res
+    assert page.getCount() == 1
+    assert page.getByIndex(0).Name == "OLD"
+    assert undo_titles(doc) == undo_before
