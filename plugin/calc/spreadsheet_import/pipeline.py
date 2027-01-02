@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from plugin.calc.address_utils import parse_address
 from plugin.calc.bridge import used_range_address
 from plugin.calc.error_detector import ErrorDetector
-from plugin.calc.manipulator import check_editable
+from plugin.calc.manipulator import check_editable, range_has_locked_cell
 from plugin.calc.python.doc_settings import document_search_mode
 from plugin.calc.spreadsheet_import.emit import build_converted_output_model
 from plugin.calc.spreadsheet_import.ingest import ingest_sheet
@@ -46,7 +46,8 @@ def fetch_actual_values(sheet: Any, addresses: list[str]) -> dict[str, Any]:
     for addr, (col, row) in zip(addresses, coords):
         val = grid[row - min_row][col - min_col]
         if val is None:
-            # ScCellRangeObj::getDataArray returns void for every formula error; resolve its code.
+            # ScRangeToSequence::FillMixedArray (sc/source/core/tool/rangeseq.cxx:269-273) leaves
+            # error formulas empty, so resolve the error code for None entries only.
             val = ErrorDetector.get_error_type(sheet.getCellByPosition(col, row)).get("code")
         values[addr] = val
     return values
@@ -173,16 +174,23 @@ def run_sheet_conversion(
         statements=statements,
     )
 
+    # Per-cell setFormula overwrites locked cells without raising, so check protection up front.
+    # Inspect only cells in formulas so untouched locked cells do not block unlocked conversions.
     if output_mode == "in_place" and source_sheet.isProtected():
         for address in formulas:
             col, row = parse_address(address)
-            check_editable(doc, cell_range=source_sheet.getCellByPosition(col, row))
+            cell = source_sheet.getCellByPosition(col, row)
+            if range_has_locked_cell(cell):
+                check_editable(doc, cell_range=cell)
 
-    with UndoStepOrRollback(doc, _("Convert Sheet to Python")):
+    undo_title = _("Convert Sheet to Python")
+    with UndoStepOrRollback(doc, undo_title):
         target_sheet = source_sheet
         if output_mode == "new_sheet":
             sheets = doc.getSheets()
-            target_sheet = copy_sheet(doc, sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"))
+            target_sheet = copy_sheet(
+                doc, sheets, source_sheet, _unique_sheet_name(sheets, "PythonImport"), undo_title=undo_title
+            )
 
         apply_formulas_to_sheet(target_sheet, formulas)
 

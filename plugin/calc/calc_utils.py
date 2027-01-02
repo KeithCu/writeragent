@@ -30,7 +30,7 @@ from plugin.calc.array_formula import CellRect
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.datetime_wire import format_category_from_type
 from plugin.calc.formula_dialect import REF_SHEET_3D, REF_SHEET_DELETED, REF_SHEET_RELATIVE, make_formula_parser
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import UndoLock, add_undo_action
 from plugin.framework.errors import CalcError, ToolExecutionError, best_effort, is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, execute_dispatch, get_ctx, supports_service
@@ -665,12 +665,15 @@ def restore_copied_named_ranges(doc: Any, src_sheet: Any, dst_sheet: Any, src_id
         else:
             continue
         dst_nr = dst_nrs.getByName(name)
-        fixed = retarget_copied_tokens(src_nr.getTokens(), dst_nr.getTokens(), src_idx, dst_idx, self_abs_to_dst=True)
+        src_tokens = src_nr.getTokens()
+        fixed = retarget_copied_tokens(src_tokens, dst_nr.getTokens(), src_idx, dst_idx, self_abs_to_dst=True)
         if fixed is None:
             continue
-        before = str(dst_nr.getContent())
         dst_nr.setTokens(fixed)
-        if str(dst_nr.getContent()) == before:
+        # Re-check tokens rather than getContent(): ScNamedRangeObj::getContent prints relative to
+        # the copied name's own position (sc/source/ui/unoobj/nameuno.cxx:233-242), so a repaired
+        # reference to a later sheet can still display #REF!.
+        if retarget_copied_tokens(src_tokens, dst_nr.getTokens(), src_idx, dst_idx, self_abs_to_dst=True) is not None:
             unfixed.append(f"named range '{name}'")
     return unfixed
 
@@ -908,7 +911,7 @@ def _retarget_plain_conditional_format(
     return True
 
 
-def restore_copied_conditional_formats(
+def _restore_copied_conditional_formats(
     doc: Any,
     src_sheet: Any,
     dst_sheet: Any,
@@ -1090,6 +1093,7 @@ def restore_copied_sheet_refs(
     dst_sheet: Any,
     *,
     retarget_self: bool = True,
+    undo_title: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Undo ``ScDocument::CopyTab``'s relative sheet-reference shift on *dst_sheet*.
 
@@ -1099,7 +1103,8 @@ def restore_copied_sheet_refs(
     self-references (``Costs.A1`` -> ``Copy.A1``). Restoring formulas, sheet-local named
     ranges, and validations inside the same undo group keeps every cross-sheet reference
     pointing at the same sheet as *src_sheet*; conditional formats are restored without
-    an undo record, and a redo action repeats that step.
+    an undo record, and when *undo_title* is given this function adds the redo action
+    that repeats the conditional-format restore.
     """
     src_idx = int(src_sheet.getRangeAddress().Sheet)
     dst_idx = int(dst_sheet.getRangeAddress().Sheet)
@@ -1109,7 +1114,23 @@ def restore_copied_sheet_refs(
     unfixed: list[str] = []
     unfixed.extend(restore_copied_named_ranges(doc, src_sheet, dst_sheet, src_idx, dst_idx))
     unfixed.extend(restore_copied_formulas(src_sheet, dst_sheet, retarget_self=retarget_self))
-    cf_unfixed, unchecked = restore_copied_conditional_formats(doc, src_sheet, dst_sheet, src_idx, dst_idx)
+    cf_unfixed, unchecked = _restore_copied_conditional_formats(doc, src_sheet, dst_sheet, src_idx, dst_idx)
+    if undo_title is not None:
+        sheets = doc.getSheets()
+        src_name = str(src_sheet.getName())
+        dst_name = str(dst_sheet.getName())
+
+        def redo_cf() -> None:
+            src, dst = sheets.getByName(src_name), sheets.getByName(dst_name)
+            _restore_copied_conditional_formats(
+                doc,
+                src,
+                dst,
+                int(src.getRangeAddress().Sheet),
+                int(dst.getRangeAddress().Sheet),
+            )
+
+        add_undo_action(doc.getUndoManager(), undo_title, on_redo=redo_cf)
     unfixed.extend(cf_unfixed)
     unfixed.extend(_restore_copied_validations(dst_sheet, src_idx, dst_idx, api_parser))
     return unfixed, unchecked

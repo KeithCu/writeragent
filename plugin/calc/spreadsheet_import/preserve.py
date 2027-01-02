@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
@@ -14,6 +15,8 @@ from plugin.calc.python.formula_edit import CALC_PYTHON_FN, PyFormula, assemble_
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+log = logging.getLogger(__name__)
 
 
 def normalized_py_formula(formula: str) -> str:
@@ -36,7 +39,14 @@ def normalized_py_formula(formula: str) -> str:
     return PyFormula.compose(parsed.code, parsed.data_args(), code_is_ref=parsed.code_is_ref)
 
 
-def copy_sheet(doc: Any, sheets: Any, source: Any, name: str) -> Any:
+def copy_sheet(
+    doc: Any,
+    sheets: Any,
+    source: Any,
+    name: str,
+    *,
+    undo_title: str | None = None,
+) -> Any:
     """Copy *source* to the end of the workbook as *name*, with its formats, names, pivot tables and charts.
 
     Calc shifts relative cross-sheet references in formulas, sheet-local named ranges,
@@ -47,7 +57,13 @@ def copy_sheet(doc: Any, sheets: Any, source: Any, name: str) -> Any:
     target = sheets.getByName(name)
     # The importer places a converted copy beside the original sheet, so pass-through formulas
     # that explicitly name *source* keep pointing at *source* rather than *target*.
-    restore_copied_sheet_refs(doc, source, target, retarget_self=False)
+    unfixed, unchecked = restore_copied_sheet_refs(
+        doc, source, target, retarget_self=False, undo_title=undo_title
+    )
+    if unfixed:
+        log.warning("Could not adjust shifted references on '%s': %s", name, ", ".join(unfixed))
+    if unchecked:
+        log.warning("Could not check formula thresholds on '%s': %s", name, ", ".join(unchecked))
     return target
 
 

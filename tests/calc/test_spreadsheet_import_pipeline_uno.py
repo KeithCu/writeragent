@@ -685,6 +685,7 @@ def test_copy_sheet_preserves_local_named_range_cf_and_validation_uno(ctx, doc):
     first.setName("First")
     sheets.insertNewByName("Second", 1)
     sheets.insertNewByName("Third", 2)
+    first.getCellRangeByName("A1").setValue(1.0)
     second = sheets.getByName("Second")
     second.getCellRangeByName("A1").setValue(42.0)
 
@@ -694,7 +695,7 @@ def test_copy_sheet_preserves_local_named_range_cf_and_validation_uno(ctx, doc):
         uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=0),
         0,
     )
-    first.getCellRangeByName("A1").setFormula("=LOCAL_REF")
+    first.getCellRangeByName("B1").setFormula("=LOCAL_REF")
 
     cf_cell = first.getCellRangeByName("A2")
     cf = cf_cell.getPropertyValue("ConditionalFormat")
@@ -721,13 +722,58 @@ def test_copy_sheet_preserves_local_named_range_cf_and_validation_uno(ctx, doc):
     target = copy_sheet(doc, sheets, first, "PythonImport")
     doc.calculateAll()
 
-    local_ref = str(target.NamedRanges.getByName("LOCAL_REF").getContent())
-    cf_formula = str(target.getCellRangeByName("A2").getPropertyValue("ConditionalFormat").getByIndex(0).getFormula1())
+    b1 = target.getCellRangeByName("B1")
+    assert (b1.getValue(), b1.getError()) == (42.0, 0)
+    # Read sheet.ConditionalFormats: the cell-level legacy getter shows Second.$A$1=42 on raw copies too.
+    cf_formula = str(target.ConditionalFormats.getConditionalFormats()[0].getByIndex(0).getPropertyValue("Formula1"))
+    assert cf_formula == "Second.$A$1=42", cf_formula
     copied_val = target.getCellRangeByName("A3").getPropertyValue("Validation")
-    assert "#REF!" not in local_ref and local_ref == "Second.$A$1", local_ref
-    assert "#REF!" not in cf_formula and cf_formula == "Second.$A$1=42", cf_formula
     assert int(copied_val.getSourcePosition().Sheet) == 3, copied_val.getSourcePosition().Sheet
     assert str(copied_val.getFormula1()) == "Second.$A$1", copied_val.getFormula1()
+
+
+@native_test
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_new_sheet_conversion_redo_restores_conditional_format_refs_uno(ctx, doc):
+    """Redo of new-sheet conversion replays the conditional-format restore (visible doc needed for ScUndoCopyTab::Redo)."""
+    sheets = doc.getSheets()
+    first = sheets.getByIndex(0)
+    first.setName("First")
+    sheets.insertNewByName("Second", 1)
+    sheets.insertNewByName("Third", 2)
+    sheets.getByName("Second").getCellRangeByName("A1").setValue(42.0)
+    first.getCellRangeByName("B2").setFormula("=ABS(-5)")
+
+    cf_cell = first.getCellRangeByName("A2")
+    cf = cf_cell.getPropertyValue("ConditionalFormat")
+    cf.addNew(
+        (
+            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+            create_property_value("Formula1", "Second.$A$1=42"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value(
+                "SourcePosition",
+                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=1),
+            ),
+        )
+    )
+    cf_cell.setPropertyValue("ConditionalFormat", cf)
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = import_pipeline.run_sheet_conversion(doc, first, output_mode="new_sheet", vectorize=False, verify=False)
+    assert res["status"] == "ok", res
+
+    def _cf_formula() -> str:
+        target = sheets.getByName("PythonImport")
+        return str(target.ConditionalFormats.getConditionalFormats()[0].getByIndex(0).getPropertyValue("Formula1"))
+
+    assert _cf_formula() == "Second.$A$1=42"
+    um.undo()
+    assert not sheets.hasByName("PythonImport")
+    um.redo()
+    assert sheets.hasByName("PythonImport")
+    assert _cf_formula() == "Second.$A$1=42"
 
 
 @native_test

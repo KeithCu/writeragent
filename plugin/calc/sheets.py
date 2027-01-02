@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 from plugin.calc.base import ToolCalcSheetBase
 from plugin.calc.bridge import CalcBridge, filter_agent_sheet_names, is_agent_visible_sheet
 from plugin.calc.analyzer import SheetAnalyzer
-from plugin.calc.calc_utils import restore_copied_conditional_formats, restore_copied_sheet_refs
+from plugin.calc.calc_utils import restore_copied_sheet_refs
 from plugin.calc.manipulator import confirm_or_refuse_delete, refs_to_sheet
 from plugin.calc.python.sheet_modify import migrate_sheet_rename
 from plugin.draw.tree import restore_shape_names, shape_names
@@ -406,21 +406,11 @@ class SheetCopy(ToolCalcSheetBase):
         # and RenameTable separately, pushing two undo actions unless grouped.
         charts = sheets.getByName(source).getCharts().getElementNames()
 
-        def redo_cf() -> None:
-            src, dst = sheets.getByName(source), sheets.getByName(new_name)
-            restore_copied_conditional_formats(
-                doc,
-                src,
-                dst,
-                int(src.getRangeAddress().Sheet),
-                int(dst.getRangeAddress().Sheet),
-            )
-
-        with UndoStepOrRollback(doc, _("WriterAgent: Copy sheet")):
+        title = _("WriterAgent: Copy sheet")
+        with UndoStepOrRollback(doc, title):
             sheets.copyByName(source, new_name, position)
             copy = sheets.getByName(new_name)
-            unfixed, unchecked = restore_copied_sheet_refs(doc, sheets.getByName(source), copy)
-            add_undo_action(doc.getUndoManager(), _("WriterAgent: Copy sheet"), on_redo=redo_cf)
+            unfixed, unchecked = restore_copied_sheet_refs(doc, sheets.getByName(source), copy, undo_title=title)
         log.info("Sheet copied from '%s' to '%s' at position %d.", source, new_name, position)
         msg = f"Sheet '{source}' copied to '{new_name}'."
         if unfixed:

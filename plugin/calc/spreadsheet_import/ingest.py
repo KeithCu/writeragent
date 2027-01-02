@@ -52,7 +52,8 @@ def classify_cell(
     the same in both arrays.
 
     ``error_display`` resolves the canonical error token for a formula whose ``getDataArray``
-    entry is ``None`` (Calc returns void for every formula error).
+    entry is ``None`` (``ScRangeToSequence::FillMixedArray``,
+    ``sc/source/core/tool/rangeseq.cxx:269-273``, leaves error formulas empty).
 
     Returns ``(type, value, formula)``.
     """

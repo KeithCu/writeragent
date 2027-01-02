@@ -12,7 +12,7 @@ from typing import Any, Literal, TYPE_CHECKING
 
 from plugin.calc.address_utils import format_address, parse_address
 from plugin.calc.bridge import CalcBridge
-from plugin.calc.manipulator import not_editable_user_text
+from plugin.calc.manipulator import not_editable_reason, not_editable_user_text
 from plugin.calc.spreadsheet_import.pipeline import run_sheet_conversion
 from plugin.chatbot.dialogs import (
     DismissDialogListener,
@@ -118,9 +118,10 @@ def show_import_dialog(ctx: Any, frame: Any = None) -> None:
         if not is_calc(doc):
             msgbox(ctx, _("Error"), _("Active document is not a spreadsheet."))
             return
-        if doc.isReadonly():
-            # Calc does not copy a sheet of a read-only document.
-            msgbox(ctx, _("Error"), _("This spreadsheet is open read-only. Turn on Edit > Edit Mode, then convert it."))
+        reason = not_editable_reason(doc)
+        if reason is not None:
+            # Stop before opening the options dialog; Calc cannot copy or convert a read-only workbook.
+            msgbox(ctx, _("Error"), reason)
             return
 
         source_sheet = CalcBridge(doc).get_active_sheet()

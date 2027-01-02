@@ -27,7 +27,10 @@ def _stub_copy_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """CalcDocStub lacks FormulaParser/NamedRanges/ConditionalFormats; keep formula restore only."""
     monkeypatch.setattr(
         "plugin.calc.spreadsheet_import.preserve.restore_copied_sheet_refs",
-        lambda _doc, src, dst, *, retarget_self=True: (restore_copied_formulas(src, dst, retarget_self=retarget_self), []),
+        lambda _doc, src, dst, *, retarget_self=True, undo_title=None: (
+            restore_copied_formulas(src, dst, retarget_self=retarget_self),
+            [],
+        ),
     )
 
 
@@ -291,6 +294,7 @@ def test_run_sheet_conversion_in_place_checks_protected_sheet(monkeypatch):
             raise CalcError("protected", code="CELLS_PROTECTED")
 
     monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.check_editable", _refuse_locked)
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.range_has_locked_cell", lambda _cell: True)
 
     with pytest.raises(CalcError) as exc_info:
         run_sheet_conversion(doc, sheet1, output_mode="in_place", vectorize=False, verify=False)
@@ -298,3 +302,11 @@ def test_run_sheet_conversion_in_place_checks_protected_sheet(monkeypatch):
     assert exc_info.value.code == "CELLS_PROTECTED"
     assert len(checked) == 1
     assert sheet1.getCellByPosition(1, 0).getFormula() == "=ABS(A1)"
+
+    # When target cells are unlocked, check_editable is not triggered for them and conversion succeeds.
+    checked.clear()
+    monkeypatch.setattr("plugin.calc.spreadsheet_import.pipeline.range_has_locked_cell", lambda _cell: False)
+    res = run_sheet_conversion(doc, sheet1, output_mode="in_place", vectorize=False, verify=False)
+    assert res["status"] == "ok"
+    assert checked == []
+    assert sheet1.getCellByPosition(1, 0).getFormula().startswith("=PY(")
