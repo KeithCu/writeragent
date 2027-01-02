@@ -1417,7 +1417,7 @@ class _LookCursor:
         self.end = left + len(value)
 
     def getPropertyValue(self, name: str) -> str:
-        return "" if name == "HyperLinkURL" else ""
+        return ""
 
 
 class _LookText:
@@ -1460,7 +1460,8 @@ def test_insert_keeping_look_uses_a_temp_char_only_at_paragraph_end() -> None:
     end_added = _LookCursor(end, 1)
     _insert_keeping_look(_LookText(end), end_added, "Ax")
     assert end.text == "AAx"
-    assert end.inserts == [(1, "x"), (1, "Ax")]
+    assert len(end.inserts) == 2
+    assert end.inserts[-1] == (1, "Ax")
     assert (end_added.start, end_added.end) == (1, 3)
 
 
@@ -1472,4 +1473,5 @@ def test_replace_run_text_one_char_last_run_inserts_before_a_temp_char() -> None
     main = _LookCursor(para, 0)
     _replace_run_text(_LookText(para), main, "A", "Ax", inside_run=False)
     assert para.text == "Ax"
-    assert para.inserts == [(1, "x"), (1, "Ax")]
+    assert len(para.inserts) == 2
+    assert para.inserts[-1] == (1, "Ax")

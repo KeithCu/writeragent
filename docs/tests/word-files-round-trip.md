@@ -90,7 +90,7 @@ What to know for the next run:
 - **Tried fixes ran on the same files.** That caught one that was right for the bug and wrong for other cells.
 - **False alarms:** page numbers in headers, a header's shapes (listed once for each page that is laid out), a chart's missing subtitle that becomes an empty one, and column widths that differ by a hundredth of a millimeter after saving.
 
-On December 28, 2026, in LibreOffice 26.8.3, a throwaway probe wrote each of seven cells as its text plus one letter, then the original, compared, and undid both. Plain text, bold text, two paragraphs, leading and trailing blanks, a tab, a sentence, a paragraph with a line break, a cell holding just `A` with a bold paragraph mark, and a Word cell whose runs were bold `Filled` and plain `4` all came back the same, and the line-break paragraph stayed one paragraph. Number and formula cells compared `hidden` after the original was written back, and Undo restored them.
+On December 28, 2026, in LibreOffice 26.8.3, a throwaway probe wrote each of seven cells as its text plus one letter, then the original, compared, and undid both. Plain text, bold text, two paragraphs, leading and trailing blanks, a tab, a sentence, and a paragraph with a line break all came back the same, and the line-break paragraph stayed one paragraph. Number and formula cells compared `hidden` after the original was written back, and Undo restored them. A one-character last run took the paragraph mark's look; `_insert_keeping_look` fixed that, and a cell holding just `A` with a bold paragraph mark and a Word cell whose runs were bold `Filled` and plain `4` now compare `same`.
 
 ## Run it on your own files
 

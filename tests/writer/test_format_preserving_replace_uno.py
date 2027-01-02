@@ -1805,13 +1805,18 @@ def test_plain_replace_one_char_last_run_keeps_body_look_uno(ctx: Any, doc: Any)
     mark = text.createTextCursor()
     mark.gotoEnd(False)
     mark.setPropertyValue("CharWeight", 150.0)
-    para = body_paragraphs(text)[0]
-    runs = []
-    portions = para.createEnumeration()
-    while enum_has_more(portions):
-        portion = portions.nextElement()
-        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
-            runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+
+    def _text_runs() -> list[tuple[str, float]]:
+        para = body_paragraphs(text)[0]
+        runs: list[tuple[str, float]] = []
+        portions = para.createEnumeration()
+        while enum_has_more(portions):
+            portion = portions.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+        return runs
+
+    runs = _text_runs()
     assert runs == [("Q", 100.0)], runs
     doc.setPropertyValue("RecordChanges", False)
     res = TestingFactory.execute_tool(
@@ -1819,14 +1824,38 @@ def test_plain_replace_one_char_last_run_keeps_body_look_uno(ctx: Any, doc: Any)
     )
     assert res.get("status") == "ok", res
     assert body_texts(text) == ["Qx"]
-    para = body_paragraphs(text)[0]
-    runs = []
-    portions = para.createEnumeration()
-    while enum_has_more(portions):
-        portion = portions.nextElement()
-        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
-            runs.append((portion.getString(), float(portion.getPropertyValue("CharWeight"))))
+    runs = _text_runs()
     assert runs and all(weight != 150.0 for _text, weight in runs), runs
     end = text.createTextCursor()
     end.gotoEnd(False)
     assert float(end.getPropertyValue("CharWeight")) == 150.0, end.getPropertyValue("CharWeight")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_replace_of_footnote_anchor_keeps_end_bookmark_uno(ctx: Any, doc: Any) -> None:
+    """Replacing a lone footnote anchor with empty text keeps a point bookmark at the paragraph end."""
+    text = doc.getText()
+    text.setString("Total")
+    doc.setPropertyValue("RecordChanges", False)
+
+    def end_of() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        return cur
+
+    def last_chars(n: int) -> Any:
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        cur.goLeft(n, True)
+        return cur
+
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(end_of(), fn, False)
+    fn.setString("note text")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("PB")
+    text.insertTextContent(end_of(), bm, False)
+    assert replace_preserving_format(doc, last_chars(1), "", deleted_notes=[]) is True
+    assert doc.getFootnotes().getCount() == 0
+    assert doc.getBookmarks().hasByName("PB")

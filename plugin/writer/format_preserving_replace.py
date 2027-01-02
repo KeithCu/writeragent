@@ -188,8 +188,13 @@ def _insert_keeping_look(text: Any, added: Any, new: str) -> None:
     takes the hint, *new* is inserted before it so it extends the last run, then the temporary
     character is deleted. ``EraseText`` keeps a hint that ends exactly at the deletion end
     (``ndtxt.cxx:2905-2921``), so the mark's look stays at the paragraph end.
+    A range bookmark whose text was deleted, so both ends sit at the paragraph end, grows
+    with typing there (``SwTextNode::Update``, ``ndtxt.cxx:1504-1540``, tdf#96479); the
+    temporary character takes that growth, so the bookmark stays empty in front of *new*.
+    The first insert at the paragraph end clears ``DontExpand`` on a last-run hint
+    (``ndtxt.cxx:1390-1392``), so *new* extends a last run that was flagged not to expand.
     """
-    if added.isStartOfParagraph() or not added.isEndOfParagraph():
+    if not new or added.isStartOfParagraph() or not added.isEndOfParagraph():
         text.insertString(added, new, True)
         return
     guard = text.createTextCursorByRange(added)
