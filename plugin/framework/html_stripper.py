@@ -211,7 +211,11 @@ def _scan_markup(
                 i = end
             else:
                 tag_buf += char
-                quote = char
+                if _tag_rejected(tag_buf, skipped):
+                    yield tag_buf, None
+                    tag_buf, skipped, run_start = "", 0, i
+                else:
+                    quote = char
         elif char == "<":
             yield tag_buf, None
             tag_buf = "<"
@@ -304,8 +308,6 @@ class StreamingHTMLStripper:
     # Body held until the close tag, a blank line, or _DISCARD_BODY_LIMIT.
     _discard_body: str
     _entity_tail: str
-    # Set when a completed buffer was a real tag. Detection reuses this machine.
-    dropped_real_tag: bool
 
     def __init__(self) -> None:
         self.tag_buffer = ""
@@ -315,7 +317,6 @@ class StreamingHTMLStripper:
         self._discard_until = ""
         self._discard_body = ""
         self._entity_tail = ""
-        self.dropped_real_tag = False
 
     def _release_tag_buffer(self, out: list[str], *, force_emit: bool) -> None:
         """Stop buffering a tag. Emit unless we are discarding element text."""
@@ -346,8 +347,6 @@ class StreamingHTMLStripper:
         self.tag_buffer = ""
         self._skipped = 0
         self._exempt_quote = False
-        if tag.is_real:
-            self.dropped_real_tag = True
         if self._discard_until:
             if tag.is_real and tag.is_close and tag.name == self._discard_until:
                 self._discard_until = ""

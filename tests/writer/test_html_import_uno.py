@@ -9299,6 +9299,20 @@ def test_html_comments_with_markup_and_script_style_uno(ctx: Any, doc: Any) -> N
             assert body_texts(text) == ["Before", "Target", "After"], (content, kwargs)
             assert undo_mgr.isUndoPossible() is False, (content, kwargs, undo_mgr.getAllUndoActionTitles())
 
+    reset_body(doc, ctx, "Before", "Target", "After")
+    res = tool.execute(
+        tctx,
+        target="end",
+        content="<p>Intro</p><!-- <table><tr><td>old</td></tr></table> --><p>End</p>",
+    )
+    assert res["status"] == "ok", res
+    assert body_texts(text) == ["Before", "Target", "After", "Intro", "End"]
+
+    reset_body(doc, ctx, "Before", "Target", "After")
+    res = tool.execute(tctx, target="end", content="&nbsp;")
+    assert res["status"] == "ok", res
+    assert res.get("inserted") is not False, res
+
 
 @native_test
 @with_native_doc("writer")

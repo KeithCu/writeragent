@@ -455,6 +455,8 @@ def test_html_comments_with_markup_stay_whole():
     assert text_has_real_html_tag("<!-- don't -->") is True
     assert text_has_real_html_tag("Hello <!-- x <b>bold</b>") is True
     assert text_has_real_html_tag("Use a <!--> b <i>it</i>") is True
+    assert text_has_real_html_tag('He typed <" and <b>left</b>') is True
+    assert text_has_real_html_tag("a <' b <b>bold</b>") is True
     s = StreamingHTMLStripper()
     emitted = [s.feed(part) for part in ("Start <!-- ", "x" * 300, " end.")]
     assert "".join(emitted) == "Start <!-- " + "x" * 300 + " end."
