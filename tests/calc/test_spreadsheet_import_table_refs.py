@@ -78,3 +78,36 @@ def test_document_tables_reads_the_header_row():
         getSheets=lambda: SimpleNamespace(getByIndex=lambda _i: sheet),
     )
     assert document_tables(doc) == {"TAB": TableArea("S", 1, 2, 9, ("DATUM", "2024"))}
+
+
+def test_document_tables_handles_error_header_cell():
+    headers = {
+        "Broken": (("Good", None, 2024.0),),
+        "Valid": (("ColA", "ColB"),),
+    }
+    sheets = {
+        name: SimpleNamespace(
+            getName=lambda n=name: n,
+            getCellRangeByPosition=lambda *_args, h=hdr: SimpleNamespace(getDataArray=lambda: h),
+        )
+        for name, hdr in headers.items()
+    }
+    ranges = {
+        "Broken": SimpleNamespace(
+            ContainsHeader=True,
+            getDataArea=lambda: SimpleNamespace(Sheet=0, StartColumn=0, StartRow=0, EndColumn=2, EndRow=5),
+        ),
+        "Valid": SimpleNamespace(
+            ContainsHeader=True,
+            getDataArea=lambda: SimpleNamespace(Sheet=1, StartColumn=0, StartRow=0, EndColumn=1, EndRow=5),
+        ),
+    }
+    order = ["Broken", "Valid"]
+    doc = SimpleNamespace(
+        DatabaseRanges=SimpleNamespace(getElementNames=lambda: list(ranges), getByName=ranges.__getitem__),
+        getSheets=lambda: SimpleNamespace(getByIndex=lambda i: sheets[order[i]]),
+    )
+    assert document_tables(doc) == {
+        "BROKEN": TableArea("Broken", 0, 0, 5, ("GOOD", "", "2024")),
+        "VALID": TableArea("Valid", 0, 0, 5, ("COLA", "COLB")),
+    }

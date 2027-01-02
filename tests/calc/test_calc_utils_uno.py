@@ -4,7 +4,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for Calc view helpers in plugin.calc.calc_utils."""
 
-from plugin.calc.calc_utils import refuse_while_user_types
+import uno
+
+from plugin.calc.calc_utils import refuse_while_user_types, restore_copied_named_ranges
 from plugin.framework.errors import CalcError
 from plugin.framework.uno_context import create_property_value, execute_dispatch
 from plugin.testing_runner import native_test
@@ -51,3 +53,30 @@ def test_refuse_while_user_types_frozen_formula_pointing_uno(ctx, doc):
         refuse_while_user_types(ctx, doc)
     finally:
         execute_dispatch(ctx, doc.getCurrentController(), ".uno:ClosePreview")
+
+
+@native_test
+@with_native_doc("calc")
+def test_restore_copied_named_ranges_reports_repaired_later_sheet_ref_uno(ctx, doc):
+    sheets = doc.getSheets()
+    first = sheets.getByIndex(0)
+    first.setName("First")
+    sheets.insertNewByName("Second", 1)
+    sheets.insertNewByName("Third", 2)
+    first.getCellRangeByName("A1").setValue(1.0)
+    sheets.getByName("Second").getCellRangeByName("A1").setValue(42.0)
+
+    first.NamedRanges.addNewByName(
+        "LOCAL_REF",
+        "Second.$A$1",
+        uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=0),
+        0,
+    )
+    first.getCellRangeByName("B1").setFormula("=LOCAL_REF")
+
+    sheets.copyByName("First", "Copy", sheets.getCount())
+    copy = sheets.getByName("Copy")
+    assert restore_copied_named_ranges(doc, first, copy, 0, 3) == []
+    doc.calculateAll()
+    b1 = copy.getCellRangeByName("B1")
+    assert (b1.getValue(), b1.getError()) == (42.0, 0)

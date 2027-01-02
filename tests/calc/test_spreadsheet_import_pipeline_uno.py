@@ -18,8 +18,11 @@ from com.sun.star.table import CellAddress
 from plugin.calc.python.cell_discovery import is_py_formula_text
 from plugin.calc.python.formula_edit import MAX_LITERAL_UNITS, PyFormula
 from plugin.calc.spreadsheet_import import pipeline as import_pipeline
+from plugin.calc.spreadsheet_import.ingest import ingest_sheet
+from plugin.calc.spreadsheet_import.preserve import copy_sheet
 from plugin.chatbot.dialogs import load_writeragent_dialog
 from plugin.framework.config import save
+from plugin.framework.errors import CalcError
 from plugin.framework.text_tokens import utf16_units
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.scripting.session_manager import python_session_mode
@@ -672,3 +675,143 @@ def test_convert_in_place_is_one_undo_step(ctx, doc):
     doc.getUndoManager().undo()
 
     assert [sheet.getCellRangeByName(addr).getFormula() for addr in cells] == before_formulas
+
+
+@native_test
+@with_native_doc("calc")
+def test_copy_sheet_preserves_local_named_range_cf_and_validation_uno(ctx, doc):
+    sheets = doc.getSheets()
+    first = sheets.getByIndex(0)
+    first.setName("First")
+    sheets.insertNewByName("Second", 1)
+    sheets.insertNewByName("Third", 2)
+    first.getCellRangeByName("A1").setValue(1.0)
+    second = sheets.getByName("Second")
+    second.getCellRangeByName("A1").setValue(42.0)
+
+    first.NamedRanges.addNewByName(
+        "LOCAL_REF",
+        "Second.$A$1",
+        uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=0),
+        0,
+    )
+    first.getCellRangeByName("B1").setFormula("=LOCAL_REF")
+
+    cf_cell = first.getCellRangeByName("A2")
+    cf = cf_cell.getPropertyValue("ConditionalFormat")
+    cf.addNew(
+        (
+            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+            create_property_value("Formula1", "Second.$A$1=42"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value(
+                "SourcePosition",
+                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=1),
+            ),
+        )
+    )
+    cf_cell.setPropertyValue("ConditionalFormat", cf)
+
+    val_cell = first.getCellRangeByName("A3")
+    val = val_cell.getPropertyValue("Validation")
+    val.setPropertyValue("Type", uno.Enum("com.sun.star.sheet.ValidationType", "LIST"))
+    val.setSourcePosition(val_cell.getCellAddress())
+    val.setFormula1("Second.$A$1")
+    val_cell.setPropertyValue("Validation", val)
+
+    target = copy_sheet(doc, sheets, first, "PythonImport")
+    doc.calculateAll()
+
+    b1 = target.getCellRangeByName("B1")
+    assert (b1.getValue(), b1.getError()) == (42.0, 0)
+    # Read sheet.ConditionalFormats: the cell-level legacy getter shows Second.$A$1=42 on raw copies too.
+    cf_formula = str(target.ConditionalFormats.getConditionalFormats()[0].getByIndex(0).getPropertyValue("Formula1"))
+    assert cf_formula == "Second.$A$1=42", cf_formula
+    copied_val = target.getCellRangeByName("A3").getPropertyValue("Validation")
+    assert int(copied_val.getSourcePosition().Sheet) == 3, copied_val.getSourcePosition().Sheet
+    assert str(copied_val.getFormula1()) == "Second.$A$1", copied_val.getFormula1()
+
+
+@native_test
+@with_native_doc("calc", hidden=False, reuse=False)
+def test_new_sheet_conversion_redo_restores_conditional_format_refs_uno(ctx, doc):
+    """Redo of new-sheet conversion replays the conditional-format restore (visible doc needed for ScUndoCopyTab::Redo)."""
+    sheets = doc.getSheets()
+    first = sheets.getByIndex(0)
+    first.setName("First")
+    sheets.insertNewByName("Second", 1)
+    sheets.insertNewByName("Third", 2)
+    sheets.getByName("Second").getCellRangeByName("A1").setValue(42.0)
+    first.getCellRangeByName("B2").setFormula("=ABS(-5)")
+
+    cf_cell = first.getCellRangeByName("A2")
+    cf = cf_cell.getPropertyValue("ConditionalFormat")
+    cf.addNew(
+        (
+            create_property_value("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+            create_property_value("Formula1", "Second.$A$1=42"),
+            create_property_value("StyleName", "Accent"),
+            create_property_value(
+                "SourcePosition",
+                uno.createUnoStruct("com.sun.star.table.CellAddress", Sheet=0, Column=0, Row=1),
+            ),
+        )
+    )
+    cf_cell.setPropertyValue("ConditionalFormat", cf)
+
+    um = doc.getUndoManager()
+    um.clear()
+    res = import_pipeline.run_sheet_conversion(doc, first, output_mode="new_sheet", vectorize=False, verify=False)
+    assert res["status"] == "ok", res
+
+    def _cf_formula() -> str:
+        target = sheets.getByName("PythonImport")
+        return str(target.ConditionalFormats.getConditionalFormats()[0].getByIndex(0).getPropertyValue("Formula1"))
+
+    assert _cf_formula() == "Second.$A$1=42"
+    um.undo()
+    assert not sheets.hasByName("PythonImport")
+    um.redo()
+    assert sheets.hasByName("PythonImport")
+    assert _cf_formula() == "Second.$A$1=42"
+
+
+@native_test
+@with_native_doc("calc")
+def test_in_place_conversion_refuses_protected_sheet_uno(ctx, doc):
+    sheets = doc.getSheets()
+    sheets.insertNewByName("Second", 1)
+    second = sheets.getByName("Second")
+    second.getCellRangeByName("B1").setFormula("=ABS(-5)")
+    second.protect("")
+
+    raised = None
+    try:
+        import_pipeline.run_sheet_conversion(doc, second, output_mode="in_place", vectorize=False, verify=False)
+    except CalcError as exc:
+        raised = exc
+
+    assert raised is not None and raised.code == "CELLS_PROTECTED", raised
+    assert second.getCellRangeByName("B1").getFormula() == "=ABS(-5)"
+
+
+@native_test
+@with_native_doc("calc")
+def test_ingest_and_fetch_record_canonical_formula_errors_uno(ctx, doc):
+    sheet = doc.getCurrentController().getActiveSheet()
+    sheet.getCellRangeByName("F1").setFormula("=1/0")
+    sheet.getCellRangeByName("F2").setFormula('=1+"abc"')
+    sheet.getCellRangeByName("F3").setFormula("=NA()")
+    doc.calculateAll()
+
+    model = ingest_sheet(sheet)
+    assert [(model.cells[addr].type, model.cells[addr].value) for addr in ("F1", "F2", "F3")] == [
+        ("error", "#DIV/0!"),
+        ("error", "#VALUE!"),
+        ("error", "#N/A"),
+    ]
+    assert import_pipeline.fetch_actual_values(sheet, ["F1", "F2", "F3"]) == {
+        "F1": "#DIV/0!",
+        "F2": "#VALUE!",
+        "F3": "#N/A",
+    }

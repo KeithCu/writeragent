@@ -6,14 +6,17 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.address_utils import parse_address
-from plugin.calc.calc_utils import restore_copied_formulas
+from plugin.calc.calc_utils import restore_copied_sheet_refs
 from plugin.calc.python.formula_edit import CALC_PYTHON_FN, PyFormula, assemble_python_formula, build_data_suffix
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+log = logging.getLogger(__name__)
 
 
 def normalized_py_formula(formula: str) -> str:
@@ -36,18 +39,31 @@ def normalized_py_formula(formula: str) -> str:
     return PyFormula.compose(parsed.code, parsed.data_args(), code_is_ref=parsed.code_is_ref)
 
 
-def copy_sheet(sheets: Any, source: Any, name: str) -> Any:
+def copy_sheet(
+    doc: Any,
+    sheets: Any,
+    source: Any,
+    name: str,
+    *,
+    undo_title: str | None = None,
+) -> Any:
     """Copy *source* to the end of the workbook as *name*, with its formats, names, pivot tables and charts.
 
-    Calc changes some references on the way: ``=Data.A6`` without a ``$`` before the sheet moves
-    along to another sheet or ``#REF!``, and a range in another file loses its second corner. Those
-    formulas get the source's text again.
+    Calc shifts relative cross-sheet references in formulas, sheet-local named ranges,
+    conditional formats, and validations on the way; ``restore_copied_sheet_refs`` repairs all
+    of them while leaving pass-through formulas that explicitly name *source* pointing there.
     """
     sheets.copyByName(source.getName(), name, sheets.getCount())
     target = sheets.getByName(name)
     # The importer places a converted copy beside the original sheet, so pass-through formulas
     # that explicitly name *source* keep pointing at *source* rather than *target*.
-    restore_copied_formulas(source, target, retarget_self=False)
+    unfixed, unchecked = restore_copied_sheet_refs(
+        doc, source, target, retarget_self=False, undo_title=undo_title
+    )
+    if unfixed:
+        log.warning("Could not adjust shifted references on '%s': %s", name, ", ".join(unfixed))
+    if unchecked:
+        log.warning("Could not check formula thresholds on '%s': %s", name, ", ".join(unchecked))
     return target
 
 

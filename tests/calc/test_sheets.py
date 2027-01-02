@@ -614,7 +614,7 @@ def test_sheet_copy_names_unfixed_and_unchecked_references_separately():
     unchecked = ["color scale conditional format on Copy.D1:D2"]
     with (
         patch("plugin.calc.sheets.CalcBridge") as bridge_cls,
-        patch("plugin.calc.sheets._restore_copied_sheet_refs", return_value=(unfixed, unchecked)),
+        patch("plugin.calc.sheets.restore_copied_sheet_refs", return_value=(unfixed, unchecked)),
     ):
         bridge_cls.return_value.get_sheet.return_value = doc.getSheets().getByName("Costs")
         res = calc_tool("sheet_copy").execute_safe(ctx, source="Costs", new_name="Copy")
