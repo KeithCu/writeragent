@@ -223,6 +223,8 @@ class Undo(ToolBase):
         "type": "object",
         "properties": {
             "steps": {"type": "integer", "description": "Number of steps to undo (default: 1)."},
+            # Named for its effect. Small models set a name like "user_asked" on any request to
+            # undo, which skips the UNDO_USER_EDIT check and undoes the user's own typing.
             "include_user_edits": {
                 "type": "boolean",
                 "description": (
