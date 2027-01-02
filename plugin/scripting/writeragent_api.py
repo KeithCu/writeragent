@@ -142,8 +142,9 @@ def _raise_keyed_failure(res: Any, name: str, list_call: Callable[[], Any]) -> N
     absence via list_call before raising KeyError; otherwise they raise the
     original tool failure.
     """
-    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key).
-    if isinstance(res, dict) and res.get("code") == "REFS_WOULD_BREAK":
+    # REFS_WOULD_BREAK proves the item exists (e.g. case-mismatched sheet key);
+    # USER_STOPPED must propagate immediately without a follow-up list RPC.
+    if isinstance(res, dict) and res.get("code") in ("REFS_WOULD_BREAK", "USER_STOPPED"):
         raise _tool_failure(res)
     try:
         missing = _find_item(list_call(), name) is None
@@ -176,7 +177,7 @@ def _check_keyed(res: Any, name: str, list_call: Callable[[], Any]) -> None:
 
 def get_active_document_type() -> str:
     """Return the active document's type ('writer', 'calc', 'draw', or 'unknown')."""
-    res = call_host_tool("document_list_open")
+    res = _result(call_host_tool("document_list_open"))
     for doc in res.get("documents", []):
         if doc.get("is_active"):
             return doc.get("doc_type", "unknown")
@@ -3016,7 +3017,7 @@ class _TableProxy:
         return _result(call_host_tool("table_get_cells", name=name, cell=cell, page=page, index=index))
 
     def insert(self, rows: int, columns: int, *, data: builtins.list[builtins.list[str]] | None = None, parent: str | None = None, cell: str | None = None, page: int | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None) -> _Item:
-        """Insert a table. Writer: text table at the view cursor (or document end); pass parent + cell to nest inside an existing table cell (inserts at the cell end). Refuses a protected host cell or a caret in a protected section. Draw/Impress: TableShape. parent/cell are Writer-only. Optional data is a 2D array of cell strings.
+        """Insert a table. Writer: text table at the view cursor (or document end); a caret inside or right after a word puts the table below that paragraph instead of splitting it; pass parent + cell to nest inside an existing table cell (inserts at the cell end). Refuses a protected host cell or a caret in a protected section. Draw/Impress: TableShape. parent/cell are Writer-only. Optional data is a 2D array of cell strings.
 
         Args:
             rows (required): Number of rows.
