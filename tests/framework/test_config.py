@@ -676,6 +676,38 @@ class TestConfigSyncFileIO:
         with open(self.config_path, "rb") as f:
             assert f.read() == raw
 
+    def test_save_retries_backup_after_failed_repair_backup(self):
+        raw = json.dumps({"text_model": "gpt-4", "custom_note": "Schön"}, ensure_ascii=False).encode("cp1252")
+        with open(self.config_path, "wb") as f:
+            f.write(raw)
+        reset_config_for_tests()
+
+        with patch("plugin.framework.config.shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            assert get_config("text_model") == "gpt-4"
+        assert not os.path.exists(self._backup_path())
+        with open(self.config_path, "rb") as f:
+            assert f.read() == raw
+
+        save({"image_model": "flux"})
+
+        assert os.path.exists(self._backup_path())
+        with open(self._backup_path(), "rb") as f:
+            assert f.read() == raw
+        assert self._load_written()["image_model"] == "flux"
+
+    def test_save_still_writes_when_backup_retry_fails(self):
+        raw = json.dumps({"text_model": "gpt-4", "custom_note": "Schön"}, ensure_ascii=False).encode("cp1252")
+        with open(self.config_path, "wb") as f:
+            f.write(raw)
+        reset_config_for_tests()
+
+        with patch("plugin.framework.config.shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            assert get_config("text_model") == "gpt-4"
+            save({"image_model": "flux"})
+
+        assert not os.path.exists(self._backup_path())
+        assert self._load_written()["image_model"] == "flux"
+
     def test_out_of_range_temperature_does_not_discard_api_keys(self):
         """One invalid numeric field must not collapse the whole config to {}."""
         with open(self.config_path, 'w', encoding='utf-8') as f:

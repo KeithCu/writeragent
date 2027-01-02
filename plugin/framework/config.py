@@ -24,12 +24,12 @@ UNO operations.
 ``writeragent.json`` lives under the LibreOffice user profile (Linux:
 ``~/.config/libreoffice/{4,24}/user/``; macOS: ``~/Library/Application Support/LibreOffice/4/user/``;
 Windows: ``%APPDATA%\\LibreOffice\\4\\user\\``). LibrePy shares this same file on
-purpose (venv path, session mode, timeouts). One ``.bak`` is kept per
-distinct corrupt byte string; a different corrupt body adds one stamped file
-and does not overwrite the first ``.bak``. If backing up a broken or non-UTF-8
-file fails, the repair is kept in memory and the file on disk is left untouched.
-``json_repair`` fixes small
-typos on read.
+purpose (venv path, session mode, timeouts). One ``.bak`` is kept per distinct
+corrupt byte string; a different corrupt body adds one stamped file and does
+not overwrite the first ``.bak``. If backing up a broken or non-UTF-8 file
+fails, the repair is kept in memory and not written on read, and the next save
+tries the backup again before writing. ``json_repair`` fixes small typos on
+read.
 
 Writes omit a key that still matches its default and prefix the file with
 ``//`` comment lines pointing at ``docs/writeragent-config-schema.md`` on
@@ -343,6 +343,7 @@ def _invalidate_config_cache() -> None:
     _cache.stat_id = None
     _cache.error_logged = None
     _cache.unreadable = None
+    _cache.needs_backup = False
 
 
 def _commit_config_write(path: str, data: dict[str, Any], *, failed: str) -> None:
@@ -374,6 +375,8 @@ class ConfigCache:
     error_logged: tuple[str, int, int] | tuple[str, None, None] | None = None
     # Skips repeated re-reads of an unreadable file until mtime or size changes.
     unreadable: tuple[str, int, int] | None = None
+    # True when a repair/decode succeeded without a backup, so the next save retries it.
+    needs_backup: bool = False
 
 
 _cache = ConfigCache()
@@ -582,7 +585,10 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
 
         to_persist = _without_defaults(validated)
 
-        if repaired_json and backup_path is None:
+        needs_backup = repaired_json and backup_path is None
+        if needs_backup:
+            # The file on disk is the only copy of the user's original bytes;
+            # a repair can drop or replace characters.
             log.warning("Skipping config repair write for %s because backup failed", config_file_path)
         elif repaired_json or to_persist != raw_loaded:
             try:
@@ -596,6 +602,7 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
         _cache.stat_id = stat_id
         _cache.error_logged = None
         _cache.unreadable = None
+        _cache.needs_backup = needs_backup
         # Advance the check timestamp last so unlocked readers never observe
         # a fresh timestamp paired with pre-reload data.
         _cache.mtime_last_checked = current_time
@@ -734,6 +741,9 @@ def _commit_patch(path: str, resolved: dict[str, Any]) -> list[tuple[str, Any, A
 
         if not effective or to_write == loaded:
             return []
+
+        if _cache.needs_backup and _backup_config_file(path) is None:
+            log.warning("Backup retry failed before saving %s; writing anyway", path)
 
         _commit_config_write(path, to_write, failed="Failed to save config")
     return effective
