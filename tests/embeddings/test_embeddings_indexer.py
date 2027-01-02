@@ -25,7 +25,7 @@ def test_enqueue_skipped_when_inflight():
             "plugin.embeddings.embeddings_indexer.resolve_folder_for_active_doc",
             return_value="/tmp/folder",
         ):
-            with patch("plugin.embeddings.embeddings_indexer._try_enqueue", return_value=False):
+            with patch("plugin.embeddings.embeddings_indexer.try_claim_folder_index", return_value=False):
                 with patch(
                     "plugin.framework.queue_executor.main.call",
                     side_effect=lambda fn, *args, **kwargs: fn(*args, **kwargs),
@@ -55,7 +55,7 @@ def test_enqueue_marshals_listing_root_only():
         with patch("plugin.embeddings.embeddings_indexer.resolve_folder_for_active_doc", side_effect=tracking_resolve):
             with patch("plugin.embeddings.embeddings_indexer.maybe_upgrade_legacy_index") as upgrade_mock:
                 with patch("shutil.rmtree") as rmtree_mock:
-                    with patch("plugin.embeddings.embeddings_indexer._try_enqueue", return_value=False):
+                    with patch("plugin.embeddings.embeddings_indexer.try_claim_folder_index", return_value=False):
                         with patch(
                             "plugin.framework.queue_executor.main.call",
                             side_effect=mock_execute,

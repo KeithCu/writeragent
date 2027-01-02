@@ -553,6 +553,14 @@ def replace_single_range_with_content(
                 plan = html_block_replace.BlockReplacePlan(False, False, None, hosts=host_para_props.range_host_paragraphs(text_range))
             else:
                 plan = html_block_replace.block_range_replace_flags(model, text_range, prepared)
+            # Capture live table names before clear_or_strike removes the old table; while
+            # recording, passing them would also turn on restore_struck_cell_styles, a Track
+            # Changes change left for #3026.
+            old_table_names = (
+                html_import.range_table_names(text_range, model=model)
+                if not recording and "<table" in prepared.lower()
+                else []
+            )
             if not plan.whole_paragraphs:
                 with deletion_author_or_noop(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                     html_block_replace.clear_or_strike(model, cursor, keep_para_objects=guard is not None)
@@ -567,6 +575,7 @@ def replace_single_range_with_content(
                     cursor,
                     prepared,
                     plan,
+                    old_table_names=old_table_names,
                     break_error_code=break_error_code,
                     keep_para_objects=guard is not None,
                 )

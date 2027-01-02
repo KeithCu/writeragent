@@ -24,7 +24,7 @@ from plugin.embeddings.config import folder_search_enabled
 from plugin.framework.send_cancellation import get_current_send_cancellation, is_cancelled
 from plugin.framework.worker_pool import run_in_background
 
-__all__ = ["enqueue_folder_index", "ensure_index_wakeup"]
+__all__ = ["enqueue_folder_index", "ensure_index_wakeup", "release_folder_index", "try_claim_folder_index"]
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,8 @@ _inflight: set[str] = set()
 _inflight_lock = threading.Lock()
 
 
-def _try_enqueue(folder_key: str) -> bool:
+def try_claim_folder_index(folder_key: str) -> bool:
+    """Mark *folder_key* as actively indexing; return False if already claimed."""
     with _inflight_lock:
         if folder_key in _inflight:
             return False
@@ -40,7 +41,8 @@ def _try_enqueue(folder_key: str) -> bool:
         return True
 
 
-def _clear_enqueue(folder_key: str) -> None:
+def release_folder_index(folder_key: str) -> None:
+    """Release an active indexing claim for *folder_key*."""
     with _inflight_lock:
         _inflight.discard(folder_key)
 
@@ -60,7 +62,7 @@ def _index_worker(ctx: Any, folder_key: str, listing_root: str) -> None:
     except Exception:
         log.exception("Background corpus index failed for folder %s", folder_key)
     finally:
-        _clear_enqueue(folder_key)
+        release_folder_index(folder_key)
 
 
 def enqueue_folder_index(ctx: Any, doc: Any) -> None:
@@ -73,7 +75,7 @@ def enqueue_folder_index(ctx: Any, doc: Any) -> None:
     if not listing_root:
         return
     folder_key = folder_corpus_key(listing_root)
-    if not _try_enqueue(folder_key):
+    if not try_claim_folder_index(folder_key):
         return
 
     def _run() -> None:

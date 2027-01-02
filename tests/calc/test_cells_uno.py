@@ -2130,3 +2130,20 @@ def test_insert_html_refuses_while_user_types_uno(ctx, doc):
     pasted = _execute_calc_tool(doc, ctx, "insert_html", {"cell": "B2", "html": "<b>pasted</b>"})
     assert pasted.get("status") == "ok", pasted
     assert "pasted" in sheet.getCellRangeByName("B2").getString()
+
+
+@native_test
+@with_native_doc("calc", reuse=False)
+def test_array_shrink_over_locked_old_block_is_refused_uno(ctx, doc):
+    sheet = doc.getSheets().getByIndex(0)
+    sheet.getCellRangeByName("A1:B3").setArrayFormula("=SEQUENCE(3;2)")
+    unlocked = sheet.getCellRangeByName("A1").getPropertyValue("CellProtection")
+    unlocked.IsLocked = False
+    sheet.getCellRangeByName("A1:B2").setPropertyValue("CellProtection", unlocked)
+    sheet.protect("")
+    try:
+        res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["A1:B2"], "values": "=SEQUENCE(2;2)", "array": True})
+        assert res["status"] == "error" and res["code"] == "CELLS_PROTECTED", res
+        assert sheet.getCellRangeByName("A1:B3").getArrayFormula() == "{=SEQUENCE(3,2)}"
+    finally:
+        sheet.unprotect("")

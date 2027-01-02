@@ -126,6 +126,9 @@ class WorkbookState:
     pending_spills: dict[tuple[str, int, int], int] = field(default_factory=dict)
     # Results of =PY() calls whose cell is not known yet, by code; UI thread only.
     deferred_results: dict[str, list["DeferredResult"]] = field(default_factory=dict)
+    # Cells whose spill write is running now or led to it, mapped to the value the formula
+    # returned for the written grid; empty outside perform_deferred_spill, UI thread only.
+    spill_echo: dict[tuple[str, int, int], Any] = field(default_factory=dict)
     _spill_seq: int = 0
     # The document's settings block for =PY() calls (plugin.calc.python.doc_settings), read once;
     # None until then.
@@ -202,6 +205,7 @@ class WorkbookState:
         self.listeners.clear()
         self._dirty_spill_doc = None
         self.deferred_results.clear()
+        self.spill_echo.clear()
         self.debounce.cancel_all()
         with _LOCK:
             self.pending_spills.clear()

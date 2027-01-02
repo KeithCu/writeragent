@@ -46,6 +46,7 @@ import unohelper
 from plugin.calc.address_utils import (
     MAX_COL,
     MAX_ROW,
+    check_sheet_bounds,
     column_to_index,
     format_address,
     format_range,
@@ -1158,6 +1159,17 @@ def looks_numeric_text(text: str) -> bool:
     return bool(_NUMBER_LIKE_RE.fullmatch(s) or _DATE_LIKE_RE.fullmatch(s))
 
 
+def _parse_finite_float(value: str) -> float | None:
+    """Parse *value* as a finite float, rejecting Python's underscore separators."""
+    if "_" in value:
+        return None
+    try:
+        num = float(value)
+    except ValueError:
+        return None
+    return num if math.isfinite(num) else None
+
+
 def _apostrophe_only_dropped(rest: str) -> bool:
     """Return True when a leading apostrophe protected nothing and was only stripped.
 
@@ -1171,11 +1183,7 @@ def _apostrophe_only_dropped(rest: str) -> bool:
     s = rest.strip()
     if match_iso_temporal(s) or match_iso_duration(s) or looks_numeric_text(s):
         return False
-    try:
-        float(rest)
-        return False
-    except ValueError:
-        return True
+    return _parse_finite_float(rest) is None
 
 
 def _text_write_notes(values: Sequence[Any], cell_metas: Sequence[_CellWrite]) -> tuple[list[int], list[int]]:
@@ -1381,11 +1389,8 @@ def _cell_unchanged(sent: Any, current: dict[str, Any]) -> bool:
         if isinstance(sent, (int, float)):
             return float(sent) == current_value
         if isinstance(sent, str) and not sent.startswith(("=", "'")):
-            try:
-                num = float(sent)
-            except ValueError:
-                return False
-            return math.isfinite(num) and num == current_value
+            num = _parse_finite_float(sent)
+            return num is not None and num == current_value
         return False
 
     if cell_type in WIRE_TEMPORAL_TYPES:
@@ -2568,6 +2573,9 @@ class CellManipulator:
             return _CellWrite(1.0 if value else 0.0, "", "number", "boolean", None)
 
         if isinstance(value, (int, float)):
+            # Check float first: math.isfinite() raises OverflowError on a huge int.
+            if isinstance(value, float) and not math.isfinite(value):
+                return _CellWrite(str(value), "", "text", None, None)
             return _CellWrite(value, "", "number", None, None)
 
         if not isinstance(value, str):
@@ -2613,11 +2621,10 @@ class CellManipulator:
                 log.debug("ISO convert failed for %r: %s", stripped, e)
                 return _CellWrite(value, "", "text", None, None)
 
-        try:
-            num = float(value)
+        num = _parse_finite_float(value)
+        if num is not None:
             return _CellWrite(num, "", "number", None, None)
-        except ValueError:
-            return _CellWrite(value, "", "text", None, None)
+        return _CellWrite(value, "", "text", None, None)
 
     def _find_column_temporal_templates(
         self,
@@ -3297,8 +3304,9 @@ class CellManipulator:
                 if total == 1:
                     if bad_row is not None:
                         raise CalcError(grid_mismatch_message(range_str, values, 1, 1, start, bad_row))
-                    end = (start[0] + c_cnt - 1, start[1] + r_cnt - 1)
                     _check_write_cap(r_cnt * c_cnt)
+                    check_sheet_bounds(start[0], start[1], r_cnt, c_cnt)
+                    end = (start[0] + c_cnt - 1, start[1] + r_cnt - 1)
                     range_str = format_range(start[0], start[1], end[0], end[1])
                     expanded = True
                 values = [v for row in values for v in row]
@@ -3651,6 +3659,13 @@ class CellManipulator:
                 # ScDocFunc::EnterMatrix (sc/source/ui/docshell/docfunc.cxx) returns false, and
                 # ScCellRangeObj::SetArrayFormula_Impl (sc/source/ui/unoobj/cellsuno.cxx) ignores it.
                 self.raise_if_intersects_array(sheet, c1, r1, c1, r1)
+
+        # The clear below covers the old block. Over a locked cell it does nothing and raises
+        # nothing (ScDocFunc::DeleteContents, sc/source/ui/docshell/docfunc.cxx:611-616;
+        # ScCellRangeObj::SetArrayFormula_Impl, sc/source/ui/unoobj/cellsuno.cxx:4794-4800
+        # ignores the result), after which the smaller array is not entered.
+        if replaced_box is not None and (replaced_box[2] > target.right or replaced_box[3] > target.bottom):
+            check_editable(self.bridge.doc, cell_range=sheet.getCellRangeByPosition(*replaced_box))
 
         refuse_occupied_cells(
             sheet,

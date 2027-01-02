@@ -783,3 +783,82 @@ def test_pattern_properties_regex_is_not_run():
     assert unrename_tool_args(schema, {"bag": {"anything": {"nested_key": "v"}}}) == {
         "bag": {"anything": {"nested key": "v"}}
     }
+
+
+def test_list_typed_object_required_pruned():
+    spec = {
+        "name": "nullable_obj",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cfg": {
+                    "type": ["object", "null"],
+                    "properties": {"a": {"type": "string"}},
+                    "required": ["a", "ghost"],
+                }
+            },
+        },
+    }
+    out = convert_mcp_schema("srv", spec)
+    assert out["parameters"]["properties"]["cfg"]["required"] == ["a"]
+
+
+def test_nested_nullable_const_union_keeps_nullable():
+    nested = {"anyOf": [{"anyOf": [{"const": "a"}, {"const": "b"}]}, {"type": "null"}]}
+    assert collapse_const_unions(strip_nullable_unions(nested)) == {
+        "type": "string",
+        "enum": ["a", "b"],
+        "nullable": True,
+    }
+    spec = {"name": "enum_tool", "inputSchema": {"type": "object", "properties": {"mode": nested}}}
+    assert convert_mcp_schema("srv", spec)["parameters"]["properties"]["mode"] == {
+        "type": "string",
+        "enum": ["a", "b"],
+        "nullable": True,
+    }
+
+
+def test_unrename_distinguishes_bool_from_int_const():
+    schema = {
+        "type": "object",
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "flag": {"const": 1},
+                    "a/b": {"type": "string"},
+                },
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "flag": {"const": True},
+                    "a$b": {"type": "string"},
+                },
+            },
+        ],
+    }
+    assert unrename_tool_args(schema, {"flag": True, "a_b": "v"}) == {"flag": True, "a$b": "v"}
+    assert unrename_tool_args(schema, {"flag": 1, "a_b": "v"}) == {"flag": 1, "a/b": "v"}
+
+    number_schema = {
+        "type": "object",
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "n": {"const": 1},
+                    "a/b": {"type": "string"},
+                },
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "n": {"const": 2},
+                    "a$b": {"type": "string"},
+                },
+            },
+        ],
+    }
+    assert unrename_tool_args(number_schema, {"n": 2.0, "a_b": "v"}) == {"n": 2.0, "a$b": "v"}
+    assert unrename_tool_args(number_schema, {"n": 2, "a_b": "v"}) == {"n": 2, "a$b": "v"}

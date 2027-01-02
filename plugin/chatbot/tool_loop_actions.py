@@ -892,6 +892,7 @@ class ToolLoopActionHost(Protocol):
     _tool_loop_interpreter: Any
     rich_text_widget: Any
     response_control: Any
+    status_control: Any
     cached_doc_type: str | None
     cached_uno_services: frozenset[str] | None
 
@@ -1089,7 +1090,7 @@ class ToolLoopEffectInterpreter:
             host._tool_calling.refresh_active_tools_for_session()
             host._tool_calling.spawn_llm_worker(q, turn.active_client, turn.active_max_tokens, turn.active_tools or [], effect.round_num)
         elif isinstance(effect, UpdateActivityStateEffect):
-            update_activity_state(effect.phase, round_num=effect.round_num, tool_name=effect.tool_name)
+            update_activity_state(effect.phase, round_num=effect.round_num, tool_name=effect.tool_name, status_control=host.status_control, owner=id(host))
         elif isinstance(effect, CleanupAudioEffect):
             self._cleanup_audio()
         elif isinstance(effect, SpawnToolWorkerEffect):

@@ -84,7 +84,17 @@ def test_structured_content_and_meta_rendering():
 
 def test_strip_reserved_meta_keys_prefixes():
     assert strip_reserved_meta_keys({"com.example.mcp/ok": 1, "plain": 2}) == {"com.example.mcp/ok": 1, "plain": 2}
-    assert strip_reserved_meta_keys({"mcp.example/bad": 1, "a.modelcontextprotocol.b/bad": 2}) is None
+    assert (
+        strip_reserved_meta_keys(
+            {
+                "mcp.example/bad": 1,
+                "a.modelcontextprotocol.b/bad": 2,
+                "MCP.example/bad": 3,
+                "ModelContextProtocol.io/bad": 4,
+            }
+        )
+        is None
+    )
 
 
 def test_truncate_head_tail():
@@ -263,6 +273,21 @@ def test_restore_masked_puts_real_values_back_only_where_unchanged():
         "nested": {"password": "user-new-pw", "keep": "y"},
         "items": [{"token": "t-1"}, {"token": "user-t-2"}],
     }
+
+
+def test_restore_masked_distinguishes_bool_int_and_float():
+    from plugin.mcp_client.client_helpers import restore_masked
+
+    original = {"flag": 1, "zero": 0, "ratio": 1, "items": [1, 0], "apiKey": "real-key"}
+    shown = {"flag": 1, "zero": 0, "ratio": 1, "items": [1, 0], "apiKey": "<redacted>"}
+    edited = {"flag": True, "zero": False, "ratio": 1.0, "items": [True, 0.0], "apiKey": "<redacted>"}
+    restored = restore_masked(edited, original, shown)
+    assert restored == {"flag": True, "zero": False, "ratio": 1.0, "items": [True, 0.0], "apiKey": "real-key"}
+    assert type(restored["flag"]) is bool
+    assert type(restored["zero"]) is bool
+    assert type(restored["ratio"]) is float
+    assert type(restored["items"][0]) is bool
+    assert type(restored["items"][1]) is float
 
 
 def test_secret_spellings_cover_escaped_forms():

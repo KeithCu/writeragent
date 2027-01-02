@@ -2909,3 +2909,30 @@ def test_unreadable_range_message_shows_quoted_sheet_spelling() -> None:
     assert "Could not read range" in res["message"]
     assert "'Bob''s list'.B1" in res["message"]
     assert "A sheet name is written like" in res["message"]
+
+
+def test_write_range_source_copy_rejects_out_of_bounds_destination() -> None:
+    from plugin.calc.address_utils import MAX_COL
+
+    doc = _editable_doc()
+    ctx = SimpleNamespace(doc=doc)
+    src_rng = MagicMock()
+    src_rng.getRangeAddress.return_value = SimpleNamespace(StartColumn=0, EndColumn=2, StartRow=0, EndRow=4, Sheet=0)
+    dest_rng = MagicMock()
+    dest_rng.getRangeAddress.return_value = SimpleNamespace(
+        StartColumn=MAX_COL - 1, EndColumn=MAX_COL - 1, StartRow=0, EndRow=0, Sheet=0
+    )
+    dest_sheet = MagicMock()
+    dest_rng.getSpreadsheet.return_value = dest_sheet
+
+    with (
+        patch("plugin.calc.cells.CalcBridge") as bridge_cls,
+        patch("plugin.calc.cells.count_filtered_rows", return_value=0),
+    ):
+        bridge_cls.return_value.resolve_range_or_address.side_effect = [src_rng, dest_rng]
+        res = calc_tool("write_range").execute_safe(ctx, range=["XFC1"], source="A1:C5")
+
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "XFD" in res["message"]
+    dest_sheet.getCellRangeByPosition.assert_not_called()

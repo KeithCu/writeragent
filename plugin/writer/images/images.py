@@ -35,7 +35,6 @@ from com.sun.star.text import GraphicCrop
 from plugin.framework.errors import (
     NetworkError,
     ToolExecutionError,
-    best_effort,
     make_tool_error,
     name_miss_details,
     reraise_if_disposed,
@@ -46,6 +45,7 @@ from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.tool_schema import page_index_param
+from plugin.framework.uno_context import supports_service
 from ..specialized_base import ToolWriterImageBase, enum_param
 
 from .image_utils import (
@@ -65,7 +65,7 @@ from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc import visual_helpers
 from plugin.doc.agent_undo import track_tool_undo
 from plugin.doc.compound_undo import edit_with_property_undo, undo_titles
-from plugin.doc.text_helpers import clone_text_range
+from plugin.doc.text_helpers import KeepViewSelection
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.writer.recorded_edit import flag_style_unreviewed, flag_tracked, flag_untracked, record_write
 from plugin.writer.page import (
@@ -596,11 +596,6 @@ class ImageListNearbyFiles(ToolWriterImageBase):
 # ------------------------------------------------------------------
 
 
-def _is_at_page(graphic: Any) -> bool:
-    """True when graphic is anchored AT_PAGE."""
-    return visual_helpers.anchor_type_index(visual_helpers.safe_get_property(graphic, "AnchorType")) == 2
-
-
 def _paragraph_index_for(
     doc_svc: Any,
     anchor: Any,
@@ -647,8 +642,9 @@ class ImageList(ToolWriterImageBase):
         images = []
         skipped: list[dict[str, str]] = []
 
+        ctrl = None
         vc = None
-        saved_vc = None
+        selection_guard: KeepViewSelection | None = None
         vc_saved_attempted = False
 
         try:
@@ -688,7 +684,7 @@ class ImageList(ToolWriterImageBase):
                         except Exception as exc:
                             reraise_if_disposed(exc)
                     elif is_writer:
-                        if _is_at_page(graphic):
+                        if image_tools.is_at_page(graphic):
                             page_no = visual_helpers.safe_get_property(graphic, "AnchorPageNo", 0)
                             try:
                                 p = int(page_no)
@@ -703,20 +699,26 @@ class ImageList(ToolWriterImageBase):
                                 try:
                                     ctrl = doc.getCurrentController()
                                     vc = ctrl.getViewCursor() if ctrl is not None else None
-                                    if vc is not None:
-                                        # The copy keeps both ends of the user's selection, which
-                                        # gotoRange(saved, False) puts back (SwXTextViewCursor::gotoRange
-                                        # in sw/source/uibase/uno/unotxvw.cxx).
-                                        saved_vc = clone_text_range(vc)
+                                    selection = ctrl.getSelection() if ctrl is not None and vc is not None else None
+                                    # Skip a shape selection because select() of a shape ends a text
+                                    # edit inside it (SdrEndTextEdit in SwXTextView::select,
+                                    # sw/source/uibase/uno/unotxvw.cxx), and skip None (e.g. a
+                                    # selected media object or a comment being edited) because there
+                                    # is nothing to put back.
+                                    if selection is not None and not supports_service(
+                                        selection, "com.sun.star.drawing.ShapeCollection"
+                                    ):
+                                        guard = KeepViewSelection(ctrl)
+                                        guard.__enter__()
+                                        selection_guard = guard
                                 except Exception as exc:
                                     reraise_if_disposed(exc)
-                                    saved_vc = None
+                                    selection_guard = None
                             try:
-                                if saved_vc is not None and anchor is not None:
-                                    assert vc is not None
+                                if selection_guard is not None and anchor is not None:
+                                    assert ctrl is not None and vc is not None
                                     start = anchor.getStart()
-                                    if start is not None:
-                                        vc.gotoRange(start, False)
+                                    if start is not None and ctrl.select(start):
                                         try:
                                             p = int(vc.getPage())
                                             # 0 = unset/not laid out; LibreOffice pages are 1-based.
@@ -740,9 +742,8 @@ class ImageList(ToolWriterImageBase):
                     log.exception("image_list: could not read '%s'", name)
                     skipped.append({"name": name, "error": resolve_exception_message(exc)})
         finally:
-            if saved_vc is not None:
-                assert vc is not None
-                best_effort(lambda: vc.gotoRange(saved_vc, False), "image_list: restore view cursor failed")
+            if selection_guard is not None:
+                selection_guard.__exit__(None, None, None)
 
         result: dict[str, Any] = {"status": "ok", "images": images, "count": len(images)}
         if skipped:
@@ -1195,7 +1196,13 @@ class ImageCropAndHighlight(ToolWriterImageBase):
         try:
             width_px, height_px = visual_helpers.pixel_size(source)
             try:
-                visible: image_mark.Box | None = image_mark.visible_region(crop, actual_size, source)
+                if image_mark.has_positive_crop(crop):
+                    mirror_h, mirror_v = image_tools.writer_mirror_axes(ctx.doc, obj)
+                else:
+                    mirror_h = mirror_v = False
+                visible: image_mark.Box | None = image_mark.visible_region(
+                    crop, actual_size, source, mirror_h=mirror_h, mirror_v=mirror_v
+                )
             except ValueError:
                 if crop_box is None:
                     raise
@@ -1231,7 +1238,16 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             return _invalid_param_error(str(e))
 
         def _mutate() -> dict[str, Any] | None:
+            saved_flips = [
+                (prop, bool(visual_helpers.safe_get_property(obj, prop, False)))
+                for prop in image_tools.MIRROR_PROPS
+                if visual_helpers.has_uno_property(obj, prop)
+            ]
             obj.setPropertyValue("Graphic", baked)
+            # ReRead resets the mirror attribute (sw/source/core/doc/DocumentContentOperationsManager.cxx:3333-3336).
+            for prop, value in saved_flips:
+                if value and not visual_helpers.safe_set_property(obj, prop, value):
+                    return self._tool_error("Failed to restore image flip.", code="SET_FLIP_FAILED")
             # The old crop referred to the old picture; the region is already cut out of the new one.
             if visual_helpers.has_uno_property(obj, "GraphicCrop"):
                 if not visual_helpers.safe_set_property(obj, "GraphicCrop", GraphicCrop()):
