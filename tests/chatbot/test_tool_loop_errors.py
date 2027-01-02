@@ -2122,3 +2122,98 @@ def test_missing_api_key_for_hosted_provider_restores_query_before_user_row(
     }
     _send_without_key(proxy_config, "proxy question")
     assert test_instance.restored_queries == ["proxy question"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["bad_config", "missing_key", "no_tools", "uno_error", "doc_error"],
+)
+def test_peer_setup_errors_persist_single_assistant_reply(test_instance, mock_get_tools, case):
+    from plugin.chatbot.chat_session import OPEN_TRANSCRIPT, fold_transcript_chunk
+    from plugin.framework.errors import UnoObjectError
+
+    session = ChatSession("peer-err-session")
+    db = MagicMock()
+    session.db = db
+    session.add_user_message("peer body")
+    test_instance.session = session
+    begin_send_turn(test_instance)
+
+    # Simulate the rich-text sidebar folding the error banner into an open row
+    # during _fail_send so persist_assistant_on_turn replaces it instead of
+    # leaving a duplicate assistant row.
+    def _append_and_fold(text, is_thinking=False, role="assistant", *, literal=False):
+        test_instance.responses.append(text)
+        fold_transcript_chunk(session, text, role)
+
+    test_instance._append_response = _append_and_fold
+
+    api_config = {
+        "endpoint": "https://openrouter.ai/api",
+        "model": "openai/gpt-4o",
+        "is_openwebui": False,
+        "is_openrouter": True,
+        "chat_max_tool_rounds": 1,
+    }
+    with ExitStack() as stack:
+        stack.enter_context(patch("plugin.chatbot.tool_loop.get_api_config", return_value=api_config))
+        stack.enter_context(patch("plugin.chatbot.tool_loop.sync_sidebar_text_model", return_value=None))
+        if case == "bad_config":
+            stack.enter_context(
+                patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(False, "Bad API config"))
+            )
+            expected = "[Bad API config]"
+        elif case == "missing_key":
+            stack.enter_context(patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")))
+            stack.enter_context(patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=False))
+            expected = "No API key configured"
+        elif case == "no_tools":
+            stack.enter_context(patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")))
+            stack.enter_context(patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True))
+            mock_get_tools.get_schemas.side_effect = RuntimeError("tool load failed")
+            expected = "[Failed to load tools.]"
+        elif case == "uno_error":
+            stack.enter_context(patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")))
+            stack.enter_context(patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True))
+            mock_get_tools.get_schemas.return_value = [{"name": "test_tool"}]
+            stack.enter_context(
+                patch.object(session, "refresh_document_context", side_effect=UnoObjectError("closed"))
+            )
+            expected = "[Document closed or unavailable.]"
+        else:
+            stack.enter_context(patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(True, "")))
+            stack.enter_context(patch("plugin.chatbot.tool_loop.has_api_key_for_endpoint", return_value=True))
+            mock_get_tools.get_schemas.return_value = [{"name": "test_tool"}]
+            stack.enter_context(
+                patch.object(session, "refresh_document_context", side_effect=RuntimeError("disk err"))
+            )
+            expected = "[Error reading document: disk err]"
+
+        test_instance._do_send_chat_with_tools("peer body", MagicMock(), "writer", skip_append_user=True)
+
+    assert test_instance.restored_queries == []
+    assert [m["role"] for m in session.messages] == ["system", "user", "assistant"]
+    reply = session.messages[-1]
+    assert not reply.get(OPEN_TRANSCRIPT)
+    assert expected in reply["content"]
+    assert db.add_message.call_args_list == [
+        (("user", "peer body"),),
+        (("assistant", reply["content"]),),
+    ]
+    assert len(test_instance.responses) == 1
+    assert send_outcome_terminal_display(test_instance) == "Error"
+
+
+def test_normal_setup_error_does_not_persist_assistant_reply(test_instance):
+    session = ChatSession("normal-err-session")
+    db = MagicMock()
+    session.db = db
+    test_instance.session = session
+    begin_send_turn(test_instance)
+
+    with patch("plugin.chatbot.tool_loop.validate_api_config", return_value=(False, "Bad API config")):
+        test_instance._do_send_chat_with_tools("user draft", MagicMock(), "writer")
+
+    assert test_instance.restored_queries == ["user draft"]
+    assert [m["role"] for m in session.messages] == ["system"]
+    db.add_message.assert_not_called()
