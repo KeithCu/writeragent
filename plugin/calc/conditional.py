@@ -728,6 +728,7 @@ class ListConditionalFormats(ToolCalcConditionalBase):
         # Omitted or empty: list all conditional formats on the active sheet. Given: it must name exactly one block.
         range_str = range_args(raw_range, exactly_one=True)[0] if raw_range else None
 
+        rules: list[dict[str, Any]]
         if range_str is not None:
             cell_range = bridge.resolve_range_or_address(range_str)
             resolved_range_name = range_str
@@ -740,7 +741,7 @@ class ListConditionalFormats(ToolCalcConditionalBase):
             fmts = sorted(sheet.ConditionalFormats.getConditionalFormats(), key=lambda item: int(item.ID))
             cached = [(_format_has_special_entry(fmt), fmt.getPropertyValue("Range").getRangeAddresses()) for fmt in fmts]
             special_rects = [CellRect.from_address(a) for special, addrs in cached if special for a in addrs]
-            rules: list[dict[str, Any]] = []
+            rules = []
             seen: set[CellRect] = set()
             live_addrs: list[Any] = []
             for _special, addrs in cached:
