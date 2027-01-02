@@ -66,7 +66,7 @@ Whether the checks can be trusted is tested as well: `planted(...)` puts a mista
 
 Use `.venv/bin/python`.
 
-The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders leave out a few seeds too, with reasons in [`voice_sim.py`](../../tests/harness/voice_sim.py).
+The editor orders still have known failures. The seeds known to fail are listed with reasons in [`test_editor_orders.py`](../../tests/scripting/test_editor_orders.py) and left out of the default runs; a named seed still runs one. A larger count finds more. The voice orders do not skip any seeds.
 
 `make chat-fuzz` takes turns between the main-thread, chat, chat-mode (including `voice_rec_*`), compaction, chat-failure, sub-agent, MCP-server, and MCP-client orders. For the scheduler-based scenarios, one order in four runs with line switching and one in ten also uses `early_jump=0.03`; `sub_agent`, `mcp_server`, and `mcp_client` do not use the thread scheduler and ignore those two options. Failures are saved under `build/chat-fuzz/`. The MCP orders use real sockets, so a replay may need several tries, and one pass does not prove a fix. Chat assertions that quote a product error, such as Edit Selection `errored unexpectedly` or an image send that `produced neither an answer`, stay separate kinds so two different crashes are both saved. The editor orders are a separate pytest run: about 1 order in 100 still fails, `chat-fuzz` takes new seeds, and one failure makes the nightly run red.
 
