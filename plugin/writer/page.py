@@ -68,6 +68,7 @@ from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .edit_locks import (
     EditLock,
     append_locked_matches_note,
+    blocking_section,
     is_value_or_formula_cell,
     raise_if_pending_changes_untracked,
 )
@@ -2032,15 +2033,18 @@ def _table_behind(doc: Any, text: Any, position: Any) -> Any | None:
 
 
 def _break_paragraph_lock(doc: Any, cursor: Any) -> EditLock | None:
-    """Protection lock for a paragraph that receives a page break, skipping indexes.
+    """Protection lock for a paragraph that receives a page break, excusing an index's own protection.
 
     Every index is protected by default (``SwTOXBase``, ``sw/source/core/tox/tox.cxx:554``,
-    ``m_bProtected( true )``), so ``edit_lock`` would refuse breaking on a table of contents'
-    first paragraph. LibreOffice preserves a break on the index's first paragraph across
-    updates (``SwTOXBaseSection::Update``, ``sw/source/core/doc/doctxm.cxx``,
-    "Task 70995 - save and restore PageDesc and Break Attributes").
+    ``m_bProtected( true )``), so this accepts a paragraph inside an index only when the
+    outermost blocking section is the index itself; a protected or linked section around
+    the index still blocks the break. LibreOffice keeps the break across updates only on
+    the index's first paragraph (``SwTOXBaseSection::Update``,
+    ``sw/source/core/doc/doctxm.cxx``, "Task 70995 - save and restore PageDesc and Break
+    Attributes").
     """
-    if cursor.getPropertyValue("DocumentIndex") is not None:
+    outer = blocking_section(cursor)
+    if outer is not None and outer.getPropertyValue("DocumentIndex") is not None:
         return None
     return edit_lock(doc, cursor)
 

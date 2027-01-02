@@ -2058,10 +2058,9 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     lock = EditLock("PROTECTED_SECTION", "LockedSec", "Section 'LockedSec' is protected.")
     tool = PageInsertBreak()
 
-    def _run_anchored(before_text=None, after_text=None, table_behind=None, document_index=None):
+    def _run_anchored(before_text=None, after_text=None, table_behind=None, outer_section=None):
         cursor = MagicMock()
         cursor.gotoNextParagraph.return_value = True
-        cursor.getPropertyValue.return_value = document_index
         text = MagicMock()
         text.createTextCursorByRange.return_value = cursor
         found = MagicMock()
@@ -2072,6 +2071,7 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
             patch("plugin.writer.page.occurrence_range_or_error", return_value=(found, None, MatchMode(True, False))),
             patch("plugin.writer.page._in_text_table", return_value=False),
             patch("plugin.writer.page._table_behind", return_value=table_behind),
+            patch("plugin.writer.page.blocking_section", return_value=outer_section),
             patch("plugin.writer.page.edit_lock", return_value=lock) as mock_lock,
             patch("plugin.writer.page._apply_page_break") as mock_apply,
         ):
@@ -2084,11 +2084,23 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     mock_lock.assert_called_once_with(mock_lock.call_args.args[0], cursor)
     mock_apply.assert_not_called()
 
-    # An index paragraph skips edit_lock so breaking before a TOC still succeeds.
-    res_toc, mock_lock_toc, mock_apply_toc, _cursor_toc = _run_anchored(after_text="Intro", document_index=object())
+    # An index whose outermost blocking section is the index itself skips edit_lock.
+    index_sec = MagicMock()
+    index_sec.getPropertyValue.return_value = object()
+    res_toc, mock_lock_toc, mock_apply_toc, _cursor_toc = _run_anchored(after_text="Intro", outer_section=index_sec)
     assert res_toc["status"] == "ok"
     mock_lock_toc.assert_not_called()
     mock_apply_toc.assert_called_once()
+
+    # An index wrapped by a user-protected section has that outer section returned, so edit_lock still runs.
+    outer_user_sec = MagicMock()
+    outer_user_sec.getPropertyValue.return_value = None
+    res_wrapped, mock_lock_wrapped, mock_apply_wrapped, cursor_wrapped = _run_anchored(
+        after_text="Sec intro", outer_section=outer_user_sec
+    )
+    assert res_wrapped["status"] == "error" and res_wrapped["code"] == "PROTECTED_SECTION"
+    mock_lock_wrapped.assert_called_once_with(mock_lock_wrapped.call_args.args[0], cursor_wrapped)
+    mock_apply_wrapped.assert_not_called()
 
     tbl = MagicMock()
     cell = MagicMock()
@@ -2100,7 +2112,6 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     mock_apply.assert_not_called()
 
     sel_cursor = MagicMock()
-    sel_cursor.getPropertyValue.return_value = None
     sel_text = MagicMock()
     sel_text.createTextCursorByRange.return_value = sel_cursor
     rng = MagicMock()
@@ -2110,6 +2121,7 @@ def test_page_insert_break_respects_protected_section_on_all_paths():
     with (
         patch("plugin.writer.page.require_selection_range", return_value=rng),
         patch("plugin.writer.page._in_text_table", return_value=False),
+        patch("plugin.writer.page.blocking_section", return_value=None),
         patch("plugin.writer.page.edit_lock", return_value=lock) as mock_lock,
         patch("plugin.writer.page._apply_page_break") as mock_apply,
     ):

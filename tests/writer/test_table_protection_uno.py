@@ -5,7 +5,8 @@
 """Native UNO tests for Writer table cell protection guards."""
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from plugin.writer.specialized.tables import TableMergeCells
 from plugin.writer.table_protection import raise_if_protected_cells
 from tests.writer.doc_builders import insert_named_table
 
@@ -47,9 +48,6 @@ def test_raise_if_protected_cells_skips_header_table_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_merge_cells_refuses_expanded_protected_cell_uno(ctx, doc):
     """Merging A1:A2 across merged A1:B1 refuses with CELLS_PROTECTED when B2 is protected."""
-    from plugin.tests.testing_utils import TestingFactory
-    from plugin.writer.specialized.tables import TableMergeCells
-
     table = insert_named_table(
         doc, "MergeExp", 2, 3, {"A1": "A1", "B1": "B1", "C1": "C1", "A2": "A2", "B2": "B2", "C2": "C2"}
     )
