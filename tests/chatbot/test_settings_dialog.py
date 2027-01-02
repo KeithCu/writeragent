@@ -1095,3 +1095,43 @@ def test_apply_settings_result_grammar_model_per_endpoint(tmp_path):
             grammar_endpoint=ep_b,
         )
         assert get_config("doc.grammar_proofreader_model") == {ep_a: "grammar-a", ep_b: "grammar-b"}
+
+
+def test_apply_settings_trims_api_key_and_treats_whitespace_as_empty():
+    """Settings OK trims surrounding whitespace from api_key and treats blank spaces as empty.
+
+    A keystore ref (even with surrounding whitespace) is never written as a key value.
+    """
+    from plugin.chatbot.settings_dialog import apply_settings_result
+    from plugin.framework.config import api_key_slot_value, save
+
+    url = "https://api.example.test"
+    save({"endpoint": url})
+
+    with patch("plugin.chatbot.settings_dialog.keystore.can_store", return_value=False):
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "   "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+        assert api_key_slot_value(url) == ""
+
+        handle = apply_settings_result(MagicMock(), {"api_key": "  sk-new  "}, [])
+        assert handle is not None
+        handle.join()
+        assert api_key_slot_value(url) == "sk-new"
+
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "  sk-new  "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+
+        with patch("plugin.chatbot.settings_dialog.save") as mock_save:
+            handle = apply_settings_result(MagicMock(), {"api_key": "  keystore:12345678  "}, [])
+            assert handle is None
+            mock_save.assert_not_called()
+        assert api_key_slot_value(url) == "sk-new"
+
+        handle = apply_settings_result(MagicMock(), {"api_key": "  \t  "}, [])
+        assert handle is not None
+        handle.join()
+        assert api_key_slot_value(url) == ""

@@ -362,7 +362,7 @@ def apply_settings_result(
                 lru_rows.append((save_key, val, lru_name, current_endpoint if scoped else ""))
 
     if "api_key" in result:
-        typed_key = str(result["api_key"])
+        typed_key = str(result["api_key"]).strip()
         # An untouched field holds its keystore ref when the key cannot be read.
         if not keystore.is_ref(typed_key):
             # One slot, not a copy of the whole map. save merges that slot
