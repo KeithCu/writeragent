@@ -234,6 +234,22 @@ class TestSearchDialog:
         assert recorded_posts == [None, None]
         assert heartbeat_call_count == 0
 
+    def test_rebuild_reports_failed_files(self):
+        dialog, mock_dlg, controls = _make_bare_dialog()
+        controls["CacheStatusLbl"] = MagicMock()
+        dialog._dlg = mock_dlg
+        results_model = controls["ResultsEdit"].getModel()
+
+        with _patched_rebuild_env(
+            maintain_side_effect=lambda *_a, **_kw: {"mode": "cold", "failed_files": ["bad.odt", "worse.odt"]},
+            resolve_context=("folder_key", "db_path", "meta_path", "/path/to/listing"),
+        ):
+            dialog._run_rebuild(mock_dlg)
+
+        assert "bad.odt" in results_model.Text
+        assert "worse.odt" in results_model.Text
+        assert "completed successfully" not in results_model.Text
+
     def test_query_edit_enter_triggers_search(self):
         dialog, mock_dlg, controls = _make_bare_dialog()
         query_ctrl = controls["QueryEdit"]

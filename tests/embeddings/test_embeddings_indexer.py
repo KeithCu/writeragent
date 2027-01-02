@@ -145,6 +145,27 @@ def test_index_worker_clears_inflight_on_failure():
     assert "folderkey" not in embeddings_indexer._inflight
 
 
+def test_index_worker_warns_on_failed_files(caplog):
+    import logging
+
+    ctx = MagicMock()
+    with (
+        patch("plugin.embeddings.embeddings_indexer.maybe_upgrade_legacy_index"),
+        patch(
+            "plugin.embeddings.embeddings_indexer.maintain_folder_index_rpc",
+            return_value={"mode": "incremental", "failed_files": ["bad.odt", "worse.odt"]},
+        ),
+        patch("plugin.embeddings.embeddings_indexer.get_embedding_model", return_value="m"),
+        caplog.at_level(logging.WARNING, logger="plugin.embeddings.embeddings_indexer"),
+    ):
+        embeddings_indexer._index_worker(ctx, "folderkey", "/tmp/listing")
+
+    assert any(
+        rec.levelno == logging.WARNING and "bad.odt" in rec.getMessage() and "worse.odt" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+
 def test_ensure_index_wakeup_when_cancelled():
     ctx = MagicMock()
     model = MagicMock()

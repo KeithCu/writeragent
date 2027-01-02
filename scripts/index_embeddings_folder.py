@@ -57,6 +57,8 @@ def main() -> int:
         return 1
 
     print(result)
+    if result.get("failed_files"):
+        return 1
     return 0
 
 

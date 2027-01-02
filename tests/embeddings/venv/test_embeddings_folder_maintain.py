@@ -34,17 +34,18 @@ def test_maintain_cold_calls_heartbeat_and_ingest(tmp_path: Path):
     heartbeats: list[dict] = []
 
     with patch.object(embeddings_folder_maintain.CorpusMeta, "load", return_value=MagicMock(needs_cold_rebuild=MagicMock(return_value=True))):
-        with patch("plugin.embeddings.venv.embeddings_folder_maintain.clear_folder_cache") as clear_mock:
-            with patch(
-                "plugin.embeddings.venv.embeddings_folder_maintain._ingest_rows",
-                return_value={"upserted": 1},
-            ) as ingest_mock:
-                result = embeddings_folder_maintain.maintain_folder_index(
-                    str(tmp_path),
-                    embedding_model="all-MiniLM-L6-v2",
-                    mode="cold",
-                    heartbeat_fn=heartbeats.append,
-                )
+        with patch("plugin.embeddings.venv.embeddings_folder_maintain.embed_texts", return_value={"vectors": [[0.1]]}):
+            with patch("plugin.embeddings.venv.embeddings_folder_maintain.clear_folder_cache") as clear_mock:
+                with patch(
+                    "plugin.embeddings.venv.embeddings_folder_maintain._ingest_rows",
+                    return_value={"upserted": 1},
+                ) as ingest_mock:
+                    result = embeddings_folder_maintain.maintain_folder_index(
+                        str(tmp_path),
+                        embedding_model="all-MiniLM-L6-v2",
+                        mode="cold",
+                        heartbeat_fn=heartbeats.append,
+                    )
     clear_mock.assert_called_once()
     ingest_mock.assert_called_once()
     assert result["mode"] == "cold"
@@ -144,10 +145,9 @@ def test_incremental_refresh_marks_stale_on_embed_failure(tmp_path: Path):
         raise RuntimeError("Embed failed")
 
     with patch("plugin.embeddings.venv.embeddings_folder_maintain._ingest_rows", side_effect=fake_ingest):
-        try:
-            embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), embedding_model="all-MiniLM-L6-v2", search_mode="fts")
-        except RuntimeError:
-            pass
+        result = embeddings_folder_maintain.maintain_folder_corpus(str(tmp_path), embedding_model="all-MiniLM-L6-v2", search_mode="fts")
+
+    assert result["failed_files"] == ["a.odt"]
 
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -322,6 +322,7 @@ def test_zvec_incremental_maintain_does_not_skip_with_existing_meta(tmp_path: Pa
     with patch("plugin.embeddings.venv.embeddings_zvec.HAS_ZVEC", True), \
          patch("plugin.embeddings.venv.embeddings_zvec.zvec", MagicMock()), \
          patch("plugin.embeddings.venv.embeddings_zvec._COLL_CACHE", {str(meta_dir / "zvec_collection"): mock_coll}), \
+         patch("plugin.embeddings.venv.embeddings_zvec._embed_texts", return_value=[[0.1, 0.2]]), \
          patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"):
         res = maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
         assert res["mode"] == "zvec"
@@ -346,6 +347,7 @@ def test_zvec_incremental_maintain_delete_failure_skips_file(tmp_path: Path):
     with patch("plugin.embeddings.venv.embeddings_zvec.HAS_ZVEC", True), \
          patch("plugin.embeddings.venv.embeddings_zvec.zvec", MagicMock()), \
          patch("plugin.embeddings.venv.embeddings_zvec._COLL_CACHE", {str(meta_dir / "zvec_collection"): mock_coll}), \
+         patch("plugin.embeddings.venv.embeddings_zvec._embed_texts", return_value=[[0.1, 0.2]]), \
          patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"), \
          patch("plugin.embeddings.venv.embeddings_zvec.zvec_ingest_rows") as mock_ingest:
         res = maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
@@ -440,6 +442,7 @@ def test_cold_build_ingests_one_file_at_a_time(tmp_path):
     db_path.parent.mkdir(parents=True)
 
     with (
+        patch.object(embeddings_folder_maintain, "embed_texts", return_value={"vectors": [[0.1]]}),
         patch.object(embeddings_folder_maintain, "clear_folder_cache"),
         patch.object(embeddings_folder_maintain.CorpusMeta, "ensure"),
         patch.object(embeddings_folder_maintain, "indexable_chunks_from_path", side_effect=[(1, [_chunk("file:///a.odt", 0, "a")]), (1, [_chunk("file:///b.odt", 0, "b")])]),
@@ -853,3 +856,182 @@ def test_incremental_refresh_continues_past_deleted_file_ingest_failure(tmp_path
         assert get_file_index_info(conn, good.as_uri())["file_mtime"] == 20.0
     finally:
         conn.close()
+
+
+def test_incremental_refresh_broken_embedder_raises_and_keeps_chunks(tmp_path: Path):
+    """A broken embedder stops incremental refresh before deleting chunks from stale files."""
+    import pytest
+
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        insert_paragraph_rows,
+        mark_file_indexed_in_db,
+    )
+
+    f1 = tmp_path / "f1.odt"
+    f2 = tmp_path / "f2.odt"
+    _write_min_odt(f1, "f1 updated")
+    _write_min_odt(f2, "f2 updated")
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": "2"}),
+        encoding="utf-8",
+    )
+    db_path = meta_dir / "corpus.db"
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        for doc, text in ((f1, "old f1"), (f2, "old f2")):
+            mark_file_indexed_in_db(conn, doc.as_uri(), 0.0, indexed_at=0.0)
+            insert_paragraph_rows(
+                conn,
+                [{"text": text, "doc_url": doc.as_uri(), "para_index": 0, "content_hash": f"old-{doc.name}"}],
+                with_fts=True,
+            )
+    finally:
+        conn.close()
+
+    with (
+        patch.object(embeddings_folder_maintain, "embed_texts", side_effect=RuntimeError("out of memory")),
+        patch.object(embeddings_folder_maintain, "_ingest_rows") as ingest_mock,
+    ):
+        with pytest.raises(RuntimeError, match="out of memory"):
+            embeddings_folder_maintain.maintain_folder_corpus(
+                str(tmp_path),
+                embedding_model="m",
+                search_mode="hybrid",
+            )
+
+    ingest_mock.assert_not_called()
+    conn = connect_corpus_db(db_path)
+    try:
+        texts = sorted(row[0] for row in conn.execute("SELECT body FROM chunks"))
+    finally:
+        conn.close()
+    assert texts == ["old f1", "old f2"]
+
+
+def test_incremental_refresh_propagates_import_error(tmp_path: Path):
+    """ImportError from ingest is not swallowed as a per-file failure."""
+    import pytest
+
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        mark_file_indexed_in_db,
+    )
+
+    doc = tmp_path / "a.odt"
+    _write_min_odt(doc, "updated")
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir(parents=True)
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        mark_file_indexed_in_db(conn, doc.as_uri(), 0.0, indexed_at=0.0)
+    finally:
+        conn.close()
+
+    entries = [WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=10.0, name="a.odt")]
+    with (
+        patch.object(embeddings_folder_maintain, "embed_texts", return_value={"vectors": [[0.1]]}),
+        patch.object(embeddings_folder_maintain, "_ingest_rows", side_effect=ModuleNotFoundError("No module named 'langgraph'")),
+    ):
+        with pytest.raises(ModuleNotFoundError, match="langgraph"):
+            embeddings_folder_maintain._incremental_refresh(
+                str(tmp_path),
+                "m",
+                entries,
+                HeartbeatThrottle(None),
+                build_fts=True,
+                build_vectors=True,
+            )
+
+
+def test_cold_build_continues_past_ingest_failure(tmp_path: Path):
+    """Cold build skips a failing file, reports it in failed_files, and still indexes later files."""
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, get_file_index_info
+
+    bad = tmp_path / "bad.odt"
+    good = tmp_path / "good.odt"
+    _write_min_odt(bad, "bad content")
+    _write_min_odt(good, "good content")
+    entries = [
+        WriterFileEntry(path=str(bad), url=bad.as_uri(), modified=10.0, name="bad.odt"),
+        WriterFileEntry(path=str(good), url=good.as_uri(), modified=20.0, name="good.odt"),
+    ]
+
+    def fake_ingest(_root, _model, rows, **_kwargs):
+        if any(r["doc_url"] == bad.as_uri() for r in rows):
+            raise RuntimeError("ingest boom")
+        return {"indexed": len(rows), "upserted": len(rows)}
+
+    with (
+        patch.object(embeddings_folder_maintain, "embed_texts", return_value={"vectors": [[0.1]]}),
+        patch.object(embeddings_folder_maintain, "_ingest_rows", side_effect=fake_ingest),
+        patch.object(embeddings_folder_maintain.CorpusMeta, "write_row_count"),
+    ):
+        result = embeddings_folder_maintain._cold_build(
+            str(tmp_path),
+            "m",
+            entries,
+            HeartbeatThrottle(None),
+            build_fts=True,
+            build_vectors=True,
+        )
+
+    assert result["failed_files"] == ["bad.odt"]
+    assert result["indexed_paragraphs"] == 1
+    assert result["upserted"] == 1
+
+    conn = connect_corpus_db(tmp_path / "writeragent_embeddings" / "corpus.db")
+    try:
+        assert get_file_index_info(conn, bad.as_uri())["file_mtime"] == 0.0
+        assert get_file_index_info(conn, good.as_uri())["file_mtime"] == 20.0
+    finally:
+        conn.close()
+
+
+def test_cold_build_dead_embedder_preserves_existing_chunks(tmp_path: Path):
+    """A broken embedder stops cold rebuild before clear_folder_cache wipes the existing index."""
+    import pytest
+
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, insert_paragraph_rows
+
+    doc = tmp_path / "a.odt"
+    _write_min_odt(doc, "new content")
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": "1"}),
+        encoding="utf-8",
+    )
+    db_path = meta_dir / "corpus.db"
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        insert_paragraph_rows(
+            conn,
+            [{"text": "existing chunk", "doc_url": doc.as_uri(), "para_index": 0, "content_hash": "old"}],
+            with_fts=True,
+        )
+    finally:
+        conn.close()
+
+    with patch.object(embeddings_folder_maintain, "embed_texts", side_effect=ImportError("sentence-transformers missing")):
+        with pytest.raises(ImportError, match="sentence-transformers missing"):
+            embeddings_folder_maintain.maintain_folder_corpus(
+                str(tmp_path),
+                embedding_model="m",
+                search_mode="hybrid",
+                mode="cold",
+            )
+
+    conn = connect_corpus_db(db_path)
+    try:
+        texts = [row[0] for row in conn.execute("SELECT body FROM chunks")]
+    finally:
+        conn.close()
+    assert texts == ["existing chunk"]

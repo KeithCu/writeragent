@@ -20,6 +20,7 @@ from plugin.embeddings.embeddings_cache import (
     maybe_upgrade_legacy_index,
 )
 from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry, chunk_to_index_row, guess_indexable_paths, indexable_chunks_from_path
+from plugin.embeddings.venv.embeddings_index import embed_texts
 from plugin.embeddings.venv.embeddings_ingest_graph import ingest_paragraphs
 from plugin.embeddings.venv.embeddings_sqlite import (
     connect_corpus_db,
@@ -106,12 +107,16 @@ def _extract_file_chunks(entry: WriterFileEntry) -> tuple[int, list[ParagraphChu
 
 
 def _cold_build(listing_root: str, embedding_model: str, files: list[WriterFileEntry], hb: HeartbeatThrottle, *, build_fts: bool, build_vectors: bool, search_mode: str = "embeddings") -> dict[str, Any]:
+    if build_vectors and files:
+        # Verify the embedder works before wiping the existing index.
+        embed_texts(embedding_model, ["probe"])
     clear_folder_cache(listing_root)
     if build_vectors:
         CorpusMeta.ensure(corpus_meta_path(listing_root), embedding_model=embedding_model)
     db_path = corpus_db_path(listing_root)
     indexed = 0
     upserted = 0
+    failed_files: list[str] = []
     total = len(files)
     conn = connect_corpus_db(db_path)
     try:
@@ -131,7 +136,16 @@ def _cold_build(listing_root: str, embedding_model: str, files: list[WriterFileE
                 mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
                 continue
             phase = "embed" if build_vectors else "index"
-            result = _ingest_rows(listing_root, embedding_model, rows, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+            try:
+                result = _ingest_rows(listing_root, embedding_model, rows, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+            except ImportError:
+                # A missing package (e.g. langgraph or llama-index-core) breaks every file.
+                raise
+            except Exception:
+                log.exception("Ingest failed for %s", entry.name)
+                failed_files.append(entry.name)
+                # Leave the file unmarked so the next run retries it.
+                continue
             file_upserted = int(result.get("upserted") or result.get("indexed") or 0)
             hb.emit({"phase": phase, "file": entry.name, "paragraphs": paragraph_count, "chunks": file_upserted, "upserted": file_upserted, "mode": "cold"}, immediate=True)
             mark_file_indexed_in_db(conn, entry.url, entry.modified, indexed_at=time.time())
@@ -142,7 +156,7 @@ def _cold_build(listing_root: str, embedding_model: str, files: list[WriterFileE
         conn.close()
     CorpusMeta.write_row_count(listing_root, row_count, embedding_model=embedding_model)
 
-    return {"mode": "cold", "indexed_paragraphs": indexed, "files": total, "upserted": upserted, "row_count": row_count}
+    return {"mode": "cold", "indexed_paragraphs": indexed, "files": total, "upserted": upserted, "row_count": row_count, "failed_files": failed_files}
 
 
 def _incremental_refresh(listing_root: str, embedding_model: str, files: list[WriterFileEntry], hb: HeartbeatThrottle, *, build_fts: bool, build_vectors: bool, search_mode: str = "embeddings") -> dict[str, Any]:
@@ -168,9 +182,15 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
                 hb.emit({"phase": "delete", "file": file_name, "keys": len(to_delete)}, immediate=True)
                 try:
                     _ingest_rows(listing_root, embedding_model, [], delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                except ImportError:
+                    # A missing package (e.g. langgraph or llama-index-core) breaks every file.
+                    raise
                 except Exception:
                     log.exception("Ingest failed while deleting %s", file_name)
                     failed_files.append(file_name)
+                    # Keep the file's index row so the next run retries it;
+                    # deleted_paragraphs counts only files that fully succeed,
+                    # even though a failed delete may already have committed.
                     continue
                 deleted += len(to_delete)
             remove_file_from_index_in_db(conn, url)
@@ -203,12 +223,23 @@ def _incremental_refresh(listing_root: str, embedding_model: str, files: list[Wr
                 if to_delete:
                     hb.emit({"phase": "delete", "file": entry.name, "keys": len(to_delete)}, immediate=True)
 
+                if build_vectors and to_index:
+                    # Probe outside the per-file guard so a broken embedder stops
+                    # before delete_stale strips chunks from every remaining file.
+                    embed_texts(embedding_model, ["probe"])
+
                 phase = "embed" if build_vectors and to_index else "index"
                 try:
                     result = _ingest_rows(listing_root, embedding_model, to_index, delete_keys=to_delete, build_fts=build_fts, build_vectors=build_vectors, search_mode=search_mode, heartbeat_fn=lambda p: hb.emit(p, immediate=True))
+                except ImportError:
+                    # A missing package (e.g. langgraph or llama-index-core) breaks every file.
+                    raise
                 except Exception:
                     log.exception("Ingest failed for %s", entry.name)
                     failed_files.append(entry.name)
+                    # Leave the file unmarked so the next run retries it;
+                    # deleted_paragraphs counts only files that fully succeed,
+                    # even though a failed ingest may already have committed deletes.
                     continue
                 if to_delete:
                     deleted += len(to_delete)

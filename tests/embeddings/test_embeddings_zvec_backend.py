@@ -148,3 +148,61 @@ def test_zvec_maintain_mtime_staleness_rule(tmp_path, stored_delta, expect_inges
         zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
 
     assert (mock_ingest.call_count == 1) is expect_ingest
+
+
+def test_zvec_maintain_continues_past_ingest_failure(tmp_path):
+    """A failing zvec ingest on the first file records it in failed_files and still indexes later files."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 0}),
+        encoding="utf-8",
+    )
+    bad = tmp_path / "bad.odt"
+    good = tmp_path / "good.odt"
+    bad.write_text("x", encoding="utf-8")
+    good.write_text("y", encoding="utf-8")
+    entries = [
+        WriterFileEntry(path=str(bad), url=bad.as_uri(), modified=10.0, name="bad.odt"),
+        WriterFileEntry(path=str(good), url=good.as_uri(), modified=20.0, name="good.odt"),
+    ]
+    chunks_by_path = {
+        str(bad): (1, [ParagraphChunk(doc_url=bad.as_uri(), para_index=0, char_start=0, char_end=3, text="bad", content_hash="h1", file_mtime=10.0, doc_path=str(bad))]),
+        str(good): (1, [ParagraphChunk(doc_url=good.as_uri(), para_index=0, char_start=0, char_end=4, text="good", content_hash="h2", file_mtime=20.0, doc_path=str(good))]),
+    }
+    attempted: list[str] = []
+
+    def fake_ingest(_path, _meta, _model, rows, **_kwargs):
+        name = rows[0]["doc_url"].split("/")[-1]
+        attempted.append(name)
+        if name == "bad.odt":
+            raise RuntimeError("ingest boom")
+        return {"upserted": 1, "indexed": 1}
+
+    mock_coll = MagicMock()
+    mock_coll.query.return_value = []
+    mock_coll.stats = SimpleNamespace(doc_count=1)
+    coll_path = str(meta_dir / "zvec_collection")
+
+    with (
+        patch.object(zv, "HAS_ZVEC", True),
+        patch.object(zv, "zvec", MagicMock()),
+        patch.object(zv, "_COLL_CACHE", {coll_path: mock_coll}),
+        patch.object(zv, "_embed_texts", return_value=[[0.1, 0.2]]),
+        patch("plugin.embeddings.embeddings_cache.zvec_collection_path", return_value=meta_dir / "zvec_collection"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=entries),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", side_effect=lambda path, **_kw: chunks_by_path[path]),
+        patch.object(zv, "zvec_ingest_rows", side_effect=fake_ingest),
+    ):
+        res = zv.maintain_folder_zvec(str(tmp_path), "m", mode="incremental")
+
+    assert attempted == ["bad.odt", "good.odt"]
+    assert res["failed_files"] == ["bad.odt"]
+    assert res["indexed_paragraphs"] == 1
+    assert res["upserted"] == 1
