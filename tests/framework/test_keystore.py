@@ -136,6 +136,28 @@ def test_libsecret_without_search_still_reads(monkeypatch):
     assert backend.get("missing") is None
 
 
+def test_libsecret_search_error_raises_but_startup_probe_succeeds(monkeypatch):
+    from unittest.mock import MagicMock
+
+    def _failing_search(_sch, _table, _flags, _cancel, err):
+        gerr = keystore._GError(1, 1, b"Timeout was reached")
+        _failing_search.keep = gerr  # keep alive until _g_error_free runs
+        err._obj.contents = gerr
+        return None
+
+    class _FakeLib:
+        def __getattr__(self, item: str):
+            if item == "secret_password_searchv_sync":
+                return _failing_search
+            return MagicMock(return_value=0)
+
+    monkeypatch.setattr(keystore.ctypes, "CDLL", lambda *_args, **_kwargs: _FakeLib())
+    backend = keystore._LibSecret()
+    assert backend.can_confirm_missing is True
+    with pytest.raises(keystore.KeystoreError, match="Timeout was reached"):
+        backend.get("api_key:https://openrouter.ai/api/v1")
+
+
 def test_locked_read_does_not_hide_a_key_saved_meanwhile(fake_keystore):
     name = "api_key:https://api.test"
     fake_keystore.store[name] = "sk-old"

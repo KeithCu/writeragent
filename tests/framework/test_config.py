@@ -2804,3 +2804,98 @@ def test_removing_secret_entry_keeps_keystore_item_when_config_write_fails(fake_
     assert fake_keystore.delete_calls == 0
     persisted = parse_config_json_text(Path(get_config_file_path()).read_text(encoding="utf-8"))
     assert persisted["mcp_client.servers"]["srv1"]["token"] == ref
+
+
+@pytest.mark.parametrize("kind", ["server_token", "api_key", "password"])
+def test_clearing_secret_keeps_keystore_item_when_config_write_fails(fake_keystore, kind):
+    """Clearing any keystore-backed secret must not delete the OS item before writeragent.json is written."""
+    from pathlib import Path
+
+    from plugin.framework.config import get_config_file_path
+
+    url = "https://api.example.com"
+    if kind == "server_token":
+        init = {"mcp_client.servers": {"srv1": {"url": "http://localhost:8000/mcp", "token": "tok-srv1"}}}
+        clear = {"mcp_client.servers": {"srv1": {"url": "http://localhost:8000/mcp", "token": ""}}}
+        secret_name = "mcp_client.servers:srv1.token"
+        secret_val = "tok-srv1"
+    elif kind == "api_key":
+        init = {"api_keys_by_endpoint": {url: "sk-1"}}
+        clear = {"api_keys_by_endpoint": {url: ""}}
+        secret_name = f"api_key:{url}"
+        secret_val = "sk-1"
+    else:
+        init = {"mcp.tunnel_provider_token": "tok-tun"}
+        clear = {"mcp.tunnel_provider_token": ""}
+        secret_name = "mcp.tunnel_provider_token"
+        secret_val = "tok-tun"
+
+    save(init)
+    cfg_path = Path(get_config_file_path())
+    file_before = cfg_path.read_text(encoding="utf-8")
+    assert fake_keystore.store[secret_name] == secret_val
+
+    with (
+        patch("plugin.framework.config._write_config_file", side_effect=OSError("disk full")),
+        pytest.raises(ConfigError),
+    ):
+        save(clear)
+
+    assert fake_keystore.store[secret_name] == secret_val
+    assert fake_keystore.delete_calls == 0
+    assert cfg_path.read_text(encoding="utf-8") == file_before
+
+
+def test_migrate_within_ttl_preserves_external_server_and_keyring_item(fake_keystore, tmp_path):
+    """migrate_secrets_to_keystore() must expire the 2 s TTL cache so external entries survive."""
+    from plugin.framework import keystore
+    from plugin.framework.config import migrate_secrets_to_keystore, reset_config_for_tests
+
+    url = "http://localhost:8000/mcp"
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(
+            json.dumps({"mcp_client.servers": {"s1": {"url": url, "token": "plain1"}}}),
+            encoding="utf-8",
+        )
+        reset_config_for_tests()
+        assert get_config("mcp_client.servers")["s1"]["token"] == "plain1"
+
+        fake_keystore.store["mcp_client.servers:s2.token"] = "tok2"
+        ref2 = keystore.new_ref()
+        cfg_file.write_text(
+            json.dumps({
+                "mcp_client.servers": {
+                    "s1": {"url": url, "token": "plain1"},
+                    "s2": {"url": url, "token": ref2},
+                },
+            }),
+            encoding="utf-8",
+        )
+        migrate_secrets_to_keystore()
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert sorted(persisted["mcp_client.servers"]) == ["s1", "s2"]
+        assert persisted["mcp_client.servers"]["s2"]["token"] == ref2
+        assert fake_keystore.store["mcp_client.servers:s1.token"] == "plain1"
+        assert fake_keystore.store["mcp_client.servers:s2.token"] == "tok2"
+
+
+def test_update_config_mapping_within_ttl_preserves_external_entry(tmp_path):
+    """update_config_mapping() must stat the live file before mutating so external entries survive."""
+    from plugin.framework.config import reset_config_for_tests
+
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        cfg_file.write_text(json.dumps({"audio_support_map": {"a": True}}), encoding="utf-8")
+        reset_config_for_tests()
+        assert get_config("audio_support_map") == {"a": True}
+
+        cfg_file.write_text(
+            json.dumps({"audio_support_map": {"a": True, "external-provider": True}}),
+            encoding="utf-8",
+        )
+        update_config_mapping("audio_support_map", lambda m: m.update(mine=True))
+
+        persisted = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert persisted["audio_support_map"] == {"a": True, "external-provider": True, "mine": True}

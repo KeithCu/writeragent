@@ -250,23 +250,10 @@ class _LibSecret:
         ]
         self._clearv_sync.restype = ctypes.c_int
 
-        # Non-prompting search (no SECRET_SEARCH_UNLOCK) used to tell a missing
-        # item from a locked one after a lookup returns NULL.
-        # secret_password_searchv_sync was added in libsecret 0.19.0
-        # (Secret-1.gir: password_searchv_sync version="0.19.0"). On older
-        # distributions the store still works; we just cannot tell a locked
-        # item from a missing one, so a cancelled prompt reads as no key.
-        self._searchv_sync = getattr(libsecret, "secret_password_searchv_sync", None)
-        self.can_confirm_missing = self._searchv_sync is not None
-        if self._searchv_sync is not None:
-            self._searchv_sync.argtypes = [
-                ctypes.POINTER(_SecretSchema),
-                ctypes.c_void_p,
-                ctypes.c_int,
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.POINTER(_GError)),
-            ]
-            self._searchv_sync.restype = ctypes.c_void_p
+        # Search binding runs after the startup probe so a search-only failure
+        # does not disable the whole store at detection time.
+        self._searchv_sync: Any = None
+        self.can_confirm_missing = False
 
         libgio = ctypes.CDLL("libgio-2.0.so.0")
         self._g_cancellable_new = libgio.g_cancellable_new
@@ -303,6 +290,24 @@ class _LibSecret:
         # Probe once with a non-matching name so missing D-Bus/Secret Service
         # fails fast without triggering an unlock prompt.
         self.get("__writeragent_probe__")
+
+        # Non-prompting search (no SECRET_SEARCH_UNLOCK) used to tell a missing
+        # item from a locked one after a lookup returns NULL.
+        # secret_password_searchv_sync was added in libsecret 0.19.0
+        # (Secret-1.gir: password_searchv_sync version="0.19.0"). On older
+        # distributions the store still works; we just cannot tell a locked
+        # item from a missing one, so a cancelled prompt reads as no key.
+        self._searchv_sync = getattr(libsecret, "secret_password_searchv_sync", None)
+        self.can_confirm_missing = self._searchv_sync is not None
+        if self._searchv_sync is not None:
+            self._searchv_sync.argtypes = [
+                ctypes.POINTER(_SecretSchema),
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.POINTER(_GError)),
+            ]
+            self._searchv_sync.restype = ctypes.c_void_p
 
     def _raise_gerror(self, err_ptr: Any) -> None:
         if err_ptr:
@@ -380,8 +385,7 @@ class _LibSecret:
             return False
         err = ctypes.POINTER(_GError)()
         found = self._searchv_sync(ctypes.byref(self._schema), table, 0, None, ctypes.byref(err))
-        if err:
-            self._g_error_free(err)
+        self._raise_gerror(err)
         if not found:
             return False
         self._g_list_free_full(found, ctypes.cast(self._g_object_unref, ctypes.c_void_p))
@@ -762,8 +766,8 @@ def _answer_without_read(name: str) -> Any:
         if locked_at is not None and now - locked_at < LOCKED_RETRY_S:
             return None
         if _store_locked_at is not None and now - _store_locked_at < LOCKED_RETRY_S:
-            # Mark the name locked too; without it is_locked() stays False and
-            # _normalized_api_key_slot_patch deletes the orphan item.
+            # Mark the name locked too so api_key_locked_for_endpoint reports
+            # is_locked() as true and tells the user the keyring is locked.
             _locked.setdefault(name, _store_locked_at)
             return None
     return _UNSET
