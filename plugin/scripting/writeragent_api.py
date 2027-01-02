@@ -1190,14 +1190,14 @@ class _DocumentProxy:
         """
         return _result(call_host_tool("document_set_properties", title=title, subject=subject, author=author, description=description, keywords=keywords, user_defined=user_defined, remove_user_defined=remove_user_defined))
 
-    def undo(self, *, steps: int | None = None, user_asked: bool | None = None) -> _Item:
+    def undo(self, *, steps: int | None = None, include_user_edits: bool | None = None) -> _Item:
         """Undo the last change(s) you made in the document (all document types). By default only your own edits are undone; if the user changed the document afterwards, nothing is undone. Result reports undone plus can_undo/can_redo.
 
         Args:
             steps (optional): Number of steps to undo (default: 1).
-            user_asked (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
+            include_user_edits (optional): Set to true only when the user asks to undo their own manual edits. 'Undo your last edit' means your edit; leave this false.
         """
-        return _result(call_host_tool("document_undo", steps=steps, user_asked=user_asked))
+        return _result(call_host_tool("document_undo", steps=steps, include_user_edits=include_user_edits))
 
 document = _DocumentProxy()
 
