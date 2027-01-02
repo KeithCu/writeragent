@@ -375,15 +375,16 @@ def replace_single_range_with_content(
     rep: write_report.WriteReport
     recording = record_changes.is_recording_changes(model)
     whole_text = not recording and range_covers_whole_text(text_obj, text_range)
+    placeholders = image_placeholders.keep_placeholder_images(
+        model,
+        content,
+        ctx=ctx,
+        target_range=text_range,
+        unshown_frames_range=None if whole_text else text_range,
+    )
     with (
         TablesKeptApart(model, content),
-        image_placeholders.keep_placeholder_images(
-            model,
-            content,
-            ctx=ctx,
-            target_range=text_range,
-            unshown_frames_range=None if whole_text else text_range,
-        ) as swapped,
+        placeholders as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         guard = None
@@ -410,12 +411,11 @@ def replace_single_range_with_content(
                 for shape, name in restore_shapes
             ]
             # One-paragraph HTML keeps a floating picture whose wrapper was dropped.
-            # Rebuilt frames are disposed either way so an edited text box is not imported
-            # beside the original.
-            _dispose_replaced_at_para_objects(
-                text_range,
-                prepared,
-                pictures=not html_import.within_one_paragraph(text_range),
+            if not html_import.within_one_paragraph(text_range):
+                _dispose_at_para_pictures(text_range)
+        if not recording:
+            image_placeholders.dispose_rebuilt_frames(
+                text_range, prepared, keep=placeholders.kept_originals,
             )
 
         # Detect a table-cell target up front (the cursor's TextTable property is set inside a cell).
@@ -608,23 +608,17 @@ def replace_single_range_with_content(
     return rep
 
 
-def _dispose_replaced_at_para_objects(text_range: Any, prepared: str, *, pictures: bool) -> None:
-    """Dispose rebuilt frames in *text_range*, and ``AT_PARAGRAPH`` pictures when *pictures* is true.
+def _dispose_at_para_pictures(text_range: Any) -> None:
+    """Dispose ``AT_PARAGRAPH`` pictures in *text_range* on a whole multi-paragraph HTML replace.
 
-    ``keep_placeholder_images`` has already captured carried pictures and swapped unchanged frames
-    for markers in *prepared*. Disposing frames whose wrappers remain in *prepared* (rebuilt by
-    the HTML import because their inner text changed) keeps an edited text box from landing
-    beside the original. When *pictures* is true, dropping a picture wrapper also deletes the
-    live picture, and a new ``<img>`` does not leave a duplicate.
+    ``keep_placeholder_images`` has already captured carried pictures, so dropping a picture
+    wrapper deletes the live picture and a new ``<img>`` does not leave a duplicate.
     """
-    rebuilt = image_placeholders.carried_frame_ids(prepared)
     for el in iter_elements(enumerable_range(text_range).createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         for obj in list(iter_elements(el.createContentEnumeration("com.sun.star.text.TextContent"))):
-            if (pictures and is_graphic(obj)) or image_placeholders.carries_frame_object(
-                rebuilt, shape_name(obj)
-            ):
+            if is_graphic(obj):
                 obj.dispose()
 
 
