@@ -67,6 +67,7 @@ class FakeHost:
         self.image_model_selector = None
         self.audio_wav_path = None
         self._orphan_send_outcome = None
+        self.status_control = None
         self.cached_uno_services = None
         self.appended = []
         self.statuses = []
@@ -2434,3 +2435,26 @@ def test_build_tool_execute_fn_wires_web_research_approval_from_config():
 
     assert len(captured_ctx) == 1
     assert captured_ctx[0][1].approval_callback is not None
+
+
+def test_update_activity_state_effect_passes_host_owner_and_control():
+    import plugin.framework.logging as logging_mod
+    from plugin.chatbot.tool_loop_state import UpdateActivityStateEffect
+
+    host_a = FakeHost()
+    host_a.status_control = Mock(name="status_a")
+    host_b = FakeHost()
+    host_b.status_control = Mock(name="status_b")
+    shared = logging_mod._shared()
+    try:
+        logging_mod.set_waiting_for_user(True, owner=id(host_b))
+        ToolLoopEffectInterpreter(host_a).execute(
+            UpdateActivityStateEffect(phase="tool_execute", round_num=1, tool_name="edit")
+        )
+        act = shared["activity"]
+        assert act["owner"] == id(host_a)
+        assert act["status_control"] is host_a.status_control
+        assert id(host_b) in act["waiting_for_user"]
+    finally:
+        logging_mod.set_waiting_for_user(False, owner=id(host_b))
+        logging_mod.update_activity_state("")

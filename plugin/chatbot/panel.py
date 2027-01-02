@@ -1068,8 +1068,8 @@ class SendButtonListener(BaseActionListener):
                 if scope is not None:
                     scope.cancel()
 
-                # Clear any pending inline approval card and global
-                # waiting_for_user flag before the following UpdateUIEffect
+                # Clear any pending inline approval card and this panel's
+                # waiting_for_user entry before the following UpdateUIEffect
                 # updates Send/Stop (matches disposing()).
                 self._events.finish_inline_web_approval(False)
 
@@ -1648,7 +1648,7 @@ class SendButtonListener(BaseActionListener):
         # the drain stop checker fires instead of streaming into a dead panel.
         # Match StopSendEffect: cancel the scope and latch the fallback.
         self._panel_teardown = True
-        # Clear the approval card state and the global waiting_for_user flag;
+        # Clear the approval card state and this panel's waiting_for_user entry;
         # scope.cancel below only unblocks the worker.
         self._events.finish_inline_web_approval(False)
         with self._mcp_turn_lock:
