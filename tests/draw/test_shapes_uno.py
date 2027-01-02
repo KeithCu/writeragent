@@ -748,15 +748,15 @@ def test_writer_shape_upsert_negative_line_direction(ctx, doc):
     assert poly2[0][0][0] > poly2[0][1][0]
     assert abs((poly2[0][0][0] - poly2[0][1][0]) - 1000) <= 2
 
-    # Edit with positive width only (no x/y): getPosition() stays unchanged and direction flips LTR.
+    # Edit with positive width only (no x/y): keeps the box edge and preserves RTL direction.
     edit_pos = upsert.execute(tctx, action="edit", page=0, index=rtl_res["index"], width=1500)
     assert edit_pos.get("status") == "ok", edit_pos
     pos3 = line.getPosition()
     assert abs(pos3.X - pos2.X) <= 2
     assert abs(pos3.Y - pos2.Y) <= 2
     poly3 = [[(p.X, p.Y) for p in seq] for seq in line.getPropertyValue("PolyPolygon")]
-    assert poly3[0][0][0] < poly3[0][1][0]
-    assert abs((poly3[0][1][0] - poly3[0][0][0]) - 1500) <= 2
+    assert poly3[0][0][0] > poly3[0][1][0]
+    assert abs((poly3[0][0][0] - poly3[0][1][0]) - 1500) <= 2
 
 
 def _export_shape_svg(ctx, shape) -> str:
