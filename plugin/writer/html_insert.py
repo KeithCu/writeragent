@@ -240,6 +240,8 @@ def insert_inline_at_cursor(
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
         if not html_import.content_needs_html_import(swapped):
             plain = html_import_styles.decode_complete_character_references(swapped)
+            if not plain:
+                return write_report.WriteReport(added_content=False)
             if "\xa0" in plain:
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
@@ -265,6 +267,7 @@ def insert_inline_at_cursor(
             bookmark_markers=placed.markers,
             missing_pictures=missing_pictures,
             dropped_datetimes=prepped.dropped_datetimes,
+            added_content=not html_import.content_adds_nothing(prepped.html),
         )
 
 

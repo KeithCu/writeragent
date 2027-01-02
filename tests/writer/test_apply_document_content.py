@@ -1845,3 +1845,30 @@ def test_search_replace_keeps_list_literal_only_for_json_list_old_content(
     )
     assert not isinstance(params, dict), params
     assert params.content == expected
+
+
+@pytest.mark.parametrize("position", ["before", "after"])
+@pytest.mark.parametrize("content", ["", "<span></span>", "<!-- comment -->", "<p></p>", "<p>   </p>"])
+def test_position_before_or_after_nothing_inserted_reports_false(position: str, content: str) -> None:
+    found, _cursor = _next_to_match_found(at_paragraph_edge=False)
+    with (
+        patch("plugin.writer.search_find.find_literal_ranges", return_value=([found], MatchMode(True, False))),
+        patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None),
+        patch.object(html_insert, "insert_inline_at_cursor", return_value=write_report.WriteReport(added_content=False)),
+        patch.object(html_insert, "insert_html_at_cursor", return_value=write_report.WriteReport(added_content=False)),
+        patch.object(
+            html_insert, "insert_html_after_paragraph", return_value=write_report.WriteReport(added_content=False)
+        ),
+    ):
+        res = ApplyDocumentContent().execute(
+            _edit_ctx(),
+            content=content,
+            target="search",
+            old_content="meio",
+            position=position,
+        )
+    assert res["status"] == "ok"
+    assert res["inserted"] is False
+    assert res["position"] == position
+    assert "snapped_to_paragraph" not in res
+    assert "nothing was inserted" in res["message"].lower()

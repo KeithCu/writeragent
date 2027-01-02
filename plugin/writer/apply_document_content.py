@@ -2410,45 +2410,49 @@ class ApplyDocumentContent(ToolBase):
             edge = found.getStart() if position == "before" else found.getEnd()
             insert_cursor, snapped = text_obj.createTextCursorByRange(edge), False
 
-        report = write_report.WriteReport()
-
-        def _insert_next_to_match() -> None:
+        def _insert_next_to_match() -> write_report.WriteReport:
             if not is_block:
-                report.extend(html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content))
-            elif position != "after":
+                return html_insert.insert_inline_at_cursor(doc, ctx.ctx, insert_cursor, content)
+            if position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
                 rep = html_insert.insert_html_at_cursor(
                     doc, ctx.ctx, insert_cursor, content, exit_list=True
                 )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                report.extend(rep)
             else:
                 # Importing at a paragraph end merges into it; insert_html_after_paragraph
                 # opens a fresh paragraph after it and cleans up the leftover break.
                 rep = html_insert.insert_html_after_paragraph(
                     doc, ctx.ctx, text_obj, insert_cursor, content, apply_styles=True
                 )
-                if has_table:
-                    html_import.raise_if_no_table_added(rep.tables_added)
-                report.extend(rep)
+            if has_table:
+                html_import.raise_if_no_table_added(rep.tables_added)
+            return rep
 
         anchor = collapsed_anchor(found)
         # The insert lands at the end of a match the user often has selected; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: doc.getCurrentController(), None)), session:
-            session.record_mutation(_insert_next_to_match, proposed_preview=plain)
-        where = ("%s the paragraph that contains the match (block content cannot go mid-paragraph "
-                 "without splitting it)" % position) if snapped else "%s the old_content match" % position
-        insert_resp: dict[str, object] = {
-            "status": "ok",
-            "message": "Inserted content %s (matched text left untouched)." % where,
-            "inserted": True,
-            "position": position,
-        }
-        if snapped:
-            insert_resp["snapped_to_paragraph"] = True
+            report = session.record_mutation(_insert_next_to_match, proposed_preview=plain)
+        insert_resp: dict[str, object]
+        if not report.added_content:
+            insert_resp = {
+                "status": "ok",
+                "message": "Nothing was inserted (content is empty or adds nothing; matched text left untouched).",
+                "inserted": False,
+                "position": position,
+            }
+        else:
+            where = ("%s the paragraph that contains the match (block content cannot go mid-paragraph "
+                     "without splitting it)" % position) if snapped else "%s the old_content match" % position
+            insert_resp = {
+                "status": "ok",
+                "message": "Inserted content %s (matched text left untouched)." % where,
+                "inserted": True,
+                "position": position,
+            }
+            if snapped:
+                insert_resp["snapped_to_paragraph"] = True
         if occurrence is not None:
             insert_resp["occurrence"] = occurrence
         write_report.attach_write_report(insert_resp, report)
