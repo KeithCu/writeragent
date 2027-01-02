@@ -431,6 +431,9 @@ class SlideCommandEngine:
         return res
 
     def _sync_view(self) -> None:
+        # SdUnoDrawView::setCurrentPage (sd/source/ui/unoidl/SdUnoDrawView.cxx:400-402)
+        # calls SdrEndTextEdit() before checking which page was requested, so even
+        # re-selecting the shown slide ends an open text edit. Skip it while typing.
         if not self._editing:
             self.bridge.set_current_page_index(self.current_slide)
 
@@ -474,8 +477,10 @@ class SlideCommandEngine:
                             raise
                         code: str | None = None
                         if isinstance(exc, ToolExecutionError) and exc.code == "USER_IS_TYPING":
+                            # An earlier step of this transform can open a text edit after the snapshot.
                             self._editing = True
-                            if self.applied:
+                            # JumpToSlide and JumpToSlideByName only move the engine's own slide index.
+                            if any(not step.startswith("JumpToSlide") for step in self.applied):
                                 msg = _(
                                     "The user is typing in a text box. Earlier steps were already applied; "
                                     "try again in a moment, or ask the user to click an empty part of the slide."

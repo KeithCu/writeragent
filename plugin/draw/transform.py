@@ -51,7 +51,7 @@ class TransformDocumentStructure(ToolBase, ToolBaseDummy):  # type: ignore[misc]
         if result.get("status") == "error":
             return self._tool_error(
                 result.get("message", "Transform failed"),
-                code=str(result.get("code") or "TOOL_EXECUTION_ERROR"),
+                code=result.get("code", "TOOL_EXECUTION_ERROR"),
                 applied=result.get("applied"),
                 warnings=result.get("warnings"),
                 failed_at=result.get("failed_at"),

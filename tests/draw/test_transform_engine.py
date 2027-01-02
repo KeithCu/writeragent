@@ -36,7 +36,6 @@ class _FakePages:
 def _make_ctx() -> MagicMock:
     ctx = MagicMock()
     ctx.doc = MagicMock()
-    ctx.doc.getUndoManager.return_value = None
     ctx.ctx = MagicMock()
     ctx.active_page_index = 0
     return ctx
@@ -129,6 +128,7 @@ def test_apply_skips_view_switch_while_typing_on_success_and_error() -> None:
             {"Transforms": {"SlideCommands": [{"DeleteSlide": 99}]}}
         )
         assert err_res["status"] == "error"
+        assert err_res["failed_at"] == 0
         bridge.set_current_page_index.assert_not_called()
 
         bridge.rename_slide.side_effect = RuntimeError("boom")
@@ -136,6 +136,9 @@ def test_apply_skips_view_switch_while_typing_on_success_and_error() -> None:
             {"Transforms": {"SlideCommands": [{"RenameSlide": "X"}]}}
         )
         assert exc_res["status"] == "error"
+        assert exc_res["failed_at"] == 0
+        assert exc_res["message"] == "RenameSlide failed: boom"
+        assert "code" not in exc_res
         bridge.set_current_page_index.assert_not_called()
 
         # Not typing: view switches normally.
@@ -179,6 +182,18 @@ def test_move_slide_typing_refusal_wording_and_code_depend_on_applied() -> None:
         assert first_res["details"]["failed_at"] == 0
         bridge.set_current_page_index.assert_not_called()
 
+        # JumpToSlide only moves the engine's slide index -> still USER_IS_TYPING and "Nothing was changed".
+        jump_res = TransformDocumentStructure().execute(
+            _make_ctx(),
+            transform=json.dumps({"Transforms": {"SlideCommands": [{"JumpToSlide": 1}, {"MoveSlide": 0}]}}),
+        )
+        assert jump_res["status"] == "error"
+        assert jump_res["code"] == "USER_IS_TYPING"
+        assert "Nothing was changed" in jump_res["message"]
+        assert jump_res["details"]["applied"] == ["JumpToSlide:1"]
+        assert jump_res["details"]["failed_at"] == 1
+        bridge.set_current_page_index.assert_not_called()
+
         # After an earlier step: must not claim nothing was changed or return USER_IS_TYPING.
         later_res = TransformDocumentStructure().execute(
             _make_ctx(),
@@ -192,4 +207,14 @@ def test_move_slide_typing_refusal_wording_and_code_depend_on_applied() -> None:
         assert all("Nothing was changed" not in w for w in later_res["details"]["warnings"])
         assert later_res["details"]["applied"] == ["RenameSlide:Renamed"]
         assert later_res["details"]["failed_at"] == 1
+        bridge.set_current_page_index.assert_not_called()
+
+        # Text edit opened after the initial snapshot: USER_IS_TYPING must still skip view switch.
+        bridge.user_edits_text.return_value = False
+        late_edit_res = TransformDocumentStructure().execute(
+            _make_ctx(),
+            transform=json.dumps({"Transforms": {"SlideCommands": [{"MoveSlide.0": 1}]}}),
+        )
+        assert late_edit_res["status"] == "error"
+        assert late_edit_res["code"] == "USER_IS_TYPING"
         bridge.set_current_page_index.assert_not_called()
