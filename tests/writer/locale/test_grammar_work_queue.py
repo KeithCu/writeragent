@@ -648,7 +648,100 @@ def test_closed_document_blocks_enqueue_note_and_get_persistence() -> None:
             assert retarget_key not in q._latest_seq
             assert retarget_key not in q._generation_identity
 
-        q.enqueue(_make_item("Sentence.", doc_id=doc_id, seq=3, inflight_key=key))
+        with patch("plugin.writer.locale.grammar_work_queue.get_grammar_status") as mock_get_status:
+            enqueue_misses(
+                q,
+                None,
+                doc_id,
+                "en-US",
+                [(0, 9, "Sentence.")],
+                "llm",
+                "llm:test-model",
+                "Sentence.",
+            )
+            mock_get_status.return_value.start.assert_not_called()
         assert q._q.empty()
     finally:
+        gp.grammar_registry.clear_all()
+
+
+def test_enqueue_misses_skips_status_and_queue_for_closed_doc() -> None:
+    """enqueue_misses emits no queued status and adds nothing when the document is already closed."""
+    from plugin.writer.locale import grammar_persistence as gp
+
+    doc_id = "closed-before-enqueue-misses"
+    q = GrammarWorkQueue()
+    gp.grammar_registry.clear_all()
+    try:
+        dp = gp.get_persistence(doc_id)
+        assert dp is not None
+        dp._teardown()
+
+        with patch("plugin.writer.locale.grammar_work_queue.get_grammar_status") as mock_get_status:
+            enqueue_misses(
+                q,
+                None,
+                doc_id,
+                "en-US",
+                [(0, 10, "A cat sat.")],
+                "llm",
+                "llm:test-model",
+                "A cat sat.",
+            )
+            mock_get_status.return_value.start.assert_not_called()
+
+        assert q._q.empty()
+    finally:
+        gp.grammar_registry.clear_all()
+
+
+def test_drain_loop_closes_status_cycle_when_queued_doc_closed() -> None:
+    """A batch dropped because its document closed closes out the sidebar queued status."""
+    from plugin.writer.locale import grammar_persistence as gp
+    from plugin.writer.locale.grammar_obs import GrammarStatus
+
+    doc_id = "closed-while-queued"
+    q = GrammarWorkQueue()
+    status = GrammarStatus()
+    done_event = threading.Event()
+    mock_done = MagicMock(side_effect=lambda *_a, **_kw: done_event.set())
+    status.done = mock_done  # type: ignore[method-assign]
+    mock_run = MagicMock()
+    worker: threading.Thread | None = None
+
+    gp.grammar_registry.clear_all()
+    try:
+        dp = gp.get_persistence(doc_id)
+        assert dp is not None
+        with (
+            patch("plugin.writer.locale.grammar_work_queue.get_grammar_status", return_value=status),
+            patch("plugin.writer.locale.grammar_proofread_locale.GRAMMAR_COMPLETE_COALESCE_S", 0.01),
+            patch("plugin.writer.locale.grammar_worker.run_llm_and_cache_batch", mock_run),
+            patch.object(q, "_ensure_workers"),
+        ):
+            enqueue_misses(
+                q,
+                None,
+                doc_id,
+                "en-US",
+                [(0, 10, "A cat sat.")],
+                "llm",
+                "llm:test-model",
+                "A cat sat.",
+            )
+            dp._teardown()
+            worker = threading.Thread(target=q._drain_loop, daemon=True)
+            worker.start()
+            assert done_event.wait(timeout=2.0)
+            q._q.put(None)
+            worker.join(timeout=2.0)
+            assert not worker.is_alive()
+
+        mock_run.assert_not_called()
+        mock_done.assert_called_once()
+        assert mock_done.call_args[1].get("result") == "skipped"
+    finally:
+        if worker is not None and worker.is_alive():
+            q._q.put(None)
+            worker.join(timeout=2.0)
         gp.grammar_registry.clear_all()

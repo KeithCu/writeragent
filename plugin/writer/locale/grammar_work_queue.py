@@ -13,19 +13,24 @@ A different checker identity is new work and supersedes the older generation.
 The duplicate stays on the queue and the cache gate drops it once that result
 is stored.
 
-**Supersede map** (``_latest_seq`` and ``_generation_identity``) -- the one source of truth for staleness.
+**Staleness: closed documents and supersede map** (``_latest_seq`` and ``_generation_identity``)
 
-    ``enqueue`` records the newest ``enqueue_seq`` for an incomplete key, and
-    the first ``enqueue_seq`` for a complete key under the same checker, under
-    ``_lock`` (pruned by ``forget_document``). ``_generation_identity`` holds
-    the ``checker_identity`` of the work that owns each ``_latest_seq`` entry.
-    A complete sentence whose checker identity changed is new work and
-    supersedes the older generation. A worker drops an item when
-    ``inflight_superseded`` says a newer seq exists: once before the LLM call
-    and again before writing the cache, which catches an incomplete draft
-    superseded during the HTTP round-trip. In-place locale retargets record
-    their new key via ``note_inflight_generation`` and still supersede an
-    older generation of that key.
+    ``inflight_superseded`` checks ``grammar_registry.closed_doc_ids`` first,
+    then ``_latest_seq``. The closed-document check is required because
+    ``forget_document`` deletes the stamps for a closed document, and a missing
+    stamp reads as current. ``enqueue`` records the newest ``enqueue_seq`` for
+    an incomplete key, and the first ``enqueue_seq`` for a complete key under
+    the same checker, under ``_lock``. ``_generation_identity`` holds the
+    ``checker_identity`` of the work that owns each ``_latest_seq`` entry. A
+    complete sentence whose checker identity changed is new work and supersedes
+    the older generation. Recheck calls ``supersede_document``, which advances
+    ``_latest_seq`` and clears ``_generation_identity`` without an enqueue so
+    queued and in-flight work is dropped while the next enqueue runs. A worker
+    drops an item when ``inflight_superseded`` returns True: once before the LLM
+    call and again before writing the cache, which catches an incomplete draft
+    superseded (or a document closed) during the HTTP round-trip. In-place
+    locale retargets record their new key via ``note_inflight_generation`` and
+    still supersede an older generation of that key.
 
 **Batching / debounce policy** (the ``completes`` / ``partials`` dicts in ``_drain_loop``)
 
@@ -133,10 +138,11 @@ def enqueue_misses(
     paragraph_text: str,
 ) -> None:
     """Enqueue uncached sentences for background processing."""
+    if not uncached_spans or grammar_persistence.grammar_registry.is_document_closed(a_doc_id):
+        return
     count = len(uncached_spans)
-    if count:
-        label = f"{count} sentence" if count == 1 else f"{count} sentences"
-        get_grammar_status().start(label, result="queued", routine=True)
+    label = f"{count} sentence" if count == 1 else f"{count} sentences"
+    get_grammar_status().start(label, result="queued", routine=True)
     for sent_start, sent_end, sent_text in uncached_spans:
         seq = next_enqueue_seq()
         complete_sentence = looks_complete_sentence(sent_text)
@@ -299,8 +305,6 @@ class GrammarWorkQueue:
         checker still queues, and the cache gate skips the LLM once the first
         result is stored.
         """
-        if grammar_persistence.grammar_registry.is_document_closed(item.doc_id):
-            return
         if item.partial_sentence:
             newer_seq = self._record_generation(item.inflight_key, item.enqueue_seq, item.checker_identity)
             if newer_seq is not None:
@@ -394,6 +398,14 @@ class GrammarWorkQueue:
                 keys=tuple(x.inflight_key for x in batch),
             )
             groups = self.filter_stale_and_group(batch)
+            if not groups:
+                # Close out the sidebar "queued" line when a document closes before
+                # its items start a worker status cycle; leaves an active sibling cycle alone.
+                if any(grammar_persistence.grammar_registry.is_document_closed(x.doc_id) for x in batch):
+                    status = get_grammar_status()
+                    status.begin_status_cycle()
+                    status.end_status_cycle()
+                return
             for (doc_id, locale, _prov, _ident), group_items in groups.items():
                 grammar_obs(
                     "queue_execute_batch",

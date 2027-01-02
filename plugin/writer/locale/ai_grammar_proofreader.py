@@ -505,7 +505,7 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
         # The bind re-enters doProofreading for the probe text while _bind_lock is held,
         # so that probe path must return before taking _bind_lock.
         with self._bind_lock:
-            if doc_id in self._bound_docs:
+            if doc_id in self._bound_docs and not grammar_persistence.grammar_registry.is_document_closed(doc_id):
                 return
             model = _ensure_persistence_bound(self.ctx, doc_id, locale)
             if model is None:
@@ -526,7 +526,7 @@ class WriterAgentAiGrammarProofreader(unohelper.Base, XProofreader, XServiceInfo
             return
 
         with self._bind_lock:
-            if doc_id in self._bound_docs:
+            if doc_id in self._bound_docs and not grammar_persistence.grammar_registry.is_document_closed(doc_id):
                 return
             deadline = self._failed_bind_deadlines.get(doc_id)
             if deadline is not None and time.monotonic() < deadline:

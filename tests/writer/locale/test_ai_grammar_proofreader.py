@@ -1005,6 +1005,36 @@ def test_ensure_persistence_bound_binds_first_match_when_writer_has_two_windows(
         gp.grammar_registry.clear_all()
 
 
+def test_reopened_closed_doc_rebinds_despite_bound_docs_cache() -> None:
+    """A doc_id already in _bound_docs rebinds once OnUnload marked it closed."""
+    from plugin.writer.locale import grammar_persistence as gp
+
+    doc_id = "reopen-bound-doc"
+    writer = _writer_model()
+    pr = _make_proofreader()
+    pr._bound_docs.add(doc_id)
+    gp.grammar_registry.clear_all()
+    try:
+        with (
+            patch("plugin.doc.udprops.get_document_property", return_value=None),
+            patch.object(proofreader, "_resolve_proofread_writer_model", return_value=writer),
+            patch("plugin.framework.queue_executor.main.run", side_effect=lambda fn, *a, **kw: fn(*a)),
+        ):
+            dp = gp.get_persistence(doc_id, model=writer)
+            assert dp is not None
+            dp._teardown()
+            assert gp.grammar_registry.is_document_closed(doc_id) is True
+
+            pr._ensure_document_bound(doc_id, MagicMock())
+
+            assert gp.grammar_registry.is_document_closed(doc_id) is False
+            rebound = gp.get_persistence(doc_id)
+            assert rebound is not None
+            assert rebound.model is writer
+    finally:
+        gp.grammar_registry.clear_all()
+
+
 def test_do_proofreading_answers_id_probe_without_binding(
     mock_config_fixture, mock_locale_fixture, mock_queue_fixture
 ) -> None:

@@ -1144,3 +1144,28 @@ def test_persistence_for_model_matches_second_wrapper_without_runtime_uid() -> N
         assert gp.persistence_for_model(_ModelWrapper("other")) is None
     finally:
         gp.grammar_registry.clear_all()
+
+
+def test_get_persistence_with_model_reopens_closed_doc_id() -> None:
+    """Teardown closes doc_id for workers, while binding the same open model reopens it."""
+    from plugin.writer.locale import grammar_persistence as gp
+
+    doc_id = "doc-reopen-id"
+    model = MagicMock()
+    gp.grammar_registry.clear_all()
+    try:
+        with patch("plugin.doc.udprops.get_document_property", return_value=None):
+            dp = gp.get_persistence(doc_id, model=model)
+            assert dp is not None
+            dp._teardown()
+
+            assert gp.grammar_registry.is_document_closed(doc_id) is True
+            assert gp.get_persistence(doc_id) is None
+
+            reopened = gp.get_persistence(doc_id, model=model)
+            assert reopened is not None
+            assert reopened is not dp
+            assert reopened.model is model
+            assert gp.grammar_registry.is_document_closed(doc_id) is False
+    finally:
+        gp.grammar_registry.clear_all()

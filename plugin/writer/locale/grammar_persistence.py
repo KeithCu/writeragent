@@ -181,7 +181,13 @@ class GrammarRegistry:
             return set(self.doc_locales.get(doc_id, ()))
 
     def is_document_closed(self, doc_id: str) -> bool:
-        """True once *doc_id* has been torn down (LibreOffice never reuses document IDs)."""
+        """True while *doc_id* is torn down.
+
+        LibreOffice allocates ids monotonically and does not reuse them for a
+        new document (``linguistic/source/gciterator.cxx``: ``NextDocId`` and
+        ``GetOrCreateDocId``). One model keeps its id across views, so the next
+        bind for a reopened model removes it from ``closed_doc_ids``.
+        """
         if not doc_id:
             return False
         with self.lock:
@@ -742,12 +748,19 @@ class DocumentPersistence:
 
 
 def get_persistence(doc_id: str | None, *, model: Any = None) -> DocumentPersistence | None:
-    """Return per-document persistence for grammar sentence cache; empty or closed doc_id returns None."""
+    """Return per-document persistence for grammar sentence cache; empty or closed doc_id returns None.
+
+    Passing *model* comes from the bind path for an open document, so it reopens
+    a document id that ``OnUnload`` closed when LibreOffice shows the same model
+    in a new frame (e.g. an embedded object).
+    """
     if not doc_id:
         return None
     with grammar_registry.lock:
         if doc_id in grammar_registry.closed_doc_ids:
-            return None
+            if model is None:
+                return None
+            grammar_registry.closed_doc_ids.discard(doc_id)
         existing = grammar_registry.doc_persistence_instances.get(doc_id)
         if existing is None:
             # No model here: binding registers UNO listeners, so it runs after the lock.

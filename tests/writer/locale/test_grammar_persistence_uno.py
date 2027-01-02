@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from typing import Any
+import zipfile
+import uno
 from com.sun.star.beans import PropertyValue
 from plugin.testing_runner import native_test
 from tests.testing_utils import with_native_doc
@@ -68,10 +72,6 @@ def test_apply_language_change_retags_only_matching_paragraph(ctx: Any, doc: Any
 @with_native_doc("writer")
 def test_store_to_url_keeps_clean_source_doc_unmodified(ctx: Any, doc: Any) -> None:
     """Saving a copy via storeToURL (.odt and .docx) writes grammar cache without dirtying the clean source."""
-    import os
-    import tempfile
-    import zipfile
-    import uno
     from plugin.writer.locale import grammar_persistence as gp
     from plugin.writer.locale.grammar_proofread_locale import GRAMMAR_DOC_CACHE_UDPROP
 
