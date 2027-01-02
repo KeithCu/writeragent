@@ -73,10 +73,33 @@ def test_a_refused_undo_is_checked_and_not_reported_for_the_next_call(monkeypatc
     assert checker.refused == []
 
 
-def test_known_does_not_excuse_the_users_document_or_an_error() -> None:
-    assert known_reason("writer", "image_insert", "background, the user's document: -x") is None
-    assert known_reason("calc", "sheet_create", 'cursor: answered {"status": "error", "code": "INTERNAL"}') is None
-    assert known_reason("calc", "document_undo", "background, the user's document: -x") is not None
+def test_known_does_not_excuse_the_users_document_or_an_error(monkeypatch: Any) -> None:
+    assert known_reason("writer", "image_insert", "background: -x", {"path": "@PNG@"}) is None
+    monkeypatch.setitem(KNOWN, ("writer", "image_insert", "background"), "x")
+    assert known_reason("writer", "image_insert", "background: -x", {}) == "x"
+    assert known_reason("writer", "image_insert", "background, the user's document: -x", {}) is None
+    assert known_reason("calc", "sheet_create", 'cursor: answered {"status": "error", "code": "INTERNAL"}', {}) is None
+    assert known_reason("calc", "document_undo", "background, the user's document: -x", {}) is not None
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "expected"),
+    [
+        ("insert_structure", {"structure_type": "rows", "start": 1}, True),
+        ("insert_structure", {"structure_type": "columns", "start": "A"}, True),
+        ("delete_structure", {"structure_type": "rows", "start": 1, "confirm": True}, True),
+        ("insert_structure", {"structure_type": "rows", "start": 20}, False),
+        ("insert_structure", {"structure_type": "columns", "start": "G"}, False),
+        ("delete_structure", {"structure_type": "rows", "start": 5, "confirm": True}, False),
+    ],
+)
+@pytest.mark.parametrize("mode", ("cursor", "selection"))
+def test_known_only_excuses_calc_structure_calls_that_move_a3(tool: str, args: dict[str, Any], expected: bool, mode: str) -> None:
+    assert (known_reason("calc", tool, f"{mode}: -x", args) is not None) is expected
+
+
+def test_known_calc_structure_calls_do_not_excuse_background() -> None:
+    assert known_reason("calc", "insert_structure", "background: -x", {"structure_type": "rows", "start": 1}) is None
 
 
 def test_main_rejects_an_unknown_tool() -> None:
@@ -93,6 +116,10 @@ def test_tables_agree() -> None:
         tools = {tool for tool, _args in EDITS[kind] + KEEPS[kind]}
         assert not tools & set(LEFT_OUT)
         assert not {name.removeprefix(kind + ":") for name in LEFT_OUT if ":" in name} & tools
-    for kind, tool, mode in KNOWN:
+    for entry in KNOWN:
+        kind, tool, mode = entry[:3]
         assert mode in MODES
-        assert tool in {name for name, _args in EDITS[kind] + KEEPS[kind]}
+        calls = [call_args for name, call_args in EDITS[kind] + KEEPS[kind] if name == tool]
+        assert calls
+        if len(entry) == 4:
+            assert any(all(call_args.get(arg) == value for arg, value in entry[3]) for call_args in calls)

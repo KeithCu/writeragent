@@ -128,14 +128,18 @@ def compare(expected: str, got: str, *, loose: bool = False) -> str:
     return " ".join(changes[:6])
 
 
-def known_reason(kind: str, tool: str, problem: str) -> str | None:
+def known_reason(kind: str, tool: str, problem: str, args: dict[str, Any]) -> str | None:
     """The KNOWN reason for *problem*, or None if KNOWN does not cover it."""
     mode, _sep, what = problem.partition(": ")
     # Only Calc's Undo and Redo are known to change the document in front, and
     # no KNOWN reason is about a tool that answers with an error.
     if what.startswith("answered ") or (mode.endswith("the user's document") and kind != "calc"):
         return None
-    return KNOWN.get((kind, tool, mode.partition(",")[0]))
+    key = (kind, tool, mode.partition(",")[0])
+    for (known_kind, known_tool, known_mode, *match), reason in KNOWN.items():
+        if (known_kind, known_tool, known_mode) == key and all(args.get(name) == value for name, value in (match[0] if match else ())):
+            return reason
+    return None
 
 
 class Checker:
@@ -350,7 +354,7 @@ def _run_kind(args: argparse.Namespace) -> int:
                 problems = ["%s: %s" % (type(exc).__name__, exc)]
                 capture_screenshot(out_dir / ("%s-stopped.png" % tool))
                 start()
-            reasons = [known_reason(kind, tool, problem) for problem in problems]
+            reasons = [known_reason(kind, tool, problem, call[1]) for problem in problems]
             word = "FAIL" if None in reasons else "known" if problems else "ok"
             failed += word == "FAIL"
             if word == "known":
