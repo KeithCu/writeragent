@@ -1120,7 +1120,10 @@ class ACPBackend(AgentBackend):
         """Start the next prompt in a new session, on the same process.
 
         Clear calls this: the CLI keeps the conversation, so an empty chat
-        would otherwise go on with what the user cleared.
+        would otherwise go on with what the user cleared. Clear cancels the
+        send's scope first, and ``_request`` checks that scope under the lock
+        that queues the prompt, so a cleared turn cannot send its prompt
+        afterward.
         """
         with self._state_lock:
             self._session_id = None

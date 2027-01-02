@@ -2052,6 +2052,106 @@ class TestSessionId:
         assert backend._conn is conn
         assert backend._session_id == "sess-2"
 
+    def test_stop_during_session_new_keeps_session_for_next_send(self):
+        """Stop during session/new keeps the created session id for the next turn."""
+        backend = _bare_backend()
+        conn = _mock_conn()
+        calls = []
+        first_scope = SendCancellation()
+
+        def send_request(method, params=None, timeout=120):
+            calls.append((method, params))
+            if method == "session/new":
+                first_scope.cancel()
+                return {"sessionId": "sess-1"}
+            if method == "session/prompt":
+                return {"stopReason": "end_turn"}
+            raise AssertionError(method)
+
+        conn.send_request.side_effect = send_request
+
+        def ensure_connection(cancel=None):
+            backend._conn = conn
+            backend._ready = True
+
+        backend._ensure_connection = ensure_connection
+        q1: queue.Queue = queue.Queue()
+        q2: queue.Queue = queue.Queue()
+        with patch("plugin.framework.config.get_config", return_value="false"):
+            backend.send(
+                queue=q1,
+                user_message="one",
+                document_context="doc",
+                document_url="file:///a.odt",
+                system_prompt="MANUAL",
+                cancel=first_scope,
+            )
+            assert (StreamQueueKind.STOPPED, None) in _drain(q1)
+            assert backend._session_id == "sess-1"
+            backend.send(
+                queue=q2,
+                user_message="two",
+                document_context="doc",
+                document_url="file:///a.odt",
+                system_prompt="MANUAL",
+                cancel=SendCancellation(),
+            )
+        assert [method for method, _ in calls] == ["session/new", "session/prompt"]
+        assert calls[1][1]["sessionId"] == "sess-1"
+        assert backend._session_id == "sess-1"
+
+    def test_clear_during_prompt_starts_new_session_with_manual(self):
+        """Clear cancels the scope then calls forget_session; the next prompt opens a new session with the manual."""
+        backend = _bare_backend()
+        conn = _mock_conn()
+        calls = []
+        session_n = {"n": 0}
+        first_scope = SendCancellation()
+
+        def send_request(method, params=None, timeout=120):
+            calls.append((method, params))
+            if method == "session/new":
+                session_n["n"] += 1
+                return {"sessionId": f"sess-{session_n['n']}"}
+            if method == "session/prompt":
+                if not first_scope.is_cancelled():
+                    first_scope.cancel()
+                    backend.forget_session()
+                return {"stopReason": "end_turn"}
+            raise AssertionError(method)
+
+        conn.send_request.side_effect = send_request
+
+        def ensure_connection(cancel=None):
+            backend._conn = conn
+            backend._ready = True
+
+        backend._ensure_connection = ensure_connection
+        q1: queue.Queue = queue.Queue()
+        q2: queue.Queue = queue.Queue()
+        with patch("plugin.framework.config.get_config", return_value="false"):
+            backend.send(
+                queue=q1,
+                user_message="one",
+                document_context="doc",
+                document_url="file:///a.odt",
+                system_prompt="MANUAL",
+                cancel=first_scope,
+            )
+            assert (StreamQueueKind.STOPPED, None) in _drain(q1)
+            backend.send(
+                queue=q2,
+                user_message="two",
+                document_context="doc",
+                document_url="file:///a.odt",
+                system_prompt="MANUAL",
+                cancel=SendCancellation(),
+            )
+        prompts = [params for method, params in calls if method == "session/prompt"]
+        assert [p["sessionId"] for p in prompts] == ["sess-1", "sess-2"]
+        assert all("MANUAL\n\n" in [block["text"] for block in p["prompt"]] for p in prompts)
+        assert backend._session_id == "sess-2"
+
     def test_different_document_url_starts_a_new_session(self):
         backend = _bare_backend()
         conn = _mock_conn()
