@@ -1114,6 +1114,8 @@ def _acp_mock_patches() -> list[Any]:
         acp = _acp()
         # orig_forget holds _state_lock; any prompt whose begin_request won that
         # lock has already entered _track_begin_request and taken an earlier seq.
+        # No other simulated thread can run between the lock release and
+        # next_seq() because acp_sim.py is untraced and lock release does not block.
         letter = next(
             (chat.letter for chat in acp.chat_world.chats.values() if chat.listener is not None and chat.listener._acp_backend is backend),
             "",

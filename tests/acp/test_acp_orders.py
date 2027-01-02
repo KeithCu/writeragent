@@ -280,7 +280,7 @@ def test_planted_model_never_sent() -> None:
     with planted(
         ACPBackend,
         "_select_session_model",
-        '        self._request(\n            conn,\n            method,\n            {"sessionId": session_id, **params},\n            _SESSION_NEW_TIMEOUT_SEC,\n            session_epoch=session_epoch,\n        )',
+        '        self._request(\n            conn,\n            method,\n            {"sessionId": session_id, **params},\n            _SESSION_NEW_TIMEOUT_SEC,\n        )',
         "        pass",
     ):
         with pytest.raises(OrderFailure, match="used model"):
@@ -295,7 +295,7 @@ def test_planted_silence_counted_during_box() -> None:
         "                if True:\n                    return False",
     ):
         with pytest.raises(OrderFailure, match="silence limit ended a turn"):
-            _run_scenario("away", (45,))
+            _run_scenario("away", (34,))
 
 
 def test_planted_thought_stored_as_answer() -> None:
@@ -379,9 +379,55 @@ def test_fs_request_finished_as_agent_exits_after_stop() -> None:
     _run_scenario("away", (787096759,))
 
 
+def test_check_acp_world_fs_request_dead_before_reply_rule() -> None:
+    from tests.harness import acp_sim
+
+    def check(alive: bool, deaths: list[tuple[float, int]], asked_at: float) -> None:
+        acp_world = types.SimpleNamespace(
+            violations=[],
+            scenario="away",
+            chat_world=types.SimpleNamespace(sends=[], chats={}),
+            prompts=[],
+            boxes=[],
+            permissions={},
+            agents=[],
+            session_news=[],
+            client_answers={},
+            deaths=deaths,
+            clears=[],
+            forgets=[],
+            prompt_begin_seq={},
+            live_agents=lambda: [],
+            diagnostics=lambda: "",
+            sched=types.SimpleNamespace(now=9.0),
+            fs_requests=[
+                acp_sim.FsRequest(
+                    pid=7,
+                    req_id=1003,
+                    agent=types.SimpleNamespace(alive=alive),  # type: ignore[arg-type]
+                    prompt=None,
+                    asked_at=asked_at,
+                )
+            ],
+        )
+        with patch.object(acp_sim, "check_quiet_world", lambda *_a: None):
+            acp_sim.check_acp_world(acp_world)  # type: ignore[arg-type]
+
+    # Dead as the request finished arriving: no answer is due.
+    check(False, [(4.0, 7)], 4.0)
+
+    # Dead strictly after arrival without mid-wait kill: still must answer.
+    with pytest.raises(AssertionError, match="request 1003 got 0 answers"):
+        check(False, [(4.0, 7)], 3.0)
+
+    # Still alive: still must answer.
+    with pytest.raises(AssertionError, match="request 1003 got 0 answers"):
+        check(True, [], 4.0)
+
+
 def test_planted_clear_skips_forget_session() -> None:
     from plugin.chatbot.panel import ClearButtonListener
 
     with planted(ClearButtonListener, "on_action_performed", "sl._acp_backend.forget_session()", "pass"):
         with pytest.raises(OrderFailure, match="reused session .* after a Clear change"):
-            _run_scenario("calm", (1,))
+            _run_scenario("calm", (19, 29))

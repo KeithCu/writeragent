@@ -507,7 +507,6 @@ class ACPBackend(AgentBackend):
     def __init__(self) -> None:
         self._conn: ACPConnection | None = None
         self._session_id: str | None = None
-        self._session_epoch: int = 0
         self._session_url: str | None = None
         self._session_mcp_url: str | None = None
         self._session_prompted: bool = False
@@ -802,7 +801,6 @@ class ACPBackend(AgentBackend):
         with self._state_lock:
             if self._slot_lost_locked():
                 return
-            start_epoch = self._session_epoch
             # The session keeps the mcpServers from session/new, so a new MCP URL is a new session.
             reuse_session = bool(
                 self._session_id and self._session_url == url_key and self._session_mcp_url == effective_mcp
@@ -812,7 +810,7 @@ class ACPBackend(AgentBackend):
                 raise RuntimeError(f"{self.display_name} ACP process is not running.")
 
         if reuse_session:
-            self._select_session_model(conn, session_epoch=start_epoch)
+            self._select_session_model(conn)
             return
 
         # mcp_servers is required by the ACP schema. A disabled MCP server
@@ -824,7 +822,7 @@ class ACPBackend(AgentBackend):
         params = {"cwd": _session_cwd(document_url), "mcpServers": mcp_servers}
 
         try:
-            result = self._request(conn, "session/new", params, _SESSION_NEW_TIMEOUT_SEC, session_epoch=start_epoch)
+            result = self._request(conn, "session/new", params, _SESSION_NEW_TIMEOUT_SEC)
             session_id = result.get("sessionId") if isinstance(result, dict) else None
             # session/new must return a non-empty sessionId before session/prompt.
             if not isinstance(session_id, str) or not session_id.strip():
@@ -833,8 +831,6 @@ class ACPBackend(AgentBackend):
             with self._state_lock:
                 if self._slot_lost_locked(conn):
                     return
-                if self._session_epoch != start_epoch or self._user_stopped():
-                    raise _TurnStopped()
                 self._session_id = session_id
                 self._session_url = url_key
                 self._session_mcp_url = effective_mcp
@@ -843,7 +839,7 @@ class ACPBackend(AgentBackend):
                 self._session_model = None
                 self._model_warn_key = None
             log.debug("ACP session created: %s", self._session_id)
-            self._select_session_model(conn, session_epoch=start_epoch)
+            self._select_session_model(conn)
         except _TurnStopped:
             # Stop won before session/new was sent. Not a session failure,
             # and the process is still the one the next message should use.
@@ -858,7 +854,7 @@ class ACPBackend(AgentBackend):
                 self._drop_connection()
             raise
 
-    def _select_session_model(self, conn: ACPConnection, *, session_epoch: int | None = None) -> None:
+    def _select_session_model(self, conn: ACPConnection) -> None:
         """Apply ``agent_backend.model`` after ``session/new`` and before each prompt.
 
         Running on reused sessions too ensures a Settings change reaches the next message.
@@ -872,8 +868,6 @@ class ACPBackend(AgentBackend):
             return
         with self._state_lock:
             if self._slot_lost_locked(conn):
-                return
-            if session_epoch is not None and self._session_epoch != session_epoch:
                 return
             session_id = self._session_id or ""
             choices = self._model_choices
@@ -892,7 +886,7 @@ class ACPBackend(AgentBackend):
                 self.display_name,
             )
             with self._state_lock:
-                if not self._slot_lost_locked(conn) and (session_epoch is None or self._session_epoch == session_epoch):
+                if not self._slot_lost_locked(conn):
                     # Warn once per (session_id, wanted) rather than repeating on every send.
                     self._model_warn_key = (session_id, wanted)
                     self._model_notice = _("[{0} does not offer the model '{1}' and keeps its current one.]").format(self.display_name, wanted)
@@ -913,7 +907,6 @@ class ACPBackend(AgentBackend):
                 method,
                 {"sessionId": session_id, **params},
                 _SESSION_NEW_TIMEOUT_SEC,
-                session_epoch=session_epoch,
             )
         except _TurnStopped:
             raise
@@ -922,7 +915,7 @@ class ACPBackend(AgentBackend):
                 raise _TurnStopped() from exc
             log.warning("%s %s failed: %s", self.display_name, method, exc, exc_info=True)
             with self._state_lock:
-                if not self._slot_lost_locked(conn) and (session_epoch is None or self._session_epoch == session_epoch):
+                if not self._slot_lost_locked(conn):
                     # Remember the failure for this session so a rejected or
                     # timed-out switch does not stall every subsequent send.
                     self._model_warn_key = (session_id, wanted)
@@ -930,7 +923,7 @@ class ACPBackend(AgentBackend):
             return
 
         with self._state_lock:
-            if not self._slot_lost_locked(conn) and (session_epoch is None or self._session_epoch == session_epoch):
+            if not self._slot_lost_locked(conn):
                 self._session_model = chosen
 
     def _build_prompt_blocks(self, user_message: str, document_context: Optional[str] = None, system_prompt: Optional[str] = None, document_url: Optional[str] = None, *, include_system: bool = True) -> tuple[list[dict[str, Any]], bool]:
@@ -1127,12 +1120,13 @@ class ACPBackend(AgentBackend):
         """Start the next prompt in a new session, on the same process.
 
         Clear calls this: the CLI keeps the conversation, so an empty chat
-        would otherwise go on with what the user cleared.
+        would otherwise go on with what the user cleared. Clear cancels the
+        send's scope first, and ``_request`` checks that scope under the lock
+        that queues the prompt, so a cleared turn cannot send its prompt
+        afterward.
         """
         with self._state_lock:
-            self._session_epoch += 1
             self._session_id = None
-            self._session_prompted = False
 
     def _clear_slot_locked(self, conn: ACPConnection | None) -> None:
         """Forget ``conn`` and its session. Caller holds ``_state_lock``.
@@ -1176,20 +1170,12 @@ class ACPBackend(AgentBackend):
             return
         queue.put((StreamQueueKind.ERROR, payload))
 
-    def _request(
-        self,
-        conn: ACPConnection,
-        method: str,
-        params: Any,
-        timeout: float,
-        *,
-        session_epoch: int | None = None,
-    ) -> Any:
+    def _request(self, conn: ACPConnection, method: str, params: Any, timeout: float) -> Any:
         """send_request marked in flight so Stop can bound it."""
         token = object()
         # Hold _state_lock across begin_request so session/cancel cannot be queued before the JSON-RPC line is enqueued.
         with self._state_lock:
-            if self._user_stopped() or (session_epoch is not None and self._session_epoch != session_epoch):
+            if self._user_stopped():
                 raise _TurnStopped()
             self._prompt_done.clear()
             self._inflight_token = token
@@ -1273,7 +1259,6 @@ class ACPBackend(AgentBackend):
                 self._active_cancel = cancel
                 # One session/cancel per send; reset at each send start (_cancel_wire may run after scope clears).
                 self._session_cancel_notified = False
-                start_epoch = self._session_epoch
             cancel.register_on_cancel(self._cancel_wire)
             try:
                 if self._user_stopped():
@@ -1288,7 +1273,7 @@ class ACPBackend(AgentBackend):
                     self._report_failure(queue, format_error_payload(RuntimeError(f"Cannot start {self.display_name} ACP. Is {self.binary_name} installed? Error: {e}")))
                     return
 
-                if self._user_stopped() or self._session_epoch != start_epoch:
+                if self._user_stopped():
                     self._finish_stopped(queue)
                     return
 
@@ -1306,14 +1291,11 @@ class ACPBackend(AgentBackend):
 
                 try:
                     self._ensure_session(mcp_url=mcp_url, document_url=document_url)
-                except _TurnStopped:
-                    self._finish_stopped(queue)
-                    return
                 except Exception as e:
                     self._report_failure(queue, format_error_payload(RuntimeError(f"Session creation failed: {e}")))
                     return
 
-                if self._user_stopped() or self._session_epoch != start_epoch:
+                if self._user_stopped():
                     self._finish_stopped(queue)
                     return
 
@@ -1325,30 +1307,21 @@ class ACPBackend(AgentBackend):
                 prompt_blocks, included_manual = self._build_prompt_blocks(user_message=user_message, document_context=document_context, system_prompt=system_prompt, document_url=document_url, include_system=not self._session_prompted)
 
                 try:
-                    with self._state_lock:
-                        if self._user_stopped() or self._session_epoch != start_epoch:
-                            self._finish_stopped(queue)
-                            return
-                        conn = self._conn
-                        session_id = self._session_id
+                    # Single local read of self._conn; check stop and none.
+                    conn = self._conn
+                    if self._user_stopped():
+                        self._finish_stopped(queue)
+                        return
                     if conn is None:
                         self._report_failure(queue, format_error_payload(RuntimeError(f"{self.display_name} ACP process is not running.")))
                         return
 
                     self._answer_buf.clear()
                     self._record_agent_log_offset()
-                    result = self._request(
-                        conn,
-                        "session/prompt",
-                        {"sessionId": session_id, "prompt": prompt_blocks},
-                        _PROMPT_IDLE_SEC,
-                        session_epoch=start_epoch,
-                    )
+                    result = self._request(conn, "session/prompt", {"sessionId": self._session_id, "prompt": prompt_blocks}, _PROMPT_IDLE_SEC)
                     # The session now has the manual; later prompts leave it out.
                     if included_manual:
-                        with self._state_lock:
-                            if self._session_epoch == start_epoch and self._session_id == session_id:
-                                self._session_prompted = True
+                        self._session_prompted = True
 
                     if self._user_stopped():
                         self._finish_stopped(queue)
