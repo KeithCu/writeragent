@@ -599,6 +599,59 @@ def date_part(val: Any, part: str) -> float:
     return ILLEGAL_ARGUMENT_NAN if d is None else float(getattr(d, part))
 
 
+def time_part(val: Any, part: str) -> float:
+    """HOUR, MINUTE or SECOND (``part`` is "hour", "minute" or "second") of one time argument.
+
+    Matches ScGetHour/ScGetMin/ScGetSec (sc/source/core/tool/interpr2.cxx) and tools::Time::GetClock
+    (tools/source/datetime/ttime.cxx): fractional days are rounded to nanoseconds (or fewer
+    decimals for large date serials) and truncated to h/m/s; SECOND rounds half a second up mod 60.
+    """
+    v = cell_value(val)
+    if v is None:
+        return VALUE_NAN
+    if isinstance(v, (bool, np.bool_)):
+        return 0.0
+    if isinstance(v, str):
+        if is_calc_error(v) and not isinstance(v, CalcText):
+            return error_nan(v)
+        if v.strip().upper() in _LOGICAL_TEXT:
+            return 0.0
+        serial = text_to_serial(v)
+        if serial is None:
+            return VALUE_NAN
+        v = serial
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return VALUE_NAN
+    if math.isnan(f):
+        return f
+    if not math.isfinite(f):
+        return ILLEGAL_ARGUMENT_NAN
+    if abs(f) >= 1e15:
+        return 0.0
+    f_time = f - approx_floor(f)
+    if f_time <= 0.0 or f_time >= 1.0:
+        return 0.0
+    raw_seconds = f_time * 86400.0
+    abs_f = abs(f)
+    dec = 9 if abs_f < 1.0 else min(max(10 - int(math.ceil(math.log10(abs_f))), 2), 9)
+    seconds = round(raw_seconds, dec)
+    if seconds >= 86400.0:
+        seconds = raw_seconds
+    h = int(seconds // 3600)
+    seconds -= h * 3600
+    m = int(seconds // 60)
+    seconds -= m * 60
+    s = int(seconds)
+    frac = seconds - s
+    if part == "hour":
+        return float(h)
+    if part == "minute":
+        return float(m)
+    return float((s + 1) % 60 if frac >= 0.5 else s)
+
+
 def parse_time_serial(text: str) -> float | None:
     """Parse common time strings to a Calc fractional-day serial, or None when unrecognized."""
     s = text.strip().strip('"')

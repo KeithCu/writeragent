@@ -55,7 +55,13 @@ def _translate_or_none(addr: str, formula: str, model: SheetModel, text_cells: s
     try:
         formula = resolve_this_row(formula, addr, model.sheet_name, model.tables)
         return translate_formula(
-            formula, cell_addr=addr, functions_only=True, search_mode=model.search_mode, names=model.names, text_cells=text_cells
+            formula,
+            cell_addr=addr,
+            functions_only=True,
+            search_mode=model.search_mode,
+            names=model.names,
+            text_cells=text_cells,
+            sheet_name=model.sheet_name,
         )
     except Exception:
         # parse/_emit recurse the AST; RecursionError escapes translate_formula
@@ -77,7 +83,7 @@ def build_converted_output_model(
     report = ConversionReport()
     circular = {addr for group in model.circular_groups for addr in group}
 
-    text_cells = {addr for addr, rec in model.cells.items() if rec.type != "error" and isinstance(rec.value, str) and rec.value}
+    text_cells = {addr for addr, rec in model.cells.items() if rec.type != "error" and isinstance(rec.value, str)}
     translations = {
         addr: _translate_or_none(addr, rec.formula, model, text_cells)
         for addr, rec in sorted(model.cells.items())
