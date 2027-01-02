@@ -372,10 +372,22 @@ def test_list_graphic_objects_header_picture_listed_once_uno(ctx: Any, doc: Any)
     assert uno_same(items[0][1], shape)
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: Any) -> None:
-    """Selecting a header picture layout copy returns that picture's master so Graphic export can run."""
+def _insert_header_picture(ctx: Any, doc: Any, header_text: Any, png: bytes, x: int) -> Any:
+    shape = doc.createInstance(DRAW_GRAPHIC_SERVICE)
+    size = Size()
+    size.Width, size.Height = 3000, 1000
+    shape.setSize(size)
+    pos = Point()
+    pos.X, pos.Y = x, 0
+    shape.setPosition(pos)
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    shape.setPropertyValue("Graphic", graphic_from_bytes(ctx, png))
+    shape.setName("HeaderDrawPic")
+    header_text.insertTextContent(header_text.getStart(), shape, False)
+    return shape
+
+
+def _setup_three_page_shared_header(ctx: Any, doc: Any, x_positions: tuple[int, ...]) -> tuple[Any, bytes, list[Any]]:
     page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     page_style.setPropertyValue("HeaderIsOn", True)
     page_style.setPropertyValue("HeaderIsShared", True)
@@ -384,22 +396,7 @@ def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: A
     with open(logo_32_path(), "rb") as fh:
         png = fh.read()
 
-    def _header_picture(x: int) -> Any:
-        shape = doc.createInstance(DRAW_GRAPHIC_SERVICE)
-        size = Size()
-        size.Width, size.Height = 3000, 1000
-        shape.setSize(size)
-        pos = Point()
-        pos.X, pos.Y = x, 0
-        shape.setPosition(pos)
-        shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
-        shape.setPropertyValue("Graphic", graphic_from_bytes(ctx, png))
-        shape.setName("HeaderDrawPic")
-        header_text.insertTextContent(header_text.getStart(), shape, False)
-        return shape
-
-    first = _header_picture(0)
-    second = _header_picture(4000)
+    pictures = [_insert_header_picture(ctx, doc, header_text, png, x) for x in x_positions]
 
     body = doc.getText()
     cursor = body.createTextCursor()
@@ -408,6 +405,15 @@ def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: A
         body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.setPropertyValue("BreakType", PAGE_BEFORE)
         body.insertString(cursor, f"Page {num}", False)
+
+    return header_text, png, pictures
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: Any) -> None:
+    """Selecting a header picture layout copy returns that picture's master so Graphic export can run."""
+    _header_text, _png, (first, second) = _setup_three_page_shared_header(ctx, doc, (0, 4000))
 
     doc.getCurrentController().getViewCursor().jumpToLastPage()
     page = doc.getDrawPage()
@@ -449,37 +455,7 @@ def test_selected_header_picture_layout_copy_maps_to_master_uno(ctx: Any, doc: A
 @with_native_doc("writer", reuse=False)
 def test_graphic_objects_in_selection_deduplicates_header_copies_uno(ctx: Any, doc: Any) -> None:
     """Two copies of one header picture produce one OCR run; distinct same-named copies stay separate."""
-    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
-    page_style.setPropertyValue("HeaderIsOn", True)
-    page_style.setPropertyValue("HeaderIsShared", True)
-    header_text = page_style.getPropertyValue("HeaderText")
-
-    with open(logo_32_path(), "rb") as fh:
-        png = fh.read()
-
-    def _header_picture(x: int) -> Any:
-        shape = doc.createInstance(DRAW_GRAPHIC_SERVICE)
-        size = Size()
-        size.Width, size.Height = 3000, 1000
-        shape.setSize(size)
-        pos = Point()
-        pos.X, pos.Y = x, 0
-        shape.setPosition(pos)
-        shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
-        shape.setPropertyValue("Graphic", graphic_from_bytes(ctx, png))
-        shape.setName("HeaderDrawPic")
-        header_text.insertTextContent(header_text.getStart(), shape, False)
-        return shape
-
-    first = _header_picture(0)
-
-    body = doc.getText()
-    cursor = body.createTextCursor()
-    body.insertString(cursor, "Page 1", False)
-    for num in (2, 3):
-        body.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
-        cursor.setPropertyValue("BreakType", PAGE_BEFORE)
-        body.insertString(cursor, f"Page {num}", False)
+    header_text, png, (first,) = _setup_three_page_shared_header(ctx, doc, (0,))
 
     controller = doc.getCurrentController()
     controller.getViewCursor().jumpToLastPage()
@@ -529,7 +505,7 @@ def test_graphic_objects_in_selection_deduplicates_header_copies_uno(ctx: Any, d
     assert len(copy_and_master) == 1
     assert uno_same(copy_and_master[0][1], first)
 
-    second = _header_picture(4000)
+    second = _insert_header_picture(ctx, doc, header_text, png, 4000)
     controller.getViewCursor().jumpToFirstPage()
     controller.getViewCursor().jumpToLastPage()
     page = doc.getDrawPage()

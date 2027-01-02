@@ -467,6 +467,7 @@ def graphic_objects_in_selection(doc: Any) -> list[tuple[str, Any]]:
                     continue
                 obj = writer_layout_master(obj, doc)
                 name = _graphic_object_name(obj)
+                # Per-page copies of one header picture map to the same master; compare objects because distinct pictures can share a name.
                 if name and not any(uno_same(obj, seen) for _unused, seen in graphics_from_sel):
                     graphics_from_sel.append((name, obj))
             if graphics_from_sel:
