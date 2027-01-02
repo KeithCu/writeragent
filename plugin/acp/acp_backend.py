@@ -519,9 +519,9 @@ class ACPBackend(AgentBackend):
         self._prompt_done.set()
         self._binary_path: Optional[str] = None
         self._extra_args: List[str] = []
-        # Argv used to spawn the child currently in ``_conn``. None when the
-        # slot was filled without going through ``_ensure_connection``.
-        self._spawned_cmd: list[str] | None = None
+        # Binary path and extra args used to spawn the child currently in
+        # ``_conn``. None when there is no child.
+        self._spawned_cmd: tuple[str | None, list[str]] | None = None
         # request id -> options from session/request_permission. The same
         # lock guards the stop latch so send() cannot clear a Stop that
         # landed as this turn began.
@@ -596,13 +596,6 @@ class ACPBackend(AgentBackend):
         if path is None or already_in_argv:
             return []
         return ["--log-file", path]
-
-    def _launch_cmd_line(self) -> list[str]:
-        """Argv for the ACP child: binary, settings args, and managed log flags."""
-        cmd_line = [self._binary_path] if self._binary_path else []
-        cmd_line.extend(self._extra_args)
-        cmd_line.extend(self._managed_log_args())
-        return cmd_line
 
     def _record_agent_log_offset(self) -> None:
         """Byte offset in ``agy-acp.log`` at the start of the current ``session/prompt`` turn."""
@@ -699,12 +692,9 @@ class ACPBackend(AgentBackend):
                 return
         existing = self._conn
         # Settings can change path or args while this sidebar still holds
-        # the child spawned with the previous command.
-        if (
-            existing is not None
-            and self._spawned_cmd is not None
-            and self._spawned_cmd != self._launch_cmd_line()
-        ):
+        # the child spawned with the previous command. Managed log flags
+        # are a function of those settings, so they are not compared here.
+        if existing is not None and self._spawned_cmd != (self._binary_path, list(self._extra_args)):
             self._drop_connection()
             existing = self._conn
         if existing is not None and existing.is_healthy and self._ready:
@@ -719,7 +709,9 @@ class ACPBackend(AgentBackend):
             if not self._binary_path:
                 raise RuntimeError(f"{self.display_name} binary not found. Install {self.binary_name} and ensure it's in PATH.")
 
-            cmd_line = self._launch_cmd_line()
+            cmd_line = [self._binary_path]
+            cmd_line.extend(self._extra_args)
+            cmd_line.extend(self._managed_log_args())
 
             # Pass only the extra variables. ACPConnection.start merges them over os.environ.
             conn = ACPConnection(cmd_line=cmd_line, env=self.get_env_vars() or None)
@@ -731,7 +723,7 @@ class ACPBackend(AgentBackend):
                     return
                 self._conn = conn
                 self._ready = False
-                self._spawned_cmd = list(cmd_line)
+                self._spawned_cmd = (self._binary_path, list(self._extra_args))
             conn.start()
 
             with self._state_lock:

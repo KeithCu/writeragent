@@ -939,12 +939,14 @@ class TestStopAndShutdown:
         )
         worker.start()
         assert entered.wait(timeout=5)
-        with patch.object(backend, "_arm_cancel_grace"):
-            backend.stop()
-        notify_methods = [call.args[0] for call in conn.send_notification.call_args_list]
-        assert "session/cancel" not in notify_methods
-        release.set()
-        worker.join(timeout=5)
+        try:
+            with patch.object(backend, "_arm_cancel_grace"):
+                backend.stop()
+            notify_methods = [call.args[0] for call in conn.send_notification.call_args_list]
+            assert "session/cancel" not in notify_methods
+        finally:
+            release.set()
+            worker.join(timeout=5)
         assert worker.is_alive() is False
 
     def test_stop_cancel_uses_the_inflight_connection_and_session(self):
@@ -1222,6 +1224,7 @@ class TestStopAndShutdown:
         conn1.stop.side_effect = lambda: release.set()
         backend._conn = conn1
         backend._ready = True
+        backend._spawned_cmd = (backend._binary_path, list(backend._extra_args))
 
         conn2 = _mock_conn()
         conn2.is_alive = True
@@ -1701,6 +1704,7 @@ class TestStartupWait:
         conn = _startup_conn()
         backend._conn = conn
         backend._ready = False
+        backend._spawned_cmd = (backend._binary_path, list(backend._extra_args))
         with patch("plugin.acp.acp_backend.ACPConnection", side_effect=AssertionError("spawned")):
             backend._ensure_connection()
         conn.start.assert_not_called()

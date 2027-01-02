@@ -833,6 +833,12 @@ def test_truncated_object_is_not_sliced_into_nested_object():
     assert _accept_message('{"jsonrpc":"2.0","id":1,"result":{"ok":true}') is None
 
 
+def test_prefixed_truncated_object_is_not_sliced_into_nested_object():
+    from plugin.acp.acp_connection import _accept_message
+
+    assert _accept_message('[INFO] {"jsonrpc":"2.0","id":5,"result":{"id":1,"result":{"stopReason":"end_turn"}}') is None
+
+
 def test_integral_float_id_completes_the_integer_request():
     conn = ACPConnection(["agent"])
     event = threading.Event()

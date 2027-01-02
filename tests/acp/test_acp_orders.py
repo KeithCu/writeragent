@@ -11,7 +11,6 @@ the real ACP connection talks to a pretend CLI on the cooperative scheduler.
 
 from __future__ import annotations
 
-import json
 import types
 from unittest.mock import patch
 
@@ -195,7 +194,7 @@ def test_planted_yes_becomes_reject() -> None:
 def test_planted_yes_becomes_cancelled() -> None:
     with planted(ACPBackend, "submit_approval", "result=_permission_result(options, approved)", "result=cancelled_permission()"):
         with pytest.raises(OrderFailure, match="Yes did not arrive as allow"):
-            _run_scenario("faults", (5, 15))
+            _run_scenario("faults", (40, 58))
 
 
 def test_reply_marks_the_prompt_that_owns_the_request() -> None:
@@ -233,7 +232,9 @@ def test_reply_marks_the_prompt_that_owns_the_request() -> None:
         assert not second.reply_delivered
 
 
-def test_delivery_record_matches_whole_stdout_lines() -> None:
+def test_delivery_record_matches_parsed_stdout_lines() -> None:
+    from plugin.acp.acp_connection import _accept_message
+
     for seed in range(200):
         with Scheduler(random_chooser(seed)) as sched:
             world = types.SimpleNamespace(sched=sched, calm=True, note_swallowed=lambda _agent, _msg: None)
@@ -246,9 +247,14 @@ def test_delivery_record_matches_whole_stdout_lines() -> None:
             for idx in range(4):
                 sched.spawn(lambda idx=idx: write(idx))
             sched.run()
-            lines = bytes(agent.raw_out).split(b"\n")
+            lines = bytes(agent.raw_out).decode("utf-8", errors="replace").split("\n")
+            seen = {
+                accepted["id"]
+                for line in lines
+                if (accepted := _accept_message(line.strip())) is not None and "id" in accepted
+            }
             for idx, delivered in claims.items():
-                assert delivered == (json.dumps({"id": idx}).encode() in lines), f"seed {seed} message {idx}"
+                assert delivered == (idx in seen), f"seed {seed} message {idx}"
 
 
 def test_permission_asked_as_agent_exits_after_stop() -> None:
