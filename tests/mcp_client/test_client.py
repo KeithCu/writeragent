@@ -1834,3 +1834,97 @@ def test_remote_mcp_tool_forwards_colliding_parameter_names():
     assert smol_result["status"] == "ok"
 
     assert received == [("query", args), ("query", args)]
+
+
+def test_notify_cancelled_uses_dedicated_thread():
+    with patch.object(mcp_client, "run_in_background") as mock_bg:
+        mcp_client._notify_cancelled("http://127.0.0.1:9/mcp", {}, 1)
+    assert mock_bg.call_count == 1
+    assert mock_bg.call_args.kwargs.get("dedicated") is True
+
+
+def test_is_response_rejects_bool_and_float_ids():
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": 1, "result": {}}, 1) is True
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": True, "result": {}}, 1) is False
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": 1.0, "result": {}}, 1) is False
+    assert mcp_client._is_response({"jsonrpc": "2.0", "id": False, "result": {}}, 0) is False
+
+
+@pytest.mark.parametrize(
+    ("extra", "secret_part"),
+    [
+        ({"headers": {"X-Note": "caf\u2014e-secret"}}, "caf\u2014e-secret"),
+        ({"token": "tok\u2014secret"}, "tok\u2014secret"),
+    ],
+)
+def test_non_latin1_header_value_is_config_error_not_uncertain(fake, extra, secret_part):
+    conn = McpServerConnection({"name": "claw", "url": fake.url, "trust": "full", **extra})
+    for _idx in range(4):
+        with pytest.raises(McpClientError) as exc_info:
+            conn.call_tool("nextcloud_list_files", {"path": "/Docs"})
+        assert exc_info.value.code == "MCP_CLIENT_CONFIG"
+        assert secret_part not in str(exc_info.value)
+    assert fake.requests == []
+
+
+def test_render_call_result_truncates_oversized_meta():
+    big_meta = {"trace": "HEAD" + "x" * (mcp_client.MAX_RESULT_CHARS + 50) + "TAIL"}
+    rendered = render_call_result({"content": [{"type": "text", "text": "ok"}], "_meta": big_meta})
+    assert isinstance(rendered["_meta"], str)
+    assert "MCP META TRUNCATED" in rendered["_meta"]
+    assert rendered["_meta"].startswith('{"trace": "HEAD')
+    assert rendered["_meta"].endswith('TAIL"}')
+
+    small_meta = {"com.example/trace": "123"}
+    assert render_call_result({"content": [{"type": "text", "text": "ok"}], "_meta": small_meta})["_meta"] == small_meta
+
+
+def test_fetch_tools_stops_on_repeated_cursor(fake):
+    conn = McpServerConnection(_server(fake))
+    calls: list[dict[str, Any]] = []
+
+    def fake_rpc(method: str, params: dict[str, Any], *, timeout: float, cancel: Any = None) -> dict[str, Any]:
+        del timeout, cancel
+        calls.append({"method": method, **params})
+        if method == "initialize":
+            return {"protocolVersion": mcp_client.PROTOCOL_VERSION, "capabilities": {"tools": {}}}
+        return {"tools": [TOOLS[0]], "nextCursor": "same-cursor"}
+
+    with patch.object(conn, "_rpc", side_effect=fake_rpc), patch.object(conn, "_post", return_value=None):
+        tools = conn.list_tools()
+
+    list_calls = [c for c in calls if c["method"] == "tools/list"]
+    assert list_calls == [{"method": "tools/list"}, {"method": "tools/list", "cursor": "same-cursor"}]
+    assert [t["name"] for t in tools] == [TOOLS[0]["name"]]
+
+
+def test_fetch_tools_restarts_pagination_after_session_rebuild(fake):
+    conn = McpServerConnection(_server(fake))
+    calls: list[tuple[str, dict[str, Any], str | None]] = []
+    page2_failed = False
+
+    def fake_rpc(method: str, params: dict[str, Any], *, timeout: float, cancel: Any = None) -> dict[str, Any]:
+        nonlocal page2_failed
+        del timeout, cancel
+        calls.append((method, dict(params), conn._session_id))
+        if method == "initialize":
+            conn._session_id = "new-sess" if page2_failed else "old-sess"
+            return {"protocolVersion": mcp_client.PROTOCOL_VERSION, "capabilities": {"tools": {}}}
+        if params.get("cursor") == "p2" and not page2_failed:
+            page2_failed = True
+            raise McpClientError("HTTP 404", status=404)
+        if not params:
+            return {"tools": [TOOLS[0]], "nextCursor": "p2"}
+        return {"tools": [TOOLS[1]]}
+
+    with patch.object(conn, "_rpc", side_effect=fake_rpc), patch.object(conn, "_post", return_value=None):
+        tools = conn.list_tools()
+
+    assert [t["name"] for t in tools] == [TOOLS[0]["name"], TOOLS[1]["name"]]
+    assert [(m, p, s) for m, p, s in calls if m != "initialize"] == [
+        ("tools/list", {}, "old-sess"),
+        ("tools/list", {"cursor": "p2"}, "old-sess"),
+        ("tools/list", {}, "new-sess"),
+        ("tools/list", {"cursor": "p2"}, "new-sess"),
+    ]
+    assert [m for m, _p, _s in calls].count("initialize") == 2

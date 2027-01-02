@@ -267,7 +267,7 @@ def is_reserved_meta_key(key: str) -> bool:
     slash = key.find("/")
     if slash <= 0:
         return False
-    labels = key[:slash].split(".")
+    labels = key[:slash].lower().split(".")
     return any(label in ("modelcontextprotocol", "mcp") and i < len(labels) - 1 for i, label in enumerate(labels))
 
 
@@ -317,8 +317,6 @@ def format_approval_arguments(args: dict[str, Any]) -> str:
 
 def restore_masked(edited: Any, original: Any, shown: Any) -> Any:
     """Restore real secret values where the user left the masked placeholder unchanged."""
-    if edited == shown:
-        return original
     if isinstance(edited, dict) and isinstance(original, dict) and isinstance(shown, dict):
         return {
             k: restore_masked(v, original[k], shown[k]) if k in original and k in shown else v
@@ -326,6 +324,8 @@ def restore_masked(edited: Any, original: Any, shown: Any) -> Any:
         }
     if isinstance(edited, list) and isinstance(original, list) and isinstance(shown, list) and len(edited) == len(original) == len(shown):
         return [restore_masked(e, o, s) for e, o, s in zip(edited, original, shown)]
+    if type(edited) is type(shown) and edited == shown:
+        return original
     return edited
 
 

@@ -196,10 +196,12 @@ def resolve_token(server: dict[str, Any]) -> str:
 
 def _is_response(message: Any, request_id: int) -> bool:
     """True only when *message* is a JSON-RPC response matching *request_id* (never a server request)."""
+    msg_id = message.get("id") if isinstance(message, dict) else None
     return (
         isinstance(message, dict)
         and "method" not in message
-        and message.get("id") == request_id
+        and type(msg_id) is int
+        and msg_id == request_id
         and ("result" in message or "error" in message)
     )
 
@@ -226,7 +228,7 @@ def _notify_cancelled(url: str, headers: dict[str, str], request_id: int) -> Non
             if transport is not None:
                 transport.close()
 
-    run_in_background(_send_cancel, name="mcp-cancel-notify")
+    run_in_background(_send_cancel, name="mcp-cancel-notify", dedicated=True)
 
 
 class McpServerConnection:
@@ -288,6 +290,13 @@ class McpServerConnection:
                     f"MCP server '{self.name}': the value of header '{key}' contains a line break. Paste it again on one line.",
                     code="MCP_CLIENT_CONFIG",
                 )
+            try:
+                value.encode("latin-1")
+            except UnicodeEncodeError as e:
+                raise McpClientError(
+                    f"MCP server '{self.name}': the value of header '{key}' contains non-Latin-1 characters that HTTP cannot send.",
+                    code="MCP_CLIENT_CONFIG",
+                ) from e
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json, text/event-stream"
         if self._session_id:
@@ -585,29 +594,51 @@ class McpServerConnection:
 
     def _fetch_tools_locked(self, cancel: SendCancellation | None) -> list[dict[str, Any]]:
         """Fetch and filter the server's tool list. Caller must hold ``self._lock``."""
-        if not self._initialized:
-            self._initialize(cancel=cancel)
-        if not self._advertises_tools:
-            return []
-        tools: list[dict[str, Any]] = []
-        cursor: str | None = None
-        for _page in range(MAX_LIST_PAGES):
-            result = self._request_locked(
-                "tools/list",
-                {"cursor": cursor} if cursor else {},
-                timeout=self.connect_timeout,
-                cancel=cancel,
-            )
-            for t in result.get("tools") or []:
-                if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] and self._allowed(t["name"]):
-                    tools.append(t)
-            next_cursor = result.get("nextCursor")
-            if not isinstance(next_cursor, str) or not next_cursor:
-                break
-            cursor = next_cursor
-        else:
-            log.warning("MCP server '%s' tools/list hit %d-page cap; keeping partial list", self.name, MAX_LIST_PAGES)
-        return tools
+        rebuilt = False
+        while True:
+            if not self._initialized:
+                self._initialize(cancel=cancel)
+            if not self._advertises_tools:
+                return []
+            tools: list[dict[str, Any]] = []
+            seen_cursors: set[str] = set()
+            cursor: str | None = None
+            restart = False
+            for _page in range(MAX_LIST_PAGES):
+                try:
+                    result = self._rpc(
+                        "tools/list",
+                        {"cursor": cursor} if cursor else {},
+                        timeout=self.connect_timeout,
+                        cancel=cancel,
+                    )
+                except McpClientError as e:
+                    # Match _request_locked's 400/404 session-rebuild rule, but restart from
+                    # page 1 instead of sending an old session's cursor to the new session.
+                    if rebuilt or e.status not in (400, 404) or not self._session_id:
+                        raise
+                    self._initialize(cancel=cancel)
+                    rebuilt = True
+                    restart = True
+                    break
+                next_cursor = result.get("nextCursor")
+                if isinstance(next_cursor, str) and next_cursor:
+                    if next_cursor in seen_cursors:
+                        log.warning(
+                            "MCP server '%s' tools/list repeated cursor %r; stopping pagination", self.name, next_cursor
+                        )
+                        break
+                    seen_cursors.add(next_cursor)
+                for t in result.get("tools") or []:
+                    if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] and self._allowed(t["name"]):
+                        tools.append(t)
+                if not isinstance(next_cursor, str) or not next_cursor:
+                    break
+                cursor = next_cursor
+            else:
+                log.warning("MCP server '%s' tools/list hit %d-page cap; keeping partial list", self.name, MAX_LIST_PAGES)
+            if not restart:
+                return tools
 
     def list_tools(self, *, cancel: SendCancellation | None = None) -> list[dict[str, Any]]:
         """Return the server's allowed tools, fetching once and caching in memory.
@@ -815,7 +846,12 @@ def render_call_result(result: dict[str, Any]) -> dict[str, Any]:
 
     cleaned_meta = strip_reserved_meta_keys(result.get("_meta"))
     if cleaned_meta is not None:
-        out["_meta"] = strip_unicode_tags_deep(cleaned_meta)
+        cleaned_meta = strip_unicode_tags_deep(cleaned_meta)
+        meta_json = json.dumps(cleaned_meta, ensure_ascii=False, default=str)
+        if len(meta_json) > MAX_RESULT_CHARS:
+            out["_meta"] = truncate_head_tail(meta_json, MAX_RESULT_CHARS, label="MCP META")
+        else:
+            out["_meta"] = cleaned_meta
     return out
 
 

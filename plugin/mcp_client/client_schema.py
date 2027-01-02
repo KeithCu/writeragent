@@ -241,7 +241,7 @@ def collapse_const_unions(schema: Any) -> Any:
                 "type": branch_types.pop(),
                 "enum": [item["const"] for item in const_branches],
             }
-            if null_branches:
+            if null_branches or out.get("nullable") is True:
                 replacement["nullable"] = True
             _carry_union_meta(out, replacement)
             return replacement
@@ -251,7 +251,8 @@ def collapse_const_unions(schema: Any) -> Any:
 
 
 def _fix_object_required(node: dict[str, Any]) -> None:
-    if node.get("type") != "object":
+    node_type = node.get("type")
+    if node_type != "object" and not (isinstance(node_type, list) and "object" in node_type):
         return
     if not isinstance(node.get("properties"), dict):
         node["properties"] = {}
@@ -455,7 +456,9 @@ def _branch_wire_names(props: dict[str, Any], args: dict[str, Any], root: Any) -
         sub = resolve_local_schema_ref(props[key], root)
         if wire in args and isinstance(sub, dict):
             allowed = [sub["const"]] if "const" in sub else sub.get("enum")
-            if isinstance(allowed, list) and args[wire] not in allowed:
+            if isinstance(allowed, list) and not any(
+                type(args[wire]) is type(item) and args[wire] == item for item in allowed
+            ):
                 fits = False
     return fits, names
 
