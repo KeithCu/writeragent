@@ -1002,6 +1002,8 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
             ("Merge", lambda: TableMergeCells().execute(tool_ctx, name="Src", cell_range="A1:B1")),
             ("Split", lambda: TableSplitCell().execute(tool_ctx, name="Src", cell="A1", direction="rows", parts=2)),
             ("Delete", lambda: ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="Src", index=0)),
+            ("InsertRow", lambda: ManageTableStructure().execute_safe(tool_ctx, action="insert", axis="row", name="Src", index=0)),
+            ("InsertCol", lambda: ManageTableStructure().execute_safe(tool_ctx, action="insert", axis="column", name="Src", index=0)),
         )
 
         def _refuse(name, op, native_formula, auto_update):
@@ -1016,6 +1018,8 @@ def test_refused_table_edits_name_zeroed_word_totals_uno(ctx):
         for label, op in ops:
             res, shown = run_on_vcl_main(ctx, lambda: _refuse("Plain" + label, op, False, True))
             assert res["status"] == "error" and "now 0" not in res["message"], (label, res)
+            if label.startswith("Insert"):
+                assert res["code"] == "TABLE_BAND_NOT_INSERTED" and "DDE" in res["message"], (label, res)
             assert shown == "$1,500.50", (label, shown)
 
         for label, op in ops:
