@@ -1740,6 +1740,7 @@ def test_delete_error_keeps_newer_selection() -> None:
         el("script-select").value = "B";
         el("script-select").trigger("change");
         await deliver({{type: "error", reply_to: delReq, message: "Delete failed", session_id: "s1"}});
+        // Save As's attach checkbox reflects currentOrigin; Save itself reads scriptIndex.
         el("btn-save-as").click();
         sent.push({{shown: win.waShownScript(), attach: el("new-script-attach-check").checked}});
         el("btn-new-script-cancel").click();
@@ -1776,6 +1777,32 @@ def test_delete_error_keeps_newer_selection() -> None:
     assert {"shown": "X"} in save_as_out["sent"]
     saves = [m for m in save_as_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
     assert saves[-1] == {"type": "save_script", "name": "X", "code": "x_edit", "origin": "user", "requested": False}
+
+    both_fail_out = _run_shell_scenario(
+        f"""
+        ctx.confirm = () => true;
+        backend.focus = () => {{}};
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_ab)}, selected_script_name: "A"}});
+        el("btn-delete-script").click();
+        const delReq = lastReq;
+        el("btn-save-as").click();
+        el("new-script-name-input").value = "X";
+        el("btn-new-script-create").click();
+        const saveReq = lastReq;
+        await deliver({{type: "error", reply_to: delReq, message: "Delete failed", session_id: "s1"}});
+        sent.push({{afterDeleteError: win.waShownScript()}});
+        await deliver({{type: "error", reply_to: saveReq, message: "Save failed", session_id: "s1"}});
+        sent.push({{afterSaveAsError: win.waShownScript()}});
+        type("edit");
+        el("btn-save").click();
+        """,
+        include_scripts_manager=True,
+    )
+    assert {"afterDeleteError": "X"} in both_fail_out["sent"]
+    assert {"afterSaveAsError": "A"} in both_fail_out["sent"]
+    both_fail_saves = [m for m in both_fail_out["sent"] if isinstance(m, dict) and m.get("type") == "save_script"]
+    assert both_fail_saves[-1] == {"type": "save_script", "name": "A", "code": "edit", "origin": "user", "requested": False}
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
