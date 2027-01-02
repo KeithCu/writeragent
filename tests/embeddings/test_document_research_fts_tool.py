@@ -248,6 +248,23 @@ def test_search_nearby_files_two_subset_urls_merge_by_score():
     assert all(call.kwargs["cancel"] is scope for call in rpc_mock.call_args_list)
 
 
+def test_search_nearby_files_open_file_special_chars_canonicalizes_url():
+    """Open files use model.getURL() (unencoded sub-delims), which must match path_to_file_url in the index."""
+    grep_return = (
+        [{"url": "file:///tmp/folder/report%20(1).odt", "path": "/tmp/folder/report (1).odt"}],
+        False,
+        None,
+    )
+    result, rpc_mock, _scope = _run_search_with_subset(
+        grep_return=grep_return,
+        hybrid_return={"hits": []},
+        file_subset="report (1).odt",
+    )
+    assert result["status"] == "ok"
+    rpc_mock.assert_called_once()
+    assert rpc_mock.call_args.kwargs["doc_url_filter"] == "file:///tmp/folder/report%20%281%29.odt"
+
+
 def test_search_nearby_files_subset_miss_is_an_error():
     result, rpc_mock, _scope = _run_search_with_subset(grep_return=([], False, "No file matching 'x'"))
     assert result["status"] == "error"

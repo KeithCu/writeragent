@@ -193,3 +193,8 @@ def test_bcp47_to_icu_sentence_breaker_locale() -> None:
     assert split_mod.bcp47_to_icu_sentence_breaker_locale("de-DE") == "de_DE@ss=standard"
     assert split_mod.bcp47_to_icu_sentence_breaker_locale("ja-JP") == "ja_JP@ss=standard"
     assert split_mod.bcp47_to_icu_sentence_breaker_locale("") == "en@ss=standard"
+    assert split_mod.bcp47_to_icu_sentence_breaker_locale("sr-Latn-RS") == "sr_Latn_RS@ss=standard"
+    assert split_mod.bcp47_to_icu_sentence_breaker_locale("sr-Latn") == "sr_Latn@ss=standard"
+    assert split_mod.bcp47_to_icu_sentence_breaker_locale("sr-RS") == "sr_RS@ss=standard"
+    assert split_mod.bcp47_to_icu_sentence_breaker_locale("sr-419") == "sr_419@ss=standard"
+    assert split_mod.bcp47_to_icu_sentence_breaker_locale("sr-x-de") == "sr@ss=standard"
