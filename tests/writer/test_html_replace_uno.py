@@ -2205,6 +2205,37 @@ def test_docx_textbox_repeated_names_and_heading_and_bold_uno(ctx: Any, doc: Any
 
 @native_test
 @with_native_doc("writer")
+def test_at_paragraph_textbox_content_control_host_search_keeps_shape_uno(ctx: Any, doc: Any) -> None:
+    """An unchanged AT_PARAGRAPH text box that holds a content control survives a host HTML search replace."""
+    reset_body(doc, ctx, "Before paragraph", "After paragraph")
+    host = body_paragraphs(doc.getText())[0]
+    shape = _insert_textbox_shape(doc, doc.getText(), host.getStart(), "MyBox", "Inside box", AT_PARAGRAPH)
+    box_text = shape.getPropertyValue("TextBoxContent").getText()
+    cursor = box_text.createTextCursor()
+    cursor.gotoEnd(True)
+    box_text.insertTextContent(cursor, doc.createInstance("com.sun.star.text.ContentControl"), True)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    html = GetDocumentContent().execute(tctx, scope="full")["content"]
+    assert 'id="MyBox"' in html, html
+    search = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Before paragraph",
+        content=_docx_host_slice(html, "Before paragraph", "Changed paragraph"),
+    )
+    assert search.get("status") == "ok", search
+    assert doc.getText().getString() == "Changed paragraph\nAfter paragraph"
+    kept = doc.getDrawPage().getByIndex(0)
+    assert kept.getName() == "MyBox", kept.getName()
+    assert kept.getShapeType() == "com.sun.star.drawing.CustomShape", kept.getShapeType()
+    assert kept.getPropertyValue("TextBox") is True
+    assert kept.getPropertyValue("AnchorType").value == "AT_PARAGRAPH"
+    assert "Inside box" in kept.getPropertyValue("TextBoxContent").getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
 def test_custom_shape_read_omit_and_host_replace_uno(ctx: Any, doc: Any) -> None:
     """Unnamed, repeated-name, and nested custom shapes stay out of the read; host edits keep the live objects."""
     get_tool = GetDocumentContent()

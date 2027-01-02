@@ -1107,8 +1107,8 @@ def range_replace_lock(
     table breaks, direct paragraph breaks when *content* collapses paragraphs inline or
     *expected_block_count* disagrees with a range's element count, and (when
     ``check_table_formatting=True``) formatted tables that *content* does not carry back are
-    refused with *code* naming every distinct object found. Tables in *tables* are checked
-    whole for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
+    refused with *code* naming every distinct object found. Tables in *tables* are checked whole
+    for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
     are matched per instance because import recreates one object per carried span or formula;
     ruby stays a boolean because Writer reports both a start and an end ``Ruby`` portion per
     annotation. When *delete_notes* is True (for HTML replacement content; plain anchor and

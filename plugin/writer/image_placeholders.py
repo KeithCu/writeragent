@@ -803,11 +803,14 @@ def _frame_inner_unchanged(
 ) -> bool:
     """True when a text frame or text shape's written inner HTML matches its live content.
 
-    Checks plain text against UNO first; when *get_exported_inner* returns the fresh document
-    export of the same frame (with image data), also compares the formatting/style tag skeleton
-    along with ordered text runs and ``img`` wrapper ids and ``src`` values (treating a blank
-    written ``src`` as matching the live picture for that wrapper id) so formatting-only edits
-    (such as moved bold or changing ``data-lo-style`` / lists) and picture edits are not discarded.
+    When *get_exported_inner* returns the fresh document export of the same frame (with image
+    data), ``_same_markup`` decides alone: it compares the formatting/style tag skeleton along
+    with ordered text runs and ``img`` wrapper ids and ``src`` values (treating a blank written
+    ``src`` as matching the live picture for that wrapper id) so formatting-only edits (such as
+    moved bold or changing ``data-lo-style`` / lists) and picture edits are not discarded.
+    UNO plain text can differ from that export even when the wrapper was not edited (content
+    controls, recalculated caption or page numbers), so plain text is compared against UNO
+    only when there is no export.
     """
     xtext = None
     if kind == "shape" and uno_read(lambda: obj.getPropertyValue("TextBox"), False) is True:
@@ -818,12 +821,10 @@ def _frame_inner_unchanged(
         xtext = uno_read(lambda: obj.getText(), None)
     if xtext is None:
         return False
-    if _html_plain_text(inner_html) != _xtext_plain_text(xtext):
-        return False
     exported_inner = get_exported_inner() if get_exported_inner is not None else None
-    if exported_inner is not None and not _same_markup(inner_html, exported_inner):
-        return False
-    return True
+    if exported_inner is not None:
+        return _same_markup(inner_html, exported_inner)
+    return _html_plain_text(inner_html) == _xtext_plain_text(xtext)
 
 
 def _strip_math_delimiters(tex: str) -> str:

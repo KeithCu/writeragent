@@ -3189,8 +3189,6 @@ _BARE_SHAPES = frozenset("draw:" + n for n in (
     "connector", "caption", "measure", "control", "custom-shape"))
 _EMPTY_DRAW_LINK_RE = re.compile(r"<draw:a\b[^<>]*>\s*</draw:a>")
 _MATH_OBJECT_RE = re.compile(r"\s*<math\b")
-
-
 _DRAW_NAME_ATTR_RE = re.compile(r'\bdraw:name="([^"]*)"')
 
 
@@ -3225,10 +3223,11 @@ def _drawing_text_children(body: str) -> str:
     ``XMLShapeExport::ImpExportCustomShape`` (xmloff/source/draw/shapeexport.cxx) writes
     description, events and glue points, then text, then ``ImpExportEnhancedGeometry``.
     Those trailing geometry nodes would otherwise sit inside the rewritten ``draw:text-box``.
-    A table in the box is a ``table:table`` sibling of the paragraphs, so the slice starts
-    at the first ``text:`` or ``table:table`` and ends at ``draw:enhanced-geometry``.
+    A table in a text box is a ``loext:table`` sibling of the paragraphs
+    (``SwXMLExport::ExportTable``, ``sw/source/filter/xml/xmltble.cxx``), so the slice
+    starts at the first ``text:`` or ``loext:table`` and ends at ``draw:enhanced-geometry``.
     """
-    starts = [idx for idx in (body.find("<text:"), body.find("<table:table")) if idx >= 0]
+    starts = [idx for idx in (body.find("<text:"), body.find("<loext:table")) if idx >= 0]
     if not starts:
         return ""
     text_at = min(starts)

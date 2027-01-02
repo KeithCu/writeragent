@@ -985,9 +985,9 @@ def test_simplify_drawings_keeps_table_text_in_custom_shape():
     from plugin.writer.xhtml_style_postprocess import simplify_drawings
 
     table = (
-        '<table:table><table:table-row>'
-        '<table:table-cell><text:p>CellA</text:p></table:table-cell>'
-        '</table:table-row></table:table>'
+        '<loext:table><loext:table-row>'
+        '<loext:table-cell><text:p>CellA</text:p></loext:table-cell>'
+        '</loext:table-row></loext:table>'
     )
     middle = (
         '<office:body><office:text><text:p>'
@@ -1013,6 +1013,7 @@ def test_simplify_drawings_keeps_table_text_in_custom_shape():
     )
     first_out = simplify_drawings(first)
     assert '<draw:frame draw:name="MyBox"><draw:text-box>' in first_out
+    assert "<draw:text-box><loext:table>" in first_out
     assert "CellA" in first_out and "Bottom line" in first_out
     assert "enhanced-geometry" not in first_out
 
