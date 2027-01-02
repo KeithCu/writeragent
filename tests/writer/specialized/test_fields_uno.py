@@ -17,7 +17,7 @@ from tests.writer.doc_builders import (
     review_mode,
     set_body_text,
 )
-from com.sun.star.text.PageNumberType import CURRENT
+from com.sun.star.text.PageNumberType import CURRENT, NEXT
 
 
 def _count_text_fields(doc):
@@ -353,3 +353,72 @@ def test_document_set_properties_warns_not_undoable_uno(ctx, doc):
     assert undo_titles(doc) == before
     warning = res.get("warning", "")
     assert "undo" in warning.lower(), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_field_insert_coerces_and_rejects_property_types_uno(ctx, doc):
+    """field_insert coerces valid enum/constant strings and rejects wrong-typed values."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    for bad_field, bad_props in (
+        ("PageNumber", {"Offset": "2"}),
+        ("PageNumber", {"SubType": "BOGUS"}),
+        ("FileName", {"FileFormat": "BOGUS"}),
+        ("PageCount", {"NumberingType": "ROMAN_INVALID"}),
+        ("Chapter", {"ChapterFormat": "99"}),
+        ("DateTime", {"IsDate": "true"}),
+    ):
+        err = FieldsInsert().execute(tool_ctx, field=bad_field, properties=bad_props, target="end")
+        assert err["status"] == "error" and err["code"] == "INVALID_PARAM", (bad_field, bad_props, err)
+    assert _count_text_fields(doc) == 0
+
+    assert FieldsInsert().execute(tool_ctx, field="PageNumber", properties={"SubType": "NEXT"}, target="end")["status"] == "ok"
+    assert FieldsInsert().execute(tool_ctx, field="FileName", properties={"FileFormat": "NAME"}, target="end")["status"] == "ok"
+    assert FieldsInsert().execute(tool_ctx, field="PageCount", properties={"NumberingType": "ROMAN_UPPER"}, target="end")["status"] == "ok"
+    assert FieldsInsert().execute(tool_ctx, field="Chapter", properties={"ChapterFormat": "NUMBER"}, target="end")["status"] == "ok"
+
+    by_service = {}
+    enum = doc.getTextFields().createEnumeration()
+    while enum_has_more(enum):
+        f = enum.nextElement()
+        for name in ("PageNumber", "FileName", "PageCount", "Chapter"):
+            if f.supportsService(f"com.sun.star.text.textfield.{name}"):
+                by_service[name] = f
+    assert by_service["PageNumber"].getPropertyValue("SubType") == NEXT
+    assert by_service["FileName"].getPropertyValue("FileFormat") == 2
+    assert by_service["PageCount"].getPropertyValue("NumberingType") == 2
+    assert by_service["Chapter"].getPropertyValue("ChapterFormat") == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_document_set_properties_missing_remove_and_non_string_udprop_uno(ctx, doc):
+    """Missing remove_user_defined and non-string existing user-defined properties fail cleanly upfront."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc_props = doc.getDocumentProperties()
+    doc_props.Title = "Original"
+    ud = doc_props.UserDefinedProperties
+    removable = uno.getConstantByName("com.sun.star.beans.PropertyAttribute.REMOVABLE")
+    ud.addProperty("NumProp", removable, uno.Any("double", 42.0))
+    ud.addProperty("BoolProp", removable, uno.Any("boolean", True))
+
+    res_missing = DocumentPropertiesSet().execute(
+        tool_ctx,
+        title="Changed",
+        remove_user_defined=["DoesNotExist"],
+    )
+    assert res_missing["status"] == "error" and res_missing["code"] == "REMOVE_PROPERTY_FAILED", res_missing
+    assert doc_props.Title == "Original"
+
+    for key in ("NumProp", "BoolProp"):
+        res_typed = DocumentPropertiesSet().execute(
+            tool_ctx,
+            title="Changed",
+            user_defined={key: "99"},
+        )
+        assert res_typed["status"] == "error" and res_typed["code"] == "SET_PROPERTY_FAILED", (key, res_typed)
+        assert doc_props.Title == "Original"
+
+    assert ud.getPropertyValue("NumProp") == 42.0
+    assert ud.getPropertyValue("BoolProp") is True

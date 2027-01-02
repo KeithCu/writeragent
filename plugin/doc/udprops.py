@@ -189,23 +189,28 @@ def _document_properties_bag(model: Any) -> Any | None:
     return uno_call(raw_model.getDocumentProperties, "Get document properties")
 
 
-def list_user_defined_document_properties(model: Any) -> list[str]:
-    """Sorted names on the document's UserDefinedProperties bag (may be empty)."""
+def user_defined_property_types(model: Any) -> dict[str, str]:
+    """Map each existing user-defined property name to its UNO type name."""
     props = _user_defined_properties(model)
     if props is None:
-        return []
+        return {}
     try:
         info = uno_call(props.getPropertySetInfo, "Get user-defined property set info")
-        names: list[str] = []
-        for prop in uno_call(info.getProperties, "List user-defined properties"):
-            if prop.Name:
-                names.append(prop.Name)
-        return sorted(names)
+        return {
+            prop.Name: prop.Type.typeName
+            for prop in uno_call(info.getProperties, "List user-defined properties")
+            if prop.Name
+        }
     except DocumentDisposedError:
         raise
     except Exception:
-        log.exception("list_user_defined_document_properties failed")
-        return []
+        log.exception("user_defined_property_types failed")
+        return {}
+
+
+def list_user_defined_document_properties(model: Any) -> list[str]:
+    """Sorted names on the document's UserDefinedProperties bag (may be empty)."""
+    return sorted(user_defined_property_types(model))
 
 
 _BUILTIN_DOCUMENT_PROPERTY_FIELDS: tuple[tuple[str, str], ...] = (

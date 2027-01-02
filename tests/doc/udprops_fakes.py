@@ -5,6 +5,17 @@
 """Fake document-properties `UserDefinedProperties` bag (a PropertyBag without XNameAccess) for udprops callers' unit tests."""
 
 
+from types import SimpleNamespace
+
+
+_PY_TYPE_TO_UNO: dict[type, str] = {
+    bool: "boolean",
+    float: "double",
+    int: "long",
+    str: "string",
+}
+
+
 class _UserDefinedPropertySetInfo:
     def __init__(self, owner):
         self._owner = owner
@@ -14,10 +25,11 @@ class _UserDefinedPropertySetInfo:
 
     def getProperties(self):
         class _Prop:
-            def __init__(self, name):
+            def __init__(self, name, value):
                 self.Name = name
+                self.Type = SimpleNamespace(typeName=_PY_TYPE_TO_UNO.get(type(value), "string"))
 
-        return tuple(_Prop(name) for name in self._owner.values)
+        return tuple(_Prop(name, value) for name, value in self._owner.values.items())
 
 
 class UserDefinedProperties:

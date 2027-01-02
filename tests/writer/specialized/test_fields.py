@@ -729,3 +729,122 @@ def test_fields_domain_lists_document_properties():
     names = {t.name for t in tools}
     assert "document_get_properties" in names
     assert "document_set_properties" in names
+
+
+def test_fields_insert_refuses_annotation(mock_ctx):
+    res = FieldsInsert().execute(
+        mock_ctx,
+        field="Annotation",
+        properties={"Author": "AI", "Content": "l1\nl2"},
+        target="selection",
+    )
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "comment_add" in res["message"]
+    assert "Annotation" not in FieldsInsert.description
+    mock_ctx.doc.createInstance.assert_not_called()
+
+
+def test_fields_insert_coerces_and_rejects_property_types(mock_ctx, monkeypatch):
+    from dataclasses import dataclass
+
+    import plugin.writer.specialized.fields as fields_mod
+
+    @dataclass(frozen=True)
+    class _FakeEnum:
+        typeName: str
+        value: str
+
+        def __post_init__(self):
+            if self.typeName == "com.sun.star.text.PageNumberType" and self.value not in ("PREV", "CURRENT", "NEXT"):
+                raise ValueError(f"Unknown enum member {self.value}")
+
+    fake_type_enum = _FakeEnum("com.sun.star.uno.TypeClass", "ENUM")
+    monkeypatch.setattr(fields_mod, "_UNO_TYPE_ENUM", fake_type_enum)
+    monkeypatch.setattr(fields_mod.uno, "Enum", _FakeEnum)
+
+    def _make_prop_info(types: dict[str, object]):
+        info = MagicMock()
+        info.hasPropertyByName.side_effect = lambda name: name in types
+        info.getPropertyByName.side_effect = lambda name: SimpleNamespace(Type=types[name])
+        return info
+
+    page_num_field = MagicMock()
+    page_num_field.getPropertySetInfo.return_value = _make_prop_info({
+        "SubType": SimpleNamespace(typeClass=fake_type_enum, typeName="com.sun.star.text.PageNumberType"),
+        "NumberingType": SimpleNamespace(typeClass=None, typeName="short"),
+        "Offset": SimpleNamespace(typeClass=None, typeName="short"),
+        "IsDate": SimpleNamespace(typeClass=None, typeName="boolean"),
+    })
+    mock_ctx.doc.createInstance.return_value = page_num_field
+
+    res = FieldsInsert().execute(
+        mock_ctx,
+        field="PageNumber",
+        properties={"SubType": "next", "NumberingType": "roman_upper"},
+        target="selection",
+    )
+    assert res["status"] == "ok", res
+    expected_enum = _FakeEnum("com.sun.star.text.PageNumberType", "NEXT")
+    page_num_field.setPropertyValue.assert_any_call("SubType", expected_enum)
+    page_num_field.setPropertyValue.assert_any_call("NumberingType", 2)
+    assert res["applied_properties"]["SubType"] == expected_enum
+    assert res["applied_properties"]["NumberingType"] == 2
+
+    for bad_props in (
+        {"Offset": "2"},
+        {"Offset": True},
+        {"Offset": 40000},
+        {"SubType": "BOGUS"},
+        {"SubType": 1},
+        {"NumberingType": "BOGUS"},
+        {"IsDate": "true"},
+        {"UnknownProp": 1},
+    ):
+        page_num_field.setPropertyValue.reset_mock()
+        err = FieldsInsert().execute(mock_ctx, field="PageNumber", properties=bad_props, target="selection")
+        assert err["status"] == "error", (bad_props, err)
+        assert err["code"] == "INVALID_PARAM", (bad_props, err)
+        page_num_field.setPropertyValue.assert_not_called()
+
+
+def test_document_properties_set_rejects_missing_remove_and_non_string_udprops():
+    props = UserDefinedProperties()
+    props.values["NumProp"] = 42.0
+    props.values["BoolProp"] = True
+    props.values["StrProp"] = "ok"
+    doc = DocWithUserDefinedProperties(props)
+
+    class _DocProps:
+        UserDefinedProperties = props
+        Title = "Original"
+        Subject = ""
+        Author = ""
+        Description = ""
+        Keywords = ()
+
+    bag = _DocProps()
+    doc.getDocumentProperties = lambda: bag
+    ctx = MagicMock(doc=doc)
+
+    res_missing = DocumentPropertiesSet().execute(
+        ctx,
+        title="Changed",
+        remove_user_defined=["DoesNotExist"],
+    )
+    assert res_missing["status"] == "error", res_missing
+    assert res_missing["code"] == "REMOVE_PROPERTY_FAILED", res_missing
+    assert "DoesNotExist" in res_missing["message"]
+    assert bag.Title == "Original"
+
+    for key in ("NumProp", "BoolProp"):
+        res_typed = DocumentPropertiesSet().execute(
+            ctx,
+            title="Changed",
+            user_defined={"StrProp": "updated", key: "99"},
+        )
+        assert res_typed["status"] == "error", (key, res_typed)
+        assert res_typed["code"] == "SET_PROPERTY_FAILED", (key, res_typed)
+        assert key in res_typed["message"]
+        assert bag.Title == "Original"
+        assert props.values["StrProp"] == "ok"

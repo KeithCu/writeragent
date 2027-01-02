@@ -832,8 +832,8 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
 # text:user-field-get value-of; common/body.xsl:134 text:reference-ref|sequence-ref|bookmark-ref
 # <a href>) and whose same-document copy_field_into keeps the shown text (User through its
 # master plus NumberFormat, IsShowFormula, IsVisible, and IsFixedLanguage; GetReference through
-# SourceName, ReferenceFieldSource, ReferenceFieldPart, and SequenceNumber). Any copy whose
-# live presentation still differs from the original (e.g. uncopied GetReference flags) is
+# SourceName, ReferenceFieldSource, ReferenceFieldPart, SequenceNumber, ReferenceFieldFlags, and
+# ReferenceFieldLanguage). Any copy whose live presentation still differs from the original is
 # removed and the static text is kept.
 _FLATTENED_FIELD_SERVICES: frozenset[str] = frozenset((
     "com.sun.star.text.textfield.User",

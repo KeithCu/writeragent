@@ -524,6 +524,24 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                     top_level={"updated_properties": []},
                 )
 
+        # SwXFootnoteProperties / SwXEndnoteProperties silently swallow wrong types via `>>=`
+        # for NumberingType and FootnoteCounting (sw/source/core/unocore/unosett.cxx:314-350).
+        for int_prop in ("NumberingType", "FootnoteCounting"):
+            if int_prop in props_to_update:
+                val = props_to_update[int_prop]
+                if isinstance(val, bool) or not isinstance(val, int):
+                    return self._tool_error(
+                        f"{int_prop} must be an integer, got {type(val).__name__}.",
+                        code="INVALID_PARAM",
+                        top_level={"updated_properties": []},
+                    )
+        if "PositionEndOfDoc" in props_to_update and not isinstance(props_to_update["PositionEndOfDoc"], bool):
+            return self._tool_error(
+                f"PositionEndOfDoc must be a boolean, got {type(props_to_update['PositionEndOfDoc']).__name__}.",
+                code="INVALID_PARAM",
+                top_level={"updated_properties": []},
+            )
+
         doc = ctx.doc
         settings = _note_api(doc, note_type, "settings")
         # SwXFootnoteProperties / SwXEndnoteProperties silently keep the old style when
@@ -573,6 +591,41 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
             if family == "CharacterStyles" and expected_name == ROOT_CHAR_STYLE:
                 return _root_char_style_error(prop_name, prop_val)
             expected_styles[prop_name] = (family, prop_val, expected_name)
+
+        # Reject assigning a character style already owned by the other note type, or by the
+        # sibling slot when it uses its default style: lcl_ResetPoolIdForDocAndSync
+        # (sw/source/core/doc/docftn.cxx:174-186) steals the pool id across all four slots, and
+        # the post-write readback below cannot detect cross-note or default-style collisions.
+        if any(family == "CharacterStyles" for family, _req, _exp in expected_styles.values()):
+            other_note = "endnote" if note_type == "footnote" else "footnote"
+            other_settings = _note_api(doc, other_note, "settings")
+            other_char_styles: dict[str, str] = {}
+            for slot in ("CharStyleName", "AnchorCharStyleName"):
+                other_val = other_settings.getPropertyValue(slot) or _NOTE_CHAR_STYLE_DEFAULTS[(other_note, slot)]
+                other_char_styles[other_val] = f"{other_note} {slot}"
+            for prop_name, (family, requested, expected_name) in expected_styles.items():
+                if family != "CharacterStyles":
+                    continue
+                owner = other_char_styles.get(expected_name)
+                if owner is None:
+                    sibling = "AnchorCharStyleName" if prop_name == "CharStyleName" else "CharStyleName"
+                    sibling_default = _NOTE_CHAR_STYLE_DEFAULTS[(note_type, sibling)]
+                    sibling_final = (
+                        expected_styles[sibling][2]
+                        if sibling in expected_styles
+                        else (settings.getPropertyValue(sibling) or sibling_default)
+                    )
+                    if expected_name == sibling_default and sibling_final == sibling_default:
+                        owner = f"{note_type} {sibling}"
+                if owner is not None:
+                    return make_tool_error(
+                        f"{prop_name} cannot use {requested!r}: it is already assigned to {owner}. "
+                        "LibreOffice lets a character style serve only one footnote or endnote setting; choose a different one. "
+                        "Call style_list with family='CharacterStyles' to see the available styles.",
+                        code="STYLE_NOT_FOUND",
+                        top_level={"updated_properties": []},
+                        hint="Call style_list with family=CharacterStyles.",
+                    )
 
         # Also watch any already-set character style across the writes: writing one of
         # CharStyleName / AnchorCharStyleName can reset the other even when the other was

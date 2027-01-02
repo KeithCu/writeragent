@@ -17,6 +17,7 @@ from plugin.doc.text_helpers import iter_elements, iter_portions, textfield_serv
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer import field_restore
+from plugin.writer.range_copy import copy_field_into
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from tests.writer import corpus_fixture
@@ -877,3 +878,31 @@ def test_html_field_text_refusal_names_attributes_that_work_uno(ctx: Any, doc: A
             res = ApplyDocumentContent().execute(tctx, target="search", old_content=old, content=sent)
             assert res["status"] == "ok", (title, res)
             assert body_paragraphs(text)[1].getString() == "Signed New name", title
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_copy_field_into_preserves_getref_flags_and_language_uno(ctx: Any, doc: Any) -> None:
+    """copy_field_into keeps ReferenceFieldFlags and ReferenceFieldLanguage on GetReference fields."""
+    text = doc.getText()
+    seed_styled_body(doc, [("Heading 1", "Intro"), ("Standard", "See  and copy ")])
+    paras = body_paragraphs(text)
+    add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_RefFlags")
+
+    src_cur = text.createTextCursorByRange(paras[1].getStart())
+    src_cur.goRight(len("See "), False)
+    src = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    uno.invoke(src, "setPropertyValue", ("ReferenceFieldSource", uno.Any("short", 2)))
+    uno.invoke(src, "setPropertyValue", ("ReferenceFieldPart", uno.Any("short", 2)))
+    src.setPropertyValue("SourceName", "_RefFlags")
+    uno.invoke(src, "setPropertyValue", ("ReferenceFieldFlags", uno.Any("short", 1)))
+    src.setPropertyValue("ReferenceFieldLanguage", "hu")
+    text.insertTextContent(src_cur, src, False)
+
+    dest_cur = text.createTextCursorByRange(paras[1].getEnd())
+    created: list[Any] = []
+    assert copy_field_into(doc, text, dest_cur, src, created_out=created) is True
+    assert len(created) == 1
+    copied = created[0]
+    assert copied.getPropertyValue("ReferenceFieldFlags") == 1, copied.getPropertyValue("ReferenceFieldFlags")
+    assert copied.getPropertyValue("ReferenceFieldLanguage") == "hu", copied.getPropertyValue("ReferenceFieldLanguage")

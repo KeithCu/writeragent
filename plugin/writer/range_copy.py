@@ -880,7 +880,14 @@ def copy_field_into(
         # (setting IsVisible=True before attach makes the field SwUserType::Invisible).
         props += ("NumberFormat", "IsShowFormula", "IsFixedLanguage")
     elif svc == "com.sun.star.text.textfield.GetReference":
-        props += ("SourceName", "ReferenceFieldSource", "ReferenceFieldPart", "SequenceNumber")
+        props += (
+            "SourceName",
+            "ReferenceFieldSource",
+            "ReferenceFieldPart",
+            "SequenceNumber",
+            "ReferenceFieldFlags",
+            "ReferenceFieldLanguage",
+        )
     elif svc == "com.sun.star.text.textfield.docinfo.Custom":
         props += ("Name",)
 

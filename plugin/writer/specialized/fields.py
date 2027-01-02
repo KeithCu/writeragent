@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -27,12 +27,18 @@ from plugin.doc.udprops import (
     read_builtin_document_properties,
     remove_document_property,
     set_document_property,
+    user_defined_property_types,
     write_builtin_document_properties,
 )
 from plugin.framework.errors import UnoObjectError, is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import supports_service
 
+from ..html_export import (
+    CHAPTER_FORMAT_VALS,
+    FILE_FORMAT_VALS,
+    PAGE_NUMBER_NUMBERING_TYPE_VALS,
+)
 from ..recorded_edit import commit_recorded_mutation, flag_tracked, flag_tracked_delete
 from ..record_changes import insert_recorded_content
 from ..match_location import LocationLabeler
@@ -268,6 +274,78 @@ _ARABIC_COUNT_FIELDS = frozenset({
 })
 
 
+_UNO_TYPE_ENUM = uno.Enum("com.sun.star.uno.TypeClass", "ENUM")
+_INT_ENUM_TABLES: dict[str, dict[str, int]] = {
+    "NumberingType": PAGE_NUMBER_NUMBERING_TYPE_VALS,
+    "FileFormat": FILE_FORMAT_VALS,
+    "ChapterFormat": CHAPTER_FORMAT_VALS,
+}
+_INT_TYPE_BOUNDS: dict[str, tuple[int, int]] = {
+    "byte": (-128, 127),
+    "short": (-32768, 32767),
+    "unsigned short": (0, 65535),
+    "long": (-2147483648, 2147483647),
+    "unsigned long": (0, 4294967295),
+    "hyper": (-(1 << 63), (1 << 63) - 1),
+    "unsigned hyper": (0, (1 << 64) - 1),
+}
+
+
+def _coerce_field_property(prop_info: Any, key: str, value: Any) -> tuple[Any, str | None]:
+    """Validate and coerce JSON property *value* against the field's UNO property type.
+
+    Unattached ``SwXTextField`` descriptors silently ignore mismatched types via ``>>=``
+    and ``SWUnoHelper::GetEnumAsInt32`` (sw/source/core/unocore/unofield.cxx:2224-2315).
+    """
+    if not prop_info.hasPropertyByName(key):
+        return value, f"Unknown property '{key}'."
+    prop_type = prop_info.getPropertyByName(key).Type
+    type_name = prop_type.typeName
+    if prop_type.typeClass == _UNO_TYPE_ENUM:
+        if isinstance(value, uno.Enum):
+            actual_type = cast("Any", value).typeName
+            if actual_type != type_name:
+                return value, f"Property '{key}' expects enum '{type_name}', got '{actual_type}'."
+            return value, None
+        if isinstance(value, str):
+            try:
+                return uno.Enum(type_name, value.strip().upper()), None
+            except Exception:
+                return value, f"Invalid value {value!r} for enum property '{key}' ({type_name})."
+        return value, f"Property '{key}' expects a '{type_name}' enum name string."
+    if type_name in _INT_TYPE_BOUNDS:
+        enum_table = _INT_ENUM_TABLES.get(key)
+        if isinstance(value, str) and enum_table is not None:
+            mapped = enum_table.get(value.strip().upper())
+            if mapped is None:
+                allowed = ", ".join(sorted(enum_table))
+                return value, f"Invalid value {value!r} for '{key}'. Valid names: {allowed}."
+            return mapped, None
+        if isinstance(value, bool) or not isinstance(value, int):
+            return value, f"Property '{key}' expects an integer ({type_name}), got {type(value).__name__}."
+        lo, hi = _INT_TYPE_BOUNDS[type_name]
+        if not (lo <= value <= hi):
+            return value, f"Property '{key}' value {value} is out of range for {type_name} ({lo}..{hi})."
+        return value, None
+    if type_name == "boolean":
+        if not isinstance(value, bool):
+            return value, f"Property '{key}' expects a boolean, got {type(value).__name__}."
+        return value, None
+    if type_name == "string":
+        if not isinstance(value, str):
+            return value, f"Property '{key}' expects a string, got {type(value).__name__}."
+        return value, None
+    if type_name in ("float", "double"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return value, f"Property '{key}' expects a number ({type_name}), got {type(value).__name__}."
+        return float(value), None
+    if type_name in ("com.sun.star.util.DateTime", "com.sun.star.util.Date"):
+        if getattr(value, "typeName", None) != type_name:
+            return value, f"Property '{key}' expects a {type_name} struct."
+        return value, None
+    return value, None
+
+
 class FieldsInsert(ToolWriterFieldBase):
     name: str | None = "field_insert"
     description: str = (
@@ -277,8 +355,7 @@ class FieldsInsert(ToolWriterFieldBase):
         "Supports various field types natively provided by LibreOffice. Common field types include: "
         "'PageNumber', 'PageCount', 'DateTime', 'Author', 'FileName', 'WordCount', "
         "'CharacterCount', 'ParagraphCount', 'TableCount', 'GraphicObjectCount', "
-        "'EmbeddedObjectCount', and 'Annotation'. Specify optional properties "
-        "to configure the field."
+        "and 'EmbeddedObjectCount'. Specify optional properties to configure the field."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -293,6 +370,12 @@ class FieldsInsert(ToolWriterFieldBase):
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
         field_type = kwargs["field"]
+        if field_type.lower() == "annotation":
+            return self._tool_error(
+                "Use comment_add to insert comments instead of field_insert(field='Annotation').",
+                code="INVALID_PARAM",
+                parameter="field",
+            )
         doc = ctx.doc
 
         properties = dict(kwargs.get("properties") or {})
@@ -308,6 +391,17 @@ class FieldsInsert(ToolWriterFieldBase):
         field = doc.createInstance(full_service_name)
         if not field:
             return self._tool_error(f"Failed to create field of type '{field_type}'.")
+
+        # Validate and coerce JSON property values before writing; SwXTextField descriptors
+        # silently ignore wrong types instead of raising.
+        prop_info = field.getPropertySetInfo()
+        coerced: dict[str, Any] = {}
+        for key, value in properties.items():
+            coerced_val, prop_err = _coerce_field_property(prop_info, key, value)
+            if prop_err is not None:
+                return self._tool_error(prop_err, code="INVALID_PARAM", parameter="properties")
+            coerced[key] = coerced_val
+        properties = coerced
 
         # Apply properties
         for key, value in properties.items():
@@ -505,6 +599,30 @@ class DocumentPropertiesSet(ToolBase):
 
         if not builtin_fields and not ud_writes and not ud_removes:
             return self._tool_error("No properties to set.", code="NO_CHANGES")
+
+        # Validate existing user-defined property presence and types before writing any built-in
+        # metadata, because SfxDocumentMetaData writes have no Undo entry.
+        if ud_writes or ud_removes:
+            existing_types = user_defined_property_types(ctx.doc)
+            if ud_removes:
+                missing_removes = [key for key in ud_removes if key not in existing_types]
+                if missing_removes:
+                    names = ", ".join(repr(k) for k in missing_removes)
+                    return self._tool_error(
+                        f"User-defined property {names} not found.",
+                        code="REMOVE_PROPERTY_FAILED",
+                        parameter="remove_user_defined",
+                        missing=missing_removes,
+                    )
+            for key in ud_writes:
+                prop_type = existing_types.get(key)
+                if prop_type is not None and prop_type != "string":
+                    return self._tool_error(
+                        f"Cannot overwrite non-string user-defined property {key!r} (type {prop_type!r}) with a string. "
+                        "Remove it first with remove_user_defined if you want to replace it as a string.",
+                        code="SET_PROPERTY_FAILED",
+                        parameter="user_defined",
+                    )
 
         updated: list[str] = list(write_builtin_document_properties(ctx.doc, **builtin_fields))
         removed: list[str] = []
