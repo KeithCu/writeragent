@@ -62,8 +62,10 @@ from plugin.scripting.venv.calc_functions_util import (
     clean_paired_arrays,
     coupon_schedule,
     is_calc_error,
+    is_coded_error,
     multi_criteria_mask,
     number_text,
+    pearson_covar,
 )
 
 
@@ -120,6 +122,11 @@ def test_match_criteria_comparisons():
     assert match_criteria(huge, huge) is True
     # float("1" + 400 zeros) is inf, not OverflowError, so this is 5 > inf.
     assert match_criteria(5, ">" + str(huge)) is False
+
+    # Operator prefixes still parse when the criterion text contains a line break.
+    assert match_criteria("foo\nbar", "=foo\nbar") is True
+    assert match_criteria("a\nb", "<>c\nd") is True
+    assert match_criteria("a\nb", "<>a\nb") is False
 
 
 def test_find_match_index():
@@ -361,6 +368,13 @@ def test_is_calc_error_helper():
     assert is_calc_error("hello") is False
     assert is_calc_error(123) is False
     assert is_calc_error(True) is False
+
+
+def test_is_coded_error_keeps_calc_text():
+    # Quoted formula text that spells an error stays text.
+    assert is_coded_error(CalcText("#N/A")) is False
+    assert is_coded_error("#N/A") is True
+    assert is_coded_error(DIV0_NAN) is True
 
 
 @pytest.mark.parametrize(
@@ -1029,3 +1043,21 @@ def test_sorted_lookup_with_a_wildcard_takes_the_matching_key():
     assert calc.searching("w", lambda: sorted_lookup("$not*", keys)) == 3
     # Without a matching key the sorted answer stands.
     assert calc.searching("w", lambda: sorted_lookup("zz*", ["a", "b"])) == 1
+
+
+def test_sorted_lookup_keeps_distinct_large_integers():
+    # rtl_math_approxEqual (sal/rtl/math.cxx) treats distinct integers below 2**53 as unequal.
+    assert sorted_lookup(10**15, [10**15, 10**15 + 3]) == 0
+    assert sorted_lookup(CalcText("#N/A"), [CalcText("#N/A"), "z"]) == 0
+
+
+def test_pearson_covar_large_values_and_computed_nan():
+    assert pearson_covar([1e100, 2e100], [1e100, 2e100], correlation=True) == 1.0
+    computed = pearson_covar(np.array([math.nan, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]), correlation=True)
+    assert math.isnan(computed)
+    blanks = pearson_covar(
+        CalcRange([[math.nan], [2.0], [3.0]]),
+        CalcRange([[1.0], [2.0], [3.0]]),
+        correlation=True,
+    )
+    assert blanks == 1.0
