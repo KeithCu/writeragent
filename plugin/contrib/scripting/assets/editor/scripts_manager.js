@@ -467,8 +467,10 @@
           pendingNew = null;
         }
         if (pendingDelete !== null && msg.reply_to === pendingDelete.request) {
-          currentSelectedName = pendingDelete.name;
-          currentOrigin = originFromName(pendingDelete.name);
+          if (currentSelectedName === "") {
+            currentSelectedName = pendingDelete.name;
+            currentOrigin = originFromName(pendingDelete.name);
+          }
           pendingDelete = null;
         }
       }
