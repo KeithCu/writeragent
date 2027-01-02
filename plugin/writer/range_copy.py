@@ -810,6 +810,21 @@ def field_presentation(src_field: Any, fallback: str = "") -> str:
     return pres if pres else fallback
 
 
+# Property tuple shared by copy_field_into and field_restore snapshots so both paths
+# preserve the same User and GetReference field properties.
+FLAT_FIELD_PROPS: dict[str, tuple[str, ...]] = {
+    "com.sun.star.text.textfield.User": ("NumberFormat", "IsShowFormula", "IsFixedLanguage"),
+    "com.sun.star.text.textfield.GetReference": (
+        "SourceName",
+        "ReferenceFieldSource",
+        "ReferenceFieldPart",
+        "SequenceNumber",
+        "ReferenceFieldFlags",
+        "ReferenceFieldLanguage",
+    ),
+}
+
+
 def copy_field_into(
     dest_doc: Any,
     dest_text: Any,
@@ -872,22 +887,13 @@ def copy_field_into(
         props += ("Content", "Hint")
         if svc != "com.sun.star.text.textfield.Input":
             props += ("NumberFormat", "IsVisible", "IsShowFormula")
-    elif svc == "com.sun.star.text.textfield.User":
+    elif svc in FLAT_FIELD_PROPS:
         # User field formatting lives on the field itself, not on the master
         # (aUserFieldPropMap, sw/source/core/unocore/unomap.cxx:748-754; SwUserField::QueryValue,
         # sw/source/core/fields/usrfld.cxx:121-138). IsVisible is applied after insertTextContent
         # below because SwXTextField::attach (unofield.cxx:1614-1615) inverts pre-attach bBool1
         # (setting IsVisible=True before attach makes the field SwUserType::Invisible).
-        props += ("NumberFormat", "IsShowFormula", "IsFixedLanguage")
-    elif svc == "com.sun.star.text.textfield.GetReference":
-        props += (
-            "SourceName",
-            "ReferenceFieldSource",
-            "ReferenceFieldPart",
-            "SequenceNumber",
-            "ReferenceFieldFlags",
-            "ReferenceFieldLanguage",
-        )
+        props += FLAT_FIELD_PROPS[svc]
     elif svc == "com.sun.star.text.textfield.docinfo.Custom":
         props += ("Name",)
 

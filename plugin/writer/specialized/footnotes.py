@@ -524,14 +524,22 @@ class FootnotesSettingsUpdate(ToolWriterFootnoteBase):
                     top_level={"updated_properties": []},
                 )
 
-        # SwXFootnoteProperties / SwXEndnoteProperties silently swallow wrong types via `>>=`
-        # for NumberingType and FootnoteCounting (sw/source/core/unocore/unosett.cxx:314-350).
-        for int_prop in ("NumberingType", "FootnoteCounting"):
+        # SwXFootnoteProperties / SwXEndnoteProperties silently coerce wrong types via `>>=`
+        # (erasing text settings or defaulting numeric ones) and ignore out-of-range values
+        # (sw/source/core/unocore/unosett.cxx:314-395).
+        for str_prop in ("Prefix", "Suffix", "BeginNotice", "EndNotice"):
+            if str_prop in props_to_update and not isinstance(props_to_update[str_prop], str):
+                return self._tool_error(
+                    f"{str_prop} must be a string, got {type(props_to_update[str_prop]).__name__}.",
+                    code="INVALID_PARAM",
+                    top_level={"updated_properties": []},
+                )
+        for int_prop, (lo, hi) in (("NumberingType", (0, 32767)), ("FootnoteCounting", (0, 2))):
             if int_prop in props_to_update:
                 val = props_to_update[int_prop]
-                if isinstance(val, bool) or not isinstance(val, int):
+                if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
                     return self._tool_error(
-                        f"{int_prop} must be an integer, got {type(val).__name__}.",
+                        f"{int_prop} must be an integer between {lo} and {hi}, got {val!r}.",
                         code="INVALID_PARAM",
                         top_level={"updated_properties": []},
                     )

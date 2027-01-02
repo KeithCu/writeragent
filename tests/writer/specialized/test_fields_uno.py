@@ -368,27 +368,41 @@ def test_field_insert_coerces_and_rejects_property_types_uno(ctx, doc):
         ("PageCount", {"NumberingType": "ROMAN_INVALID"}),
         ("Chapter", {"ChapterFormat": "99"}),
         ("DateTime", {"IsDate": "true"}),
+        ("DropDown", {"Items": "abc"}),
+        ("GetReference", {"ReferenceFieldPart": 77, "SourceName": "x"}),
     ):
         err = FieldsInsert().execute(tool_ctx, field=bad_field, properties=bad_props, target="end")
         assert err["status"] == "error" and err["code"] == "INVALID_PARAM", (bad_field, bad_props, err)
     assert _count_text_fields(doc) == 0
 
-    assert FieldsInsert().execute(tool_ctx, field="PageNumber", properties={"SubType": "NEXT"}, target="end")["status"] == "ok"
+    res_default = FieldsInsert().execute(tool_ctx, field="PageNumber", target="end")
+    assert res_default["status"] == "ok", res_default
+    assert res_default["applied_properties"]["SubType"] == "CURRENT", res_default
+
+    res_next = FieldsInsert().execute(tool_ctx, field="PageNumber", properties={"SubType": "NEXT"}, target="end")
+    assert res_next["status"] == "ok", res_next
+    assert res_next["applied_properties"]["SubType"] == "NEXT", res_next
+
     assert FieldsInsert().execute(tool_ctx, field="FileName", properties={"FileFormat": "NAME"}, target="end")["status"] == "ok"
     assert FieldsInsert().execute(tool_ctx, field="PageCount", properties={"NumberingType": "ROMAN_UPPER"}, target="end")["status"] == "ok"
     assert FieldsInsert().execute(tool_ctx, field="Chapter", properties={"ChapterFormat": "NUMBER"}, target="end")["status"] == "ok"
+
+    res_dd = FieldsInsert().execute(tool_ctx, field="DropDown", properties={"Items": ["a", "b"]}, target="end")
+    assert res_dd["status"] == "ok", res_dd
+    assert res_dd["applied_properties"]["Items"] == ["a", "b"], res_dd
 
     by_service = {}
     enum = doc.getTextFields().createEnumeration()
     while enum_has_more(enum):
         f = enum.nextElement()
-        for name in ("PageNumber", "FileName", "PageCount", "Chapter"):
+        for name in ("PageNumber", "FileName", "PageCount", "Chapter", "DropDown"):
             if f.supportsService(f"com.sun.star.text.textfield.{name}"):
                 by_service[name] = f
     assert by_service["PageNumber"].getPropertyValue("SubType") == NEXT
     assert by_service["FileName"].getPropertyValue("FileFormat") == 2
     assert by_service["PageCount"].getPropertyValue("NumberingType") == 2
     assert by_service["Chapter"].getPropertyValue("ChapterFormat") == 1
+    assert by_service["DropDown"].getPropertyValue("Items") == ("a", "b")
 
 
 @native_test

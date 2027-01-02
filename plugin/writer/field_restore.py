@@ -48,7 +48,7 @@ from plugin.doc.text_helpers import (
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import parse_uno_locale, supports_service, uno_same
 from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title, read_field_span
-from .range_copy import copy_field_into, field_presentation, portion_field
+from .range_copy import FLAT_FIELD_PROPS, copy_field_into, field_presentation, portion_field
 from .word_diff_split import common_word_affix, split_change, tokenize
 from .xhtml_style_postprocess import EXPORTED_FIELD_TITLES, TAG_BODY, matching_tag_end, visible_html_text
 
@@ -1156,19 +1156,6 @@ def restore_flattened_fields(
     )
 
 
-_FLAT_FIELD_PROPS: dict[str, tuple[str, ...]] = {
-    "com.sun.star.text.textfield.User": ("NumberFormat", "IsShowFormula", "IsFixedLanguage"),
-    "com.sun.star.text.textfield.GetReference": (
-        "SourceName",
-        "ReferenceFieldSource",
-        "ReferenceFieldPart",
-        "SequenceNumber",
-        "ReferenceFieldFlags",
-        "ReferenceFieldLanguage",
-    ),
-}
-
-
 class FlatField(NamedTuple):
     """One User or GetReference field copied before an untracked clear."""
 
@@ -1212,7 +1199,7 @@ def _snapshot_flat_fields_in_paragraphs(paragraphs: Sequence[Any]) -> FlatFieldS
             svc = _field_service(field)
             if svc not in _FLATTENED_FIELD_SERVICES or not shown:
                 continue
-            props = tuple((name, field.getPropertyValue(name)) for name in _FLAT_FIELD_PROPS[svc])
+            props = tuple((name, field.getPropertyValue(name)) for name in FLAT_FIELD_PROPS[svc])
             master_name = ""
             visible = True
             if svc == "com.sun.star.text.textfield.User":

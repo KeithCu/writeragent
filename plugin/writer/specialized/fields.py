@@ -32,7 +32,7 @@ from plugin.doc.udprops import (
 )
 from plugin.framework.errors import UnoObjectError, is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import supports_service, uno_any
 
 from ..html_export import (
     CHAPTER_FORMAT_VALS,
@@ -274,7 +274,6 @@ _ARABIC_COUNT_FIELDS = frozenset({
 })
 
 
-_UNO_TYPE_ENUM = uno.Enum("com.sun.star.uno.TypeClass", "ENUM")
 _INT_ENUM_TABLES: dict[str, dict[str, int]] = {
     "NumberingType": PAGE_NUMBER_NUMBERING_TYPE_VALS,
     "FileFormat": FILE_FORMAT_VALS,
@@ -283,11 +282,22 @@ _INT_ENUM_TABLES: dict[str, dict[str, int]] = {
 _INT_TYPE_BOUNDS: dict[str, tuple[int, int]] = {
     "byte": (-128, 127),
     "short": (-32768, 32767),
-    "unsigned short": (0, 65535),
+    # SwXTextField::setPropertyValue extracts sal_Int16 for FIELD_PROP_USHORT*
+    # (sw/source/core/unocore/unofield.cxx:2281-2293).
+    "unsigned short": (0, 32767),
     "long": (-2147483648, 2147483647),
     "unsigned long": (0, 4294967295),
     "hyper": (-(1 << 63), (1 << 63) - 1),
     "unsigned hyper": (0, (1 << 64) - 1),
+}
+# Narrower than sal_Int16; offapi ReferenceFieldPart, ReferenceFieldSource, PlaceholderType.
+# Integer NumberingType stays open because LibreOffice accepts more values than the table lists.
+_INT_PROP_BOUNDS: dict[str, tuple[int, int]] = {
+    "FileFormat": (min(FILE_FORMAT_VALS.values()), max(FILE_FORMAT_VALS.values())),
+    "ChapterFormat": (min(CHAPTER_FORMAT_VALS.values()), max(CHAPTER_FORMAT_VALS.values())),
+    "ReferenceFieldPart": (0, 10),
+    "ReferenceFieldSource": (0, 5),
+    "PlaceHolderType": (0, 4),
 }
 
 
@@ -301,7 +311,7 @@ def _coerce_field_property(prop_info: Any, key: str, value: Any) -> tuple[Any, s
         return value, f"Unknown property '{key}'."
     prop_type = prop_info.getPropertyByName(key).Type
     type_name = prop_type.typeName
-    if prop_type.typeClass == _UNO_TYPE_ENUM:
+    if prop_type.typeClass.value == "ENUM":
         if isinstance(value, uno.Enum):
             actual_type = cast("Any", value).typeName
             if actual_type != type_name:
@@ -323,9 +333,9 @@ def _coerce_field_property(prop_info: Any, key: str, value: Any) -> tuple[Any, s
             return mapped, None
         if isinstance(value, bool) or not isinstance(value, int):
             return value, f"Property '{key}' expects an integer ({type_name}), got {type(value).__name__}."
-        lo, hi = _INT_TYPE_BOUNDS[type_name]
+        lo, hi = _INT_PROP_BOUNDS.get(key, _INT_TYPE_BOUNDS[type_name])
         if not (lo <= value <= hi):
-            return value, f"Property '{key}' value {value} is out of range for {type_name} ({lo}..{hi})."
+            return value, f"Property '{key}' value {value} is out of range ({lo}..{hi})."
         return value, None
     if type_name == "boolean":
         if not isinstance(value, bool):
@@ -335,6 +345,10 @@ def _coerce_field_property(prop_info: Any, key: str, value: Any) -> tuple[Any, s
         if not isinstance(value, str):
             return value, f"Property '{key}' expects a string, got {type(value).__name__}."
         return value, None
+    if type_name == "[]string":
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            return value, f"Property '{key}' expects a list of strings."
+        return value, None
     if type_name in ("float", "double"):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return value, f"Property '{key}' expects a number ({type_name}), got {type(value).__name__}."
@@ -343,7 +357,7 @@ def _coerce_field_property(prop_info: Any, key: str, value: Any) -> tuple[Any, s
         if getattr(value, "typeName", None) != type_name:
             return value, f"Property '{key}' expects a {type_name} struct."
         return value, None
-    return value, None
+    return value, f"Unsupported UNO property type '{type_name}' for '{key}'."
 
 
 class FieldsInsert(ToolWriterFieldBase):
@@ -406,7 +420,11 @@ class FieldsInsert(ToolWriterFieldBase):
         # Apply properties
         for key, value in properties.items():
             try:
-                field.setPropertyValue(key, value)
+                if isinstance(value, list):
+                    # PyUNO wraps a Python list in an Any[] sequence unless typed explicitly as []string.
+                    uno.invoke(field, "setPropertyValue", cast("Any", (key, uno_any("[]string", tuple(value)))))
+                else:
+                    field.setPropertyValue(key, value)
             except Exception as e:
                 # A closed document still reaches execute_safe as DOCUMENT_DISPOSED.
                 if is_disposal(e):
@@ -425,10 +443,16 @@ class FieldsInsert(ToolWriterFieldBase):
         if err is not None:
             return err
 
+        # Return enum names instead of raw uno.Enum instances so Python workers can unpickle
+        # the reply and chat/MCP callers see the member name.
+        applied_properties = {
+            k: cast("Any", v).value if isinstance(v, uno.Enum) else v
+            for k, v in properties.items()
+        }
         result: dict[str, Any] = {
             "status": "ok",
             "message": f"Successfully inserted {field_type} field.",
-            "applied_properties": properties,
+            "applied_properties": applied_properties,
         }
         if recorded:
             flag_tracked(result)
@@ -583,7 +607,8 @@ class DocumentPropertiesSet(ToolBase):
                         code="INVALID_PARAM",
                         parameter="remove_user_defined",
                     )
-                ud_removes.append(key)
+                if key not in ud_removes:
+                    ud_removes.append(key)
 
         builtin_fields: dict[str, Any] = {
             k: v

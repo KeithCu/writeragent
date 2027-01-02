@@ -1573,8 +1573,18 @@ def test_footnote_update_settings_rejects_unknown_style_names_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_footnote_update_settings_rejects_cross_note_default_collisions_and_bad_types_uno(ctx, doc):
-    """Cross-note and default-style collisions and wrong-typed settings fail upfront without mutating."""
+    """Cross-note and default-style collisions and wrong-typed/out-of-range settings fail upfront without mutating."""
     tctx = native_writer_tool_context(doc, ctx)
+    assert FootnotesSettingsUpdate().execute(
+        tctx,
+        note="footnote",
+        properties={"Prefix": "(", "Suffix": ")", "BeginNotice": "cont", "EndNotice": "cont"},
+    )["status"] == "ok"
+    assert FootnotesSettingsUpdate().execute(
+        tctx,
+        note="endnote",
+        properties={"Prefix": "(", "Suffix": ")"},
+    )["status"] == "ok"
     fn_before = FootnotesSettingsGet().execute(tctx, note="footnote")["settings"]
     en_before = FootnotesSettingsGet().execute(tctx, note="endnote")["settings"]
 
@@ -1582,7 +1592,7 @@ def test_footnote_update_settings_rejects_cross_note_default_collisions_and_bad_
     cross = FootnotesSettingsUpdate().execute(
         tctx,
         note="footnote",
-        properties={"Prefix": "(", "CharStyleName": "Endnote Symbol"},
+        properties={"Prefix": "[", "CharStyleName": "Endnote Symbol"},
     )
     assert cross["status"] == "error" and cross["code"] == "STYLE_NOT_FOUND", cross
     assert cross["updated_properties"] == [], cross
@@ -1601,17 +1611,29 @@ def test_footnote_update_settings_rejects_cross_note_default_collisions_and_bad_
     assert "AnchorCharStyleName" in default_col["message"], default_col
     assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"] == fn_before
 
-    # Wrong-typed NumberingType, FootnoteCounting, and PositionEndOfDoc fail upfront.
-    for bad_props in (
-        {"Prefix": "[", "NumberingType": "not_an_int"},
-        {"Prefix": "[", "NumberingType": True},
-        {"Prefix": "[", "FootnoteCounting": "PER_PAGE"},
-        {"Prefix": "[", "PositionEndOfDoc": "true"},
+    # Wrong-typed and out-of-range settings fail upfront without mutating.
+    for note_kind, bad_props in (
+        ("footnote", {"Prefix": 5}),
+        ("footnote", {"Suffix": None}),
+        ("footnote", {"BeginNotice": True}),
+        ("footnote", {"EndNotice": ["x"]}),
+        ("endnote", {"Prefix": 5}),
+        ("endnote", {"Suffix": None}),
+        ("footnote", {"Prefix": "[", "NumberingType": "not_an_int"}),
+        ("footnote", {"Prefix": "[", "NumberingType": True}),
+        ("footnote", {"Prefix": "[", "NumberingType": 70000}),
+        ("endnote", {"Prefix": "[", "NumberingType": -1}),
+        ("endnote", {"Prefix": "[", "NumberingType": 70000}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": "PER_PAGE"}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": 7}),
+        ("footnote", {"Prefix": "[", "FootnoteCounting": 70000}),
+        ("footnote", {"Prefix": "[", "PositionEndOfDoc": "true"}),
     ):
-        bad_type = FootnotesSettingsUpdate().execute(tctx, note="footnote", properties=bad_props)
-        assert bad_type["status"] == "error" and bad_type["code"] == "INVALID_PARAM", (bad_props, bad_type)
-        assert bad_type["updated_properties"] == [], (bad_props, bad_type)
+        bad_type = FootnotesSettingsUpdate().execute(tctx, note=note_kind, properties=bad_props)
+        assert bad_type["status"] == "error" and bad_type["code"] == "INVALID_PARAM", (note_kind, bad_props, bad_type)
+        assert bad_type["updated_properties"] == [], (note_kind, bad_props, bad_type)
         assert FootnotesSettingsGet().execute(tctx, note="footnote")["settings"] == fn_before
+        assert FootnotesSettingsGet().execute(tctx, note="endnote")["settings"] == en_before
 
     # Custom cross-note collision: endnote takes "Emphasis", then footnote tries "Emphasis".
     ok_en = FootnotesSettingsUpdate().execute(tctx, note="endnote", properties={"CharStyleName": "Emphasis"})
