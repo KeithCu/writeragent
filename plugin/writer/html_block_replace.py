@@ -554,8 +554,13 @@ def _replace_whole_paragraphs(
     the first paragraph keeps its layout, it gets its saved direct
     paragraph properties back, and each later paragraph gets back the properties
     of the old paragraph at the same position under the rules of
-    ``restore_host_para_props``. The leftover synthetic paragraph is dropped
-    untracked because that break is our own new insertion.
+    ``restore_host_para_props``. For an untracked rewrite of a pure same-kind
+    list whose count changed, leading list items pair first with first, last
+    with last, and every item between them takes what the old interior items
+    share (or, with no old interior item, the old last item's non-break
+    properties and the old first item's bottom margin), without break or
+    page-style properties after the first. The leftover synthetic paragraph is
+    dropped untracked because that break is our own new insertion.
     """
     text_obj = rng.getText()
     cursor = text_obj.createTextCursorByRange(rng.getStart())
@@ -704,6 +709,9 @@ def _replace_whole_paragraphs(
     new_elems: list[Any] | None = None
     if host_para_props.hosts_have_props(whole_hosts) or whole_stamped:
         new_elems = elements_in_span(text_obj, anchor, cursor, skip=skip)
+        # Later list items are paired only for an untracked rewrite; a tracked rewrite
+        # restores the first item alone. all_list_items excludes single-<li> content
+        # replacing a range whose later paragraphs are not list items.
         host_para_props.restore_host_para_props(
             model,
             new_elems,
@@ -711,6 +719,11 @@ def _replace_whole_paragraphs(
             content,
             stamped=whole_stamped,
             first_host_kept=True,
+            list_records=(
+                layout.extracted.records
+                if not recording and layout.rejoin_list and all_list_items
+                else None
+            ),
         )
     if layout.rejoin_list:
         if new_elems is None:
