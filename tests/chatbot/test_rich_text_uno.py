@@ -201,42 +201,57 @@ def test_list_and_quote_paragraph_properties(ctx):
 @native_test
 @with_native_doc("calc")
 def test_autolinked_quoted_sheet_ref_navigates_uno(ctx, doc):
-    """Auto-linked quoted sheet refs survive Writer HTML import and navigate in Calc."""
+    """Auto-linked and explicit special-sheet refs survive Writer HTML import and navigate in Calc."""
     from plugin.calc.navigation import navigate_to_cell, normalize_cell_address
-    from plugin.chatbot.rich_text import append_rich_text_with_span, link_plain_cell_refs
+    from plugin.chatbot.rich_text import append_rich_text_with_span, link_plain_cell_refs, render_calc_cell_refs
     from plugin.chatbot.rich_text_paste import portion_cell_href
     from plugin.framework.uno_context import enum_has_more
 
     sheets = doc.getSheets()
-    if not sheets.hasByName("My Sheet"):
-        sheets.insertNewByName("My Sheet", sheets.getCount())
-    content = link_plain_cell_refs("<p>Total in 'My Sheet'.C3</p>", sheets.getElementNames())
-    hidden = _hidden_writer(ctx)
-    addr = None
-    try:
-        ok, _added = append_rich_text_with_span(hidden, content, role="assistant")
-        assert ok
-        paras = hidden.getText().createEnumeration()
-        while enum_has_more(paras):
-            para = paras.nextElement()
-            if not hasattr(para, "createEnumeration"):
-                continue
-            portions = para.createEnumeration()
-            while enum_has_more(portions):
-                portion = portions.nextElement()
-                if portion.getString() == "'My Sheet'.C3":
-                    href = portion_cell_href(portion)
-                    assert href is not None
-                    addr = normalize_cell_address(href)
-                    break
-            if addr is not None:
-                break
-    finally:
-        TestingFactory.close_doc(hidden)
-
-    assert addr == "My Sheet.C3"
-    assert navigate_to_cell(doc, addr) is True
+    cases = (
+        ("My Sheet", "<p>Total in 'My Sheet'.C3</p>", "'My Sheet'.C3", "My Sheet.C3"),
+        ("Bob's list", "<p>Total in Bob's list.C3</p>", "Bob's list.C3", "'Bob''s list'.C3"),
+        ("v1.2", "<p>Total in v1.2.C3</p>", "v1.2.C3", "'v1.2'.C3"),
+        (
+            "Sales&region",
+            '<p>Total in <a href="cell://Sales&amp;region.C3">Sales&amp;region.C3</a></p>',
+            "Sales&region.C3",
+            "Sales&region.C3",
+        ),
+    )
+    for sheet_name, _html, _label, _expected_addr in cases:
+        if not sheets.hasByName(sheet_name):
+            sheets.insertNewByName(sheet_name, sheets.getCount())
+    names = tuple(sheets.getElementNames())
     ctrl = doc.getCurrentController()
-    assert ctrl.getActiveSheet().getName() == "My Sheet"
-    cell_addr = ctrl.getSelection().getCellAddress()
-    assert (cell_addr.Column, cell_addr.Row) == (2, 2)
+
+    for sheet_name, raw_html, label, expected_addr in cases:
+        content = render_calc_cell_refs(link_plain_cell_refs(raw_html, names), names)
+        hidden = _hidden_writer(ctx)
+        addr = None
+        try:
+            ok, _added = append_rich_text_with_span(hidden, content, role="assistant")
+            assert ok, sheet_name
+            paras = hidden.getText().createEnumeration()
+            while enum_has_more(paras):
+                para = paras.nextElement()
+                if not hasattr(para, "createEnumeration"):
+                    continue
+                portions = para.createEnumeration()
+                while enum_has_more(portions):
+                    portion = portions.nextElement()
+                    if portion.getString() == label:
+                        href = portion_cell_href(portion)
+                        assert href is not None, sheet_name
+                        addr = normalize_cell_address(href)
+                        break
+                if addr is not None:
+                    break
+        finally:
+            TestingFactory.close_doc(hidden)
+
+        assert addr == expected_addr, (sheet_name, addr)
+        assert navigate_to_cell(doc, addr) is True, (sheet_name, addr)
+        assert ctrl.getActiveSheet().getName() == sheet_name, (sheet_name, ctrl.getActiveSheet().getName())
+        cell_addr = ctrl.getSelection().getCellAddress()
+        assert (cell_addr.Column, cell_addr.Row) == (2, 2), (sheet_name, cell_addr.Column, cell_addr.Row)
