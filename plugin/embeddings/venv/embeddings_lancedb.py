@@ -40,8 +40,12 @@ def _embed_texts(model_name: str, texts: list[str], *, normalize: bool = True) -
     return out.get("vectors") or []
 
 
+_TABLE_NAME = "wa_folder_corpus"
+
+
 def _stable_doc_id(row: dict[str, Any]) -> str:
     """Stable unique id for a paragraph chunk."""
+    # Offsets keep identical sub-chunks of one paragraph apart; content_hash covers only the text.
     doc_url = str(row.get("doc_url") or "")
     para = row.get("para_index")
     cs = int(row.get("char_start") or 0)
@@ -56,7 +60,7 @@ def _get_or_create_table(db_path: str, dim: int) -> Any:
         raise RuntimeError("lancedb is not installed in the configured Python venv. Install with: pip install lancedb")
 
     db = lancedb.connect(db_path)  # type: ignore[attr-defined]
-    table_name = "wa_folder_corpus"
+    table_name = _TABLE_NAME
 
     schema = pa.schema([pa.field("id", pa.string()), pa.field("doc_url", pa.string()), pa.field("body", pa.string()), pa.field("para_index", pa.int32()), pa.field("content_hash", pa.string()), pa.field("file_mtime", pa.float64()), pa.field("vector", pa.list_(pa.float32(), int(dim)))])
 
@@ -83,7 +87,7 @@ def _open_for_search(db_path: str) -> Any:
     if not HAS_LANCEDB or lancedb is None:
         raise RuntimeError("lancedb is not installed in the configured Python venv.")
     db = lancedb.connect(db_path)  # type: ignore[attr-defined]
-    return db.open_table("wa_folder_corpus")
+    return db.open_table(_TABLE_NAME)
 
 
 def lancedb_ingest_rows(db_path: str, meta_path: str, model_name: str, rows: list[dict[str, Any]], *, build_fts: bool = True, build_vectors: bool = True, heartbeat_fn: Any | None = None) -> dict[str, Any]:
@@ -290,22 +294,27 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
         ensure_schema(conn, with_fts=False, with_vec=False)
         indexed_urls = set(get_all_indexed_urls_in_db(conn))
 
+        table_dir = Path(coll_path) / f"{_TABLE_NAME}.lance"
         tbl = None
+        purge_open_failed = False
         try:
             tbl = _open_for_search(coll_path)
-        except Exception:
-            pass
+        except Exception as e:
+            if table_dir.exists():
+                log.warning("lancedb open failed for stale purge: %s", e)
+                purge_open_failed = True
 
-        for url in indexed_urls:
-            if url in current_urls:
-                continue
-            if tbl is not None:
-                try:
-                    tbl.delete(f"doc_url = '{url}'")
-                except Exception as e:
-                    log.warning("lancedb delete failed for stale %s: %s", url, e)
+        if not purge_open_failed:
+            for url in indexed_urls:
+                if url in current_urls:
                     continue
-            remove_file_from_index_in_db(conn, url)
+                if tbl is not None:
+                    try:
+                        tbl.delete(f"doc_url = '{url}'")
+                    except Exception as e:
+                        log.warning("lancedb delete failed for stale %s: %s", url, e)
+                        continue
+                remove_file_from_index_in_db(conn, url)
 
         for idx, entry in enumerate(files):
             _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
@@ -347,8 +356,12 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
             tbl = None
             try:
                 tbl = _open_for_search(coll_path)
-            except Exception:
-                pass
+            except Exception as e:
+                if table_dir.exists():
+                    # Existing table could not be opened; skipping avoids duplicating stale rows.
+                    log.warning("lancedb open failed for %s: %s", entry.name, e)
+                    failed_files.append(entry.name)
+                    continue
             if tbl is not None:
                 try:
                     tbl.delete(f"doc_url = '{entry.url}'")
@@ -385,23 +398,27 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
     finally:
         conn.close()
 
+    final_count: int | None = None
     try:
         tbl = _open_for_search(coll_path)
         final_count = len(tbl)
-    except Exception:
-        final_count = indexed
+    except Exception as e:
+        log.warning("lancedb open failed for final count: %s", e)
 
+    meta = CorpusMeta.load(meta_path)
     final_meta: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "embedding_model": embedding_model,
-        "chunk_count": final_count,
         "storage_backend": "lancedb",
         "updated_at": str(time.time()),
     }
     if dim > 0:
         final_meta["dim"] = dim
-    CorpusMeta.load(meta_path).update(**final_meta).save(meta_path)
+    if final_count is not None:
+        final_meta["chunk_count"] = final_count
+    meta.update(**final_meta).save(meta_path)
+    row_count = final_count if final_count is not None else meta.chunk_count
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 
-    return {"mode": "lancedb", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "lancedb", "failed_files": failed_files}
+    return {"mode": "lancedb", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": row_count, "storage_backend": "lancedb", "failed_files": failed_files}

@@ -64,6 +64,7 @@ def _stable_doc_id(row: dict[str, Any]) -> str:
     """Stable unique id for a paragraph chunk. Used as zvec Doc id for upsert/delete by id."""
     # zvec C++ primary key validator requires the PK to match ^[a-zA-Z0-9_!@#$%+=.-]{1,64}$
     # doc_urls contain slashes and colons and can exceed 64 chars, so we hash the raw id.
+    # Offsets keep identical sub-chunks of one paragraph apart; content_hash covers only the text.
     doc_url = str(row.get("doc_url") or "")
     para = row.get("para_index")
     cs = int(row.get("char_start") or 0)
@@ -377,22 +378,25 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
         indexed_urls = set(get_all_indexed_urls_in_db(conn))
 
         coll = None
+        purge_open_failed = False
         if coll_path in _COLL_CACHE or Path(coll_path).exists():
             try:
                 coll = _open_for_search(coll_path)
             except Exception as e:
                 log.warning("zvec open failed for stale purge: %s", e)
+                purge_open_failed = True
 
-        for url in indexed_urls:
-            if url in current_urls:
-                continue
-            if coll is not None:
-                try:
-                    coll.delete_by_filter(f'doc_url = "{url}"')
-                except Exception as e:
-                    log.warning("zvec delete failed for stale %s: %s", url, e)
+        if not purge_open_failed:
+            for url in indexed_urls:
+                if url in current_urls:
                     continue
-            remove_file_from_index_in_db(conn, url)
+                if coll is not None:
+                    try:
+                        coll.delete_by_filter(f'doc_url = "{url}"')
+                    except Exception as e:
+                        log.warning("zvec delete failed for stale %s: %s", url, e)
+                        continue
+                remove_file_from_index_in_db(conn, url)
 
         for idx, entry in enumerate(files):
             _hb.emit({"phase": "extract", "file": entry.name, "index": idx, "total": total, "mode": mode}, immediate=True)
@@ -439,9 +443,10 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
                     coll = _open_for_search(coll_path)
                     coll.delete_by_filter(f'doc_url = "{entry.url}"')
                 except Exception as e:
-                    # Bug B1: failed delete leaves stale/duplicate chunks if re-ingested.
-                    # Skip re-ingest for this file so next run can retry.
+                    # Failed delete leaves stale/duplicate chunks if re-ingested.
+                    # Skip re-ingest and marking for this file so the next run can retry.
                     log.warning("zvec delete failed for %s: %s", entry.name, e)
+                    failed_files.append(entry.name)
                     continue
 
             if not rows:
@@ -471,6 +476,7 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
         conn.close()
 
     # Final meta + flush
+    final_count: int | None = None
     try:
         coll = _open_for_search(coll_path)
         try:
@@ -478,23 +484,26 @@ def maintain_folder_zvec(listing_root: str, embedding_model: str, *, mode: str =
         except Exception as e:
             log.warning("zvec flush failed: %s", e)
         final_count = _doc_count(coll, indexed)
-    except Exception:
-        final_count = indexed
+    except Exception as e:
+        log.warning("zvec open failed for final count: %s", e)
 
+    meta = CorpusMeta.load(meta_path)
     final_meta: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "embedding_model": embedding_model,
-        "chunk_count": final_count,
         "storage_backend": "zvec",
         "updated_at": str(time.time()),
     }
     if dim > 0:
         final_meta["dim"] = dim
-    CorpusMeta.load(meta_path).update(**final_meta).save(meta_path)
+    if final_count is not None:
+        final_meta["chunk_count"] = final_count
+    meta.update(**final_meta).save(meta_path)
+    row_count = final_count if final_count is not None else meta.chunk_count
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 
-    return {"mode": "zvec", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "zvec", "failed_files": failed_files}
+    return {"mode": "zvec", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": row_count, "storage_backend": "zvec", "failed_files": failed_files}
 
 
 def zvec_clear_cache(collection_path: str) -> None:

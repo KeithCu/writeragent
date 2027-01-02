@@ -582,3 +582,174 @@ def test_lancedb_maintain_probe_failure_preserves_existing_dim(tmp_path):
         ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
 
     assert json.loads(meta_path.read_text(encoding="utf-8"))["dim"] == "4"
+
+
+def test_lancedb_maintain_final_open_failure_preserves_chunk_count(tmp_path):
+    """When the final open fails, maintain preserves chunk_count from meta and returns it."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.embeddings_fs import WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    meta_path = meta_dir / "corpus_meta.json"
+    meta_path.write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 3, "dim": "4"}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "note.odt"
+    doc.write_text("x", encoding="utf-8")
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=10.0, name="note.odt")
+
+    mock_tbl = MagicMock()
+    mock_tbl.search.return_value.where.return_value.limit.return_value.to_list.return_value = [{"file_mtime": 10.0}]
+
+    # Calls: 1=purge open, 2=mtime probe open, 3=final count open (raises)
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", side_effect=[mock_tbl, mock_tbl, RuntimeError("locked")]),
+        patch.object(ld, "_embed_texts", return_value=[[0.1, 0.2, 0.3, 0.4]]),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(0, [])),
+    ):
+        res = ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["chunk_count"] == "3"
+    assert res["row_count"] == 3
+
+
+def test_lancedb_maintain_purge_open_failure_keeps_tracking_row(tmp_path):
+    """When the table directory exists and purge open fails, deleted URLs stay tracked."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, get_all_indexed_urls_in_db, mark_file_indexed_in_db
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    table_dir = meta_dir / "lancedb" / "wa_folder_corpus.lance"
+    table_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    gone_url = (tmp_path / "gone.odt").as_uri()
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        ensure_schema(conn, with_fts=False, with_vec=False)
+        mark_file_indexed_in_db(conn, gone_url, 10.0, indexed_at=10.0)
+    finally:
+        conn.close()
+
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", side_effect=RuntimeError("locked")),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[]),
+    ):
+        ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        assert gone_url in get_all_indexed_urls_in_db(conn)
+    finally:
+        conn.close()
+
+
+def test_lancedb_maintain_purge_delete_failure_keeps_tracking_row(tmp_path):
+    """When tbl.delete raises during stale purge, the deleted URL stays tracked for retry."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, get_all_indexed_urls_in_db, mark_file_indexed_in_db
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    gone_url = (tmp_path / "gone.odt").as_uri()
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        ensure_schema(conn, with_fts=False, with_vec=False)
+        mark_file_indexed_in_db(conn, gone_url, 10.0, indexed_at=10.0)
+    finally:
+        conn.close()
+
+    mock_tbl = MagicMock()
+    mock_tbl.delete.side_effect = RuntimeError("delete failed")
+    mock_tbl.__len__.return_value = 1
+
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", return_value=mock_tbl),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[]),
+    ):
+        ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    mock_tbl.delete.assert_called_once_with(f"doc_url = '{gone_url}'")
+    conn = connect_corpus_db(meta_dir / "corpus.db")
+    try:
+        assert gone_url in get_all_indexed_urls_in_db(conn)
+    finally:
+        conn.close()
+
+
+def test_lancedb_maintain_refresh_open_failure_skips_reingest(tmp_path):
+    """When the table directory exists and per-file refresh open fails, skip ingest and report the file."""
+    import json
+    from unittest.mock import MagicMock
+
+    from plugin.embeddings.embeddings_fs import ParagraphChunk, WriterFileEntry
+    from plugin.framework.constants import EMBEDDINGS_SCHEMA_VERSION
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    table_dir = meta_dir / "lancedb" / "wa_folder_corpus.lance"
+    table_dir.mkdir(parents=True)
+    (meta_dir / "corpus_meta.json").write_text(
+        json.dumps({"schema_version": EMBEDDINGS_SCHEMA_VERSION, "embedding_model": "m", "chunk_count": 1}),
+        encoding="utf-8",
+    )
+    doc = tmp_path / "note.odt"
+    doc.write_text("x", encoding="utf-8")
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=20.0, name="note.odt")
+    chunk = ParagraphChunk(
+        doc_url=entry.url,
+        para_index=0,
+        char_start=0,
+        char_end=5,
+        text="hello",
+        content_hash="abc",
+        file_mtime=20.0,
+        doc_path=str(doc),
+    )
+
+    mock_tbl = MagicMock()
+    mock_tbl.search.return_value.where.return_value.limit.return_value.to_list.return_value = []
+    mock_tbl.__len__.return_value = 1
+
+    # Calls: 1=purge open, 2=mtime probe open, 3=per-file refresh open (raises), 4=final count open
+    with (
+        patch.object(ld, "HAS_LANCEDB", True),
+        patch.object(ld, "lancedb", MagicMock()),
+        patch.object(ld, "_open_for_search", side_effect=[mock_tbl, mock_tbl, RuntimeError("transient lock"), mock_tbl]),
+        patch.object(ld, "_embed_texts", return_value=[[0.1, 0.2]]),
+        patch("plugin.embeddings.embeddings_cache.lancedb_collection_path", return_value=meta_dir / "lancedb"),
+        patch("plugin.embeddings.embeddings_fs.guess_indexable_paths", return_value=[entry]),
+        patch("plugin.embeddings.embeddings_fs.indexable_chunks_from_path", return_value=(1, [chunk])),
+        patch.object(ld, "lancedb_ingest_rows") as mock_ingest,
+    ):
+        res = ld.maintain_folder_lancedb(str(tmp_path), "m", mode="incremental")
+
+    mock_ingest.assert_not_called()
+    assert res["failed_files"] == ["note.odt"]
+    assert res["indexed_paragraphs"] == 0
