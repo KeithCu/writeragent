@@ -374,6 +374,9 @@ def test_is_next_cell_boundary_markdown_and_code():
     assert _is_next_cell_boundary("Preformatted Text", "Out [1]: 42", None) is False
     # Fallback stdout style must not count as the next cell, or re-runs stack.
     assert _is_next_cell_boundary("WriterAgent Notebook Output", "old stdout", None) is False
+    assert _is_next_cell_boundary("WriterAgent Notebook Output", "In [5]: fake prompt\nsecond line", "WriterAgent Notebook In") is False
+    assert _is_next_cell_boundary("Preformatted Text", "In [5]: fake prompt", "WriterAgent Notebook In") is False
+    assert _is_next_cell_boundary("Text Body", "In [5]: user note", "WriterAgent Notebook In") is True
     assert _is_next_cell_boundary("Quotations", "A blockquote", None) is True
     assert _is_next_cell_boundary("List 1 Start", "A list item", None) is True
 
@@ -737,6 +740,7 @@ def test_update_in_prompt_does_not_setstring_whole_paragraph():
     paragraph.createEnumeration.return_value = _enum_of([text_portion, frame_portion])
 
     text_cursor = MagicMock(name="text_cursor")
+    text_cursor.getString.return_value = "In [1]:"
     nav = MagicMock(name="nav")
     nav.gotoPreviousParagraph.return_value = True
     gutter = MagicMock(name="gutter")
@@ -826,6 +830,148 @@ def test_paragraph_has_foreign_frame_ignores_output_images():
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles(["Notebook output"])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_titles([OUTPUT_IMAGE_TITLE, "Notebook output"])) is True
     assert _paragraph_has_foreign_frame(_cursor_with_frame_portions([empty_frame])) is True
+
+
+def test_paragraph_has_foreign_frame_matches_docx_merged_title():
+    """After .docx export/reopen (tdf#148952), Title is empty and merged into Description."""
+    def _cursor_with(title: str, desc: str) -> MagicMock:
+        props = {"Title": title, "Description": desc}
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = props.__getitem__
+        frame = MagicMock()
+        frame.getPropertyValue.return_value = "Frame"
+        frame.createContentEnumeration.return_value = _enum_of([obj])
+        paragraph = MagicMock()
+        paragraph.createEnumeration.return_value = _enum_of([frame])
+        para_rng = MagicMock()
+        para_rng.createEnumeration.return_value = _enum_of([paragraph])
+        text = MagicMock()
+        text.createTextCursorByRange.return_value = para_rng
+        cursor = MagicMock()
+        cursor.getText.return_value = text
+        return cursor
+
+    assert _paragraph_has_foreign_frame(_cursor_with("", f"{OUTPUT_IMAGE_TITLE}\nimage/png")) is False
+    assert _paragraph_has_foreign_frame(_cursor_with("", OUTPUT_IMAGE_TITLE)) is False
+    assert _paragraph_has_foreign_frame(_cursor_with("", "Notebook output\nimage/png")) is True
+    assert _paragraph_has_foreign_frame(_cursor_with("", f"{OUTPUT_IMAGE_TITLE} extra")) is True
+    assert _paragraph_has_foreign_frame(_cursor_with("Notebook output", f"{OUTPUT_IMAGE_TITLE}\nimage/png")) is True
+
+
+@pytest.mark.parametrize("existing", ["USER NOTE BETWEEN GUTTER AND FIELD", "In [1]: user note"])
+def test_update_in_prompt_leaves_non_prompt_paragraph_untouched(existing: str):
+    gutter_cursor = MagicMock()
+    gutter_cursor.getString.return_value = existing
+    doc = MagicMock()
+    cell = new_code_cell_entry(0, 1, "nb_cell_0_code")
+    with (
+        patch("plugin.notebook.form_lookup.find_control_shape_by_name", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner.paragraph_span", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._gutter_text_cursor", return_value=gutter_cursor),
+    ):
+        update_in_prompt(doc, cell, 9)
+    gutter_cursor.setString.assert_not_called()
+
+
+def test_execute_and_apply_wraps_mutations_in_compound_undo():
+    ctx = MagicMock()
+    doc = MagicMock()
+    um = doc.getUndoManager.return_value
+    um.isLocked.return_value = False
+    um.getAllUndoActionTitles.return_value = ()
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    state = NotebookDocState(code_cells=[cell], next_execution_count=1)
+    events: list[str] = []
+    um.enterUndoContext.side_effect = lambda _title: events.append("enter")
+    um.leaveUndoContext.side_effect = lambda: events.append("leave")
+
+    with (
+        patch("plugin.notebook.notebook_runner.execute_code", return_value={"status": "ok", "stdout": "hi\n", "result": None}),
+        patch("plugin.notebook.notebook_runner.load_registry", return_value=state),
+        patch("plugin.notebook.notebook_runner.clear_cell_output", side_effect=lambda *_a, **_k: events.append("clear")),
+        patch("plugin.notebook.notebook_runner.apply_run_result", side_effect=lambda *_a, **_k: events.append("apply")),
+        patch("plugin.notebook.notebook_runner.update_in_prompt", side_effect=lambda *_a, **_k: events.append("prompt")),
+        patch("plugin.notebook.notebook_runner.save_registry"),
+    ):
+        _execute_and_apply(ctx, doc, state, cell, "print('hi')")
+
+    assert events == ["enter", "clear", "apply", "prompt", "leave"]
+
+
+def test_clear_cell_output_stops_when_table_follows_code_field():
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    doc = MagicMock()
+    start = MagicMock()
+    start.getString.return_value = ""
+    start.ParaStyleName = "Text Body"
+    nxt = MagicMock()
+    nxt.getString.return_value = "after table"
+    nxt.ParaStyleName = "WriterAgent Notebook Output"
+    nxt.gotoNextParagraph.side_effect = [True, False]
+    text = MagicMock()
+    doc.getText.return_value = text
+    text.createTextCursorByRange.return_value = nxt
+    code_para = MagicMock()
+    code_para.supportsService.return_value = False
+    table = MagicMock()
+    table.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    nxt.createEnumeration.return_value = _enum_of([code_para, table])
+    with (
+        patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=start),
+        patch("plugin.notebook.notebook_runner._is_output_bookmark_home", return_value=True),
+        patch("plugin.notebook.notebook_runner.resolve_para_style", return_value="WriterAgent Notebook In"),
+    ):
+        clear_cell_output(doc, cell)
+    nxt.setString.assert_not_called()
+
+
+def test_insert_stdout_paragraph_breaks_before_table_after_code_field():
+    from plugin.notebook.layout import PARAGRAPH_BREAK
+    from plugin.notebook.notebook_runner import _insert_stdout_paragraph
+
+    cell = new_code_cell_entry(0, None, "nb_cell_0_code")
+    cursor = MagicMock()
+    cursor.getString.return_value = ""
+    cursor.ParaStyleName = "Text Body"
+    text = MagicMock()
+    doc = MagicMock()
+    doc.getText.return_value = text
+    nxt = MagicMock()
+    nxt.gotoNextParagraph.return_value = True
+    nxt.getString.return_value = ""
+    nxt.ParaStyleName = "Text Body"
+    text.createTextCursorByRange.return_value = nxt
+
+    with (
+        patch("plugin.notebook.notebook_runner._code_field_paragraph_end", return_value=None),
+        patch("plugin.notebook.notebook_runner._is_output_bookmark_home", return_value=True),
+        patch("plugin.notebook.notebook_runner._paragraph_before_first_table", return_value=MagicMock()),
+        patch("plugin.notebook.notebook_runner._reanchor_output_bookmark"),
+        patch("plugin.notebook.notebook_runner._ensure_one_spacer_before_next_cell"),
+    ):
+        _insert_stdout_paragraph(doc, cell, cursor, "before table", "WriterAgent Notebook Output", "WriterAgent Notebook In")
+
+    assert any(call.args[1] == PARAGRAPH_BREAK for call in text.insertControlCharacter.call_args_list)
+    text.insertString.assert_called_once_with(cursor, "before table", False)
+
+
+def test_selection_start_range_uses_vc_start_inside_table():
+    from plugin.notebook.notebook_runner import _selection_start_range
+
+    doc = MagicMock()
+    vc = doc.getCurrentController.return_value.getViewCursor.return_value
+    vc.TextTable = MagicMock()
+    doc.getText.return_value.createTextCursorByRange.side_effect = RuntimeError("across XText")
+    assert _selection_start_range(doc) is vc.getStart.return_value
+    doc.getText.return_value.createTextCursorByRange.assert_not_called()
+
+    vc.TextTable = None
+    cur = MagicMock()
+    doc.getText.return_value.createTextCursorByRange.side_effect = None
+    doc.getText.return_value.createTextCursorByRange.return_value = cur
+    assert _selection_start_range(doc) is cur
+    cur.collapseToStart.assert_called_once_with()
 
 
 def test_update_in_prompt_does_not_rewrite_first_gutter_when_shape_missing():
@@ -1167,6 +1313,76 @@ def test_run_cells_stop_from_menu_distinct_wrapper_skips_remainder():
     assert mocks.apply.call_count == 1
     assert ran == ["x = 1"]
     assert cells[1].execution_count is None
+
+
+def test_stop_from_menu_scopes_to_frame_runtime_uid():
+    import threading
+    from plugin.notebook import notebook_runner
+    from plugin.notebook.notebook_runner import stop_from_menu
+
+    ctx = MagicMock()
+    ev_a = threading.Event()
+    ev_b = threading.Event()
+    doc_b = MagicMock()
+    doc_b.RuntimeUID = "uid-b"
+    frame_b = MagicMock()
+    frame_b.getController.return_value.getModel.return_value = doc_b
+    doc_idle = MagicMock()
+    doc_idle.RuntimeUID = "uid-idle"
+    frame_idle = MagicMock()
+    frame_idle.getController.return_value.getModel.return_value = doc_idle
+
+    notebook_runner._stop_flags.clear()
+    notebook_runner._stop_flags["uid:uid-a"] = ev_a
+    notebook_runner._stop_flags["uid:uid-b"] = ev_b
+    try:
+        stop_from_menu(ctx, frame=frame_idle)
+        assert not ev_a.is_set()
+        assert not ev_b.is_set()
+        assert "uid:uid-idle" not in notebook_runner._stop_flags
+
+        stop_from_menu(ctx, frame=frame_b)
+        assert ev_b.is_set()
+        assert not ev_a.is_set()
+    finally:
+        notebook_runner._stop_flags.clear()
+
+
+def test_run_cells_respects_concurrent_exec_count_reset():
+    ctx = MagicMock()
+    cells = _three_cells()[:2]
+    doc = MagicMock()
+    stored = {"next": 1}
+
+    def _load(_doc):
+        return NotebookDocState(code_cells=[new_code_cell_entry(c.index, c.execution_count, c.code_field_name) for c in cells], next_execution_count=stored["next"])
+
+    def _save(_doc, state):
+        stored["next"] = state.next_execution_count
+
+    def _flush(*_a, **_k):
+        stored["next"] = 1
+
+    counts: list[int | None] = []
+
+    def _apply(_doc, cell, _result, *, ctx=None):
+        counts.append(cell.execution_count)
+
+    with (
+        patch("plugin.notebook.notebook_runner.load_registry", side_effect=_load),
+        patch("plugin.notebook.notebook_runner.save_registry", side_effect=_save),
+        patch("plugin.notebook.form_lookup.read_code_from_field", side_effect=_code_for_field),
+        patch("plugin.notebook.notebook_runner.execute_code", return_value={"status": "ok", "result": None, "stdout": ""}),
+        patch("plugin.notebook.notebook_runner.clear_cell_output"),
+        patch("plugin.notebook.notebook_runner.apply_run_result", side_effect=_apply),
+        patch("plugin.notebook.notebook_runner.update_in_prompt"),
+        patch("plugin.notebook.notebook_runner.flush_ui_idle", side_effect=_flush),
+    ):
+        result = run_cells(ctx, doc, start_index=0)
+
+    assert result.status == "ok"
+    assert counts == [1, 1]
+    assert stored["next"] == 2
 
 
 def _patch_run_cells(state, exec_side_effect, flush, pump):
@@ -1732,6 +1948,7 @@ def test_update_in_prompt_propagates_disposal():
     cell = new_code_cell_entry(0, None, "nb_cell_0_code")
     doc = MagicMock()
     gutter_cursor = MagicMock()
+    gutter_cursor.getString.return_value = "In [ ]:"
     gutter_cursor.setString.side_effect = DisposedException("closed")
     with (
         patch("plugin.notebook.notebook_runner.form_lookup.find_control_shape_by_name", return_value=MagicMock()),

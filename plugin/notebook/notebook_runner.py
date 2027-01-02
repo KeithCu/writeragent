@@ -16,6 +16,7 @@ from plugin.calc.python.workbook_lifecycle import ensure_python_session_cleared_
 from plugin.chatbot.dialogs import msgbox
 from plugin.framework import async_drain_guard, queue_executor
 from plugin.framework.doc_type import is_writer
+from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import clone_text_range, enter_paragraph_after_break, is_text_table
 from plugin.framework.errors import best_effort, document_is_disposed, is_disposal, reraise_if_disposed
 from plugin.framework.blocking_wait import run_blocking_in_thread
@@ -38,6 +39,7 @@ from plugin.notebook.layout import (
     doc_key,
     format_in_prompt,
     prepare_display_text,
+    runtime_uid_from_doc_key,
 )
 from plugin.notebook.writer_importer import (
     collapse_cr,
@@ -128,15 +130,20 @@ def _is_stop_requested(busy_key: str) -> bool:
     return is_cancelled(get_current_send_cancellation())
 
 
-def request_stop() -> None:
+def request_stop(key: str | None = None) -> None:
     """Ask the in-flight cell / remaining Run All sequence to stop.
 
     Must not check ``_stop_flags`` as a busy guard — Stop has to land while
-    that key is held. Every in-flight run is signalled;
-    Stop while idle must not create state.
+    that key is held. When *key* is given, only that document's run is
+    signalled; otherwise every in-flight run is signalled. Stop while idle
+    must not create state.
     """
     with _stop_lock:
-        events = list(_stop_flags.values())
+        if key is None:
+            events = list(_stop_flags.values())
+        else:
+            ev = _stop_flags.get(key)
+            events = [ev] if ev is not None else []
     for ev in events:
         ev.set()
 
@@ -268,14 +275,32 @@ def _paragraph_has_frame(cursor: Any) -> bool:
     return any(True for _p in _frame_portions(cursor))
 
 
+def _is_cell_output_image(obj: Any) -> bool:
+    """True when *obj* is a cell-output image, including after .docx save/reopen.
+
+    LibreOffice's default ``MS Word 2007 XML`` export (``ECMA_376_1ST_EDITION``)
+    has no ``wp:docPr/@title`` attribute and merges ``Title`` into
+    ``Description`` as ``Title`` or ``Title + "\\n" + Description``
+    (``CreateDocPrAttrList``, ``sw/source/filter/ww8/docxattributeoutput.cxx:5385-5411``,
+    tdf#148952).
+    """
+    title = str(obj.getPropertyValue("Title") or "")
+    if title == OUTPUT_IMAGE_TITLE:
+        return True
+    if title:
+        return False
+    desc = str(obj.getPropertyValue("Description") or "")
+    return desc == OUTPUT_IMAGE_TITLE or desc.startswith(OUTPUT_IMAGE_TITLE + "\n")
+
+
 def _paragraph_has_foreign_frame(cursor: Any) -> bool:
     """True when the paragraph contains a Frame that is not a cell-output image.
 
     ``SwXTextPortion::createContentEnumeration`` returns the anchored object via
     ``FrameClientToXTextContent`` (``sw/source/core/unocore/unoobj2.cxx``): a
     ``ControlShape`` for ▶ or a code field, ``SwXTextGraphicObject`` for an
-    image, or a text frame / OLE object. Only cell-output images carry
-    ``OUTPUT_IMAGE_TITLE``; any other Frame content counts as foreign.
+    image, or a text frame / OLE object. Only cell-output images match
+    ``_is_cell_output_image``; any other Frame content counts as foreign.
     """
     for portion in _frame_portions(cursor):
         contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
@@ -283,7 +308,7 @@ def _paragraph_has_foreign_frame(cursor: Any) -> bool:
         while enum_has_more(contents):
             seen = True
             obj = contents.nextElement()
-            if str(obj.getPropertyValue("Title") or "") != OUTPUT_IMAGE_TITLE:
+            if not _is_cell_output_image(obj):
                 return True
         # An empty enumeration means we cannot identify the Frame's object, so
         # count it as foreign and never delete the paragraph.
@@ -380,9 +405,11 @@ def _is_next_cell_boundary(para_style: str, content: str, notebook_in_resolved: 
     # In [n]: gutter; require non-empty text so that row is not treated as a boundary.
     if notebook_in_resolved and para_style == notebook_in_resolved and stripped:
         return True
+    if _style_is_preformatted(para_style):
+        return False
     if IN_PROMPT_RE.match(stripped):
         return True
-    if _OUT_PROMPT_RE.match(stripped) or _style_is_preformatted(para_style):
+    if _OUT_PROMPT_RE.match(stripped):
         return False
     # Treat following markdown blockquote/list (and other non-output notebook body
     # that belongs to the next cell / markdown cell) as a stop boundary so clearing
@@ -432,11 +459,27 @@ def _park_before_table(text: Any, end: Any, prev_para: Any) -> None:
     end.gotoRange(prev_para.getEnd(), False)
 
 
+def _next_paragraph_without_table(text: Any, cursor: Any) -> Any | None:
+    """Copy *cursor* one paragraph forward; return None at end or when crossing a table."""
+    nxt = text.createTextCursorByRange(cursor)
+    if not nxt.gotoNextParagraph(False):
+        return None
+    if _paragraph_before_first_table(text, cursor, nxt) is not None:
+        return None
+    return nxt
+
+
 def _selection_start_range(doc: Any) -> Any | None:
     """Collapsed start of the view cursor / selection, or None if unavailable."""
 
     def _lookup() -> Any:
         vc = doc.getCurrentController().getViewCursor()
+        if vc.TextTable is not None:
+            # SwXBodyText::createXTextCursorByRangeImpl rejects table-cell cursors
+            # and table anchors (sw/source/core/unocore/unotext.cxx), while
+            # compareRegionStarts accepts vc.getStart() for body tables (including
+            # nested tables).
+            return vc.getStart()
         cur = doc.getText().createTextCursorByRange(vc)
         cur.collapseToStart()
         return cur
@@ -637,8 +680,10 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
     # the TextField, and the bookmark.
     skip_home = _is_output_bookmark_home(start, doc, cell) or (_is_leftover_empty_paragraph(start) and not _paragraph_has_frame(start))
     if skip_home:
-        if not end.gotoNextParagraph(False):
+        nxt = _next_paragraph_without_table(text, start)
+        if nxt is None:
             return
+        end = nxt
     if _is_next_cell_boundary(_para_style_name(end), _paragraph_string(end), notebook_in):
         return
     if _is_foreign_frame_paragraph(doc, cell, end):
@@ -704,8 +749,8 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
     target = None
     if _is_output_bookmark_home(cursor, doc, cell):
         cursor.gotoEndOfParagraph(False)
-        nxt = text.createTextCursorByRange(cursor)
-        if nxt.gotoNextParagraph(False):
+        nxt = _next_paragraph_without_table(text, cursor)
+        if nxt is not None:
             nxt_text = _paragraph_string(nxt)
             if not nxt_text.strip() and not _style_is_heading12(_para_style_name(nxt)) and not _paragraph_has_frame(nxt):
                 # Import lead_break leaves an empty para after ▶+field. Fill it
@@ -719,8 +764,8 @@ def _insert_stdout_paragraph(doc: Any, cell: NotebookCodeCell, cursor: Any, disp
         else:
             target = cursor
     else:
-        nxt = text.createTextCursorByRange(cursor)
-        if nxt.gotoNextParagraph(False):
+        nxt = _next_paragraph_without_table(text, cursor)
+        if nxt is not None:
             nxt_text = _paragraph_string(nxt)
             if not nxt_text.strip() and not _paragraph_has_frame(nxt):
                 target = nxt
@@ -853,6 +898,13 @@ def update_in_prompt(doc: Any, cell: NotebookCodeCell, execution_count: int | No
         cursor = _gutter_text_cursor(text, para)
         if cursor is None:
             return
+        if not IN_PROMPT_RE.fullmatch(_plain_text(cursor.getString() or "").strip()):
+            log.warning(
+                "notebook run: paragraph before code field %r is not an In prompt for cell %d; leaving it untouched",
+                cell.code_field_name,
+                cell.index,
+            )
+            return
         cursor.setString(new_line)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -905,13 +957,18 @@ def _execute_and_apply(ctx: Any, doc: Any, state: NotebookDocState, cell: Notebo
 
     cell.last_run_status = "ok" if result.get("status") == "ok" else "error"
 
+    fresh_state = load_registry(doc)
+    if fresh_state is not None:
+        state.next_execution_count = fresh_state.next_execution_count
+
     execution_count = state.next_execution_count
     cell.execution_count = execution_count
     state.next_execution_count = execution_count + 1
 
-    clear_cell_output(doc, cell)
-    apply_run_result(doc, cell, result, ctx=ctx)
-    update_in_prompt(doc, cell, execution_count)
+    with WriterCompoundUndo(doc, _("Run notebook cell")):
+        clear_cell_output(doc, cell)
+        apply_run_result(doc, cell, result, ctx=ctx)
+        update_in_prompt(doc, cell, execution_count)
     save_registry(doc, state)
     # Skip processEventsToIdle: same LayoutIdle livelock as post-import flush
     # on notebooks with many in-flow form controls.
@@ -1152,4 +1209,10 @@ def run_from_here_from_menu(ctx: Any | None = None, frame: Any | None = None) ->
 
 
 def stop_from_menu(ctx: Any | None = None, frame: Any | None = None) -> None:
+    _resolved, doc = _doc_from_frame(ctx, frame)
+    if doc is not None:
+        key = doc_key(doc)
+        if runtime_uid_from_doc_key(key):
+            request_stop(key)
+            return
     request_stop()
