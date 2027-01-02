@@ -786,7 +786,7 @@ For a **minimal viable Writer-based editor** (no autocomplete, basic syntax high
 
 **Implementation:** [`document_scripts.py`](../../plugin/scripting/document_scripts.py) (`save_script_to_origin`, `delete_script_from_origin`), [`domain_registry.py`](../../plugin/scripting/domain_registry.py), [`editor_host.py`](../../plugin/scripting/editor_host.py) IPC, [`scripts_manager.js`](../../plugin/contrib/scripting/assets/editor/scripts_manager.js). **Tests:** [`test_document_scripts.py`](../../tests/scripting/test_document_scripts.py), [`test_domain_registry.py`](../../tests/scripting/test_domain_registry.py), [`test_document_scripts_uno.py`](../../tests/scripting/test_document_scripts_uno.py).
 
-User workflow and feature context: [../enabling_numpy_in_libreoffice.md §3 Monaco](../enabling_numpy_in_libreoffice.md#run-python-script--monaco) and [§7 document-attached scripts](../enabling_numpy_in_libreoffice.md#run-python-script--monaco).
+User workflow and feature context, including document-attached scripts: [../enabling_numpy_in_libreoffice.md §3 Monaco](../enabling_numpy_in_libreoffice.md#run-python-script--monaco).
 
 ## Open
 
