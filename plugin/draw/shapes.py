@@ -48,7 +48,7 @@ from plugin.doc.text_helpers import TrackedDeletions, anchors_paragraph_objects,
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, apply_character_properties, clear_complex_color, color_param, delete_graphic, flush_writer_layout, remove_shapes
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
-from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
+from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, best_effort, format_error_payload, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, supports_service, uno_any, uno_same
 from plugin.writer.match_location import WriterHeaderFooterLookup
@@ -480,11 +480,18 @@ def _resync_writer_connectors_for(doc: Any, page: Any, moved_shapes: Sequence[An
 
 
 def _apply_enhanced_custom_shape_type(
-    shape: Any, custom_shape_type: str, adjustment: int | None = None
+    shape: Any,
+    custom_shape_type: str,
+    adjustment: int | None = None,
+    *,
+    existing_geom: dict[str, Any] | None = None,
 ) -> str | None:
     """Set EnhancedCustomShape engine and geometry ``Type`` so names like ``octagon`` render.
 
     When *adjustment* is ``None``, the preset's default adjustment values are kept.
+    When *existing_geom* is passed, any ``MirroredX`` / ``MirroredY`` flags in it are
+    preserved so replacing ``CustomShapeGeometry`` does not un-flip the shape
+    (``SvxCustomShape::setPropertyValue``, ``svx/source/unodraw/unoshap2.cxx:1733-1788``).
     Returns ``None`` on success, or a non-empty error string on failure.
     """
     props: list[Any] = [PropertyValue(Name="Type", Value=custom_shape_type)]
@@ -498,6 +505,10 @@ def _apply_enhanced_custom_shape_type(
                 Value=uno_any("[]com.sun.star.drawing.EnhancedCustomShapeAdjustmentValue", (adj,)),
             )
         )
+    if existing_geom:
+        for flag in ("MirroredX", "MirroredY"):
+            if flag in existing_geom:
+                props.append(PropertyValue(Name=flag, Value=bool(existing_geom[flag])))
     try:
         shape.setPropertyValue("CustomShapeEngine", _ENHANCED_CUSTOM_SHAPE_ENGINE)
         write_custom_shape_geometry(shape, props)
@@ -675,6 +686,25 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
         if moved_from is not None:
             shape.setPosition(moved_from)
         raise
+
+
+def _read_line_endpoints(shape: Any, *, writer: bool) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Return a ``LineShape``'s ``(start, end)`` endpoints in the caller's coordinate frame.
+
+    Inverse of :func:`_write_points`: in Writer, ``PolyPolygon`` is in layout
+    coordinates offset by ``FrameRect - getPosition()``.
+    """
+    ox = oy = 0
+    if writer:
+        ap = shape.getPropertyValue("AnchorPosition")
+        if int(ap.X) != 0 or int(ap.Y) != 0:
+            fr = shape.getPropertyValue("FrameRect")
+            pos = shape.getPosition()
+            ox = int(fr.X) - int(pos.X)
+            oy = int(fr.Y) - int(pos.Y)
+    poly = shape.getPropertyValue("PolyPolygon")
+    p0, p1 = poly[0][0], poly[0][1]
+    return (int(p0.X) - ox, int(p0.Y) - oy), (int(p1.X) - ox, int(p1.Y) - oy)
 
 
 def _apply_z(shape: Any, z: str | int) -> int:
@@ -974,7 +1004,8 @@ def _apply_corner_radius(shape: Any, radius: int) -> None:
     # CustomShape has no CornerRadius (svx/source/unodraw/unoprov.cxx: ImplGetSvxCustomShapePropertyMap).
     # Its radius is the round-rectangle preset's adjustment: 1/21600 of the shorter side, at most half of it
     # (svx/source/customshapes/EnhancedCustomShapeGeometry.cxx: mso_sptRoundRectangleHandle).
-    if custom_shape_geometry(shape).get("Type") not in ("rectangle", "round-rectangle"):
+    geom = custom_shape_geometry(shape)
+    if geom.get("Type") not in ("rectangle", "round-rectangle"):
         shape.setPropertyValue("CornerRadius", radius)
         return
     size = shape.getSize()
@@ -982,7 +1013,7 @@ def _apply_corner_radius(shape: Any, radius: int) -> None:
         preset, adjustment = "round-rectangle", min(10800, round(21600 * radius / min(size.Width, size.Height)))
     else:
         preset, adjustment = "rectangle", None
-    error = _apply_enhanced_custom_shape_type(shape, preset, adjustment)
+    error = _apply_enhanced_custom_shape_type(shape, preset, adjustment, existing_geom=geom)
     if error is not None:
         raise WriterAgentException(error)
 
@@ -1858,9 +1889,7 @@ def _record_shape_edit_undo(
                 if back != pval:
                     write_shape_property(live, pname, back)
         if box is not None:
-            g = shape_geometry(live)
-            if g is not None:
-                _shift(live, box[0] - g["x"], box[1] - g["y"])
+            _apply_box(live, box[0], box[1])
         if geo_pairs:
             _resync_writer_connectors_for(doc, resolve_live_page(doc, after_ref.page), [live], restyle=False)
 
@@ -2218,15 +2247,26 @@ def _run_upsert_shape(
         with UndoLock(ctx.doc):
             if "points" in kwargs:
                 _write_points(shape, kwargs["points"], doc=ctx.doc)
-            cur_size = shape.getSize() if has_size else None
-            target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
-            target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
-            target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
-            target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
-            if has_size and not is_line:
-                box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
+            if is_line and has_size:
+                # Treat x, y, width, height as the unsigned box that shape_get_tree reports and keep
+                # the corner the line starts from; a negative width or height flips that axis left/up.
+                (p0x, p0y), (p1x, p1y) = _read_line_endpoints(shape, writer=writer)
+                dx, dy = p1x - p0x, p1y - p0y
+                box_x, box_y, box_w, box_h = normalize_negative_span(
+                    kwargs.get("x", min(p0x, p1x)), kwargs.get("y", min(p0y, p1y)), kwargs.get("width", abs(dx)), kwargs.get("height", abs(dy))
+                )
+                target_x, target_w = (box_x + box_w, -box_w) if dx < 0 or kwargs.get("width", 0) < 0 else (box_x, box_w)
+                target_y, target_h = (box_y + box_h, -box_h) if dy < 0 or kwargs.get("height", 0) < 0 else (box_y, box_h)
             else:
-                box_x, box_y = target_x, target_y
+                cur_size = shape.getSize() if has_size else None
+                target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
+                target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
+                target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
+                target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
+                if has_size:
+                    box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
+                else:
+                    box_x, box_y = target_x, target_y
 
             if has_size:
                 if is_line:
@@ -2262,9 +2302,7 @@ def _run_upsert_shape(
                 else:
                     shape.setSize(Size(target_w, target_h))
             if realign is not None and cur_pos is not None:
-                g = shape_geometry(shape)
-                if g is not None:
-                    _shift(shape, box_x - g["x"], box_y - g["y"])
+                _apply_box(shape, box_x, box_y)
             _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
@@ -2704,16 +2742,17 @@ class GroupShapes(_AnyDocumentShapeTool):
 
 
 def _shape_box(shape: Any) -> tuple[int, int, int, int]:
-    pos = shape.getPosition()
-    size = shape.getSize()
-    return (int(pos.X), int(pos.Y), int(size.Width), int(size.Height))
+    # Align and distribute use the unrotated box reported by shape_get_tree so centre/middle are exact and edges are unrotated edges.
+    g = shape_geometry(shape)
+    if g is None:
+        raise WriterAgentException("Shape position or size could not be read.")
+    return (g["x"], g["y"], g["width"], g["height"])
 
 
-def _apply_box(shape: Any, box: tuple[int, int, int, int]) -> None:
-    x, y, _w, _h = box
-    pos = shape.getPosition()
-    if pos.X != x or pos.Y != y:
-        shape.setPosition(Point(x, y))
+def _apply_box(shape: Any, x: int, y: int) -> None:
+    g = shape_geometry(shape)
+    if g is not None:
+        _shift(shape, x - g["x"], y - g["y"])
 
 
 def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, min_count: int, too_few: str, moves_x: bool, layout_fn: Any, ok_message: str, page_kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -2766,15 +2805,19 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             code="INVALID_PARAM",
             parameter="indices",
         )
-    new_boxes = layout_fn([_shape_box(s) for s in shapes], layout_arg)
+    before_boxes = [_shape_box(s) for s in shapes]
+    new_boxes = layout_fn(before_boxes, layout_arg)
 
     def move() -> None:
         for shape, box in zip(shapes, new_boxes):
-            _apply_box(shape, box)
+            _apply_box(shape, box[0], box[1])
 
     title = _("WriterAgent: Arrange shapes")
     with WriterCompoundUndo(ctx.doc, title):
-        if is_writer(ctx.doc):
+        writer = is_writer(ctx.doc)
+        finders: list[Callable[[], Any | None] | None] = [None] * len(shapes)
+        after_write: Callable[[], None] | None = None
+        if writer:
             page_ref = capture_page_ref(page, actual_idx)
             finders = [
                 partial(resolve_live_shape, ctx.doc, capture_shape_ref(page, actual_idx, shape, addr))
@@ -2782,21 +2825,43 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
             ]
 
             def _after_arrange() -> None:
-                live = [found for finder in finders if (found := uno_read(finder, None)) is not None]
+                live = [found for finder in finders if finder is not None and (found := uno_read(finder, None)) is not None]
                 live_page = resolve_live_page(ctx.doc, page_ref)
                 if live and live_page is not None:
                     _resync_writer_connectors_for(ctx.doc, live_page, live, restyle=False)
 
-            edit_with_property_undo(
-                ctx.doc,
-                title,
-                [(shape, ("Position",), finder) for shape, finder in zip(shapes, finders)],
-                move,
-                after_write=_after_arrange,
-            )
+            after_write = _after_arrange
+
+        um = unlocked_undo_manager(ctx.doc)
+        move()
+        if writer:
             _resync_writer_connectors_for(ctx.doc, page, shapes)
-        else:
-            edit_with_property_undo(ctx.doc, title, [(shape, ("Position",)) for shape in shapes], move)
+        if um is not None:
+            after_boxes = [_shape_box(s) for s in shapes]
+            moved = [
+                (shape, finder, old, after)
+                for shape, finder, old, after in zip(shapes, finders, before_boxes, after_boxes)
+                if old[:2] != after[:2]
+            ]
+            if moved:
+                # Restore via _apply_box rather than raw setPosition so flipped custom shapes
+                # in Draw/Impress/Calc keep their unmirrored top-left on Undo and Redo.
+                def _restore(items: tuple[tuple[Any, Callable[[], Any | None] | None, tuple[int, int, int, int]], ...]) -> None:
+                    for held, find, box in items:
+                        target = held if find is None else uno_read(find, None)
+                        if target is None:
+                            continue
+                        # An object the user has deleted by hand must not stop the others from being restored.
+                        best_effort(partial(_apply_box, target, box[0], box[1]), "undo: could not restore shape position")
+                    if after_write is not None:
+                        after_write()
+
+                add_undo_action(
+                    um,
+                    title,
+                    partial(_restore, tuple((s, f, old) for s, f, old, _after in moved)),
+                    partial(_restore, tuple((s, f, after) for s, f, _old, after in moved)),
+                )
     res: dict[str, Any] = {"status": "ok", "message": ok_message, "page": actual_idx, "indices": resolved_indices}
     if any(_outside_page(page, s) for s in shapes):
         res["warnings"] = [_OUTSIDE_PAGE_WARNING]

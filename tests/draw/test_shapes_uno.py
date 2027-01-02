@@ -40,7 +40,7 @@ from plugin.draw.shapes import (
     UpsertShape,
     UpsertShapesMany,
 )
-from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox, shape_geometry
+from plugin.draw.tree import GetDrawTree, custom_shape_geometry, find_shape_on_page, shape_bbox, shape_geometry
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.writer.match_location import WriterHeaderFooterLookup
@@ -748,15 +748,15 @@ def test_writer_shape_upsert_negative_line_direction(ctx, doc):
     assert poly2[0][0][0] > poly2[0][1][0]
     assert abs((poly2[0][0][0] - poly2[0][1][0]) - 1000) <= 2
 
-    # Edit with positive width only (no x/y): getPosition() stays unchanged and direction flips LTR.
+    # Edit with positive width only (no x/y): keeps the box edge and preserves RTL direction.
     edit_pos = upsert.execute(tctx, action="edit", page=0, index=rtl_res["index"], width=1500)
     assert edit_pos.get("status") == "ok", edit_pos
     pos3 = line.getPosition()
     assert abs(pos3.X - pos2.X) <= 2
     assert abs(pos3.Y - pos2.Y) <= 2
     poly3 = [[(p.X, p.Y) for p in seq] for seq in line.getPropertyValue("PolyPolygon")]
-    assert poly3[0][0][0] < poly3[0][1][0]
-    assert abs((poly3[0][1][0] - poly3[0][0][0]) - 1500) <= 2
+    assert poly3[0][0][0] > poly3[0][1][0]
+    assert abs((poly3[0][0][0] - poly3[0][1][0]) - 1500) <= 2
 
 
 def _export_shape_svg(ctx, shape) -> str:
@@ -6525,3 +6525,102 @@ def test_draw_batch_failure_drops_edit_of_created_shape_uno(ctx, doc):
     assert page.getCount() == 1
     assert page.getByIndex(0).Name == "OLD"
     assert undo_titles(doc) == undo_before
+
+
+def _shape_by_name(page, name: str):
+    for i in range(page.getCount()):
+        candidate = page.getByIndex(i)
+        if candidate.Name == name:
+            return candidate
+    raise AssertionError(f"shape {name!r} not found")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_shape_align_flipped_custom_shape_undo_redo_uno(ctx, doc):
+    """Aligning a flipped Draw custom shape keeps its visible top-left across Undo and Redo."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    upsert = UpsertShape()
+    assert upsert.execute(tctx, action="create", shape_type="rectangle", name="AREF", x=2000, y=9000, width=4000, height=2000)["status"] == "ok"
+    assert upsert.execute(tctx, action="create", shape_type="isosceles-triangle", name="AFY", x=8000, y=9000, width=4000, height=2000, flip_v=True)["status"] == "ok"
+
+    um = doc.getUndoManager()
+    assert AlignShapes().execute(tctx, indices=["AREF", "AFY"], alignment="left")["status"] == "ok"
+    page = doc.getDrawPages().getByIndex(0)
+    g = shape_geometry(_shape_by_name(page, "AFY"))
+    assert g is not None and (g["x"], g["y"]) == (2000, 9000), g
+
+    um.undo()
+    g = shape_geometry(_shape_by_name(page, "AFY"))
+    assert g is not None and (g["x"], g["y"]) == (8000, 9000), g
+
+    um.redo()
+    g = shape_geometry(_shape_by_name(page, "AFY"))
+    assert g is not None and (g["x"], g["y"]) == (2000, 9000), g
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_shape_edit_size_keeps_reversed_line_direction_uno(ctx, doc):
+    """Editing width or height on a reversed Draw line keeps its box and start corner."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    upsert = UpsertShape()
+    page = doc.getDrawPages().getByIndex(0)
+
+    assert upsert.execute(tctx, action="create", shape_type="line", name="UL", x=8000, y=14000, width=-3000, height=-2000)["status"] == "ok"
+    assert upsert.execute(tctx, action="edit", name="UL", height=3000)["status"] == "ok"
+    ul = _shape_by_name(page, "UL")
+    pts = ul.getPropertyValue("PolyPolygon")[0]
+    assert pts[0].X > pts[1].X and pts[0].Y > pts[1].Y, pts
+    g = shape_geometry(ul)
+    assert g is not None and abs(g["x"] - 5000) <= 2 and abs(g["y"] - 12000) <= 2 and abs(g["height"] - 3000) <= 2, g
+
+    assert upsert.execute(tctx, action="create", shape_type="line", name="UR", x=1000, y=8000, width=4000, height=-3000)["status"] == "ok"
+    assert upsert.execute(tctx, action="edit", name="UR", width=6000)["status"] == "ok"
+    ur = _shape_by_name(page, "UR")
+    pts = ur.getPropertyValue("PolyPolygon")[0]
+    assert pts[0].X < pts[1].X and pts[0].Y > pts[1].Y, pts
+    g = shape_geometry(ur)
+    assert g is not None and abs(g["x"] - 1000) <= 2 and abs(g["y"] - 5000) <= 2 and abs(g["width"] - 6000) <= 2, g
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shape_edit_size_keeps_reversed_line_direction_writer_uno(ctx, doc):
+    """Editing width or height on a reversed Writer line keeps its box and start corner."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    upsert = UpsertShape()
+    page = doc.getDrawPage()
+
+    assert upsert.execute(tctx, action="create", shape_type="line", name="WUL", x=8000, y=14000, width=-3000, height=-2000)["status"] == "ok"
+    assert upsert.execute(tctx, action="edit", name="WUL", height=3000)["status"] == "ok"
+    ul = _shape_by_name(page, "WUL")
+    pts = ul.getPropertyValue("PolyPolygon")[0]
+    assert pts[0].X > pts[1].X and pts[0].Y > pts[1].Y, pts
+    g = shape_geometry(ul)
+    assert g is not None and abs(g["x"] - 5000) <= 2 and abs(g["y"] - 12000) <= 2 and abs(g["height"] - 3000) <= 2, g
+
+    assert upsert.execute(tctx, action="create", shape_type="line", name="WUR", x=1000, y=8000, width=4000, height=-3000)["status"] == "ok"
+    assert upsert.execute(tctx, action="edit", name="WUR", width=6000)["status"] == "ok"
+    ur = _shape_by_name(page, "WUR")
+    pts = ur.getPropertyValue("PolyPolygon")[0]
+    assert pts[0].X < pts[1].X and pts[0].Y > pts[1].Y, pts
+    g = shape_geometry(ur)
+    assert g is not None and abs(g["x"] - 1000) <= 2 and abs(g["y"] - 5000) <= 2 and abs(g["width"] - 6000) <= 2, g
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_corner_radius_keeps_flip_uno(ctx, doc):
+    """Editing corner_radius on a flipped round-rectangle preserves MirroredX."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    upsert = UpsertShape()
+    page = doc.getDrawPages().getByIndex(0)
+
+    assert upsert.execute(tctx, action="create", shape_type="round-rectangle", name="FRH", x=2000, y=2000, width=4000, height=2000, flip_h=True)["status"] == "ok"
+    before_adj = custom_shape_geometry(_shape_by_name(page, "FRH")).get("AdjustmentValues")
+    assert upsert.execute(tctx, action="edit", name="FRH", corner_radius=500)["status"] == "ok"
+    geom = custom_shape_geometry(_shape_by_name(page, "FRH"))
+    assert geom.get("MirroredX") is True, geom
+    after_adj = geom.get("AdjustmentValues")
+    assert after_adj and after_adj[0].Value == 5400 and (not before_adj or after_adj[0].Value != before_adj[0].Value), geom
