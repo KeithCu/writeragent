@@ -49,11 +49,14 @@ def _index_worker(ctx: Any, folder_key: str, listing_root: str) -> None:
     try:
         # The host delete must finish before the child writes to the same tree.
         maybe_upgrade_legacy_index(listing_root)
-        maintain_folder_index_rpc(
+        result = maintain_folder_index_rpc(
             ctx,
             listing_root,
             model=get_embedding_model(),
         )
+        failed = result.get("failed_files") if isinstance(result, dict) else None
+        if failed:
+            log.warning("Background corpus index failed for %d file(s) in %s: %s", len(failed), folder_key, ", ".join(failed))
     except Exception:
         log.exception("Background corpus index failed for folder %s", folder_key)
     finally:

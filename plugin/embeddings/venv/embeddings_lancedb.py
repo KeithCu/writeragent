@@ -260,6 +260,7 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
     total = len(files)
     indexed = 0
     upserted_total = 0
+    failed_files: list[str] = []
 
     _hb.emit({"phase": "start", "mode": mode, "listing_root": root, "files": total}, immediate=True)
 
@@ -290,7 +291,7 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
     # Purge deleted files
     current_urls = {entry.url for entry in files}
     db_path = str(Path(root) / "writeragent_embeddings" / "corpus.db")
-    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, get_all_indexed_urls_in_db, remove_file_from_index_in_db
+    from plugin.embeddings.venv.embeddings_sqlite import connect_corpus_db, ensure_schema, file_mtime_is_stale, get_all_indexed_urls_in_db, remove_file_from_index_in_db
 
     conn = connect_corpus_db(db_path)
     try:
@@ -323,7 +324,7 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
             file_docs = tbl.search().where(f"doc_url = '{entry.url}'").limit(1).to_list()
             if file_docs:
                 mtime = file_docs[0].get("file_mtime")
-                if mtime is not None and abs(mtime - entry.modified) < 1.0:
+                if mtime is not None and not file_mtime_is_stale(mtime, entry.modified):
                     continue
         except Exception as e:
             # Log a probe failure. Swallowing it falls through to a full re-embed.
@@ -343,6 +344,11 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
 
         _hb.emit({"phase": "extract", "file": entry.name, "paragraphs": paragraph_count, "chunks": len(rows), "mode": "lancedb"}, immediate=True)
 
+        if rows:
+            # Probe outside the per-file guard so a broken embedder stops before
+            # deleting this file's existing rows and stripping the rest of the index.
+            _embed_texts(embedding_model, ["probe"])
+
         # For clean per-file refresh, delete previous docs for this doc_url.
         try:
             tbl = _open_for_search(coll_path)
@@ -353,7 +359,16 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
         if not rows:
             continue
 
-        res = lancedb_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+        try:
+            res = lancedb_ingest_rows(coll_path, str(meta_path), embedding_model, rows, build_fts=True, build_vectors=True)
+        except ImportError:
+            # A missing package breaks every file.
+            raise
+        except Exception:
+            log.exception("lancedb ingest failed for %s", entry.name)
+            failed_files.append(entry.name)
+            # No row with the new mtime was stored, so the mtime check will retry this file on the next run.
+            continue
         up = int(res.get("upserted") or res.get("indexed") or 0)
         upserted_total += up
         indexed += len(rows)
@@ -377,4 +392,4 @@ def maintain_folder_lancedb(listing_root: str, embedding_model: str, *, mode: st
 
     _hb.emit({"phase": "done", "mode": mode, "indexed_paragraphs": indexed, "upserted": upserted_total}, immediate=True)
 
-    return {"mode": "lancedb", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "lancedb"}
+    return {"mode": "lancedb", "indexed_paragraphs": indexed, "files": total, "upserted": upserted_total, "row_count": final_count, "storage_backend": "lancedb", "failed_files": failed_files}
