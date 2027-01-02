@@ -171,6 +171,7 @@ def _ctx(tables):
         getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
         getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
         getUndoManager=lambda: undo_mgr,
+        getCurrentController=lambda: SimpleNamespace(getPropertyValue=lambda _p: 1),
     )
     return SimpleNamespace(doc=doc)
 

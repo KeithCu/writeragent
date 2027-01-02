@@ -375,7 +375,7 @@ def test_handle_debug_sidebar_text_and_mode_commands(fake_listener: _FakeListene
 
 def test_press_record_and_stop_rec_follow_the_button(fake_listener: _FakeListener) -> None:
     """Short Record is the mouse gesture. Stop Rec is the button action."""
-    from plugin.chatbot.record_gesture import RecordGesture
+    from plugin.chatbot.record_gesture import RecordGesture, gesture_action
     from plugin.chatbot.send_state import SendEvent
     from plugin.framework.i18n import _
 
@@ -386,7 +386,15 @@ def test_press_record_and_stop_rec_follow_the_button(fake_listener: _FakeListene
         if step.dispatch_record:
             fake_listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
 
+    def _action(rEvent: Any) -> None:
+        step = gesture_action(fake_listener._record_gesture)
+        fake_listener._record_gesture = step.gesture
+        if step.swallowed_action:
+            return
+        fake_listener.events.append(("action", rEvent, fake_listener.send_control.getModel().Label))
+
     fake_listener._voice = SimpleNamespace(apply_record_gesture=_apply)
+    fake_listener.on_action_performed = _action  # type: ignore[method-assign]
     fake_listener._button_action = ButtonAction.SEND
     fake_listener.send_control.getModel().Label = _("Send")
     press_record(listener=fake_listener)

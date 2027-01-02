@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.doc.visual_helpers import clear_complex_color
-from plugin.draw.bridge import DrawBridge, SlideMoveUnsupportedError
-from plugin.draw.layouts import layout_id
+from plugin.draw.bridge import SLIDE_TYPING_WARNING, DrawBridge, SlideMoveUnsupportedError
+from plugin.draw.layouts import apply_slide_layout, layout_id
 from plugin.draw.transform_schema import (
     EDIT_TEXT_RE,
     MOVE_SLIDE_RE,
@@ -28,7 +28,8 @@ from plugin.draw.transform_schema import (
     validate_slide_commands,
     validate_top_level_uno,
 )
-from plugin.framework.errors import best_effort, is_disposal
+from plugin.framework.errors import ToolExecutionError, best_effort, is_disposal
+from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch
 from plugin.doc.compound_undo import WriterCompoundUndo
 
@@ -400,6 +401,7 @@ class SlideCommandEngine:
         self.current_slide = max(0, min(raw_idx, count - 1)) if count > 0 else 0
         self.applied: list[str] = []
         self.warnings: list[str] = []
+        self._editing: bool = False
 
     def _ok_result(self) -> dict[str, Any]:
         return {
@@ -409,7 +411,12 @@ class SlideCommandEngine:
             "warnings": self.warnings,
         }
 
-    def _error_result(self, message: str, failed_at: int | None = None) -> dict[str, Any]:
+    def _error_result(
+        self,
+        message: str,
+        failed_at: int | None = None,
+        code: str | None = None,
+    ) -> dict[str, Any]:
         res: dict[str, Any] = {
             "status": "error",
             "message": message,
@@ -419,7 +426,16 @@ class SlideCommandEngine:
         }
         if failed_at is not None:
             res["failed_at"] = failed_at
+        if code is not None:
+            res["code"] = code
         return res
+
+    def _sync_view(self) -> None:
+        # SdUnoDrawView::setCurrentPage (sd/source/ui/unoidl/SdUnoDrawView.cxx:400-402)
+        # calls SdrEndTextEdit() before checking which page was requested, so even
+        # re-selecting the shown slide ends an open text edit. Skip it while typing.
+        if not self._editing:
+            self.bridge.set_current_page_index(self.current_slide)
 
     def _fail(self, msg: str) -> str:
         self.warnings.append(msg)
@@ -448,22 +464,40 @@ class SlideCommandEngine:
                     get_page = getattr(controller, "getCurrentPage", None) if controller is not None else None
                     if callable(get_page) and get_page() is not None:
                         self.current_slide = self.bridge.get_active_page_index()
+                self._editing = self.bridge.user_edits_text()
                 cmds = get_slide_commands(transform_obj)
                 for idx, cmd in enumerate(cmds):
                     try:
                         err_msg = self._apply_command(cmd)
                         if err_msg is not None:
-                            self.bridge.set_current_page_index(self.current_slide)
+                            self._sync_view()
                             return self._error_result(message=err_msg, failed_at=idx)
                     except Exception as exc:
                         if is_disposal(exc):
                             raise
-                        cmd_key = next(iter(cmd.keys())) if isinstance(cmd, dict) and cmd else "Command"
-                        msg = f"{cmd_key} failed: {exc}"
+                        code: str | None = None
+                        if isinstance(exc, ToolExecutionError) and exc.code == "USER_IS_TYPING":
+                            # An earlier step of this transform can open a text edit after the snapshot.
+                            self._editing = True
+                            # JumpToSlide and JumpToSlideByName only move the engine's own slide index.
+                            if any(not step.startswith("JumpToSlide") for step in self.applied):
+                                msg = _(
+                                    "The user is typing in a text box. Earlier steps were already applied; "
+                                    "try again in a moment, or ask the user to click an empty part of the slide."
+                                )
+                            else:
+                                msg = str(exc)
+                                code = exc.code
+                        else:
+                            cmd_key = next(iter(cmd.keys())) if isinstance(cmd, dict) and cmd else "Command"
+                            msg = f"{cmd_key} failed: {exc}"
                         self.warnings.append(msg)
-                        self.bridge.set_current_page_index(self.current_slide)
-                        return self._error_result(message=msg, failed_at=idx)
-                self.bridge.set_current_page_index(self.current_slide)
+                        self._sync_view()
+                        return self._error_result(message=msg, failed_at=idx, code=code)
+                if self._editing:
+                    self.warnings.append(str(_(SLIDE_TYPING_WARNING)))
+                else:
+                    self.bridge.set_current_page_index(self.current_slide)
                 return self._ok_result()
         except Exception as exc:
             if is_disposal(exc):
@@ -565,7 +599,7 @@ class SlideCommandEngine:
                 master_index=master_index,
                 master_name=master_name,
                 after_index=self.current_slide,
-                switch=True,
+                switch=not self._editing,
             )
             self.current_slide = new_idx
             self.pages = self.bridge.get_pages()
@@ -593,7 +627,7 @@ class SlideCommandEngine:
         if idx is None:
             return self._fail("Invalid DuplicateSlide: %r (no such slide)" % val)
         try:
-            self.bridge.duplicate_slide(idx, switch=True)
+            self.bridge.duplicate_slide(idx, switch=not self._editing)
         except Exception as exc:
             if is_disposal(exc):
                 raise
@@ -620,7 +654,8 @@ class SlideCommandEngine:
         if layout_id is None:
             return self._fail("Unknown layout in %s" % key)
         page = self._current_page()
-        page.Layout = layout_id
+        if not self.bridge.assign_layout_with_undo(page, self.current_slide, layout_id):
+            apply_slide_layout(page, layout_id)
         self.applied.append("%s:%d" % (key, layout_id))
         return None
 

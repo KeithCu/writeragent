@@ -26,7 +26,6 @@
   var initialRequested = false;
   // The manager sees load before editor_shell.js stores the id, so keep it here.
   var pageSessionId = "";
-  var requestSeq = 0;
   // Last save_script for the current buffer: { request, code }. The host answers with
   // scripts_list carrying reply_to, so the shell's own "saved" handler never clears dirty.
   var pendingSave = null;
@@ -38,11 +37,6 @@
   var pendingNew = null;
   // Save As in flight; name/origin are the script shown before submit, and key is the target list key.
   var saveAsFrom = null;
-
-  function nextRequest() {
-    requestSeq += 1;
-    return requestSeq;
-  }
 
   function uiApi() {
     return window.waEditorUi || null;
@@ -763,7 +757,7 @@
     var key = origin === "document" ? documentScriptListKey(name) : name;
     var text = window.editor ? window.editor.getValue() : "";
     var code = text;
-    var req = nextRequest();
+    var req = window.waEditorUi.nextRequest();
     if (currentModalAction === "new") {
       code = NEW_SCRIPT_TEMPLATE;
       pendingNew = { key: key, from: currentSelectedName, text: text, request: req };
@@ -789,7 +783,7 @@
     if (window.editor && window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
       var code = window.editor.getValue();
       var origin = scriptIndex[activeScript] ? scriptIndex[activeScript].origin : currentOrigin;
-      var req = nextRequest();
+      var req = window.waEditorUi.nextRequest();
       forgetRunSnapshot();
       var api = uiApi();
       var requested = api && api.lockForRequestedSave
@@ -824,7 +818,7 @@
       }
       if (window.pywebview && window.pywebview.api && window.pywebview.api.delete_script) {
         var origin = scriptIndex[name] ? scriptIndex[name].origin : currentOrigin;
-        var req = nextRequest();
+        var req = window.waEditorUi.nextRequest();
         pendingDelete = { name: name, request: req };
         currentSelectedName = "";
         currentOrigin = "user";

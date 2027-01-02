@@ -455,6 +455,8 @@ def to_wire(
         # pd.NaT is an instance of datetime and its isoformat() is the text "NaT". It is missing, like pd.NA.
         if pd_mod is not None and val is pd_mod.NaT:
             return None
+        if pd_mod is not None and isinstance(val, (pd_mod.Period, pd_mod.Interval)):
+            return str(val)
 
         if isinstance(val, datetime.datetime):
             return _strip_datetime_tz(val).isoformat()

@@ -10,6 +10,7 @@
 
 import dataclasses
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
@@ -21,6 +22,7 @@ from plugin.chatbot.panel import (
     QueryTextListener,
     SendButtonListener,
     StopButtonListener,
+    attach_record_mouse_listener,
     notify_record_mouse_pressed,
     notify_record_mouse_released,
     notify_stop_mouse_entered,
@@ -1441,8 +1443,8 @@ class TestTtsStopInteraction:
         if sticky:
             notify_record_mouse_pressed(listener)
             listener._voice._on_record_hold_elapsed()
-            notify_record_mouse_released(listener)
             listener.on_action_performed(MagicMock())
+            notify_record_mouse_released(listener)
         else:
             listener.dispatch(SendEvent(SendEventKind.RECORD_CLICKED))
         assert listener.sidebar_state.send.is_recording
@@ -1522,19 +1524,22 @@ def _hands_free_listener() -> tuple[SendButtonListener, Any]:
     return listener, send_model
 
 
+def _click_record(listener: SendButtonListener) -> None:
+    """One real Send-button click: mousePressed, ActionEvent, then mouseReleased."""
+    notify_record_mouse_pressed(listener)
+    listener.on_action_performed(MagicMock())
+    notify_record_mouse_released(listener)
+
+
 class TestHandsFreeRecord:
     def test_short_click_records_once_and_ignores_following_action(self) -> None:
         listener, send_model = _hands_free_listener()
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
+        _click_record(listener)
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is False
         assert listener.audio_recorder.start_recording.call_count == 1
         assert send_model.Label == "Stop Rec"
-        listener.on_action_performed(MagicMock())
-        assert listener.sidebar_state.send.is_recording
         assert listener.sidebar_state.send.is_busy is False
-        assert listener.audio_recorder.start_recording.call_count == 1
 
     def test_long_press_sets_sticky_and_hands_free_status(self) -> None:
         listener, _send_model = _hands_free_listener()
@@ -1545,8 +1550,8 @@ class TestHandsFreeRecord:
         assert listener.sidebar_state.send.is_recording
         assert listener.audio_recorder.start_recording.call_count == 1
         listener.status_control.setText.assert_any_call(hands_free_status_text())
-        notify_record_mouse_released(listener)
         listener.on_action_performed(MagicMock())
+        notify_record_mouse_released(listener)
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is True
         assert listener.audio_recorder.start_recording.call_count == 1
@@ -1591,18 +1596,64 @@ class TestHandsFreeRecord:
         assert listener.sidebar_state.send.is_busy
         assert listener.sidebar_state.send.is_recording is False
 
+    def test_cancelled_release_does_not_record_or_swallow_next_keyboard_action(self) -> None:
+        """Releasing Record with no ActionEvent cancels the click without SUPPRESS_ACTION."""
+        listener, _send_model = _hands_free_listener()
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(MagicMock())
+        rec_mouse.mouseReleased(MagicMock())
+        assert listener.sidebar_state.send.is_recording is False
+        assert listener.audio_recorder.start_recording.call_count == 0
+        # The hold timer was cancelled, so a late callback must not start recording.
+        listener._voice._on_record_hold_elapsed()
+        assert listener.sidebar_state.send.is_recording is False
+        assert listener._record_gesture.sticky is False
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener.audio_recorder.start_recording.call_count == 1
+
+    def test_long_press_cancelled_release_lets_keyboard_stop_rec_send(self) -> None:
+        """Long press released with no ActionEvent keeps sticky and does not swallow Stop Rec."""
+        listener, send_model = _hands_free_listener()
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(MagicMock())
+        listener._voice._on_record_hold_elapsed()
+        assert listener._record_gesture.sticky is True
+        rec_mouse.mouseReleased(MagicMock())
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener._record_gesture.sticky is True
+        send_model.Label = "Stop Rec"
+        listener._button_action = ButtonAction.STOP_REC
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_busy is True
+        assert listener.sidebar_state.send.is_recording is False
+
+    def test_real_click_records_once_and_swallows_its_action(self) -> None:
+        """A real click (press, ActionEvent, release) swallows its ActionEvent and records once."""
+        listener, _send_model = _hands_free_listener()
+        attach_record_mouse_listener(listener.send_control, listener)
+        rec_mouse = listener.send_control.addMouseListener.call_args[0][0]
+        rec_mouse.mousePressed(MagicMock())
+        listener.on_action_performed(MagicMock())
+        assert listener.sidebar_state.send.is_recording is False
+        assert listener.audio_recorder.start_recording.call_count == 0
+        rec_mouse.mouseReleased(MagicMock())
+        assert listener.sidebar_state.send.is_recording is True
+        assert listener.sidebar_state.send.is_busy is False
+        assert listener.audio_recorder.start_recording.call_count == 1
+
     def test_stop_rec_keeps_sticky_for_restart(self) -> None:
         listener, send_model = _hands_free_listener()
         notify_record_mouse_pressed(listener)
         listener._voice._on_record_hold_elapsed()
-        notify_record_mouse_released(listener)
         listener.on_action_performed(MagicMock())
+        notify_record_mouse_released(listener)
         assert send_model.Label == "Stop Rec"
         posted: list[Any] = []
         listener.queue_executor.post = lambda fn, *args, **kwargs: posted.append(fn)
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())
+        _click_record(listener)
         assert listener.sidebar_state.send.is_busy
         assert listener.sidebar_state.send.is_recording is False
         assert listener._record_gesture.sticky is True
@@ -1729,8 +1780,8 @@ class TestHandsFreeRecord:
         listener, send_model = _hands_free_listener()
         notify_record_mouse_pressed(listener)
         listener._voice._on_record_hold_elapsed()
-        notify_record_mouse_released(listener)
         listener.on_action_performed(MagicMock())
+        notify_record_mouse_released(listener)
         assert listener._record_gesture.sticky is True
         assert listener.sidebar_state.send.is_recording
         return listener, send_model
@@ -1758,9 +1809,7 @@ class TestHandsFreeRecord:
         # Stop Rec still sends that take once, and the reply does not re-arm.
         posted: list[Any] = []
         listener.queue_executor.post = lambda fn, *args, **kwargs: posted.append(fn)
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())
+        _click_record(listener)
         assert listener.sidebar_state.send.is_busy
         assert len(posted) == 1
         with patch("plugin.audio.tts_service.is_speaking", return_value=False):
@@ -1773,8 +1822,7 @@ class TestHandsFreeRecord:
         listener, send_model = _hands_free_listener()
         posted: list[Any] = []
         listener.queue_executor.post = lambda fn, *args, **kwargs: posted.append(fn)
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
+        _click_record(listener)
         assert listener.sidebar_state.send.is_recording
         assert listener._record_gesture.sticky is False
         stale = tmp_path / "take.wav"
@@ -2018,15 +2066,11 @@ class TestHandsFreeRecord:
         posted: list[Any] = []
         listener.queue_executor.post = lambda fn, *args, **kwargs: posted.append(fn)
         listener._do_send = MagicMock()
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())  # Record click's own ActionEvent (swallowed)
+        _click_record(listener)  # Record click
         take = tmp_path / "take.wav"
         take.write_bytes(b"RIFF")
         listener.audio_recorder.stop_recording.return_value = str(take)
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())  # Stop Rec
+        _click_record(listener)  # Stop Rec
         assert listener.audio_wav_path == str(take)
         assert len(posted) == 1
         listener.dispatch(SendEvent(SendEventKind.STOP_CLICKED))
@@ -2040,16 +2084,12 @@ class TestHandsFreeRecord:
         listener, _send_model = _hands_free_listener()
         posted: list[Any] = []
         listener.queue_executor.post = lambda fn, *args, **kwargs: posted.append(fn)
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())  # Record click
+        _click_record(listener)  # Record click
 
         listener.audio_recorder.stop_recording.return_value = None
         listener.audio_recorder.stop_deferred = True
 
-        notify_record_mouse_pressed(listener)
-        notify_record_mouse_released(listener)
-        listener.on_action_performed(MagicMock())  # Stop Rec
+        _click_record(listener)  # Stop Rec
 
         assert listener._wait_for_take is True
         assert listener.audio_wav_path is None
@@ -3176,6 +3216,44 @@ class TestJ02Regression:
         with patch.object(listener._events, "finish_inline_web_approval") as mock_finish:
             listener.on_action_performed(MagicMock())
             mock_finish.assert_called_once_with(True)
+
+    def test_accept_double_click_ignores_second_queued_approval(self) -> None:
+        from plugin.chatbot.panel_events import APPROVAL_CLICK_GUARD_SEC
+
+        listener = _make_send_listener()
+        send_model = MagicMock()
+        send_model.Enabled = True
+        send_model.Label = "Send"
+        listener.send_control.getModel.return_value = send_model
+
+        now = [100.0]
+        ev1 = threading.Event()
+        ev2 = threading.Event()
+
+        def on_done_1(_approved: bool) -> None:
+            listener._events.begin_inline_web_approval("cmd 2", ev2, allow_change=False)
+
+        with patch("plugin.chatbot.panel_events.time.monotonic", side_effect=lambda: now[0]):
+            listener._events.begin_inline_web_approval("cmd 1", ev1, allow_change=False, on_done=on_done_1)
+            now[0] += APPROVAL_CLICK_GUARD_SEC + 0.2
+            notify_record_mouse_pressed(listener)
+            listener.on_action_performed(MagicMock())
+            notify_record_mouse_released(listener)
+            assert ev1.is_set() and getattr(ev1, "approved", None) is True
+            assert listener._approval_event is ev2
+
+            now[0] += 0.05
+            notify_record_mouse_pressed(listener)
+            listener.on_action_performed(MagicMock())
+            notify_record_mouse_released(listener)
+            assert not ev2.is_set()
+            assert listener._approval_event is ev2
+
+            now[0] += APPROVAL_CLICK_GUARD_SEC
+            notify_record_mouse_pressed(listener)
+            listener.on_action_performed(MagicMock())
+            notify_record_mouse_released(listener)
+            assert ev2.is_set() and getattr(ev2, "approved", None) is True
 
     def test_sticky_record_clicked_status_path(self) -> None:
         """Test that a sticky RECORD_CLICKED effect takes the hands-free status path

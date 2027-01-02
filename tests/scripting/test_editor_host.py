@@ -269,8 +269,8 @@ def test_editor_script_picker_uses_document_from_message_arrival(monkeypatch, ki
     assert handler.call_args.kwargs["session_doc_url"] == "urlA"
 
 
-def test_editor_save_clears_session_dirty():
-    """Successful save must set session.dirty to False."""
+def test_editor_save_leaves_session_dirty_for_page():
+    """Save replies leave session.dirty alone so typing after Save is not hidden before the page polls."""
     pe = PersistentEditor()
     pe.ctx = MagicMock()
     pe.executor = MagicMock()
@@ -279,14 +279,16 @@ def test_editor_save_clears_session_dirty():
         session_id="s1",
         mode="calc_cell",
         target={"cell": "A1"},
-        on_save=MagicMock(return_value={"type": "save_result", "ok": True}),
+        on_save=MagicMock(return_value={"type": "saved", "ok": True}),
     )
     state.dirty = True
     pe.register_session(state)
-    pe.send = MagicMock()
+    sent: list[dict[str, Any]] = []
+    pe.send = MagicMock(side_effect=lambda msg, **_kw: sent.append(dict(msg)))
 
-    pe._dispatch_incoming({"type": "save", "code": "x = 1", "session_id": "s1"})
-    assert state.dirty is False
+    pe._dispatch_incoming({"type": "save", "code": "x = 1", "session_id": "s1", "request": 4})
+    assert state.dirty is True
+    assert sent[-1]["reply_to"] == 4
 
 
 def test_send_save_releases_save_lock_before_terminate():
@@ -2138,6 +2140,7 @@ def test_launch_rereads_cell_after_save_still_in_the_pipe():
     def send(msg, **_kw):
         if msg.get("type") == "flush":
             pe._dispatch_incoming({"type": "save", "session_id": "sid-a1", "code": "edit"})
+            pe._dispatch_incoming({"type": "dirty", "session_id": "sid-a1", "dirty": False})
             pe._dispatch_incoming({"type": "flushed", "seq": msg.get("seq")})
         else:
             sent.append(dict(msg))
@@ -4651,3 +4654,128 @@ def test_venv_change_during_start_wait_does_not_keep_web_editor_off(monkeypatch:
     finally:
         _reset_persistent_editor()
         pe._proc = None
+
+
+def test_launch_asks_when_save_in_pipe_has_not_cleared_dirty():
+    """A Save processed during flush does not clear dirty until the page reports clean."""
+    pe = launch_mod._PERSISTENT_EDITOR
+    _reset_persistent_editor()
+    proc = MagicMock()
+    proc.poll.return_value = None
+    pe._proc = proc
+    state = launch_mod.EditorSessionState(
+        "sid-a1",
+        "calc_cell",
+        {"cell_address": "A1", "doc_uid": "d1"},
+        on_save=lambda *_a, **_k: {"type": "saved", "ok": True},
+        on_closed=lambda: None,
+    )
+    state.dirty = True
+    pe.register_session(state)
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *a, **k: fn()
+    sent: list[dict[str, Any]] = []
+
+    def send(msg, **_kw):
+        if msg.get("type") == "flush":
+            pe._dispatch_incoming({"type": "save", "session_id": "sid-a1", "code": "edit"})
+            pe._dispatch_incoming({"type": "flushed", "seq": msg.get("seq")})
+        else:
+            sent.append(dict(msg))
+
+    pe.send = MagicMock(side_effect=send)
+    asked: list[tuple[Any, ...]] = []
+    try:
+        with (
+            patch.object(launch_mod, "confirm_unsaved_monaco_edit", side_effect=lambda *a: asked.append(a) or "cancel"),
+            patch.object(launch_mod, "pump_tagged_work_queue", return_value=False),
+        ):
+            ok = launch_mod.launch_monaco_editor(
+                MagicMock(),
+                exe="/venv/bin/python",
+                load_message={
+                    "type": "load",
+                    "mode": "calc_cell",
+                    "code": "other",
+                    "cell_address": "B2",
+                    "doc_uid": "d1",
+                    "theme": {},
+                },
+                on_save=MagicMock(),
+            )
+        assert ok is True
+        assert len(asked) == 1
+        assert state.dirty is True
+        assert [m for m in sent if m.get("type") == "load"] == []
+    finally:
+        _reset_persistent_editor()
+
+
+def test_end_session_clears_pending_load(monkeypatch: pytest.MonkeyPatch):
+    """Ending a session clears its pending load so a late picker save cannot activate it."""
+    pe = PersistentEditor()
+    state = launch_mod.EditorSessionState(
+        session_id="sid-1",
+        mode="run_script",
+        target={"script_name": "A", "doc_uid": "d1"},
+        on_save=MagicMock(),
+        on_closed=MagicMock(),
+    )
+    state.pending_load = {"type": "load", "mode": "calc_cell", "code": "next"}
+    state.pending_on_save = MagicMock()
+    state.pending_on_closed = MagicMock()
+    pe.register_session(state)
+
+    queued_fn: list[Any] = []
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *_a, **_k: queued_fn.append(fn)
+    sent: list[dict[str, Any]] = []
+    pe.send = MagicMock(side_effect=lambda msg, **_kw: sent.append(dict(msg)))
+    activated: list[dict[str, Any]] = []
+    monkeypatch.setattr(launch_mod, "_activate_load", lambda msg, *_a: activated.append(dict(msg)))
+    monkeypatch.setattr(
+        launch_mod,
+        "handle_editor_script_message",
+        lambda _kind, _msg, *, session_doc, session_doc_url, send: send(
+            {"type": "scripts_list", "status_ok_text": "Saved."}
+        ),
+    )
+
+    pe._dispatch_incoming(
+        {"type": "save_script", "session_id": "sid-1", "name": "A", "code": "x", "requested": True, "request": 3}
+    )
+    pe.end_session("sid-1", call_closed=True)
+
+    assert state.pending_load is None
+    assert state.pending_on_save is None
+    assert state.pending_on_closed is None
+    assert pe._take_pending(state) is None
+
+    queued_fn[0]()
+    assert activated == []
+    assert sent[-1].get("load_follows") is None
+
+
+def test_save_replies_echo_reply_to_on_error_and_marshal_failure():
+    """_on_save echoes request as reply_to on error frames and marshal failures."""
+    pe = PersistentEditor()
+    state = launch_mod.EditorSessionState(
+        session_id="s1",
+        mode="calc_cell",
+        target={"cell_address": "A1"},
+        on_save=MagicMock(return_value={"type": "error", "message": "boom"}),
+    )
+    pe.register_session(state)
+    sent: list[dict[str, Any]] = []
+    pe.send = MagicMock(side_effect=lambda msg, **_kw: sent.append(dict(msg)))
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, *_a, **_k: fn()
+
+    pe._dispatch_incoming({"type": "save", "code": "x", "session_id": "s1", "request": 9})
+    assert sent[-1]["type"] == "error"
+    assert sent[-1]["reply_to"] == 9
+
+    pe.executor.call.side_effect = RuntimeError("marshal failed")
+    pe._dispatch_incoming({"type": "save", "code": "x", "session_id": "s1", "request": 10})
+    assert sent[-1]["type"] == "error"
+    assert sent[-1]["reply_to"] == 10
