@@ -12,6 +12,7 @@ import zlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import defusedxml
 import defusedxml.ElementTree as ET
 
 if TYPE_CHECKING:
@@ -552,20 +553,23 @@ def _docx_paragraph_runs_from_document(
     return paragraphs
 
 
-def extract_docx_paragraph_runs(path: str) -> list[tuple[str, list[LocaleTextRun]]]:
-    """Extract locale-tagged runs per paragraph from DOCX on disk."""
+def extract_docx_paragraph_runs(path: str) -> list[tuple[str, list[LocaleTextRun]]] | None:
+    """Extract locale-tagged runs per paragraph from DOCX on disk.
+
+    Returns None on read, zip, or XML parse failure so callers can skip indexing the file.
+    """
     doc_default = resolve_document_locale_bcp47(path)
     try:
         with zipfile.ZipFile(path) as zf:
             document_root = _read_zip_member(zf, "word/document.xml")
             styles_root = _read_zip_member(zf, "word/styles.xml")
             if document_root is None:
-                return []
+                return None
             style_map = load_docx_style_locale_map(styles_root, doc_default)
             return _docx_paragraph_runs_from_document(document_root, style_map=style_map, doc_default=doc_default)
-    except (OSError, zipfile.BadZipFile):
+    except (OSError, zipfile.BadZipFile, defusedxml.DefusedXmlException):
         log.debug("extract_docx_paragraph_runs failed for %s", path, exc_info=True)
-    return []
+        return None
 
 
 __all__ = [

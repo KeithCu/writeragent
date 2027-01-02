@@ -1059,3 +1059,124 @@ def test_side_store_cold_dead_embedder_preserves_existing_store(tmp_path: Path, 
             )
 
     assert sentinel.exists()
+
+
+def test_incremental_refresh_preserves_docx_chunks_on_extract_failure(tmp_path: Path):
+    """Returning None from extract_docx_paragraph_runs keeps existing indexed chunks."""
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        insert_paragraph_rows,
+        mark_file_indexed_in_db,
+    )
+
+    doc = tmp_path / "contract.docx"
+    doc.write_bytes(b"corrupt zip bytes")
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir(parents=True)
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        mark_file_indexed_in_db(conn, doc.as_uri(), 0.0, indexed_at=0.0)
+        insert_paragraph_rows(
+            conn,
+            [{"text": "kept clause", "doc_url": doc.as_uri(), "para_index": 0, "content_hash": "old"}],
+            with_fts=True,
+        )
+    finally:
+        conn.close()
+
+    entry = WriterFileEntry(path=str(doc), url=doc.as_uri(), modified=10.0, name="contract.docx")
+    with patch.object(embeddings_folder_maintain.CorpusMeta, "write_row_count"):
+        embeddings_folder_maintain._incremental_refresh(
+            str(tmp_path),
+            "all-MiniLM-L6-v2",
+            [entry],
+            HeartbeatThrottle(None),
+            build_fts=True,
+            build_vectors=False,
+        )
+
+    conn = connect_corpus_db(db_path)
+    try:
+        texts = [row[0] for row in conn.execute("SELECT body FROM chunks")]
+    finally:
+        conn.close()
+    assert texts == ["kept clause"]
+
+
+def test_incremental_refresh_purges_unmarked_orphan_chunks(tmp_path: Path):
+    """Chunks committed without an indexed_files row are purged once their file is gone."""
+    from plugin.embeddings.venv.embeddings_sqlite import (
+        connect_corpus_db,
+        ensure_schema,
+        insert_paragraph_rows,
+        mark_file_indexed_in_db,
+    )
+
+    ghost_url = (tmp_path / "ghost.odt").as_uri()
+    live = tmp_path / "live.odt"
+    _write_min_odt(live, "live text")
+    live_url = live.as_uri()
+
+    db_path = tmp_path / "writeragent_embeddings" / "corpus.db"
+    db_path.parent.mkdir(parents=True)
+    conn = connect_corpus_db(db_path)
+    try:
+        ensure_schema(conn, with_fts=True, with_vec=False)
+        insert_paragraph_rows(
+            conn,
+            [
+                {"text": "ghost text", "doc_url": ghost_url, "para_index": 0, "content_hash": "g1"},
+                {"text": "live text", "doc_url": live_url, "para_index": 0, "content_hash": "l1"},
+            ],
+            with_fts=True,
+        )
+        mark_file_indexed_in_db(conn, live_url, live.stat().st_mtime, indexed_at=live.stat().st_mtime)
+    finally:
+        conn.close()
+
+    live_entry = WriterFileEntry(path=str(live), url=live_url, modified=live.stat().st_mtime, name="live.odt")
+    with patch.object(embeddings_folder_maintain.CorpusMeta, "write_row_count"):
+        embeddings_folder_maintain._incremental_refresh(
+            str(tmp_path),
+            "all-MiniLM-L6-v2",
+            [live_entry],
+            HeartbeatThrottle(None),
+            build_fts=True,
+            build_vectors=False,
+        )
+
+    conn = connect_corpus_db(db_path)
+    try:
+        urls = [row[0] for row in conn.execute("SELECT DISTINCT doc_url FROM chunks")]
+    finally:
+        conn.close()
+    assert urls == [live_url]
+
+
+def test_incremental_refresh_preserves_llama_index_storage_backend(tmp_path: Path):
+    """Maintain keeps storage_backend='llama_index' in corpus_meta.json."""
+    from plugin.embeddings.embeddings_cache import CorpusMeta
+
+    meta_dir = tmp_path / "writeragent_embeddings"
+    meta_dir.mkdir(parents=True)
+    meta_path = meta_dir / "corpus_meta.json"
+    CorpusMeta.load(meta_path).update(
+        schema_version=EMBEDDINGS_SCHEMA_VERSION,
+        storage_backend="llama_index",
+        embedding_model="m",
+        chunk_count="1",
+    ).save(meta_path)
+
+    embeddings_folder_maintain._incremental_refresh(
+        str(tmp_path),
+        "m",
+        [],
+        HeartbeatThrottle(None),
+        build_fts=False,
+        build_vectors=False,
+        search_mode="llama_index",
+    )
+
+    assert CorpusMeta.load(meta_path).storage_backend == "llama_index"
