@@ -157,7 +157,8 @@ _LATEX_CLASH_WORDS = [
 # A letter lookahead still rejects `\alphax`.
 # After the JSON-escape letter, a lone letter or a short ordinary word is
 # also a line of prose or code (`\ni`, `\ne`, `\nu`, `\neq`, `\to`, `\tan`, `\top`).
-# Those stay JSON escapes unless the same string looks like math.
+# Those stay JSON escapes unless the same string looks like math or the clash
+# sits inside a `$...$` pair.
 _escape_map = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
 _LATEX_CLASH_RE = re.compile(r"(?<!\\)\\(" + "|".join(_LATEX_CLASH_WORDS) + r")(?![A-Za-z])")
 _ORDINARY_CLASH_RESTS = frozenset({"an", "eq", "op"})
@@ -232,11 +233,22 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
         prev_was_space = False
         closed = -1
         while j < length:
+            # Inline `$...$` does not cross a plain line break; stop unless `\n`
+            # or a decoded newline begins a LaTeX clash word (`\ne`, `\ni`, `\nu`, `\nabla`).
+            if chunk[j] == "\n" or chunk.startswith("\\n", j):
+                k = word_start = j + 1 + (chunk[j] == "\\")
+                while k < length and chunk[k].isalpha():
+                    k += 1
+                if "n" + chunk[word_start:k] not in _LATEX_CLASH_WORDS:
+                    break
             if chunk[j] == "\\":
+                # Raw `\n`, `\t`, and `\r` escapes count as whitespace before a closing `$`.
                 prev_was_space = j + 1 < length and chunk[j + 1] in "ntr"
                 j += 2
                 continue
             if chunk[j] == "$":
+                # Reject `$$`, whitespace/escape before `$` (`from $5 to $10`), and a
+                # following digit (`$5 and $10`) so currency signs do not close inline math.
                 if (
                     not chunk.startswith("$$", j)
                     and not prev_was_space
@@ -255,7 +267,10 @@ def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ..
 
 
 def _chunk_math_info(chunk: str, offset: int = 0) -> tuple[bool, tuple[tuple[int, int], ...]]:
-    """Return ``(shows_math, dollar_spans)`` for *chunk* at *offset* in the payload."""
+    """Return ``(shows_math, dollar_spans)`` for *chunk* at *offset* in the payload.
+
+    ``dollar_spans`` is left empty when *shows_math* is already True.
+    """
     # crosshair: off
     if _json_string_shows_math(chunk):
         return True, ()
@@ -272,15 +287,19 @@ def _json_string_math_flags(text: str) -> _PayloadMathFlags:
     # crosshair: off
     spans: list[_StringMathSpan] = []
     quote = ""
+    prev = ""
     start = 0
     i = 0
     length = len(text)
     while i < length:
         char = text[i]
         if not quote:
-            if char in ('"', "'"):
+            # An apostrophe after a letter is prose around the JSON (`Here's`), not a string.
+            if char == '"' or (char == "'" and prev in "{[,:("):
                 quote = char
                 start = i + 1
+            elif not char.isspace():
+                prev = char
             i += 1
             continue
         if char == "\\":
@@ -290,6 +309,7 @@ def _json_string_math_flags(text: str) -> _PayloadMathFlags:
             shows_math, dollar_spans = _chunk_math_info(text[start:i], start)
             spans.append(_StringMathSpan(start, i, shows_math, dollar_spans))
             quote = ""
+            prev = char
         i += 1
     if quote:
         shows_math, dollar_spans = _chunk_math_info(text[start:], start)
@@ -379,8 +399,9 @@ def _repair_latex_clashes(text: str) -> str:
     """Escape backslashes for LaTeX commands that conflict with JSON escapes."""
     # crosshair: off
     # 1. Double a single backslash on a LaTeX clash word (`\nabla` -> `\\nabla`)
-    # so json.loads keeps the command. `\ne.g.` stays a newline. A short
-    # clash such as `\ni` stays a newline unless the string looks like math.
+    # so json.loads keeps the command. `\ne.g.` stays a newline. A short clash
+    # such as `\ni` stays a newline unless the string looks like math or the
+    # clash sits inside a `$...$` pair.
     math_flags = _json_string_math_flags(text)
     text = _LATEX_CLASH_RE.sub(
         lambda match: _double_latex_clash(match, math_flags),
@@ -390,7 +411,8 @@ def _repair_latex_clashes(text: str) -> str:
     # 2. Handle cases where the LLM sent a single backslash in the network JSON,
     # which the outer json.loads already silently evaluated as a control character
     # (e.g. \nabla -> \n + abla). A newline plus a lone "i" is the same clash
-    # as `\ni` and stays a newline unless the string looks like math.
+    # as `\ni` and stays a newline unless the string looks like math or the
+    # clash sits inside a `$...$` pair.
     math_flags = _json_string_math_flags(text)
     for word, corrupted, repaired in _SILENT_CORRUPTIONS:
         new_text = _replace_control_token(text, corrupted, repaired, word, math_flags)

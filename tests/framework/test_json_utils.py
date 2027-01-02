@@ -121,6 +121,15 @@ def test_safe_json_loads_ignores_lone_dollar_and_outside_dollar_math() -> None:
     two_prices = 'cost = "$5"\nprice = "$10"\ni = 0'
     assert safe_json_loads(json.dumps({"code": two_prices})) == {"code": two_prices}
 
+    two_dollar_strings = 'cost = "$5"\ni = 0\nlabel = "$" + str(i)'
+    assert safe_json_loads(json.dumps({"code": two_dollar_strings})) == {"code": two_dollar_strings}
+
+    shell_vars = 'echo "$HOME"\ni=0\necho "$i"'
+    assert safe_json_loads(json.dumps({"code": shell_vars})) == {"code": shell_vars}
+
+    regex_anchors = 'a = re.compile("^x$")\ni = 0\nb = re.compile("^y$")'
+    assert safe_json_loads(json.dumps({"code": regex_anchors})) == {"code": regex_anchors}
+
     assert safe_json_loads(json.dumps({"code": 'tag = "$$"\ni = 0'})) == {"code": 'tag = "$$"\ni = 0'}
     assert safe_json_loads(json.dumps({"code": 'other = "$$$$"\ne = 1'})) == {"code": 'other = "$$$$"\ne = 1'}
 
@@ -147,6 +156,17 @@ def test_safe_json_loads_scopes_dollar_math_in_single_quoted_payloads() -> None:
     }
     assert safe_json_loads("{'code': 'cost = \"$5\"\\ni = 0'}") == {
         "code": 'cost = "$5"\ni = 0',
+    }
+    assert safe_json_loads("{'price': '$x', 'code': 'total = 0\\ni = 0', 'note': 'y$'}") == {
+        "price": "$x",
+        "code": "total = 0\ni = 0",
+        "note": "y$",
+    }
+    assert safe_json_loads(
+        'Here\'s the call: {"formula": "\\frac{a}{b}", "code": "total = 0\\ni = 0"}'
+    ) == {
+        "formula": "\\frac{a}{b}",
+        "code": "total = 0\ni = 0",
     }
 
 
