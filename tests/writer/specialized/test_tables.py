@@ -656,14 +656,13 @@ def test_table_insert_unknown_parent_or_cell():
 
 
 class _FakeRange:
-    def __init__(self, text_val, start, end=None, label=None):
+    def __init__(self, text_val, start, end=None):
         self.text_val = text_val
         self.start = start
         self.end = start if end is None else end
-        self.label = label
 
     def getStart(self):
-        return _FakeRange(self.text_val, self.start, self.start, self.label)
+        return _FakeRange(self.text_val, self.start, self.start)
 
     def getText(self):
         return SimpleNamespace(
@@ -672,14 +671,17 @@ class _FakeRange:
 
 
 class _FakeModelCursor:
-    def __init__(self, text_val, pos, label):
+    def __init__(self, text_val, pos, style="Heading 1"):
         self._text = text_val
         self._pos = pos
         self._sel_start = pos
-        self._label = label
+        self.props = {"ParaStyleName": style}
 
     def isStartOfParagraph(self):
         return self._pos == 0
+
+    def isEndOfParagraph(self):
+        return self._pos == len(self._text)
 
     def goLeft(self, count, expand):
         if self._pos < count:
@@ -689,28 +691,35 @@ class _FakeModelCursor:
             self._sel_start = self._pos
         return True
 
-    def gotoStartOfParagraph(self, expand):
-        self._pos = 0
-        if not expand:
-            self._sel_start = 0
-
     def getString(self):
         return self._text[self._pos : self._sel_start]
 
-    @property
-    def target_name(self):
-        return "PARA_START" if self._pos == 0 else self._label
+    def getPropertyValue(self, prop):
+        return self.props.get(prop)
+
+    def setPropertyValue(self, prop, val):
+        self.props[prop] = val
 
 
-def _make_cursor_body(text_val):
+def _make_cursor_body(text_val, style="Heading 1"):
     body = FakeBodyText()
-    body.createTextCursorByRange = lambda rng: _FakeModelCursor(rng.text_val, rng.start, rng.label)
+    body.control_chars = []
+    body.createTextCursorByRange = lambda rng: _FakeModelCursor(rng.text_val, rng.start, style=style)
+    body.insertControlCharacter = lambda cur, char, absorb: body.control_chars.append((cur, char, absorb))
     return body
+
+
+def _fake_styles(follow_map):
+    return SimpleNamespace(
+        getByName=lambda _family: SimpleNamespace(
+            getByName=lambda style: SimpleNamespace(getPropertyValue=lambda _prop: follow_map[style])
+        )
+    )
 
 
 def test_table_insert_body_uses_view_cursor_or_end():
     body = _make_cursor_body("Alpha beta")
-    view_cursor = _FakeRange("Alpha beta", 6, label="VIEW")
+    view_cursor = _FakeRange("Alpha beta", 6)
     doc = FakeWriterDoc({}, body=body, view_cursor=view_cursor)
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "ok"
@@ -723,75 +732,46 @@ def test_table_insert_body_uses_view_cursor_or_end():
 
 
 @pytest.mark.parametrize(
-    ("text_val", "start", "end", "snaps"),
+    ("text_val", "start", "end", "appends", "moved"),
     [
-        ("qxu", 3, 3, True),
-        ("alpha qxu xzu", 8, 8, True),
-        ("cafe\u0301", 5, 5, True),
-        ("Alpha b", 7, 7, True),
-        ("Alpha beta", 7, 9, True),
-        ("Alpha beta", 6, 6, False),
-        ("Alpha beta", 6, 10, False),
-        ("After.", 6, 6, False),
-        ("Tail", 0, 0, False),
-        ("", 0, 0, False),
+        ("qxu", 3, 3, True, False),
+        ("alpha qxu xzu", 8, 8, True, True),
+        ("cafe\u0301", 5, 5, True, False),
+        ("Alpha b", 7, 7, True, False),
+        ("Alpha beta", 7, 9, True, True),
+        ("Alpha beta", 6, 6, False, False),
+        ("Alpha beta", 6, 10, False, False),
+        ("After.", 6, 6, False, False),
+        ("Tail", 0, 0, False, False),
+        ("", 0, 0, False, False),
     ],
 )
-def test_table_insert_snaps_to_paragraph_start_only_after_word_char(text_val, start, end, snaps):
-    body = _make_cursor_body(text_val)
-    view_cursor = _FakeRange(text_val, start, end, label="VIEW")
-    saved_sel = object()
-    selected = []
+def test_table_insert_appends_paragraph_only_after_word_char(text_val, start, end, appends, moved):
+    from com.sun.star.text.ControlCharacter import APPEND_PARAGRAPH
+
+    body = _make_cursor_body(text_val, style="Heading 1")
+    view_cursor = _FakeRange(text_val, start, end)
     record_changes = {"on": True}
     doc = FakeWriterDoc({}, body=body, view_cursor=view_cursor)
     doc.getPropertyValue = lambda prop: record_changes["on"] if prop == "RecordChanges" else None
     doc.setPropertyValue = lambda prop, val: record_changes.__setitem__("on", val) if prop == "RecordChanges" else None
-    doc.getCurrentController = lambda: SimpleNamespace(
-        getViewCursor=lambda: view_cursor,
-        getSelection=lambda: saved_sel,
-        select=selected.append,
-        getPropertyValue=lambda _p: 1,
-    )
+    doc.getStyleFamilies = lambda: _fake_styles({"Heading 1": "Text body"})
 
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=2, columns=2)
     assert res["status"] == "ok", res
     inserted_target = body.inserts[-1][0]
-    if snaps:
-        assert isinstance(inserted_target, _FakeModelCursor)
-        assert inserted_target.target_name == "PARA_START"
+    if appends:
+        assert len(body.control_chars) == 1
+        appended_cur, char, absorb = body.control_chars[0]
+        assert char == APPEND_PARAGRAPH
+        assert absorb is False
+        assert inserted_target is appended_cur
+        assert appended_cur.props["ParaStyleName"] == "Text body"
     else:
+        assert body.control_chars == []
         assert inserted_target is view_cursor
-    assert selected == [saved_sel]
+    assert bool(res.get("snapped_to_paragraph")) is moved
     assert record_changes["on"] is True
-
-
-def test_table_insert_nested_and_doc_end_do_not_restore_selection():
-    selected = []
-    parent = FakeParentTable(2, 2, name="Parent")
-    doc_nested = FakeWriterDoc({"Parent": parent})
-    doc_nested.getCurrentController = lambda: SimpleNamespace(
-        getViewCursor=lambda: _FakeRange("x", 1),
-        getSelection=lambda: object(),
-        select=selected.append,
-        getPropertyValue=lambda _p: 1,
-    )
-    res_nested = TableInsert().execute(
-        SimpleNamespace(doc=doc_nested, selection_pin=None), rows=1, columns=1, parent="Parent", cell="A1"
-    )
-    assert res_nested["status"] == "ok"
-    assert selected == []
-
-    doc_end = FakeWriterDoc({})
-    doc_end.getCurrentController = lambda: SimpleNamespace(
-        getViewCursor=lambda: None,
-        getSelection=lambda: object(),
-        select=selected.append,
-        getPropertyValue=lambda _p: 1,
-    )
-    res_end = TableInsert().execute(SimpleNamespace(doc=doc_end, selection_pin=None), rows=1, columns=1)
-    assert res_end["status"] == "ok"
-    assert doc_end._body.inserts[-1][0] == "BODY_END"
-    assert selected == []
 
 
 def test_table_delete_unknown_name_lists_open_tables():

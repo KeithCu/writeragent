@@ -55,6 +55,7 @@ from tests.writer.doc_builders import (
 )
 from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.lang import Locale
+from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 from com.sun.star.util.NumberFormat import PERCENT
@@ -1149,23 +1150,24 @@ def test_table_insert_uses_pinned_caret_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_insert_while_typing_keeps_word_and_caret_uno(ctx, doc):
-    """Inserting a table while typing at word end or mid-word keeps the word whole and the caret on it."""
+    """Inserting a table while typing at word end or mid-word keeps the word whole, the caret on it, and heading breaks intact."""
     text = doc.getText()
     controller = doc.getCurrentController()
     tctx = native_writer_tool_context(doc, ctx)
 
+    def _body_elements():
+        return list(iter_elements(text.createEnumeration()))
+
     def _body_items():
-        items = []
-        enum = text.createEnumeration()
-        while enum_has_more(enum):
-            el = enum.nextElement()
-            items.append("<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString())
-        return items
+        return [
+            "<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString()
+            for el in _body_elements()
+        ]
 
     for record in (False, True):
-        for initial, offset, typed, expected in (
-            ("qxu", 3, "zkwvjqxzu", "qxuzkwvjqxzu"),
-            ("qxu", 2, "zkw", "qxzkwu"),
+        for initial, offset, typed, expected, snapped in (
+            ("qxu", 3, "zkwvjqxzu", "qxuzkwvjqxzu", False),
+            ("qxu", 2, "zkw", "qxzkwu", True),
         ):
             text.setString("")
             doc.setPropertyValue("RecordChanges", record)
@@ -1179,10 +1181,11 @@ def test_table_insert_while_typing_keeps_word_and_caret_uno(ctx, doc):
                 res = TableInsert().execute(tctx, rows=2, columns=2)
                 assert res["status"] == "ok", (record, initial, offset, res)
                 assert doc.getPropertyValue("RecordChanges") is record
+                assert bool(res.get("snapped_to_paragraph")) is snapped
                 if record:
                     assert res.get("tracked") is True
                 text.insertString(controller.getViewCursor(), typed, False)
-                assert _body_items() == ["<TABLE>", expected], (record, initial, offset)
+                assert _body_items() == [expected, "<TABLE>", ""], (record, initial, offset)
                 if record:
                     doc.setPropertyValue("RecordChanges", False)
                     reject_all_changes(doc, ctx)
@@ -1194,6 +1197,41 @@ def test_table_insert_while_typing_keeps_word_and_caret_uno(ctx, doc):
                     assert _body_items() == [initial], (record, initial, offset)
             finally:
                 doc.setPropertyValue("RecordChanges", False)
+
+    # Heading with a page break: table goes below in FollowStyle, and Reject keeps PAGE_BEFORE.
+    follow = (
+        doc.getStyleFamilies()
+        .getByName("ParagraphStyles")
+        .getByName("Heading 1")
+        .getPropertyValue("FollowStyle")
+    )
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "First page", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Quarterly results", False)
+    cur.gotoStartOfParagraph(False)
+    cur.setPropertyValue("ParaStyleName", "Heading 1")
+    cur.setPropertyValue("BreakType", PAGE_BEFORE)
+    cur.gotoEndOfParagraph(False)
+    controller.getViewCursor().gotoRange(cur, False)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = TableInsert().execute(tctx, rows=1, columns=1)
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True
+        assert "snapped_to_paragraph" not in res
+        els = _body_elements()
+        assert [
+            "<TABLE>" if el.supportsService("com.sun.star.text.TextTable") else el.getString()
+            for el in els
+        ] == ["First page", "Quarterly results", "<TABLE>", ""]
+        assert els[3].getPropertyValue("ParaStyleName") == follow
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    assert doc.getTextTables().getCount() == 0
+    assert str(_body_elements()[1].getPropertyValue("BreakType").value) == "PAGE_BEFORE"
 
 
 @native_test

@@ -725,6 +725,8 @@ The mutating edit tools return **structured, machine-readable fields** alongside
 - `snapped_to_paragraph: true` says the insert moved off the caret (only when the caret was mid-paragraph).
 - In an empty paragraph the content is imported in place (styles apply); content with math segments is imported at the caret and may split the paragraph.
 
+**`table_insert`** (Writer body cursor) — when the caret is inside or right after a word, the table goes in a new paragraph below the caret's paragraph; `snapped_to_paragraph: true` is set when the caret was not at the paragraph end.
+
 **`apply_style`** — `applied` (bool), `target`, and `matched` (only when `target="search"`; a search miss returns `status:"error"`, `applied:false`, `matched:false`).
 
 **`comment_add`** — `matched` (anchor found) and `comment_added`; an anchor miss returns `status:"error"`. `anchor_text` is echoed on success. Success also returns `name` (LibreOffice annotation Name) so a later call can reply. Optional `parent_name` (the `name` from `comment_list`) creates a threaded reply at that **immediate** parent — not coerced to the thread root — and skips `search` / `occurrence`. The parent stays unresolved; `comment_resolve` is the reply-and-resolve path. A reply success payload includes `parent_name`.
