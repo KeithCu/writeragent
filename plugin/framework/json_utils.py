@@ -23,7 +23,7 @@ import ast
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from plugin.framework.deal_shim import deal
 
@@ -175,42 +175,133 @@ _AMBIGUOUS_CLASH_WORDS = frozenset(
 )
 
 
-def _json_string_math_flags(text: str) -> tuple[tuple[tuple[int, int, bool], ...], bool]:
-    """JSON string spans with a math flag, plus whether *text* itself shows math.
+class _StringMathSpan(NamedTuple):
+    start: int
+    end: int
+    shows_math: bool
+    dollar_spans: tuple[tuple[int, int], ...]
 
-    Spans are half-open content ranges. An unclosed string runs to the end.
-    When no double-quoted string contains a match, the whole payload is used.
+
+class _PayloadMathFlags(NamedTuple):
+    spans: tuple[_StringMathSpan, ...]
+    whole_math: bool
+    whole_dollars: tuple[tuple[int, int], ...]
+
+
+def _dollar_math_spans(chunk: str, offset: int = 0) -> tuple[tuple[int, int], ...]:
+    """Half-open content ranges of paired ``$...$`` and ``$$...$$`` in *chunk*."""
+    # crosshair: off
+    if "$" not in chunk:
+        return ()
+    spans: list[tuple[int, int]] = []
+    i = 0
+    length = len(chunk)
+    while i < length:
+        if chunk[i] == "\\":
+            i += 2
+            continue
+        if chunk[i] != "$":
+            i += 1
+            continue
+        if chunk.startswith("$$", i):
+            body_start = i + 2
+            j = body_start
+            closed = -1
+            while j < length:
+                if chunk[j] == "\\":
+                    j += 2
+                    continue
+                if chunk.startswith("$$", j):
+                    if chunk[body_start:j].strip():
+                        closed = j
+                    break
+                j += 1
+            if closed >= 0:
+                spans.append((offset + body_start, offset + closed))
+                i = closed + 2
+            else:
+                i += 2
+            continue
+        body_start = i + 1
+        # Inline `$...$` cannot open on a space, though decoded control chars
+        # (`\n`, `\t`) can sit right after `$` in `$\nu$` or `$\to$`.
+        if body_start >= length or chunk[body_start] == " ":
+            i += 1
+            continue
+        j = body_start
+        prev_was_space = False
+        closed = -1
+        while j < length:
+            if chunk[j] == "\\":
+                prev_was_space = j + 1 < length and chunk[j + 1] in "ntr"
+                j += 2
+                continue
+            if chunk[j] == "$":
+                if (
+                    not chunk.startswith("$$", j)
+                    and not prev_was_space
+                    and (j + 1 >= length or not chunk[j + 1].isdigit())
+                ):
+                    closed = j
+                break
+            prev_was_space = chunk[j].isspace()
+            j += 1
+        if closed >= 0:
+            spans.append((offset + body_start, offset + closed))
+            i = closed + 1
+        else:
+            i += 1
+    return tuple(spans)
+
+
+def _chunk_math_info(chunk: str, offset: int = 0) -> tuple[bool, tuple[tuple[int, int], ...]]:
+    """Return ``(shows_math, dollar_spans)`` for *chunk* at *offset* in the payload."""
+    # crosshair: off
+    if _json_string_shows_math(chunk):
+        return True, ()
+    return False, _dollar_math_spans(chunk, offset)
+
+
+def _json_string_math_flags(text: str) -> _PayloadMathFlags:
+    """Quoted string spans with math flags and ``$`` spans, plus whole-payload fallback.
+
+    Scans both double- and single-quoted strings (for JSON and Python-repr
+    payloads). Spans are half-open content ranges; an unclosed string runs to
+    the end. When no quoted string contains a match, the whole payload is used.
     """
     # crosshair: off
-    spans: list[tuple[int, int, bool]] = []
-    in_string = False
+    spans: list[_StringMathSpan] = []
+    quote = ""
     start = 0
     i = 0
     length = len(text)
     while i < length:
         char = text[i]
-        if not in_string:
-            if char == '"':
-                in_string = True
+        if not quote:
+            if char in ('"', "'"):
+                quote = char
                 start = i + 1
             i += 1
             continue
         if char == "\\":
             i += 2
             continue
-        if char == '"':
-            spans.append((start, i, _json_string_shows_math(text[start:i])))
-            in_string = False
+        if char == quote:
+            shows_math, dollar_spans = _chunk_math_info(text[start:i], start)
+            spans.append(_StringMathSpan(start, i, shows_math, dollar_spans))
+            quote = ""
         i += 1
-    if in_string:
-        spans.append((start, length, _json_string_shows_math(text[start:])))
-    return tuple(spans), _json_string_shows_math(text)
+    if quote:
+        shows_math, dollar_spans = _chunk_math_info(text[start:], start)
+        spans.append(_StringMathSpan(start, length, shows_math, dollar_spans))
+    whole_math, whole_dollars = _chunk_math_info(text)
+    return _PayloadMathFlags(tuple(spans), whole_math, whole_dollars)
 
 
 def _json_string_shows_math(chunk: str) -> bool:
-    """True when *chunk* has a math delimiter or an unambiguous LaTeX command."""
+    """True when *chunk* has ``\\(``, ``\\[``, or an unambiguous LaTeX command."""
     # crosshair: off
-    if "$" in chunk or "\\(" in chunk or "\\[" in chunk:
+    if "\\(" in chunk or "\\[" in chunk:
         return True
     i = 0
     length = len(chunk)
@@ -252,28 +343,19 @@ def _json_string_shows_math(chunk: str) -> bool:
     return False
 
 
-def _ambiguous_clash_is_math(
-    text: str,
-    index: int,
-    string_math: tuple[tuple[int, int, bool], ...],
-    whole_math: bool,
-) -> bool:
+def _ambiguous_clash_is_math(text: str, index: int, math_flags: _PayloadMathFlags) -> bool:
     """True when a short clash at *index* is math, not a line break or tab."""
     # crosshair: off
     if index > 0 and text[index - 1] in _MATH_BEFORE_CLASH:
         if index < 2 or text[index - 2] != text[index - 1]:
             return True
-    for start, end, shows_math in string_math:
-        if start <= index < end:
-            return shows_math
-    return whole_math
+    for span in math_flags.spans:
+        if span.start <= index < span.end:
+            return span.shows_math or any(s <= index < e for s, e in span.dollar_spans)
+    return math_flags.whole_math or any(s <= index < e for s, e in math_flags.whole_dollars)
 
 
-def _double_latex_clash(
-    match: re.Match[str],
-    string_math: tuple[tuple[int, int, bool], ...],
-    whole_math: bool,
-) -> str:
+def _double_latex_clash(match: re.Match[str], math_flags: _PayloadMathFlags) -> str:
     """Double one backslash before a clash word, except dotted abbreviations."""
     # CrossHair cannot build a symbolic re.Match argument, so cover skips this helper.
     # crosshair: off
@@ -281,9 +363,7 @@ def _double_latex_clash(
     tail = match.string[match.end() : match.end() + 2]
     if len(word) == 2 and word[:1] in _escape_map and tail[:1] == "." and tail[1:2].isalpha():
         return match.group(0)
-    if word in _AMBIGUOUS_CLASH_WORDS and not _ambiguous_clash_is_math(
-        match.string, match.start(), string_math, whole_math
-    ):
+    if word in _AMBIGUOUS_CLASH_WORDS and not _ambiguous_clash_is_math(match.string, match.start(), math_flags):
         return match.group(0)
     return "\\\\" + word
 
@@ -301,9 +381,9 @@ def _repair_latex_clashes(text: str) -> str:
     # 1. Double a single backslash on a LaTeX clash word (`\nabla` -> `\\nabla`)
     # so json.loads keeps the command. `\ne.g.` stays a newline. A short
     # clash such as `\ni` stays a newline unless the string looks like math.
-    string_math, whole_math = _json_string_math_flags(text)
+    math_flags = _json_string_math_flags(text)
     text = _LATEX_CLASH_RE.sub(
-        lambda match: _double_latex_clash(match, string_math, whole_math),
+        lambda match: _double_latex_clash(match, math_flags),
         text,
     )
 
@@ -311,11 +391,11 @@ def _repair_latex_clashes(text: str) -> str:
     # which the outer json.loads already silently evaluated as a control character
     # (e.g. \nabla -> \n + abla). A newline plus a lone "i" is the same clash
     # as `\ni` and stays a newline unless the string looks like math.
-    string_math, whole_math = _json_string_math_flags(text)
+    math_flags = _json_string_math_flags(text)
     for word, corrupted, repaired in _SILENT_CORRUPTIONS:
-        new_text = _replace_control_token(text, corrupted, repaired, word, string_math, whole_math)
+        new_text = _replace_control_token(text, corrupted, repaired, word, math_flags)
         if new_text != text:
-            string_math, whole_math = _json_string_math_flags(new_text)
+            math_flags = _json_string_math_flags(new_text)
         text = new_text
 
     return text
@@ -326,8 +406,7 @@ def _replace_control_token(
     corrupted: str,
     repaired: str,
     word: str,
-    string_math: tuple[tuple[int, int, bool], ...],
-    whole_math: bool,
+    math_flags: _PayloadMathFlags,
 ) -> str:
     """Replace *corrupted* only when it is not the prefix of a longer word."""
     # crosshair: off
@@ -354,7 +433,7 @@ def _replace_control_token(
             pieces.append(text[start:end])
             start = end
             continue
-        if ambiguous and not _ambiguous_clash_is_math(text, found, string_math, whole_math):
+        if ambiguous and not _ambiguous_clash_is_math(text, found, math_flags):
             pieces.append(text[start:end])
             start = end
             continue
