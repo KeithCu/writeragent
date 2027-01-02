@@ -1,10 +1,12 @@
 # WriterAgent - Native UNO Test for Fields
-import uno  # noqa: F401
+from typing import Any, cast
+
+import uno
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import get_string_without_tracked_deletions
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import enum_has_more
+from plugin.framework.uno_context import enum_has_more, uno_any
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.specialized.fields import DocumentPropertiesSet, FieldsDelete, FieldsInsert
@@ -414,8 +416,8 @@ def test_document_set_properties_missing_remove_and_non_string_udprop_uno(ctx, d
     doc_props.Title = "Original"
     ud = doc_props.UserDefinedProperties
     removable = uno.getConstantByName("com.sun.star.beans.PropertyAttribute.REMOVABLE")
-    ud.addProperty("NumProp", removable, uno.Any("double", 42.0))
-    ud.addProperty("BoolProp", removable, uno.Any("boolean", True))
+    uno.invoke(ud, "addProperty", cast("Any", ("NumProp", removable, uno_any("double", 42.0))))
+    uno.invoke(ud, "addProperty", cast("Any", ("BoolProp", removable, uno_any("boolean", True))))
 
     res_missing = DocumentPropertiesSet().execute(
         tool_ctx,
