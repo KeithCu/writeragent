@@ -132,9 +132,9 @@ class WriteReport:
     ``data-lo-style`` and unknown ``data-lo-list`` tokens that were not applied.
     ``math`` is one entry per formula conversion attempt.
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
-    paragraph because the content was block-level. ``added_content`` is internal (not
-    reported): False when the import added nothing (e.g. ``<p></p>``), so
-    ``_replace_whole_paragraphs`` keeps the emptied paragraph. ``kept_table_tail`` is internal
+    paragraph because the content was block-level. ``added_content`` is False when the import
+    added nothing (e.g. ``<p></p>``); ``_edit_insert_next_to_match`` reports it as ``inserted``,
+    and ``_replace_whole_paragraphs`` uses it to keep the emptied paragraph. ``kept_table_tail`` is internal
     (not reported): True when ``drop_leftover_paragraph`` kept the leftover empty paragraph as
     the last paragraph of the text after a table. ``links_retargeted`` counts
     outline hyperlinks updated after a heading rename, and ``stale_links`` maps
