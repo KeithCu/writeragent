@@ -174,18 +174,22 @@ _AGY_LOG_TAIL_MAX = 256 * 1024
 
 
 def _last_agent_executor_error(path: str | None, offset: int = 0) -> str | None:
-    """Last ``agent executor error:`` suffix from log bytes appended since ``offset``."""
+    """Last ``agent executor error:`` suffix from the tail of log bytes appended since ``offset``.
+
+    The read is the last ``_AGY_LOG_TAIL_MAX`` bytes of the file, not the first
+    bytes after ``offset``, so an error at the end of a large turn is kept.
+    """
     if not path:
         return None
     try:
         with open(path, "rb") as log_file:
             log_file.seek(0, os.SEEK_END)
             size = log_file.tell()
-            start = max(0, offset)
+            start = max(0, offset, size - _AGY_LOG_TAIL_MAX)
             if start >= size:
                 return None
             log_file.seek(start)
-            data = log_file.read(min(size - start, _AGY_LOG_TAIL_MAX)).decode("utf-8", errors="replace")
+            data = log_file.read(size - start).decode("utf-8", errors="replace")
     except OSError:
         log.warning("Could not read Antigravity log at %s", path)
         return None
@@ -510,10 +514,14 @@ class ACPBackend(AgentBackend):
         self._closed: bool = False
         self._active_cancel: SendCancellation | None = None
         self._inflight_token: Any | None = None
+        self._inflight_method: str | None = None
         self._prompt_done: threading.Event = threading.Event()
         self._prompt_done.set()
         self._binary_path: Optional[str] = None
         self._extra_args: List[str] = []
+        # Argv used to spawn the child currently in ``_conn``. None when the
+        # slot was filled without going through ``_ensure_connection``.
+        self._spawned_cmd: list[str] | None = None
         # request id -> options from session/request_permission. The same
         # lock guards the stop latch so send() cannot clear a Stop that
         # landed as this turn began.
@@ -588,6 +596,13 @@ class ACPBackend(AgentBackend):
         if path is None or already_in_argv:
             return []
         return ["--log-file", path]
+
+    def _launch_cmd_line(self) -> list[str]:
+        """Argv for the ACP child: binary, settings args, and managed log flags."""
+        cmd_line = [self._binary_path] if self._binary_path else []
+        cmd_line.extend(self._extra_args)
+        cmd_line.extend(self._managed_log_args())
+        return cmd_line
 
     def _record_agent_log_offset(self) -> None:
         """Byte offset in ``agy-acp.log`` at the start of the current ``session/prompt`` turn."""
@@ -675,11 +690,23 @@ class ACPBackend(AgentBackend):
         A live initialized child is the slot. A live child that never
         finished ``initialize`` (Stop during the startup wait) is reused
         for the handshake. A dead child is dropped here, not left on the slot.
+        A changed ``agent_backend.path`` or ``agent_backend.args`` drops the
+        child so the next spawn uses the new command. Shutdown between the
+        stop check and the slot assignment does not spawn.
         """
         with self._state_lock:
             if self._slot_lost_locked():
                 return
         existing = self._conn
+        # Settings can change path or args while this sidebar still holds
+        # the child spawned with the previous command.
+        if (
+            existing is not None
+            and self._spawned_cmd is not None
+            and self._spawned_cmd != self._launch_cmd_line()
+        ):
+            self._drop_connection()
+            existing = self._conn
         if existing is not None and existing.is_healthy and self._ready:
             return
         if existing is not None and existing.is_healthy:
@@ -692,16 +719,19 @@ class ACPBackend(AgentBackend):
             if not self._binary_path:
                 raise RuntimeError(f"{self.display_name} binary not found. Install {self.binary_name} and ensure it's in PATH.")
 
-            cmd_line = [self._binary_path]
-            cmd_line.extend(self._extra_args)
-            cmd_line.extend(self._managed_log_args())
+            cmd_line = self._launch_cmd_line()
 
             # Pass only the extra variables. ACPConnection.start merges them over os.environ.
             conn = ACPConnection(cmd_line=cmd_line, env=self.get_env_vars() or None)
             conn.waiting_for_user = lambda: bool(self._pending_permissions)
             with self._state_lock:
+                # shutdown() can land after the stop check and before this lock.
+                # Assigning the slot then would spawn a child on a closed backend.
+                if self._slot_lost_locked():
+                    return
                 self._conn = conn
                 self._ready = False
+                self._spawned_cmd = list(cmd_line)
             conn.start()
 
             with self._state_lock:
@@ -1113,6 +1143,7 @@ class ACPBackend(AgentBackend):
             return
         self._conn = None
         self._ready = False
+        self._spawned_cmd = None
         self._session_id = None
         self._session_url = None
         self._session_mcp_url = None
@@ -1153,11 +1184,13 @@ class ACPBackend(AgentBackend):
                 raise _TurnStopped()
             self._prompt_done.clear()
             self._inflight_token = token
+            self._inflight_method = method
             try:
                 handle = conn.begin_request(method, params)
             except Exception:
                 if self._inflight_token is token:
                     self._inflight_token = None
+                    self._inflight_method = None
                 self._prompt_done.set()
                 raise
         cancelled_before_await = False
@@ -1175,6 +1208,7 @@ class ACPBackend(AgentBackend):
             with self._state_lock:
                 if self._inflight_token is token:
                     self._inflight_token = None
+                    self._inflight_method = None
             self._prompt_done.set()
 
     def _arm_cancel_grace(self, token: Any, conn: ACPConnection | None) -> None:
@@ -1399,11 +1433,16 @@ class ACPBackend(AgentBackend):
         with self._state_lock:
             inflight = self._inflight_token is not None
             token = self._inflight_token
+            # session/cancel applies to an in-flight prompt. session/new can
+            # still hold the previous session id, and cancelling that id would
+            # miss the request that is actually waiting.
+            prompt_inflight = self._inflight_method == "session/prompt"
             # Read _conn and _session_id under _state_lock to avoid sending cancel to a swapped connection.
             conn = self._conn
             session_id = self._session_id
             send_cancel = bool(
                 inflight
+                and prompt_inflight
                 and not self._session_cancel_notified
                 and conn is not None
                 and conn.is_alive

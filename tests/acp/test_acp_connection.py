@@ -818,6 +818,21 @@ def test_bracket_log_prefix_still_parses():
     assert msg["method"] == "session/update"
 
 
+def test_brace_inside_prefix_still_parses():
+    from plugin.acp.acp_connection import _accept_message
+
+    msg = _accept_message('[12:00] {info} {"jsonrpc":"2.0","id":1,"result":{"ok":true}}')
+    assert msg is not None
+    assert msg["id"] == 1
+    assert msg["result"] == {"ok": True}
+
+
+def test_truncated_object_is_not_sliced_into_nested_object():
+    from plugin.acp.acp_connection import _accept_message
+
+    assert _accept_message('{"jsonrpc":"2.0","id":1,"result":{"ok":true}') is None
+
+
 def test_integral_float_id_completes_the_integer_request():
     conn = ACPConnection(["agent"])
     event = threading.Event()
