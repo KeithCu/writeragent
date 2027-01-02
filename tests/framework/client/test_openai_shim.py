@@ -610,3 +610,52 @@ def test_openrouter_cache_family_gate():
     c_data = json.loads(c_body)
     assert "cache_control" not in json.dumps(c_data)
     assert "diagnostics" not in c_data
+
+
+def test_openrouter_non_streaming_delegate_caches_latest_turn():
+    """Multi-turn non-streaming OpenRouter anthropic/* requests without snapshots mark the latest user turn."""
+    shim = OpenRouterShim(_DummyClient(provider="openrouter", headers={}, api_path="/api/v1"))
+    tools = [{"type": "function", "function": {"name": "draw_rect", "description": "Draw a rectangle", "parameters": {"type": "object"}}}]
+    model = "anthropic/claude-sonnet-4.5"
+
+    # Round 1 (system + first user turn): only the 1h system breakpoint.
+    round1 = [
+        {"role": "system", "content": "Delegate instructions"},
+        {"role": "user", "content": [{"type": "text", "text": "New task:\nDraw a box"}]},
+    ]
+    _m, _u, body1, _h = shim.build_chat_request(round1, 512, None, tools, False, model, None)
+    data1 = json.loads(body1)
+    assert data1["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in data1["messages"][1]["content"][0]
+    assert json.dumps(data1).count("cache_control") == 1
+
+    # Round 2 (smol_agent observation as role=user): system (1h) + latest user (5m).
+    round2 = round1 + [
+        {"role": "assistant", "content": [{"type": "text", "text": "Calling draw_rect"}]},
+        {"role": "user", "content": [{"type": "text", "text": "Observation:\nDrawn rect 1"}]},
+    ]
+    _m, _u, body2, _h = shim.build_chat_request(round2, 512, None, tools, False, model, None)
+    data2 = json.loads(body2)
+    assert data2["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in data2["messages"][1]["content"][0]
+    assert "cache_control" not in data2["messages"][2]["content"][0]
+    assert data2["messages"][3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "ttl" not in data2["messages"][3]["content"][0]["cache_control"]
+    assert json.dumps(data2).count("cache_control") == 2
+
+    # Streaming, tool-less wrap-up, and Alibaba explicit-cache models stay unmarked on the last turn.
+    _m, _u, body_stream, _h = shim.build_chat_request(round2, 512, None, tools, True, model, None)
+    data_stream = json.loads(body_stream)
+    assert "cache_control" not in data_stream["messages"][3]["content"][0]
+    assert json.dumps(data_stream).count("cache_control") == 1
+
+    _m, _u, body_notools, _h = shim.build_chat_request(round2, 512, None, None, False, model, None)
+    data_notools = json.loads(body_notools)
+    assert "cache_control" not in data_notools["messages"][3]["content"][0]
+    assert json.dumps(data_notools).count("cache_control") == 1
+
+    _m, _u, body_alibaba, _h = shim.build_chat_request(round2, 512, None, tools, False, "qwen/qwen3-max", None)
+    data_alibaba = json.loads(body_alibaba)
+    assert data_alibaba["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in data_alibaba["messages"][3]["content"][0]
+    assert json.dumps(data_alibaba).count("cache_control") == 1
